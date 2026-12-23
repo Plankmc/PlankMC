@@ -15,10 +15,10 @@
 use bytes::Bytes;
 use plank_game::blocks::families::state;
 use plank_game::entity::players::SleepInfo;
-use plank_game::living::respawn::bed_rule;
+use plank_game::living::respawn::{Dismount, bed_rule, bed_sleep_height, leave_bed};
 use plank_game::world::BlockWorld;
 use plank_game::world::flags::UpdateFlags;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::entity::animate_action;
 use plank_protocol::packets::play::{Animate, SystemChat};
@@ -37,35 +37,6 @@ const PLAYERS_SLEEPING_PERCENTAGE: &str = "players_sleeping_percentage";
 /// version has (the straw bed included), not only the blocks of `#minecraft:beds`.
 fn is_bed(state: u16) -> bool {
     plank_game::blocks::families::family(state) == plank_game::blocks::families::Family::Bed
-}
-
-/// `AbstractBedBlock.getSleepHeight`: the highest point of the bed's collision shape, as an
-/// absolute Y, `None` for an empty shape.
-fn bed_sleep_height(state: u16) -> Option<f64> {
-    // `StrawBedBlock.getSleepHeight`: from the head too, the laying height is the foot's
-    // shape top (the head's pillow is higher).
-    let state = if state::name(state) == "minecraft:straw_bed"
-        && state::get(state, "part") == Some("head")
-    {
-        state::with(state, "part", "foot")
-    } else {
-        state
-    };
-    let shape = plank_game::blocks::support::collision_shape(state);
-    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
-    Some(max_y)
-}
-
-/// `Mth.wrapDegrees(float)`.
-fn wrap_degrees(degrees: f32) -> f32 {
-    let mut wrapped = degrees % 360.0;
-    if wrapped >= 180.0 {
-        wrapped -= 360.0;
-    }
-    if wrapped < -180.0 {
-        wrapped += 360.0;
-    }
-    wrapped
 }
 
 /// `SleepStatus.sleepersNeeded`: `max(1, ceil(active * percentage / 100))`, in Java's float
@@ -162,8 +133,12 @@ impl ServerState {
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
         // The bed may have changed since the use was checked.
-        let bed_state = self.level_blocks().state(pos);
-        let Some(sleep_height) = bed_sleep_height(bed_state).filter(|_| is_bed(bed_state)) else {
+        let (bed_state, sleep_height) = {
+            let blocks = self.level_blocks();
+            let state = blocks.state(pos);
+            (state, bed_sleep_height(&blocks, state, pos))
+        };
+        let Some(sleep_height) = sleep_height.filter(|_| is_bed(bed_state)) else {
             return;
         };
         // Which bed this is decides the statistic (`getSleptInBedStatType`); whether its
@@ -202,7 +177,7 @@ impl ServerState {
         player.rest.reset();
         let bed = Vec3::new(
             f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + sleep_height + 0.125,
+            sleep_height + 0.125,
             f64::from(pos.z) + 0.5,
         );
         player.teleport_to(bed, yaw, pitch);
@@ -263,7 +238,7 @@ impl ServerState {
             let (exists, can_sleep) = {
                 let blocks = self.level_blocks();
                 let state = blocks.state(pos);
-                let exists = is_bed(state) && bed_sleep_height(state).is_some();
+                let exists = is_bed(state) && bed_sleep_height(&blocks, state, pos).is_some();
                 let rule = bed_rule(blocks.context_ref().environment.dimension, straw);
                 (exists, rule.can_sleep.test(&blocks))
             };
@@ -296,7 +271,7 @@ impl ServerState {
             .rules()
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
-        let (active, sleeping) = sleep_counts(&self.players);
+        let (active, sleeping) = self.level_sleep_counts();
         if sleeping == 0 {
             return;
         }
@@ -333,13 +308,49 @@ impl ServerState {
         }
     }
 
-    /// Wakes `connection` from its bed (`ServerPlayer.stopSleepInBed`): the bed is freed (and
-    /// destroyed when the rule says so on leave), the player stands up, its pose and synched
-    /// data return to awake, the counter restarts, and the level's sleeping status is
-    /// announced when `update_list`.
+    /// Wakes `connection` from its bed (`ServerPlayer.stopSleepInBed`): the bed is left
+    /// ([`leave_bed`]) and the rest is [`Self::finish_wake`].
     pub(in crate::game) fn wake_player(
         &mut self,
         connection: ConnectionId,
+        forceful: bool,
+        update_list: bool,
+    ) {
+        let Some((sleep, pos, yaw, pitch)) = self.players.get(&connection).and_then(|player| {
+            Some((
+                player.sleeping()?,
+                player.pos(),
+                player.yaw(),
+                player.pitch(),
+            ))
+        }) else {
+            return;
+        };
+        let stand = {
+            let inputs = self.level_inputs();
+            let mut world = crate::game::block_world::LevelBlocks::new(
+                &mut self.world.chunks,
+                &mut self.block_changes,
+                inputs.game_time,
+                inputs.obstacles,
+            )
+            .with_building_entities()
+            .with_players(inputs.players)
+            .with_viewers(inputs.viewers);
+            stand_up(&mut world, sleep.pos, pos, yaw, pitch)
+        };
+        // The teleport of `ServerPlayer.stopSleepInBed` zeroes the server-side motion.
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.movement.vitals.body.motion = Vec3::default();
+        }
+        self.finish_wake(connection, stand, forceful, update_list);
+    }
+
+    /// [`finish_wake`] with the level's sleeping list when `update_list`.
+    pub(in crate::game) fn finish_wake(
+        &mut self,
+        connection: ConnectionId,
+        stand: StandUp,
         forceful: bool,
         update_list: bool,
     ) {
@@ -349,25 +360,49 @@ impl ServerState {
             .rules()
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
-        let inputs = self.level_inputs();
-        let mut world = crate::game::block_world::LevelBlocks::new(
-            &mut self.world.chunks,
-            &mut self.block_changes,
-            inputs.game_time,
-            inputs.obstacles,
-        )
-        .with_building_entities()
-        .with_players(inputs.players)
-        .with_viewers(inputs.viewers);
         let announce = update_list.then_some((&mut self.sleep_status, percentage));
-        wake_up_player(
+        finish_wake(
             &mut self.players,
             &mut self.tracking,
-            &mut world,
             connection,
+            stand,
             forceful,
             announce,
         );
+    }
+
+    /// `ServerPlayer.readAdditionalSaveData`: a player saved asleep is awake at once
+    /// (`stopSleeping`), before it is in the level, so nothing is sent for it.
+    pub(in crate::game) fn wake_loaded_player(&mut self, player: &mut Player) {
+        let Some(sleep) = player.sleeping() else {
+            return;
+        };
+        let (pos, yaw, pitch) = (player.pos(), player.yaw(), player.pitch());
+        let stand = stand_up(&mut self.level_blocks(), sleep.pos, pos, yaw, pitch);
+        player.set_pos(stand.pos);
+        player.yaw = stand.yaw;
+        player.pitch = stand.pitch;
+        player.set_standing_pose();
+        player.set_sleeping(None);
+    }
+
+    /// [`sleep_counts`] of the level worked on, with the players whose exit from the end
+    /// waits and leads here: the official server has them here already, awake.
+    fn level_sleep_counts(&self) -> (i32, i32) {
+        let (mut active, sleeping) = sleep_counts(&self.players);
+        let spawn_level = self.spawn_level();
+        for player in self.levels.away.values() {
+            let bound_for = player
+                .living
+                .respawn
+                .config
+                .and_then(|_| LevelId::from_name(player.living.respawn.config_dimension()))
+                .unwrap_or(spawn_level);
+            if player.awaiting_exit() && !player.is_spectator() && bound_for == self.world.level {
+                active += 1;
+            }
+        }
+        (active, sleeping)
     }
 
     /// `ServerLevel.updateSleepingPlayerList`: recompute the sleep counts of the level
@@ -384,7 +419,7 @@ impl ServerState {
             .rules()
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
-        let current = sleep_counts(&self.players);
+        let current = self.level_sleep_counts();
         let changed = sleep_status_changed(self.sleep_status, current);
         self.sleep_status = current;
         if changed {
@@ -393,63 +428,60 @@ impl ServerState {
     }
 }
 
-/// Wakes a sleeping player from any context that holds the players, the tracker and a block
-/// world (the application, or the entity phase's player port): see
-/// [`ServerState::wake_player`]. `announce` carries the level's last sleep counts and the
-/// `players_sleeping_percentage` rule when the wake updates the level's sleeping list
-/// (`stopSleepInBed`'s `updateLevelList`); the status is announced only when the counts
-/// changed, as in [`ServerState::update_sleeping_player_list`].
-pub(in crate::game) fn wake_up_player(
+/// Where a woken player stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::game) struct StandUp {
+    /// Its feet.
+    pub(in crate::game) pos: Vec3,
+    /// Its yaw.
+    pub(in crate::game) yaw: f32,
+    /// Its pitch.
+    pub(in crate::game) pitch: f32,
+}
+
+/// `LivingEntity.stopSleeping`'s world part for a player at `pos` asleep in `bed`
+/// ([`leave_bed`]); without a bed block it gets up where it lies.
+pub(in crate::game) fn stand_up(
+    world: &mut dyn BlockWorld,
+    bed: BlockPos,
+    pos: Vec3,
+    yaw: f32,
+    pitch: f32,
+) -> StandUp {
+    leave_bed(world, bed, yaw, Dismount::PLAYER).map_or(
+        StandUp { pos, yaw, pitch },
+        |(pos, yaw)| StandUp {
+            pos,
+            yaw,
+            pitch: 0.0,
+        },
+    )
+}
+
+/// The player's part of `ServerPlayer.stopSleepInBed` once the bed is left, in its order:
+/// the wake-up animation, the standing pose, the level's sleep counts (`announce` carries
+/// the last ones and the `players_sleeping_percentage` rule when the wake updates the
+/// list), then the teleport.
+pub(in crate::game) fn finish_wake(
     players: &mut FxHashMap<ConnectionId, Player>,
     tracking: &mut Tracking,
-    world: &mut dyn BlockWorld,
     connection: ConnectionId,
+    stand: StandUp,
     forceful: bool,
     announce: Option<(&mut (i32, i32), i32)>,
 ) {
-    let Some(sleep) = players.get(&connection).and_then(Player::sleeping) else {
-        return;
-    };
     let Some(entity_id) = players.get(&connection).map(Player::entity_id) else {
         return;
     };
-    // `ServerPlayer.stopSleepInBed`: the wake-up animation to the viewers and the player.
     if let Ok(bytes) = encode_packet(&Animate {
         entity_id: VarInt(entity_id),
         action: animate_action::WAKE_UP,
     }) {
         tracking.send_to_player_viewers_and_self(connection, &Bytes::from(bytes), players);
     }
-    let bed = sleep.pos;
-    let bed_state = world.state(bed);
-    let player_yaw = players.get(&connection).map_or(0.0, Player::yaw);
-    let mut stand: Option<(Vec3, f32)> = None;
-    if is_bed(bed_state) && bed_sleep_height(bed_state).is_some() {
-        let awake = state::with_bool(bed_state, "occupied", false);
-        world.set_block_default(bed, awake, UpdateFlags::ALL);
-        let straw = state::name(bed_state) == "minecraft:straw_bed";
-        let rule = bed_rule(world.context_ref().environment.dimension, straw);
-        // The stand-up spot is found first (vanilla teleports there and only then does
-        // `onStopSleeping` destroy a straw bed).
-        stand = stand_up_position(world, bed, bed_state, player_yaw);
-        if rule.destroy_on_leave {
-            plank_game::blocks::sign::play_block_sound(
-                world,
-                bed,
-                "minecraft:block.straw_bed.break_leave",
-            );
-            world.set_block_default(bed, 0, UpdateFlags::ALL);
-        }
-    }
     let Some(player) = players.get_mut(&connection) else {
         return;
     };
-    if let Some((pos, yaw)) = stand {
-        player.teleport_to(pos, yaw, 0.0);
-    } else {
-        let (pos, yaw, pitch) = (player.pos(), player.yaw(), player.pitch());
-        player.teleport_to(pos, yaw, pitch);
-    }
     player.set_standing_pose();
     player.wake_up();
     player.set_sleep_counter(if forceful { 0 } else { 100 });
@@ -466,33 +498,9 @@ pub(in crate::game) fn wake_up_player(
             announce_status(players, percentage);
         }
     }
-}
-
-/// `AbstractBedBlock.findStandUpPosition` for a player waking at the bed: the full vanilla
-/// search ([`plank_game::living::respawn::bed_stand_up`]: the bed's surround and above
-/// offsets, collision shapes and entities' boxes, dangerous blocks and the bunk-bed branch),
-/// with the yaw looking at the bed from the chosen spot.
-fn stand_up_position(
-    world: &dyn BlockWorld,
-    bed: BlockPos,
-    bed_state: u16,
-    yaw: f32,
-) -> Option<(Vec3, f32)> {
-    use plank_game::blocks::families::state::get_dir;
-    use plank_game::world::Direction;
-    let facing = get_dir(bed_state, "facing").unwrap_or(Direction::North);
-    let pos = plank_game::living::respawn::bed_stand_up(world, bed, facing, yaw)?;
-    let look = Vec3::new(
-        f64::from(bed.x) + 0.5 - pos.x,
-        0.0,
-        f64::from(bed.z) + 0.5 - pos.z,
-    );
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "vanilla casts the double angle to float"
-    )]
-    let yaw = wrap_degrees((look.z.atan2(look.x) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
-    Some((pos, yaw))
+    if let Some(player) = players.get_mut(&connection) {
+        player.teleport_to(stand.pos, stand.yaw, stand.pitch);
+    }
 }
 
 #[cfg(test)]
@@ -524,15 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn wrap_degrees_matches_mth() {
-        assert_eq!(wrap_degrees(0.0), 0.0);
-        assert_eq!(wrap_degrees(180.0), -180.0);
-        assert_eq!(wrap_degrees(-180.0), -180.0);
-        assert_eq!(wrap_degrees(270.0), -90.0);
-        assert_eq!(wrap_degrees(-270.0), 90.0);
-    }
-
-    #[test]
     fn the_wake_search_uses_the_full_vanilla_offsets() {
         use plank_game::world::flags::UpdateFlags;
         use plank_game::world::memory::MemoryWorld;
@@ -545,38 +544,22 @@ mod tests {
             }
         }
         let bed = BlockPos::new(0, -60, 0);
-        let bed_state = plank_data::blocks::block("minecraft:red_bed")
-            .unwrap()
-            .state_with(&[("facing", "north"), ("part", "head")])
-            .unwrap();
         // Facing north, yaw 0: the side tried first is east.
-        let (first, _) = stand_up_position(&world, bed, bed_state, 0.0).expect("a spot");
+        let search = |world: &MemoryWorld| {
+            plank_game::living::respawn::bed_stand_up(
+                world,
+                bed,
+                plank_game::world::Direction::North,
+                0.0,
+            )
+        };
+        let first = search(&world).expect("a spot");
         assert_eq!(first, Vec3::new(1.5, -60.0, 0.5));
         // A fence blocks the player's box there: the search moves to the next offset.
         let fence = plank_data::blocks::default_state("minecraft:oak_fence").unwrap();
         world.set_block_default(BlockPos::new(1, -60, 0), fence, UpdateFlags::ALL);
         world.set_block_default(BlockPos::new(1, -59, 0), fence, UpdateFlags::ALL);
-        let (second, _) = stand_up_position(&world, bed, bed_state, 0.0).expect("another spot");
+        let second = search(&world).expect("another spot");
         assert_ne!(second, first);
-    }
-
-    #[test]
-    fn the_sleep_height_is_the_bed_shape_top() {
-        let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
-        let state = bed
-            .state_with(&[("facing", "south"), ("part", "head")])
-            .unwrap();
-        assert_eq!(bed_sleep_height(state), Some(0.5625));
-        assert_eq!(bed_sleep_height(0), None);
-        // A straw bed sleeps at its foot's shape top from the head too.
-        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
-            let straw = plank_data::blocks::block("minecraft:straw_bed").unwrap();
-            for part in ["head", "foot"] {
-                let state = straw
-                    .state_with(&[("facing", "south"), ("part", part)])
-                    .unwrap();
-                assert_eq!(bed_sleep_height(state), Some(0.25), "{part}");
-            }
-        });
     }
 }

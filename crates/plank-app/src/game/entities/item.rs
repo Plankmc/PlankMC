@@ -308,6 +308,13 @@ impl ServerState {
             self.tracking
                 .send_to_entity_viewers(id, &packet, &mut self.players);
         }
+        if had_takes {
+            // `ServerPlayer.take`: right after the take packet, the menu
+            // broadcast goes out at once (every slot changed since the last
+            // broadcast, the pickup and any wear from this tick included),
+            // not at the next menu pass.
+            super::super::inventory::broadcast_menu_now(self, connection);
+        }
         // `ServerPlayer.onItemPickup` after the take packet: the thrown-item trigger
         // for the thrower entity of each picked-up stack.
         for (entity, item) in thrown_pickups {
@@ -322,10 +329,6 @@ impl ServerState {
                     }),
                 },
             );
-        }
-        if had_takes && let Some(player) = self.players.get_mut(&connection) {
-            // The inventory listener runs after the take packet, like vanilla.
-            super::super::recipes::inventory_changed(player, true);
         }
     }
 

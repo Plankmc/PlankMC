@@ -7,6 +7,10 @@
 //! night (the daytime read through RCON, and the clock packet's game event when it shows) and
 //! the wake-up (Alpha's animate and teleport back).
 //!
+//! [`a_hurt_and_a_teleport_wake_the_sleeper`]: Alpha (survival) lies down, takes one point of
+//! `/damage`, lies down again and is moved by `/tp`. Compared: the wake-up's packets and
+//! their order against the damage event, and where and how Alpha stands.
+//!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
 //!     --run-ignored all -E 'test(/^differential_sleep::/)'
@@ -76,5 +80,46 @@ async fn sleep_body(lab: &mut Lab<'_>) -> Result<()> {
             || line.starts_with("game_event"))
         .then(|| line.to_owned())
     });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn a_hurt_and_a_teleport_wake_the_sleeper() {
+    differential("sleep_woken", |lab| Box::pin(woken_body(lab)));
+}
+
+async fn woken_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    // Players heal in wall time while the game is frozen, which would add health data lines.
+    lab.s
+        .rule_off("minecraft:overworld", "natural_health_regeneration")
+        .await?;
+    lab.cmds(&[
+        "time set 13000",
+        "gamerule players_sleeping_percentage 101",
+        "gamemode survival Alpha",
+        "setblock 2 -60 0 minecraft:red_bed[part=foot,facing=south]",
+        "setblock 2 -60 1 minecraft:red_bed[part=head,facing=south]",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    let head = BlockPos::new(2, -60, 1);
+    for (name, wake) in [("hurt", "damage Alpha 1"), ("teleport", "tp Alpha ~1 ~ ~")] {
+        lab.s.use_on_step("use bed", ALPHA, head, 1).await?;
+        lab.steps("lying", 5).await?;
+        let from = lab.s.records().len();
+        lab.cmds(&[wake]).await?;
+        lab.steps("woken", 3).await?;
+        lab.section(name, from, Style::QUIET, &|line| {
+            (line.starts_with("block_update")
+                || line.starts_with("section_update")
+                || line.starts_with("entity_data @Alpha")
+                || line.starts_with("player_position")
+                || line.starts_with("animate @Alpha")
+                || line.starts_with("damage_event"))
+            .then(|| line.to_owned())
+        });
+    }
     Ok(())
 }

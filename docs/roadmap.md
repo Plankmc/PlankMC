@@ -78,8 +78,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
-  made and an explicitly given default stays in its saved data;
-  projectiles do not handle sleeping owners. Sleeping and the night skip
+  made and an explicitly given default stays in its saved data.
+  Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
   `/data merge`, equipment changes and `/attribute`, item frame maps (the marker goes with the
@@ -106,7 +106,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   predicate reads the saved starts and references of the loaded chunks and the
   effect source is tracked, so those advancements complete. Statistics now include the
   movement and riding distances, `sneak_time`, the container open and inspect counters, note
-  block play and tune, flower pot, jukebox, bell, villager and item use counters, and every
+  block play and tune, flower pot, jukebox, bell, villager and item use counters (ground
+  jumps, the fallback of a carrot or warped fungus on a stick, 26.4 fluid placements, fluid
+  spawn eggs, end crystals, sulfur cube ignition and knowledge books included), and every
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
   the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
@@ -116,8 +118,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
   compared with Paper and with the official 26.4 server; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
-  `predicate`s included; `function` is not there yet, and predicate registry
-  ids need data packs); `data`, `clone`, `locate`, `item` and
+  `predicate`s included; `function` is not there yet, and of the predicate registry
+  only the three built-in ids exist); `data`, `clone`, `locate`, `item` and
   `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
   command blocks run (impulse, repeating and chain, with their saved fields, output capture
   and comparator signal, gated by the `command_blocks_work` rule and running at the
@@ -144,8 +146,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
   A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
   original never modified); a full DataFixerUpper port is still missing.
-- Worlds: old chunks are not blended; the per-player spawn finder and
-  `random_sequences.dat` are not used or kept.
+- Worlds: old chunks are not blended; the per-player spawn finder is not used or kept.
 - Server operation: the GS4 query listener, the `rate-limit` connection kick, the code of
   conduct prompt, chat text filtering and the JSON-RPC management server are not
   implemented (their keys are written to a fresh `server.properties`); everything else in

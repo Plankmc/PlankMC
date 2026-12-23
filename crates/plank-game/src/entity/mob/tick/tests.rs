@@ -282,8 +282,8 @@ fn the_inactive_tick_ages_and_runs_selectors_every_third_call() {
         m.mob.ageable.as_mut().unwrap().age = 5;
     });
     for _ in 0..6 {
-        inactive_tick(&mut world, baby);
-        inactive_tick(&mut world, adult);
+        inactive_tick(&mut world, &mut NoPlayers, baby);
+        inactive_tick(&mut world, &mut NoPlayers, adult);
     }
     assert_eq!(mob(&world, baby).mob.body.no_action_time, 6);
     assert_eq!(mob(&world, baby).mob.ageable.unwrap().age, 0);
@@ -309,8 +309,8 @@ fn the_inactive_tick_respects_the_age_lock_and_ages_unaware_mobs() {
         m.mob.aware = false;
     });
     for _ in 0..3 {
-        inactive_tick(&mut world, locked);
-        inactive_tick(&mut world, unaware);
+        inactive_tick(&mut world, &mut NoPlayers, locked);
+        inactive_tick(&mut world, &mut NoPlayers, unaware);
     }
     assert_eq!(mob(&world, locked).mob.ageable.unwrap().age, -10);
     assert_eq!(mob(&world, unaware).mob.ageable.unwrap().age, -7);
@@ -329,7 +329,7 @@ fn an_unaware_mob_runs_no_selector() {
     });
     world.step(3);
     for _ in 0..3 {
-        inactive_tick(&mut world, id);
+        inactive_tick(&mut world, &mut NoPlayers, id);
     }
     assert!(log.lock().unwrap().is_empty());
     // 3 per active tick (1, plus `Monster`'s 2 in the light), 1 per inactive one.
@@ -1235,4 +1235,45 @@ fn mob_landing_reruns_location_effects() {
         frosted,
         "the landing froze the water under the cow"
     );
+}
+
+/// `SynchedEntityData.set` leaves an unchanged default alone: the first ticks of a mob send
+/// no flag, pose or counter that still holds its class's value.
+#[test]
+fn a_first_tick_sends_no_value_at_its_default() {
+    for (name, slots) in [
+        ("zombie", &["DATA_DROWNED_CONVERSION_ID"][..]),
+        ("husk", &["DATA_DROWNED_CONVERSION_ID"]),
+        ("skeleton", &["DATA_STRAY_CONVERSION_ID"]),
+        ("strider", &["DATA_SUFFOCATING"]),
+        ("piglin", &["DATA_IS_DANCING"]),
+        ("cat", &["DATA_POSE"]),
+        ("warden", &["CLIENT_ANGER_LEVEL"]),
+    ] {
+        let mut world = floor_world();
+        if name == "strider" {
+            // In lava a strider is not suffocating.
+            let lava = plank_data::blocks::default_state("minecraft:lava").unwrap();
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    world.put(BlockPos::new(x, 64, z), lava);
+                }
+            }
+        }
+        let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |_| {});
+        let type_id = type_of(name);
+        let mut players = std::mem::take(world.memory_players_mut());
+        for _ in 0..3 {
+            tick(&mut world, &mut players, id);
+        }
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let sent = entity.base.data.pack_dirty_typed(type_id);
+        for slot in slots {
+            let index = crate::entity::data::index(type_id, slot).unwrap();
+            assert!(
+                sent.iter().all(|(i, _)| *i != index),
+                "{name} {slot}: {sent:?}"
+            );
+        }
+    }
 }

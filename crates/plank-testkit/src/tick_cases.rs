@@ -2476,6 +2476,28 @@ impl<'a> TickScript<'a> {
         Ok(answers)
     }
 
+    /// Switches the boolean game rule `rule` off in `level` and fails unless the server took
+    /// the command and now reports the rule as false. Paper keeps one set of rules per level,
+    /// so `level` is the one in which the rule has to act. Nothing is recorded.
+    pub async fn rule_off(&mut self, level: &str, rule: &str) -> Result<()> {
+        let query = format!("execute in {level} run gamerule {rule}");
+        let set = format!("{query} false");
+        let answers = self.commands(&[set.as_str(), query.as_str()]).await?;
+        let taken = answers.first().is_some_and(|answer| {
+            answer.contains("now set to false") || answer.contains("already set to false")
+        });
+        let off = answers
+            .get(1)
+            .is_some_and(|answer| answer.contains("currently set to false"));
+        if !(taken && off) {
+            bail!(
+                "{:?}: `{set}` and `{query}` answered {answers:?}",
+                self.server.kind()
+            );
+        }
+        Ok(())
+    }
+
     /// The RCON connection, for the synchronous queries that cannot read the players while
     /// they wait ([`TickScript::query`], [`TickScript::game_time`]).
     fn rcon(&mut self) -> Result<&mut Rcon> {
@@ -2764,6 +2786,30 @@ impl<'a> TickScript<'a> {
         self.run_ticks_since(label, ticks, &marks).await
     }
 
+    /// Releases `name`'s held use of the item aimed at `pos`, then runs `ticks`
+    /// game ticks in the same record: the release is in the packet queue
+    /// before the stepped ticks run on both servers, so no further use tick
+    /// fires in between (a release sent between steps races the frozen
+    /// server's wall-time player ticks).
+    pub async fn release_run(
+        &mut self,
+        label: &str,
+        name: &str,
+        pos: BlockPos,
+        ticks: u32,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?
+            .send(&plank_protocol::packets::play::PlayerAction {
+                action: plank_protocol::packets::play::PlayerActionKind::ReleaseUseItem,
+                pos,
+                face: 0,
+                sequence: plank_protocol::types::VarInt(0),
+            })
+            .await?;
+        self.run_ticks_since(label, ticks, &marks).await
+    }
+
     /// `name` uses its empty main hand on the top face of `pos` between ticks (opening the
     /// block's menu); the action is recorded as `label`, with [`RenderExtras::menus`] switched
     /// on for the rest of the script so the menu's packets show. Returns the container id of
@@ -3001,6 +3047,22 @@ impl<'a> TickScript<'a> {
             report.put(label.clone(), value.clone());
         }
         report
+    }
+
+    /// `name` quits cleanly in the middle of the script, then the others settle. Later records
+    /// have no lines of theirs; the script's first player must stay.
+    pub async fn leave(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .players
+            .iter()
+            .position(|player| player.name == name)
+            .with_context(|| format!("no player {name}"))?;
+        anyhow::ensure!(
+            index != 0,
+            "{name} runs the script's commands and cannot leave"
+        );
+        self.players.remove(index).session.disconnect().await?;
+        self.settle().await
     }
 
     /// Every player quits cleanly; returns the report with each player's lines passed through
@@ -3447,7 +3509,11 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
 }
 
 /// The game time in a `time query gametime` answer (its last number).
-fn parse_game_time(answer: &str) -> Result<i64> {
+///
+/// # Errors
+///
+/// When the answer holds no number.
+pub fn parse_game_time(answer: &str) -> Result<i64> {
     answer
         .split(|c: char| !c.is_ascii_digit() && c != '-')
         .rfind(|t| !t.is_empty())

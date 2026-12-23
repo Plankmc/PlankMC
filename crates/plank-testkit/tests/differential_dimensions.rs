@@ -18,6 +18,8 @@
 //! * [`nether_portal_round_trip`], [`nether_portal_item_crosses`] and
 //!   [`end_portal_arrival_and_credits`]: portal travel on `flat_all_dimensions`, with the chunks
 //!   around each arrival.
+//! * [`a_later_end_exit_reaches_a_far_bed`]: a later exit through the end portal, the bed far
+//!   away and its chunks unloaded.
 //! * [`portal_refusals_keep_the_wither_and_the_dragon_here`] and
 //!   [`item_leaves_the_end_at_the_spawn_height`]: entities that may not use portals stay put,
 //!   and a non-player leaving the End arrives at the spawn column's first free height.
@@ -1946,6 +1948,138 @@ Paper no longer shows the credits",
         &plank_dumps[0],
     ));
     assert!(problems.is_empty(), "Paper and Plank differ:{problems}");
+}
+
+/// A later exit through the end portal travels at once on Paper, which reads the bed far away
+/// on the spot; Plank waits for its chunks. Both end beside the bed with the same packets.
+#[test]
+fn a_later_end_exit_reaches_a_far_bed() {
+    let run = |kind: Kind| {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out = Vec::new();
+        runtime().block_on(async {
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            let mut players = [("Alpha", alpha)];
+            step(
+                &mut rcon,
+                "1 the portal at the spawn",
+                "fill 0 100 0 2 100 2 minecraft:end_portal",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step(
+                &mut rcon,
+                "2 go far",
+                "tp Alpha 4000.5 100.0 4002.5",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step_many(
+                &mut rcon,
+                "3 build the bed",
+                &[
+                    "fill 3996 99 3996 4004 99 4006 minecraft:stone",
+                    "setblock 4000 100 4000 minecraft:red_bed[facing=south,part=foot]",
+                    "setblock 4000 100 4001 minecraft:red_bed[facing=south,part=head]",
+                ],
+                &mut players,
+                &mut out,
+            )
+            .await;
+            let mark = players[0].1.mark();
+            players[0]
+                .1
+                .use_item_on(
+                    InteractionHand::MainHand,
+                    BlockPos::new(4000, 100, 4001),
+                    direction::UP,
+                    face_centre(direction::UP),
+                )
+                .await
+                .unwrap();
+            settle(&mut players[0].1).await;
+            out.push((
+                "4 use the bed".to_owned(),
+                rows_with(players[0].1.trace(), mark, &["system_chat"]).join("\n"),
+            ));
+            step_travel(
+                &mut rcon,
+                "5 into the end",
+                "tp Alpha 1.5 100.1 1.5",
+                "Alpha",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step(
+                &mut rcon,
+                "6 an end portal in the end",
+                "execute in minecraft:the_end run fill 100 49 6 102 49 8 minecraft:end_portal",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            rcon.command("execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5")
+                .unwrap();
+            settle(&mut players[0].1).await;
+            // The first exit: the credits, then the respawn request.
+            players[0]
+                .1
+                .send(&ClientCommand {
+                    action: ClientCommandAction::PerformRespawn,
+                })
+                .await
+                .unwrap();
+            settle(&mut players[0].1).await;
+            step_travel(
+                &mut rcon,
+                "7 into the end again",
+                "execute in minecraft:overworld run tp Alpha 1.5 100.1 1.5",
+                "Alpha",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            // Past the unload delay of the bed's and the spawn's chunks.
+            players[0]
+                .1
+                .pump_for(Duration::from_secs(30))
+                .await
+                .unwrap();
+            step_travel(
+                &mut rcon,
+                "8 leave the end again",
+                "execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5",
+                "Alpha",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            let [(_, alpha)] = players;
+            alpha.disconnect().await.unwrap();
+        });
+        out
+    };
+    let (paper, plank) = on_both(run);
+    for (key, value) in &paper {
+        println!("paper {key}: {value}");
+    }
+    let leave = paper
+        .iter()
+        .find(|(k, _)| k == "8 leave the end again Alpha")
+        .map_or_default(|(_, v)| v.clone());
+    assert!(
+        leave.contains("position 40") || leave.contains("position 39"),
+        "Paper returns beside the bed: {leave}"
+    );
+    assert_same(&paper, &plank);
 }
 
 /// The `Pos` a `data get` answered with, as three floats.

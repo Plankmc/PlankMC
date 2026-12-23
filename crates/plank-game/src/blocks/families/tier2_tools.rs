@@ -499,6 +499,10 @@ fn pop_from_face(
         push(sy, 0.0, 0.1, 0.1),
         push(sz, -0.1, 0.1, 0.0),
     ];
+    // `popResource`: the draws happen whether or not an item may spawn.
+    if stack.is_empty() || !world.context_ref().rules.block_drops {
+        return;
+    }
     world.context().events.push(WorldEvent::SpawnItem {
         pos: [x, y, z],
         stack,
@@ -507,16 +511,6 @@ fn pop_from_face(
         thrower: None,
         owner: None,
     });
-}
-
-/// The items of an interaction loot table. Only the one vanilla transform uses is known: one
-/// hanging roots (`till/rooted_dirt`); the interaction tables are not in the extracted loot.
-fn interaction_loot(table: &str) -> Vec<ItemStack> {
-    match table {
-        "minecraft:till/rooted_dirt" => plank_items::ItemId::from_name("minecraft:hanging_roots")
-            .map_or_default(|id| vec![ItemStack::of(id, 1)]),
-        _ => Vec::new(),
-    }
 }
 
 /// `BlockTransformer.transformBlock` for the stack in `hand` (see the module documentation):
@@ -581,22 +575,16 @@ pub fn transform_block_named(
     let old = world.state(pos);
     let mut replies = Vec::new();
     if let Some(table) = &transform.loot {
-        for item in interaction_loot(table) {
+        // Rolled for the block as it was, before the tool wears.
+        let drops = crate::loot::interact::roll_block_interact(world, table, pos, old, Some(stack));
+        let block_drops = world.context_ref().rules.block_drops;
+        for item in drops {
             if transform.drop_from_face {
                 pop_from_face(world, random, pos, hit.face, item);
-            } else {
-                world.context().events.push(WorldEvent::SpawnItem {
-                    pos: [
-                        f64::from(pos.x) + 0.5,
-                        f64::from(pos.y) + 0.5 - ITEM_HALF_SIZE,
-                        f64::from(pos.z) + 0.5,
-                    ],
-                    stack: item,
-                    motion: None,
-                    pickup_delay: POP_PICKUP_DELAY,
-                    thrower: None,
-                    owner: None,
-                });
+            } else if let Some(event) =
+                crate::loot::drops::pop_resource(random, pos, item, block_drops)
+            {
+                world.context().events.push(event);
             }
         }
     }
@@ -657,6 +645,52 @@ pub fn transform_block_named(
         result: InteractionResult::Success(SwingSource::Client),
         replies,
     })
+}
+
+/// `HoneycombItem.useOn` of the block at `pos`: a copper block with a waxed counterpart takes
+/// the wax, keeping its properties; one comb is used, with the wax particle, the sound and
+/// `block_change` (for both halves of a double chest). `None` for every other block.
+pub fn wax_block(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    stack: &mut ItemStack,
+    pos: BlockPos,
+) -> Option<UseOutcome> {
+    let old = world.state(pos);
+    let waxed = state::name(old)
+        .strip_prefix("minecraft:")
+        .and_then(|name| plank_data::blocks::default_state(&format!("minecraft:waxed_{name}")))?;
+    let waxed = with_properties_of(waxed, old);
+    stack.shrink(1);
+    let mut capture = Capture::new();
+    capture.set_block(world, pos, waxed, UpdateFlags::ALL_IMMEDIATE);
+    capture.replay(world);
+    let player = crate::entity::EntityRef::Player(placer.entity_id);
+    let waxed_at = |world: &mut dyn BlockWorld, at: BlockPos| {
+        let state = world.state(at);
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(at),
+            &GameEventContext::of_entity_and_state(player, state),
+        );
+        level_event(world, 3003, at, Some(placer.entity_id));
+        play_sound_except(
+            world,
+            pos,
+            "minecraft:item.honeycomb.wax_on",
+            placer.entity_id,
+        );
+    };
+    waxed_at(world, pos);
+    if is_copper_chest(old)
+        && state::get(old, "type").is_some_and(|t| t != "single")
+        && let Some(connected) = super::facing::chest_connected_direction(old)
+    {
+        waxed_at(world, relative(pos, connected));
+    }
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
 }
 
 /// Whether `state` is a copper chest (`CopperChestBlock.chestCanConnectTo`).

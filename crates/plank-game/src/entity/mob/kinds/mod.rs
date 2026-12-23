@@ -131,6 +131,10 @@ mod m11d_seam_tests;
 // The animal-class fix: each missing Animal kind's feeding and love behaviour.
 #[cfg(test)]
 mod animal_love_tests;
+#[cfg(test)]
+mod game_event_animal_tests;
+#[cfg(test)]
+mod game_event_golem_tests;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
@@ -169,6 +173,7 @@ use crate::living::LivingCtx;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_types::Vec3;
 
@@ -550,6 +555,11 @@ impl Which {
     }
 }
 
+/// Whether `species` is an `Animal`.
+pub fn is_animal(species: &Species) -> bool {
+    Which::of(species).is_animal()
+}
+
 /// `registerGoals` (and the brain of a brain mob) of a fresh mob of `species`.
 pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
     match Which::of(species) {
@@ -750,8 +760,9 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
 /// as its species' shear does it — for the copper golem and the sulfur cube that
 /// takes a worn item off (the antenna, the body item). The generic equipment
 /// shearing of the player interaction is player-only and does not run here, as
-/// officially. Whether anything was sheared.
-pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32) -> bool {
+/// officially. Paper's `block.shear_entity` hook is asked for `by` first; a cancel shears
+/// nothing. Whether anything was sheared.
+pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32, by: cow::DispenserShear) -> bool {
     let shearable = world
         .context_ref()
         .entities
@@ -781,27 +792,48 @@ pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32) -> bool {
         id,
     };
     match &cx.mob().species {
-        Species::Sheep(_) => sheep::shear_for_dispenser(&mut cx),
-        Species::Mooshroom(_) => mooshroom::shear_for_dispenser(&mut cx),
-        Species::SnowGolem(_) => snow_golem::shear_for_dispenser(&mut cx),
-        Species::CopperGolem(_) => copper_golem::shear_for_dispenser(&mut cx),
-        Species::Bogged(_) => bogged::shear_for_dispenser(&mut cx),
-        Species::SulfurCube(_) => sulfur_cube::shear_for_dispenser(&mut cx),
+        Species::Sheep(_) => sheep::shear_for_dispenser(&mut cx, by),
+        Species::Mooshroom(_) => mooshroom::shear_for_dispenser(&mut cx, by),
+        Species::SnowGolem(_) => snow_golem::shear_for_dispenser(&mut cx, by),
+        Species::CopperGolem(_) => copper_golem::shear_for_dispenser(&mut cx, by),
+        Species::Bogged(_) => bogged::shear_for_dispenser(&mut cx, by),
+        Species::SulfurCube(_) => sulfur_cube::shear_for_dispenser(&mut cx, by),
         _ => false,
     }
 }
 
 /// The entity interaction with a mob: first the generic equipment-shearing path (shears
-/// take a shearable worn item off, ahead of every kind's own branches), then `mobInteract`:
-/// milking and brushing, else the breeding core for animals. A kind
-/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
-/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
+/// take a shearable worn item off, ahead of every kind's own branches), then `mobInteract`,
+/// which posts `entity_interact` at a living mob when it consumes the click.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     // The entity interaction's equipment-shearing branch, ahead of every kind's own
     // interaction (mounting included), as the official path is.
     if super::equipment_shear::interact(cx, player, hand) {
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
+    // Read first: the interaction may take the mob out of the level (a bucketed fish).
+    let position = cx
+        .entity()
+        .filter(|_| cx.is_alive())
+        .map(|entity| entity.base.pos);
+    let result = mob_interact(cx, player, hand);
+    if result.consumes_action()
+        && let Some(position) = position
+    {
+        super::leash::post_by_player(
+            cx.world,
+            GameEvent::ENTITY_INTERACT,
+            position,
+            EntityRef::Player(player),
+        );
+    }
+    result
+}
+
+/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
+/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
+fn mob_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let which = Which::of(&cx.mob().species);
     let result = match which {
         Which::Cow => cow::interact(cx, player, hand),
@@ -1468,44 +1500,15 @@ pub fn travel(
 // M11d SK-R: the riding hooks (one dispatch each)
 // =============================================================================================
 
-/// `getRiddenInput(controller, selfInput)` of a player-controlled mob: the kind's steering
-/// vector. The pig and the strider steer forward only, a camel through its hook; every other
-/// species gets the neutral default (the rider's strafe and forward).
-pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_time: i64) -> Vec3 {
-    match Which::of(&mob.species) {
-        Which::Pig => pig::ridden_input(mob, input),
-        Which::C1(C1::Strider) => strider::ridden_input(mob, input),
-        Which::C1(C1::CamelHusk) => camel_husk::ridden_input(mob, input, game_time),
-        Which::C1(C1::ZombieNautilus) => zombie_nautilus::ridden_input(mob, input, game_time),
-        Which::D1(kind) => kind.hooks().ridden_input(mob, input, game_time),
-        Which::E1(kind) => kind.hooks().ridden_input(mob, input, game_time),
-        _ => Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza())),
-    }
-}
-
-/// `getRiddenSpeed(controller)` of a player-controlled mob: the kind's speed. The neutral
-/// default is the mob's current speed. `rider_sprinting` is the controller's sprint key.
-pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
-    match Which::of(&mob.species) {
-        Which::Pig => pig::ridden_speed(mob),
-        Which::C1(C1::Strider) => strider::ridden_speed(mob),
-        Which::C1(C1::CamelHusk) => camel_husk::ridden_speed(mob, rider_sprinting),
-        Which::C1(C1::ZombieNautilus) => zombie_nautilus::ridden_speed(mob, rider_sprinting),
-        Which::D1(kind) => kind.hooks().ridden_speed(mob, rider_sprinting),
-        Which::E1(kind) => kind.hooks().ridden_speed(mob, rider_sprinting),
-        _ => mob.mob.body.speed,
-    }
-}
-
 /// `tickRidden(controller, riddenInput)`: the kind's ridden step of the controlled mob.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     match Which::of(&cx.mob().species) {
-        Which::Pig => pig::tick_ridden(cx, rider, input),
-        Which::C1(C1::Strider) => strider::tick_ridden(cx, rider, input),
-        Which::C1(C1::CamelHusk) => camel_husk::tick_ridden(cx, rider, input),
-        Which::C1(C1::ZombieNautilus) => zombie_nautilus::tick_ridden(cx, rider, input),
-        Which::D1(kind) => kind.hooks().tick_ridden(cx, rider, input),
-        Which::E1(kind) => kind.hooks().tick_ridden(cx, rider, input),
+        Which::Pig => pig::tick_ridden(cx, rider),
+        Which::C1(C1::Strider) => strider::tick_ridden(cx, rider),
+        Which::C1(C1::CamelHusk) => camel_husk::tick_ridden(cx, rider),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::tick_ridden(cx, rider),
+        Which::D1(kind) => kind.hooks().tick_ridden(cx, rider),
+        Which::E1(kind) => kind.hooks().tick_ridden(cx, rider),
         _ => {}
     }
 }
@@ -1551,24 +1554,13 @@ pub fn can_jump(mob: &Mob) -> bool {
     }
 }
 
-/// `PlayerRideableJumping.onPlayerJump(jumpAmount)`.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    match Which::of(&cx.mob().species) {
-        Which::C1(C1::CamelHusk) => camel_husk::on_player_jump(cx, power),
-        Which::C1(C1::ZombieNautilus) => zombie_nautilus::on_player_jump(cx, power),
-        Which::D1(kind) => kind.hooks().on_player_jump(cx, power),
-        Which::E1(kind) => kind.hooks().on_player_jump(cx, power),
-        _ => {}
-    }
-}
-
 /// `PlayerRideableJumping.handleStartJump(jumpScale)`.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
-        Which::C1(C1::CamelHusk) => camel_husk::handle_start_jump(cx, scale),
-        Which::C1(C1::ZombieNautilus) => zombie_nautilus::handle_start_jump(cx, scale),
-        Which::D1(kind) => kind.hooks().handle_start_jump(cx, scale),
-        Which::E1(kind) => kind.hooks().handle_start_jump(cx, scale),
+        Which::C1(C1::CamelHusk) => camel_husk::handle_start_jump(cx),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::handle_start_jump(cx),
+        Which::D1(kind) => kind.hooks().handle_start_jump(cx),
+        Which::E1(kind) => kind.hooks().handle_start_jump(cx),
         _ => {}
     }
 }

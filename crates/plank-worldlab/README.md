@@ -59,12 +59,18 @@ The square is `center ± radius` chunks on both axes: radius 8 is 17 × 17 = 289
 worldlab run --type flat --seed 1234567890 --radius 8            # disk + network
 worldlab run --skip-disk --positions "320,0;-200,96"             # network only, extra columns
 worldlab run --skip-net --radius 32                              # disk only
+worldlab run --type normal --skip-net --paper-twice              # plus Paper's own spread
 ```
 
 `paper-gen` + `plank-gen` + `compare-disk` + `compare-net`, into one directory (default
 `target/worldlab/<YYYYMMDD-HHMMSS>/`, or `--out DIR`). A failing stage is recorded in the report
 and the independent stages still run. The Paper "play" container of the network comparison is
 started first, so that its startup overlaps the disk stages, and is removed at the end.
+
+`--paper-twice` pregenerates Paper a second time (`<out>/paper2`) and, for a noise world, prints
+one line per judged group and flower block: both Paper totals, Plank's total, its signed
+distance to the Paper mean and the distance between the two Paper worlds. The verdict stays the
+first Paper world's.
 
 ### `paper-gen`: Paper's world
 

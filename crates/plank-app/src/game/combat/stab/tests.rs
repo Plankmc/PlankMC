@@ -588,3 +588,115 @@ fn a_kinetic_charge_that_kills_an_already_ticked_player() {
         arena.state.players[&VICTIM].living().weapons.kinetic_due,
     );
 }
+
+/// `KineticWeapon.getMotion`: a target that rides and is no player has the speed of its root
+/// vehicle, so a charge after a jockey fleeing as fast does no damage.
+#[test]
+fn a_kinetic_charge_reads_a_mob_riders_root_vehicle_speed() {
+    for fleeing in [false, true] {
+        let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 30.5);
+        arena.state.handle(
+            Inbound::Console {
+                line: "summon minecraft:pig 3.5 -60 0.5 {NoAI:1b,Passengers:[{id:\"minecraft:zombie\",NoAI:1b}]}"
+                    .to_owned(),
+            },
+            Instant::now(),
+        );
+        arena.ticks(2);
+        let store = &mut arena.state.block_changes.context.entities;
+        let zombie = store
+            .iter()
+            .find(|e| e.base.vehicle.is_some())
+            .map(|e| e.base.id)
+            .unwrap();
+        let pig = store.get(zombie).unwrap().base.vehicle.unwrap();
+        let base = &mut store.get_mut(pig).unwrap().base;
+        base.compute_speed();
+        if fleeing {
+            base.pos.x += 0.5;
+        }
+        base.compute_speed();
+        let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+        player.vitals_mut().known_movement = Vec3::new(0.5, 0.0, 0.0);
+        let living = player.living_mut();
+        living.use_state.start(
+            plank_game::interaction::place_context::Hand::Main,
+            stack("minecraft:iron_spear", &[]),
+            72_000,
+        );
+        living.weapons.kinetic_due = Some(20);
+        let before = arena.state.mob_health(zombie).unwrap();
+        arena.state.kinetic_charge(ATTACKER);
+        let hurt = arena.state.mob_health(zombie).unwrap() < before;
+        assert_eq!(hurt, !fleeing);
+    }
+}
+
+/// `isPassengerOfSameVehicle` compares root vehicles: two players at different levels of one
+/// stack do not push each other.
+#[test]
+fn players_of_one_vehicle_stack_do_not_push_each_other() {
+    let mut arena = Arena::new(ItemStack::EMPTY, 2.5);
+    let boat = arena
+        .state
+        .summon_entity("minecraft:oak_boat", Vec3::new(1.0, -60.0, 0.5), None)
+        .unwrap();
+    let pig = arena
+        .state
+        .summon_entity("minecraft:pig", Vec3::new(1.0, -60.0, 0.5), None)
+        .unwrap();
+    let (attacker, victim) = (arena.id(ATTACKER), arena.id(VICTIM));
+    let (mut world, mut players) = arena.state.entity_phase_parts();
+    assert!(plank_game::entity::mount::mount(&mut world, pig, boat));
+    assert!(plank_game::entity::mount::mount_player(
+        &mut world,
+        &mut players,
+        attacker,
+        boat
+    ));
+    assert!(plank_game::entity::mount::mount_player(
+        &mut world,
+        &mut players,
+        victim,
+        pig
+    ));
+    for (connection, x) in [(ATTACKER, 1.0), (VICTIM, 1.3)] {
+        let player = arena.state.players.get_mut(&connection).unwrap();
+        player.set_rider_pos(Vec3::new(x, -59.0, 0.5));
+    }
+    arena.state.players_server_travel();
+    for connection in [ATTACKER, VICTIM] {
+        let motion = arena.state.players[&connection].vitals().body.motion;
+        assert_eq!((motion.x, motion.z), (0.0, 0.0), "{connection}");
+    }
+}
+
+/// A charge fast enough for the dismount condition takes the target off its mount, a player
+/// as well as a mob.
+#[test]
+fn a_kinetic_charge_dismounts_its_target() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 3.5);
+    let pig = arena
+        .state
+        .summon_entity("minecraft:pig", Vec3::new(3.5, -60.0, 0.5), None)
+        .unwrap();
+    let victim = arena.id(VICTIM);
+    let (mut world, mut players) = arena.state.entity_phase_parts();
+    assert!(plank_game::entity::mount::mount_player(
+        &mut world,
+        &mut players,
+        victim,
+        pig
+    ));
+    let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+    player.vitals_mut().known_movement = Vec3::new(0.8, 0.0, 0.0);
+    let living = player.living_mut();
+    living.use_state.start(
+        plank_game::interaction::place_context::Hand::Main,
+        stack("minecraft:iron_spear", &[]),
+        72_000,
+    );
+    living.weapons.kinetic_due = Some(13);
+    arena.state.kinetic_charge(ATTACKER);
+    assert_eq!(arena.state.players[&VICTIM].vehicle(), None);
+}

@@ -279,6 +279,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if !weak {
         return InteractionResult::Consume;
     }
+    cx.consume_held();
     // `this.random.nextInt(2401) + 3600`, drawn before the effects change.
     let time = cx.e().next_int(2401) + cure::VILLAGER_CONVERSION_WAIT_MIN;
     let uuid = cx.players.living(player).map(|living| living.uuid);

@@ -24,6 +24,7 @@
 //! **Breeding** ([`get_breed_offspring`]): a mooshroom baby; two parents of the same variant
 //! have a one-in-1024 chance of the other variant, else `E.nextBoolean` picks a parent's. A
 //! cow and a mooshroom are different classes and cannot mate.
+use super::cow::DispenserShear;
 use plank_items::ItemId;
 use plank_items::components::potion::StewEffect;
 use plank_items::registry::{MobEffects, Ref};
@@ -36,6 +37,8 @@ use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::d1;
+use crate::entity::EntityKind;
+use crate::entity::EntityRef;
 use crate::entity::ai::MobAi;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::events::EntityEvent;
@@ -46,6 +49,7 @@ use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, SoundSource, WorldEvent};
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `MushroomCow.TAG_STEW_EFFECTS`: the saved effects key.
 pub const STEW_EFFECTS_TAG: &str = "stew_effects";
@@ -254,12 +258,14 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
     // `itemStack.is(Items.BOWL) && !isBaby()`: stew, suspicious when effects are stored.
     if name == "minecraft:bowl" && !baby {
+        // The stew is read before the stored effects are cleared.
+        if let Some(stew) = cx.entity().and_then(stew_stack) {
+            cx.fill_held(stew, false);
+        }
         let suspicious = mooshroom(&cx.mob().species).and_then(|data| data.stew_effects.clone());
         if let Some(data) = mooshroom_mut(&mut cx.mob_mut().species) {
             data.stew_effects = None;
         }
-        // `ItemUtils.createFilledResult(itemStack, player, stew, false)` and the hand swap
-        // are the application's (the player port cannot change a hand).
         let sound = if suspicious.is_some() {
             "minecraft:entity.mooshroom.suspicious_milk"
         } else {
@@ -271,7 +277,23 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
     // `itemStack.is(Items.SHEARS) && readyForShearing()`.
     if name == "minecraft:shears" && !baby {
-        shear(cx, SoundSource::Players);
+        // The event comes after the shear, from where the mooshroom stood; it is a cow by
+        // then, so the position and the player's facts are read first.
+        let position = cx.base().pos;
+        let mut context = GameEventContext::of(EntityRef::Player(player));
+        if let Some(facts) = cx.world.players().iter().find(|p| p.entity_id == player) {
+            context.source_flags.spectator = facts.spectator;
+            context.source_flags.stepping_carefully = facts.sneaking;
+        }
+        // Paper rolls the table (`generateDefaultDrops`), then asks the hook.
+        let drops = shearing_drops(cx);
+        if !super::cow::may_shear(cx, player, hand) {
+            return InteractionResult::Pass;
+        }
+        shear_with(cx, SoundSource::Players, &drops);
+        cx.wear_held(1);
+        cx.world
+            .post_game_event(GameEvent::SHEAR, position, &context);
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
 
@@ -284,13 +306,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         let stored = mooshroom(&cx.mob().species).is_some_and(|data| data.stew_effects.is_some());
         if stored {
             // The smoke particles are not sent; their draws are a documented gap.
-            return InteractionResult::SuccessWithoutItem(
-                crate::interaction::use_on::SwingSource::Client,
-            );
+            return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
         }
         if let Some(data) = mooshroom_mut(&mut cx.mob_mut().species) {
             data.stew_effects = Some(vec![effect]);
         }
+        cx.consume_held();
         play_at_self(cx, "minecraft:entity.mooshroom.eat", 2.0);
         // The effect particles are not sent; their draws are a documented gap.
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
@@ -350,11 +371,15 @@ pub fn ready_for_shearing(cx: &MobCtx<'_>) -> bool {
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: an adult
 /// mooshroom shears into a cow. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !ready_for_shearing(cx) {
         return false;
     }
-    shear(cx, SoundSource::Blocks);
+    let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
+    shear_with(cx, SoundSource::Blocks, &drops);
     true
 }
 
@@ -362,10 +387,21 @@ pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
 /// mushrooms, then the shear sound on the cow and the explosion particle (the sound is queued
 /// after the conversion because the mooshroom is gone by the drain).
 pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
+    // Paper rolls the table before the conversion (`generateDefaultDrops`).
+    let drops = shearing_drops(cx);
+    shear_with(cx, source, &drops);
+}
+
+fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<plank_items::ItemStack> {
+    crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/mooshroom", cx.id)
+}
+
+fn shear_with(cx: &mut MobCtx<'_>, source: SoundSource, drops: &[plank_items::ItemStack]) {
     let Some(cow_type) = crate::entity::types::type_id("minecraft:cow") else {
         return;
     };
-    let variant = mooshroom(&cx.mob().species).map(|data| data.variant);
+    // The drops appear at `getY(1.0)`, the mooshroom's height.
+    let height = f64::from(cx.base().height);
     let pos = cx.base().pos;
     let cow = convert::convert_to_with(
         cx,
@@ -373,19 +409,14 @@ pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
         TransformReason::Unknown,
         ConversionParams::single(false, false),
         |cx, _cow| {
-            let Some(variant) = variant else {
-                return;
-            };
-            let mushroom = ItemId::from_name(&format!("minecraft:{}_mushroom", variant.name()));
-            let Some(mushroom) = mushroom else {
-                return;
-            };
-            for _ in 0..5 {
-                let _ = super::sheep::spawn_with_offset(
-                    cx,
-                    plank_items::ItemStack::of(mushroom, 1),
-                    1.0,
-                );
+            for stack in drops {
+                let spawned = super::sheep::spawn_with_offset(cx, stack.clone(), height);
+                // A plain new item entity: no pickup delay.
+                if let Some(entity) = spawned.and_then(|id| cx.world.context().entities.get_mut(id))
+                    && let EntityKind::Item(item) = &mut entity.kind
+                {
+                    item.pickup_delay = 0;
+                }
             }
         },
     );

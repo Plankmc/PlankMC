@@ -28,7 +28,9 @@
 //!   charge) or the world spawn; another entity to the world spawn's level and column, above its
 //!   motion-blocking (no leaves) height. A player that never saw the end credits does not
 //!   start a journey: touching the end portal shows them (`showEndCredits`), and the client's
-//!   respawn request after them moves the player (M12 Q3, `game::player::respawn`);
+//!   respawn request after them moves the player (M12 Q3, `game::player::respawn`). A player
+//!   waits for the chunks its position is read from out of the end
+//!   (`game::player::respawn_hold`);
 //! * end gateway: to its stored exit, or, in the end, to the exit found by the chunk walk of
 //!   [`end`], which builds the island and the return gateway once the chunks it reads are
 //!   loaded; the arrival puts a portal ticket on the arrival block.
@@ -74,10 +76,12 @@ use plank_game::world::BlockWorld;
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::HeightmapKind;
+use rustc_hash::FxHashSet;
 use tracing::error;
 
 use super::ServerState;
-use super::player::{AfterTransition, LevelChange, LevelTransition, Player};
+use super::levels::holding_player;
+use super::player::{AfterTransition, LevelChange, LevelTransition, Player, RespawnReadiness};
 
 /// The portal journeys waiting for their destination; see the module documentation.
 #[derive(Debug, Default)]
@@ -147,6 +151,15 @@ struct Journey {
     route: Route,
 }
 
+/// Why a player whose exit waited is put back into its level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Return {
+    /// It goes on playing there.
+    Staying,
+    /// It is about to quit or the server to stop.
+    Leaving,
+}
+
 /// The journey's route and progress.
 #[derive(Debug, Clone)]
 enum Route {
@@ -170,7 +183,10 @@ enum Route {
     /// Through an end portal into the end.
     EndInto,
     /// Through an end portal out of the end.
-    EndOut,
+    EndOut {
+        /// A player's world spawn walk start, once drawn while the chunks load.
+        first: Option<i32>,
+    },
     /// Through an end gateway.
     Gateway {
         /// The gateway entered.
@@ -368,6 +384,9 @@ impl ServerState {
     /// respawn (`client_command` `PERFORM_RESPAWN`, `game::player::respawn`).
     fn show_end_credits(&mut self, connection: ConnectionId) {
         self.leave_level(connection);
+        if let Some(uuid) = self.players.get(&connection).map(Player::uuid) {
+            self.leash_holder_gone(uuid);
+        }
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -500,7 +519,7 @@ impl ServerState {
                     stage: NetherStage::Scan,
                 }
             }
-            PortalKind::End if from == LevelId::END => Route::EndOut,
+            PortalKind::End if from == LevelId::END => Route::EndOut { first: None },
             PortalKind::End => {
                 if !self.has_level(LevelId::END) {
                     return;
@@ -528,6 +547,15 @@ impl ServerState {
         let mut waiting = Vec::new();
         for mut journey in journeys {
             if !self.traveller_present(&journey) {
+                // An exit that ends here (the traveller died) no longer holds its player.
+                if let Traveller::Player(connection) = journey.traveller
+                    && self
+                        .players
+                        .get(&connection)
+                        .is_some_and(Player::awaiting_exit)
+                {
+                    self.cancel_exit_wait(connection);
+                }
                 continue;
             }
             match self.advance(&mut journey) {
@@ -549,7 +577,7 @@ impl ServerState {
                     && self
                         .players
                         .get(&connection)
-                        .is_some_and(|p| !p.is_dead() && !p.body_removed())
+                        .is_some_and(|p| !p.is_dead() && (!p.body_removed() || p.awaiting_exit()))
             }
             Traveller::Entity(id) => self
                 .in_level(journey.from, false, |state| {
@@ -615,9 +643,19 @@ impl ServerState {
                 })
                 .unwrap_or(Step::Done)
             }
-            Route::EndOut => match journey.traveller {
+            Route::EndOut { first } => match journey.traveller {
                 Traveller::Player(connection) => {
-                    let transition = self.portal_respawn_transition(connection);
+                    // The official server loads what the respawn position is read from on
+                    // the spot; here the journey waits for it.
+                    let first = match self.respawn_reads_ready(connection, *first) {
+                        RespawnReadiness::Go(first) => first,
+                        RespawnReadiness::Hold(drawn) => {
+                            *first = drawn;
+                            self.hold_exit(connection, from);
+                            return Step::Wait;
+                        }
+                    };
+                    let transition = self.portal_respawn_transition(connection, first);
                     Step::Arrive(Arrival {
                         level: transition.level,
                         pos: transition.pos,
@@ -994,14 +1032,18 @@ impl ServerState {
     /// (`ServerLevel.isAllowedToEnterPortal`): a portal to the nether is refused while the
     /// `allow_entering_nether_using_portals` rule is off, and the traveller stays where it is.
     fn arrive(&mut self, journey: &Journey, arrival: Arrival) {
-        if arrival.level == LevelId::NETHER
+        let refused = arrival.level == LevelId::NETHER
             && self.level_world(journey.from).is_some_and(|world| {
                 !world
                     .level_state
                     .rules()
                     .get_bool("allow_entering_nether_using_portals")
-            })
-        {
+            });
+        if refused {
+            // A player waiting for this exit is still where it was: back into the level.
+            if let Traveller::Player(connection) = journey.traveller {
+                self.cancel_exit_wait(connection);
+            }
             return;
         }
         match journey.traveller {
@@ -1015,6 +1057,110 @@ impl ServerState {
             }
             Traveller::Entity(id) => self.move_entity(journey.from, id, arrival),
         }
+    }
+
+    /// Takes the player whose exit waits for chunks out of its level, once.
+    fn hold_exit(&mut self, connection: ConnectionId, level: LevelId) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if player.awaiting_exit() {
+            return;
+        }
+        self.in_level(level, true, |state| {
+            let seen = state.leave_level_keeping_view(connection);
+            if let Some(player) = state.players.get_mut(&connection) {
+                player.await_exit(seen);
+            }
+        });
+    }
+
+    /// Forgets the exit journey of `connection`'s player.
+    pub(in crate::game) fn drop_exit_journey(&mut self, connection: ConnectionId) {
+        self.levels
+            .journeys
+            .pending
+            .retain(|journey| journey.traveller != Traveller::Player(connection));
+    }
+
+    /// Ends the wait of `connection`'s player, if any, where it stands: the journey goes and
+    /// the player is back in its level.
+    pub(in crate::game) fn cancel_exit_wait(&mut self, connection: ConnectionId) {
+        if !self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+        {
+            return;
+        }
+        self.drop_exit_journey(connection);
+        if let Some(level) = self.player_level(connection) {
+            self.return_to_level(connection, level, Return::Staying);
+        }
+    }
+
+    /// Before a waiting player is saved for good (a quit or a stop): it is back in the end's
+    /// portal with no portal cooldown, so the next join leaves again, and the stacks on its
+    /// cursor and in its 2x2 grid are back in its inventory, to travel with it.
+    pub(in crate::game) fn end_exit_wait_for_save(&mut self, connection: ConnectionId) {
+        if !self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+        {
+            return;
+        }
+        self.drop_exit_journey(connection);
+        if let Some(level) = self.player_level(connection) {
+            self.return_to_level(connection, level, Return::Leaving);
+            self.in_level(level, false, |state| {
+                if let Some(player) = state.players.get_mut(&connection) {
+                    *player.portal_state().0 = 0;
+                }
+                super::inventory::return_held_stacks(state, connection);
+            });
+        }
+    }
+
+    /// Puts a player whose exit waited back into `level`, where it stood.
+    /// A player that is leaving only gets its chunk tickets back: nobody is paired with it
+    /// and its client is sent nothing.
+    fn return_to_level(&mut self, connection: ConnectionId, level: LevelId, how: Return) {
+        let tick = self.tick_count;
+        self.in_level(level, true, |state| {
+            let Some(mut player) = state.players.remove(&connection) else {
+                return;
+            };
+            let seen = player.end_exit_wait();
+            if how == Return::Staying {
+                for id in seen {
+                    player.send(&plank_protocol::packets::play::RemoveEntities::single(id));
+                }
+                player.resend_after_wait();
+            }
+            let center = player.ticket_chunk();
+            let ignored = player.is_spectator()
+                && !state
+                    .world
+                    .level_state
+                    .rules()
+                    .get_bool("spectators_generate_chunks");
+            holding_player(
+                state,
+                |s| &mut s.players,
+                connection,
+                player,
+                |s, player| {
+                    if how == Return::Staying {
+                        s.tracking.add_player(player, &s.players);
+                    }
+                },
+            );
+            state
+                .world
+                .chunks
+                .add_player_with(connection, center, tick, ignored);
+        });
     }
 
     /// Moves the stored entity `id` of level `from` to `arrival` (see the module
@@ -1044,7 +1190,7 @@ impl ServerState {
             });
             return;
         }
-        self.move_entity_cross(from, id, &arrival, change, false);
+        self.move_entity_cross(from, id, &arrival, change);
     }
 
     /// The cross-level half of [`Self::move_entity`]: the entity and, before it, every
@@ -1053,9 +1199,8 @@ impl ServerState {
     /// passenger's own passengers ride along the same way) are removed from `from` as
     /// changed dimension and a copy (its saved form read back, as `restoreFrom`) is
     /// placed in the arrival level at the absolute placement; a static record snaps to
-    /// the arrival block and its stored keys follow. With `command_tail` the copy also
-    /// gets `performTeleport`'s tail (no vertical motion, on the ground, unless a living
-    /// entity is fall-flying). Returns the copy's id in the arrival level.
+    /// the arrival block and its stored keys follow. Returns the copy's id in the arrival
+    /// level.
     #[allow(
         clippy::too_many_lines,
         reason = "one vanilla cross-dimension teleport, kept in its order"
@@ -1066,7 +1211,6 @@ impl ServerState {
         id: i32,
         arrival: &Arrival,
         change: Placement,
-        command_tail: bool,
     ) -> Option<i32> {
         // Capture the passengers before the removal below dismounts them.
         let captured = self
@@ -1119,6 +1263,11 @@ impl ServerState {
                 // the copy arrives unleashed; an unresolved holder is kept on the copy.
                 plank_game::entity::mob::leash::drop_leash_at_dimension_change(&mut view, id);
                 let removed = remove_entity(&mut view, id, RemovalReason::ChangedDimension)?;
+                // What it held and stays behind drops its lead: the copy is a new holder.
+                plank_game::entity::mob::leash::holders_gone(
+                    &mut view.context().entities,
+                    &FxHashSet::from_iter([removed.base.uuid]),
+                );
                 let saved = encode_copy(&removed)?;
                 let Decoded::Record(mut copy) = decode(&saved) else {
                     return None;
@@ -1156,20 +1305,6 @@ impl ServerState {
             let new_id = view.context().entity_ids.next();
             copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
-            if command_tail
-                && let Some(entity) = state.block_changes.context.entities.get_mut(new_id)
-            {
-                let plank_game::entity::Entity { base, kind } = entity;
-                let fall_flying = matches!(kind, EntityKind::Mob(mob) if mob.living.fall_flying);
-                if !fall_flying {
-                    base.motion.y = 0.0;
-                    base.on_ground = true;
-                }
-                if let EntityKind::Static(stored) = kind {
-                    let block = stored.block_pos();
-                    stored.write_base(base, block);
-                }
-            }
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
@@ -1235,8 +1370,7 @@ impl ServerState {
                         yaw: pass.yaw,
                         pitch: pass.pitch,
                     };
-                    let Some(new_passenger) =
-                        self.move_entity_cross(from, pid, &pass, pass_change, false)
+                    let Some(new_passenger) = self.move_entity_cross(from, pid, &pass, pass_change)
                     else {
                         continue;
                     };
@@ -1301,9 +1435,10 @@ impl ServerState {
     /// A command teleport of the stored entity `id` of level `from` into `level`
     /// (`TeleportCommand.performTeleport` with `Entity.teleportCrossDimension`): the
     /// absolute placement from `pos` and the angles (each an offset from the entity's own
-    /// when its flag is in `relatives`), the portal copy of [`Self::move_entity_cross`],
-    /// and `performTeleport`'s tail. Returns the copy's id in `level`, `None` when the
-    /// entity or the level is missing.
+    /// when its flag is in `relatives`) and the portal copy of [`Self::move_entity_cross`].
+    /// `performTeleport`'s tail (motion, on the ground) is not applied to the copy: official
+    /// 26.3 and 26.4 run it on the removed original. Returns the copy's id in `level`,
+    /// `None` when the entity or the level is missing.
     #[allow(
         clippy::too_many_arguments,
         reason = "the command transition's fixed fields"
@@ -1333,7 +1468,7 @@ impl ServerState {
             yaw,
             pitch,
         };
-        self.move_entity_cross(from, id, &arrival, change, true)
+        self.move_entity_cross(from, id, &arrival, change)
     }
 
     /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the
@@ -1379,6 +1514,7 @@ impl ServerState {
 fn place_base(base: &mut plank_game::entity::EntityBase, placed: Placement) {
     base.pos = placed.pos;
     base.old_pos = placed.pos;
+    base.forget_known_position();
     if placed.yaw.is_finite() {
         base.yaw = placed.yaw;
     }

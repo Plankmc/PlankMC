@@ -15,7 +15,8 @@
 //! 5. the death sound and the second sound of Thorns (not for a silent mob), the killing blow (`dead`), the `EntityDied`
 //!    post-event;
 //! 6. the killer's `killedEntity` (M11c1 design 3.5: the mob behind the source's causing
-//!    entity, [`super::kinds::killed_entity`]); when it says no, nothing is queued;
+//!    entity, [`super::kinds::killed_entity`]); when it says no, nothing is queued and no
+//!    game event is posted. Otherwise `entity_die`, then `unequip` for each dropped slot;
 //! 7. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
 //!    item entity at the mob's feet with its constructor draws and the default pickup delay);
 //! 8. entity event 3 and pose `DYING`.
@@ -24,11 +25,12 @@
 //! mob broadcasts entity event 60 and is removed as killed ([`super::remove_mob`]).
 //!
 //! Left to other owners: the kill score and a player killer's `killedEntity` (M11e), the
-//! `entity_die` game event (no listener in M11a), the wither rose (no wither), Paper's
+//! wither rose (no wither), Paper's
 //! "silent death" of a kill that was not a full-damage hit (the pipeline's outbox does not
 //! reach here; the sound always plays).
 
 use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 
 use super::spawn::SoundKind;
 use super::{MobCtx, remove_mob};
@@ -43,6 +45,7 @@ use crate::living::damage::{DamageSource, secondary_hurt_sound};
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
+use crate::world::game_event::post_equip_event;
 
 /// Entity event 3 (`EntityEvent.DEATH`).
 pub const DEATH_EVENT: i8 = 3;
@@ -96,18 +99,23 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         Some(crate::entity::EntityRef::Stored(killer)) if killer != id => Some(killer),
         _ => None,
     };
-    let skull = killer.and_then(|k| super::kinds::creeper::charged_skull(world.as_dyn(), k, id));
+    let skulls = killer.map_or_else(Vec::new, |k| {
+        super::kinds::creeper::charged_skulls(world, k, id, source)
+    });
     let weapon = killer_weapon(world.as_dyn(), source);
     let captured = super::drops::capture(world, id, source, weapon.as_ref());
+    let emptied = worn(world.as_dyn(), id, &captured.cleared);
     super::drops::clear_slots(world, id, &captured.cleared);
     let mut drops = captured.items;
-    if let Some(skull) = &skull {
-        drops.insert(0, skull.clone());
-    }
+    let dropped_skulls = !skulls.is_empty();
+    drops.splice(0..0, skulls);
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
-    let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
-        * super::living::pitch_factor(facts.type_id);
+    let pitch = super::living::voice_pitch_of(
+        &mut world.context().entity_random,
+        facts.type_id,
+        facts.baby,
+    );
     // Paper's death event reads the maximum health through `getAttribute`, which creates the
     // instance when the mob has none yet: new, it goes out with the next tracker pass.
     if let Some(entity) = world.context().entities.get_mut(id)
@@ -135,6 +143,8 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     match decision {
         Decision::Cancel => {
             revive(world, id);
+            // Paper empties the dropped slots only once the event has passed.
+            put_back(world, id, &emptied);
             return;
         }
         Decision::Modify(change) => {
@@ -177,6 +187,13 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
             });
         }
     }
+    // `if (this.isSleeping()) this.stopSleeping()`: Paper runs it only for a death the hook
+    // did not cancel, before the drops are queued where the body then stands.
+    cx.stop_sleeping();
+    // `stopUsingItem`, after the death event and before the killing blow: a dying mob draws,
+    // drinks and charges nothing (a mob's spear would stab on through the death animation).
+    cx.mob_mut().living.use_state.stop();
+    super::kinds::skeleton::sync_living_flags(&mut cx);
     // The species' own killing blow (the ender dragon keeps one health and starts dying).
     if !super::kinds::handle_killing_blow(&mut cx) {
         cx.mob_mut().living.dead = true;
@@ -187,13 +204,6 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         entity_type,
         cause: source.kind.clone(),
     });
-    // `this.gameEvent(GameEvent.ENTITY_DIE)`, the dying entity as the source.
-    die_event(world, id, pos);
-    if world.context_ref().entities.get(id).is_some_and(
-        |entity| matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.skip_drop_experience),
-    ) {
-        experience = 0;
-    }
     // (6) The killer's part (Paper runs `killedEntity` after the death event).
     let drop_loot = match source.causing {
         Some(crate::entity::EntityRef::Stored(killer)) if killer != id => {
@@ -201,6 +211,26 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         }
         _ => true,
     };
+    if drop_loot {
+        // `this.gameEvent(GameEvent.ENTITY_DIE)`, the dying entity as the source: only a
+        // killer that agrees lets it be told, and Paper empties the dropped slots after it.
+        die_event(world, id, pos);
+        for (slot, stack) in &emptied {
+            post_equip_event(
+                world,
+                crate::entity::EntityRef::Stored(id),
+                *slot,
+                stack,
+                &ItemStack::EMPTY,
+            );
+        }
+        // A sculk catalyst that heard the death has taken the experience.
+        if world.context_ref().entities.get(id).is_some_and(
+            |entity| matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.skip_drop_experience),
+        ) {
+            experience = 0;
+        }
+    }
     // Paper's kill score: the player killer's `killed` statistic and `player_killed_entity`
     // trigger go to the application here, before the drops are queued.
     if let Some(crate::entity::EntityRef::Player(player)) = source.causing {
@@ -233,7 +263,9 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     // (7) The queue: the orbs, then the items (Paper's post-death-event tasks: the creeper's
     // `droppedSkulls` first).
     if drop_loot {
-        if let (Some(killer), Some(_)) = (killer, &skull) {
+        if let Some(killer) = killer
+            && dropped_skulls
+        {
             super::kinds::creeper::mark_dropped_skulls(world, killer);
         }
         if experience > 0 {
@@ -258,6 +290,30 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         && let Some(slot) = crate::entity::data::index(entity.base.type_id, "DATA_POSE")
     {
         entity.base.data.set(slot, DataValue::Int(POSE_DYING));
+    }
+}
+
+/// The stacks the mob `id` wears in `slots`.
+fn worn(
+    world: &dyn BlockWorld,
+    id: i32,
+    slots: &[EquipmentSlot],
+) -> Vec<(EquipmentSlot, ItemStack)> {
+    let Some(EntityKind::Mob(mob)) = world.context_ref().entities.get(id).map(|e| &e.kind) else {
+        return Vec::new();
+    };
+    slots
+        .iter()
+        .map(|&slot| (slot, mob.mob.equipment.get(slot).clone()))
+        .collect()
+}
+
+/// Puts the `worn` stacks of the mob `id` back into their slots.
+fn put_back(world: &mut dyn BlockWorld, id: i32, worn: &[(EquipmentSlot, ItemStack)]) {
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+        for (slot, stack) in worn {
+            mob.mob.equipment.set(*slot, stack.clone());
+        }
     }
 }
 

@@ -70,7 +70,7 @@ pub fn cat_spawner_tick(world: &mut dyn BlockWorld, next_tick: &mut i32) -> i32 
     let random = &mut world.context().random;
     let x = offset_draw(random);
     let z = offset_draw(random);
-    let spawn_pos = offset(player_block(player), x, z);
+    let spawn_pos = offset(player_block(&player), x, z);
     if !has_chunks_at(world, spawn_pos) || !can_spawn_cat(world, spawn_pos) {
         return 0;
     }
@@ -114,7 +114,7 @@ fn random_player(world: &mut dyn BlockWorld) -> Option<crate::world::PlayerFacts
 }
 
 /// The player's `blockPosition`.
-fn player_block(player: crate::world::PlayerFacts) -> BlockPos {
+fn player_block(player: &crate::world::PlayerFacts) -> BlockPos {
     #[allow(
         clippy::cast_possible_truncation,
         reason = "Mth.floor of the coordinate"

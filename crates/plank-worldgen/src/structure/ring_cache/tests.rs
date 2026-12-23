@@ -253,6 +253,50 @@ fn a_key_is_filled_with_the_versions_and_the_build() {
     }
 }
 
+/// The table with the text of one entry changed.
+fn changed(table: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    let mut changed = table.to_vec();
+    let last = changed.len() - 1;
+    changed[last].1 = "0.5";
+    assert_ne!(changed, table);
+    changed
+}
+
+/// The worldgen tables are read from the server jar at start-up, so no hash of the sources
+/// covers them: the key holds their text, and a changed installed table is another key.
+#[test]
+fn a_changed_installed_table_gives_another_key() {
+    use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let (_, memory) = memory();
+    let generator = NoiseChunkGenerator::new(1, GeneratorSpec::overworld().unwrap()).unwrap();
+    let env = generator.structure_env();
+    let inputs = memory.inputs(&env, 5, 7);
+    let tables = plank_data::worldgen::current_tables();
+    assert_eq!(inputs.density_functions, tables.density_functions);
+    assert_eq!(inputs.noises, tables.noises);
+    assert_eq!(
+        inputs.settings,
+        plank_data::worldgen::noise_settings("minecraft:overworld")
+    );
+    assert!(!inputs.density_functions.is_empty() && !inputs.noises.is_empty());
+    let set = &inputs.sets[0];
+    assert!(!set.preferred_biomes.is_empty() && !set.structure_biomes[0].is_empty());
+
+    let density_functions = changed(tables.density_functions);
+    let noises = changed(tables.noises);
+    let mut other = inputs.clone();
+    other.density_functions = &density_functions;
+    assert_ne!(other.digest(), inputs.digest(), "density functions");
+    let mut other = inputs.clone();
+    other.noises = &noises;
+    assert_ne!(other.digest(), inputs.digest(), "noises");
+    let settings = inputs.settings.unwrap().replacen('"', "'", 1);
+    let mut other = inputs.clone();
+    other.settings = Some(&settings);
+    assert_ne!(other.digest(), inputs.digest(), "noise settings");
+}
+
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build_sources.rs"));
 
 /// The files the searches run through, in this crate.

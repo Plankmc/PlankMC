@@ -26,6 +26,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
+use super::super::pickup::set_item_slot;
 use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
@@ -39,10 +40,10 @@ use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::riding::jump_pending_scale;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `Horse.Variant` ids: seven coat colours.
 pub const VARIANTS: usize = 7;
@@ -139,33 +140,16 @@ impl super::d1::Hooks for Hooks {
         can_jump(mob)
     }
 
-    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
-        on_player_jump(cx, power);
-    }
-
-    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
-        handle_start_jump(cx, scale);
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>) {
+        handle_start_jump(cx);
     }
 
     fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
         handle_stop_jump(cx);
     }
 
-    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-        tick_ridden(cx, rider, input);
-    }
-
-    fn ridden_input(
-        &self,
-        mob: &Mob,
-        input: crate::entity::riding::RideInput,
-        _game_time: i64,
-    ) -> Vec3 {
-        ridden_input(mob, input)
-    }
-
-    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
-        ridden_speed(mob)
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32) {
+        tick_ridden(cx, rider);
     }
 
     fn get_breed_offspring(
@@ -411,7 +395,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             return InteractionResult::Pass;
         }
         if let Some(item) = item.filter(|item| *item != ItemId::AIR) {
-            if abstract_horse::is_food(item) {
+            if super::is_food_for_mob(cx.mob(), cx.type_id(), item) {
                 return fed_food(cx, player, item);
             }
             if !tamed {
@@ -433,7 +417,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Success(SwingSource::Server);
     }
     if let Some(item) = item.filter(|item| *item != ItemId::AIR) {
-        if abstract_horse::is_food(item) {
+        if super::is_food_for_mob(cx.mob(), cx.type_id(), item) {
             return fed_food(cx, player, item);
         }
         if !tamed {
@@ -461,18 +445,20 @@ pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
     if tamed && sneaking {
         return InteractionResult::Success(SwingSource::Server);
     }
-    if let Some(item) = super::cow::hand_item(cx, player, hand).filter(|item| *item != ItemId::AIR)
+    if super::super::saddle::try_equip_from_use(cx, player, hand) {
+        return InteractionResult::Success(SwingSource::Client);
+    }
+    if cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
+        && crate::menu::slot::is_equippable_on(
+            &cx.held_stack(player, hand),
+            EquipmentSlot::Body,
+            cx.type_id(),
+        )
     {
-        if item.name() == "minecraft:saddle" && super::super::saddle::equip_saddle(cx) {
-            return InteractionResult::Success(SwingSource::Client);
-        }
-        if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
-            return InteractionResult::Success(SwingSource::Client);
-        }
+        let armor = cx.take_held(player, hand);
+        set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
+        cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
+        return InteractionResult::Success(SwingSource::Client);
     }
     do_player_ride(cx, player);
     InteractionResult::Success(SwingSource::Client)
@@ -504,13 +490,14 @@ fn make_mad(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// `fedFood`: eats the item.
 /// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
 /// official chain returns `fedFood`'s result directly, so the shared `Animal` path
 /// never runs (wheat does not breed the horse), but the caller still sees a plain
 /// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
+        cx.consume_held();
         InteractionResult::Success(SwingSource::Server)
     } else {
         InteractionResult::PassNoSuper
@@ -519,7 +506,7 @@ fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult
 
 /// `handleEating`: a golden carrot or apple puts a tamed adult in love (that alone uses
 /// the item), then heal, age a foal up and raise the temper; `true` when the item was
-/// used, with the eat sound played last.
+/// used, with the eat sound and the `eat` event last.
 fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     let Some((heal, age_up, temper)) = abstract_horse::food_values(item) else {
         return false;
@@ -562,6 +549,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     }
     if used {
         eating(cx);
+        cx.game_event(GameEvent::EAT);
     }
     used
 }
@@ -633,33 +621,11 @@ pub fn can_jump(mob: &Mob) -> bool {
     super::super::saddle::is_saddled(mob)
 }
 
-/// `onPlayerJump(jumpAmount)`: charge the jump bar and stand the horse.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    if !super::super::saddle::is_saddled(cx.mob()) {
-        return;
-    }
-    // A negative charge is refused (no jump), anything else stands the horse.
-    let allow = power >= 0;
-    if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        horse.allow_stand_sliding = allow;
-        horse.player_jump_pending_scale = jump_pending_scale(power.max(0));
-    }
-    if allow {
-        stand_if_possible(cx);
-    } else {
-        refresh(cx);
-    }
-}
-
 /// `handleStartJump(jumpScale)`: rear and play the jump sound (`playJumpSound`:
 /// volume 0.4, pitch 1.0). The donkey and the mule have their own jump sound; the
 /// skeleton horse has its water jump sound in water and the horse's otherwise; the
 /// horse and the zombie horse use the horse's.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
-    let _ = scale;
-    if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        horse.allow_stand_sliding = true;
-    }
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     stand_if_possible(cx);
     let name = match cx.mob().species {
         Species::Donkey(_) => "minecraft:entity.donkey.jump",
@@ -679,46 +645,9 @@ pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// `getRiddenInput`: the rider's keys, halved sideways and quartered backwards; nothing while
-/// standing on the ground without a pending jump, and nothing without a saddle (the
-/// controlling-passenger gate of the saddle is applied here, as `getControllingPassenger`
-/// does in vanilla).
-pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
-    if !super::super::saddle::is_saddled(mob) {
-        return Vec3::ZERO;
-    }
-    let standing = horse_of(mob).is_some_and(|h| {
-        h.on_ground
-            && h.is_standing()
-            && !h.allow_stand_sliding
-            && h.player_jump_pending_scale == 0.0
-    });
-    if standing {
-        return Vec3::ZERO;
-    }
-    let sideways = f64::from(input.xxa() * 0.5);
-    let mut forward = input.zza();
-    if forward <= 0.0 {
-        forward *= 0.25;
-    }
-    Vec3::new(sideways, 0.0, f64::from(forward))
-}
-
-/// `getRiddenSpeed`: the movement speed attribute (0 without a saddle, so an unsaddled
-/// horse is not steered).
-pub fn ridden_speed(mob: &Mob) -> f32 {
-    if !super::super::saddle::is_saddled(mob) {
-        return 0.0;
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    {
-        mob.living.attributes.value("minecraft:movement_speed") as f32
-    }
-}
-
 /// `tickRidden(controller, riddenInput)`: the look turns the horse and a charged jump
 /// launches on the ground. The taming ride is `RunAroundLikeCrazyGoal`'s, not this method's.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let (yaw, pitch) = cx
         .players
         .living(rider)
@@ -735,28 +664,15 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     mob.mob.body.body_yaw = rotation.0;
     mob.mob.body.old_head_yaw = rotation.0;
     mob.mob.body.old_body_yaw = rotation.0;
-    let on_ground = cx.base().on_ground;
-    // 26.4's server branch (`AbstractHorse.tickRidden`): the rider's last client input
-    // resets the gallop counter (not forward, or backward). 26.3's reset runs only on the
-    // authoritative side, which is the rider's client, never the server.
-    let client_reset = plank_data::game_data::current() == plank_data::GameVersion::V26_4 && {
+    // `tickRidden` keeps its jump and its input's gallop reset to the authoritative side,
+    // the rider's client; 26.4 resets the gallop counter from the server player's input.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         let ride = cx.players.ride_input(rider);
-        !ride.forward || ride.backward
-    };
-    let mut jump = None;
-    if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        if client_reset {
+        if (!ride.forward || ride.backward)
+            && let Some(horse) = horse_of_mut(cx.mob_mut())
+        {
             horse.gallop_sound_counter = 0;
         }
-        if on_ground {
-            if horse.player_jump_pending_scale > 0.0 {
-                jump = Some(horse.player_jump_pending_scale);
-            }
-            horse.player_jump_pending_scale = 0.0;
-        }
-    }
-    if let Some(scale) = jump {
-        execute_riders_jump(cx, scale, input);
     }
 }
 
@@ -866,37 +782,6 @@ pub fn play_step_sound(
     } else {
         push(world, "minecraft:entity.horse.step", volume, pitch);
     }
-}
-
-/// `executeRidersJump(amount, input)`: the jump impulse from the jump strength and the block
-/// factor, plus a forward push when the input is forward.
-fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32, input: Vec3) {
-    use crate::living::travel;
-    let factor =
-        travel::block_jump_factor(cx.world.as_dyn(), cx.base().pos, &cx.base().bounding_box());
-    let boost = plank_data::effects::mob_effect_id("minecraft:jump_boost")
-        .and_then(|id| cx.mob().living.effects.amplifier(u32::from(id)));
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    let strength = cx.attribute("minecraft:jump_strength") as f32;
-    let impulse = strength * amount * factor
-        + boost.map_or(0.0, |amplifier| {
-            #[allow(clippy::cast_precision_loss, reason = "small amplifier")]
-            {
-                0.1 * (amplifier as f32 + 1.0)
-            }
-        });
-    let motion = cx.base().motion;
-    let mut next = Vec3::new(motion.x, f64::from(impulse), motion.z);
-    if input.z > 0.0 {
-        let radians = f64::from(cx.base().yaw) * (std::f64::consts::PI / 180.0);
-        let sin = crate::interaction::place_context::mth_sin(radians);
-        let cos = crate::interaction::place_context::mth_cos(radians);
-        next.x += f64::from(-0.4_f32 * sin * amount);
-        next.z += f64::from(0.4_f32 * cos * amount);
-    }
-    let base = cx.base_mut();
-    base.motion = next;
-    base.needs_sync = true;
 }
 
 /// `tameWithName(player)`: the owner, the tamed flag, event 7.
@@ -1024,7 +909,6 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
             horse.stand_anim += (1.0 - horse.stand_anim) * 0.4 + 0.05;
             horse.stand_anim = horse.stand_anim.min(1.0);
         } else {
-            horse.allow_stand_sliding = false;
             horse.stand_anim += (0.8 * horse.stand_anim * horse.stand_anim * horse.stand_anim
                 - horse.stand_anim)
                 * 0.6
@@ -1217,8 +1101,13 @@ fn eat_sound(mob: &Mob) -> Option<&'static str> {
 
 /// The mount screen's menu for any mount: the saddle and body armour slots over `columns`
 /// chest columns (the caller lends the mount's inventory for those).
-pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> crate::menu::Menu {
-    let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns);
+pub fn mount_menu(
+    mob: &Mob,
+    type_id: i32,
+    container_id: i32,
+    inventory_columns: usize,
+) -> crate::menu::Menu {
+    let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns, type_id);
     let equipment = &mob.mob.equipment;
     menu.local[crate::menu::horse::SLOT_SADDLE] =
         plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
@@ -1227,13 +1116,18 @@ pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> cra
     menu
 }
 
-/// The horse screen's menu: the saddle and body armour of the mob in the menu's local slots
-/// (the app writes them back after each operation) over the chest columns of a chested horse
+/// The horse screen's menu: the saddle and body armour of the mob (shown in the menu's local
+/// slots, see [`crate::menu::horse`]) over the chest columns of a chested horse
 /// (0 for the plain horse, whose inventory is empty). The caller lends the mob's inventory as
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
     horse_of(cx.mob())?;
-    Some(mount_menu(cx.mob(), container_id, mount_columns(cx.mob())))
+    Some(mount_menu(
+        cx.mob(),
+        cx.type_id(),
+        container_id,
+        mount_columns(cx.mob()),
+    ))
 }
 
 /// The mount screen's chest columns (`getInventoryColumns`): a chested donkey's or mule's
@@ -1304,11 +1198,6 @@ pub fn opens_mount_screen(mob: &Mob) -> bool {
             .is_some_and(super::abstract_nautilus::NautilusBase::is_tame),
         _ => abstract_horse::with_horse(mob, HorseData::is_tamed).unwrap_or(false),
     }
-}
-
-/// Whether `item` equips in the body slot of a horse-family mount.
-fn equippable_in_body(item: ItemId) -> bool {
-    crate::menu::slot::is_equippable_in_mount(&ItemStack::of(item, 1), EquipmentSlot::Body)
 }
 
 #[cfg(test)]

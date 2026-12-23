@@ -78,18 +78,33 @@ fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
         format!("mojang_{}.jar", version.id),
         format!("mojang_{}.server.jar", version.id),
     ] {
-        fs::copy(cache.join(&name), target.join(&name)).unwrap();
+        // The outer jar is not needed when the inner one is right, so it may be absent.
+        if cache.join(&name).exists() {
+            fs::copy(cache.join(&name), target.join(&name)).unwrap();
+        }
     }
 }
 
 /// Runs the binary. With `stop`, a `stop` line is already waiting on stdin, so the server
 /// stops by itself (the world is still opened before the stop takes effect).
 fn run(dir: &Path, args: &[&str], stop: bool) -> Output {
+    run_from(&std::env::current_dir().unwrap(), dir, args, stop)
+}
+
+/// [`run`] with the child's working directory set: `dir` is passed to `--dir` as given, so a
+/// relative one resolves against `cwd` exactly as it does for a real start.
+fn run_from(cwd: &Path, dir: &Path, args: &[&str], stop: bool) -> Output {
     // The binary caches the official server jar next to the server (`cache/`) and downloads
     // it when missing (with a 30 s budget that a loaded host blows). Give it the test host's
     // verified copy instead of one download per test.
-    copy_jar_cache(dir, game_version(args));
+    let server = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        cwd.join(dir)
+    };
+    copy_jar_cache(&server, game_version(args));
     let mut child = Command::new(BIN)
+        .current_dir(cwd)
         .arg("--dir")
         .arg(dir)
         .args(args)
@@ -125,6 +140,107 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     walk(root, &mut out);
     out
+}
+
+/// A `level-name` with a folder prefix keeps `eula.txt` (and the user cache) in the server
+/// directory: the world lives in `maps/world`, the agreement next to `server.properties`,
+/// as for the official server and Paper.
+#[test]
+fn a_nested_level_name_reads_the_eula_from_the_server_directory() {
+    let dir = server_dir();
+    fs::write(
+        dir.path().join("server.properties"),
+        "level-name=maps/world\nonline-mode=false\n",
+    )
+    .unwrap();
+    create_world(dir.path());
+    fs::create_dir_all(dir.path().join("maps")).unwrap();
+    fs::rename(dir.path().join("world"), dir.path().join("maps/world")).unwrap();
+
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("Preparing level \"maps/world\""),
+        "the server must open the nested world: {text}"
+    );
+    assert!(
+        !dir.path().join("maps/eula.txt").exists(),
+        "the EULA was read from the level folder's parent: {text}"
+    );
+    assert!(dir.path().join("eula.txt").is_file());
+}
+
+/// A copy is a sibling of its original, so the marker records the original's folder name:
+/// a first start from inside the server folder (`--dir .`) and a second one from elsewhere
+/// with the absolute folder still find the same copy.
+#[test]
+fn a_copy_is_found_from_a_different_working_directory() {
+    let dir = server_dir();
+    create_world(dir.path());
+    add_pack(dir.path());
+
+    let first = run_from(
+        dir.path(),
+        Path::new("."),
+        &["--world", "world", "--world-copy=yes", "--port", "0"],
+        true,
+    );
+    let text = text_of(&first);
+    assert!(first.status.success(), "{text}");
+    assert!(dir.path().join("world_v2/level.dat").is_file(), "{text}");
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let second = run_from(
+        elsewhere.path(),
+        dir.path(),
+        &["--world", "world", "--world-copy=yes"],
+        true,
+    );
+    let text = text_of(&second);
+    assert!(
+        !second.status.success(),
+        "the second start must refuse, not copy again: {text}"
+    );
+    assert!(text.contains("world_v2"), "{text}");
+    assert!(
+        !dir.path().join("world_v3").exists(),
+        "no silent second copy: {text}"
+    );
+}
+
+/// Paper's launcher world options: `--world-dir` is the world container and `--world` the
+/// level name, so the server opens `<dir>/maps/survival`; `-nogui` is accepted too.
+#[test]
+fn paper_world_options_select_the_world_folder() {
+    let dir = server_dir();
+    let output = run(
+        dir.path(),
+        &[
+            "--world-dir",
+            "maps",
+            "--world",
+            "survival",
+            "-nogui",
+            "--port",
+            "0",
+        ],
+        true,
+    );
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("Preparing level \"survival\""),
+        "the server must open the selected level: {text}"
+    );
+    assert!(
+        dir.path().join("maps/survival/level.dat").is_file(),
+        "the world must live in the container: {text}"
+    );
+    assert!(
+        !dir.path().join("world").exists(),
+        "the server.properties level-name must be overridden: {text}"
+    );
 }
 
 #[test]

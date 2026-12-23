@@ -35,10 +35,10 @@ pub enum SlotKind {
     /// An armor slot of the inventory menu (`ArmorSlot`): one item, only stacks a player can
     /// wear in that slot, binding-cursed items stay unless the player is in creative mode.
     Armor(EquipmentSlot),
-    /// A horse-family mount's equipment slot (`ArmorSlot` of the horse menu): one item, only
-    /// stacks the mount can wear there (the player's slot restrictions do not apply: a horse
-    /// has a saddle and a body slot).
-    MountArmor(EquipmentSlot),
+    /// A mount's equipment slot (`ArmorSlot` of the horse menu): one item, only stacks a
+    /// mob of that entity type can wear there (the player's slot restrictions do not apply:
+    /// a horse has a saddle and a body slot).
+    MountArmor(EquipmentSlot, i32),
     /// The off-hand slot of the inventory menu: a plain slot whose changes are equipment
     /// changes.
     Offhand,
@@ -130,7 +130,7 @@ impl Slot {
     pub const fn max_stack_size(&self) -> i32 {
         match self.kind {
             SlotKind::Armor(_)
-            | SlotKind::MountArmor(_)
+            | SlotKind::MountArmor(..)
             | SlotKind::BrewingBottle
             | SlotKind::Ws(WsRule::EnchantTarget | WsRule::BeaconPayment) => 1,
             _ => CONTAINER_MAX_STACK,
@@ -151,7 +151,7 @@ impl Slot {
         match self.kind {
             SlotKind::Plain | SlotKind::Offhand => true,
             SlotKind::Armor(slot) => is_equippable_in(stack, slot),
-            SlotKind::MountArmor(slot) => is_equippable_in_mount(stack, slot),
+            SlotKind::MountArmor(slot, mount) => is_equippable_on(stack, slot, mount),
             SlotKind::Result
             | SlotKind::LevelResult { .. }
             | SlotKind::NonInteractive
@@ -169,7 +169,7 @@ impl Slot {
     /// creative mode; a non-interactive slot always refuses.
     pub fn may_pickup(&self, item: &ItemStack, player: &PlayerState) -> bool {
         match self.kind {
-            SlotKind::Armor(_) | SlotKind::MountArmor(_) => {
+            SlotKind::Armor(_) | SlotKind::MountArmor(..) => {
                 item.is_empty() || player.creative || !prevents_armor_change(item)
             }
             SlotKind::NonInteractive => false,
@@ -237,10 +237,10 @@ pub fn is_equippable_in(stack: &ItemStack, slot: EquipmentSlot) -> bool {
     }
 }
 
-/// `LivingEntity.isEquippableInSlot` for a horse-family mount: the item's slot matches and
-/// the item may be worn by one of the family's types (a horse's saddle and body armour, a
-/// llama's carpet).
-pub fn is_equippable_in_mount(stack: &ItemStack, slot: EquipmentSlot) -> bool {
+/// `LivingEntity.isEquippableInSlot` for a mob of entity type `type_id`: the item's
+/// `equippable` names `slot` and allows that type. What the mob can use at all
+/// (`canUseSlot`) is the caller's.
+pub fn is_equippable_on(stack: &ItemStack, slot: EquipmentSlot, type_id: i32) -> bool {
     match equippable(stack) {
         None => slot == EquipmentSlot::Mainhand,
         Some(equippable) => {
@@ -248,21 +248,10 @@ pub fn is_equippable_in_mount(stack: &ItemStack, slot: EquipmentSlot) -> bool {
                 && equippable
                     .allowed_entities
                     .as_ref()
-                    .is_none_or(allows_mount)
+                    .is_none_or(|set| can_be_equipped_by(set, type_id))
         }
     }
 }
-
-/// The horse-family entity type names a mount equipment slot may accept.
-const MOUNT_TYPES: [&str; 7] = [
-    "minecraft:horse",
-    "minecraft:donkey",
-    "minecraft:mule",
-    "minecraft:skeleton_horse",
-    "minecraft:zombie_horse",
-    "minecraft:llama",
-    "minecraft:trader_llama",
-];
 
 /// `Player.canUseSlot`: players have no body armor or saddle slot.
 const fn can_player_use_slot(slot: EquipmentSlot) -> bool {
@@ -272,11 +261,6 @@ const fn can_player_use_slot(slot: EquipmentSlot) -> bool {
 /// `Equippable.canBeEquippedBy(EntityType.PLAYER)`.
 fn allows_player(set: &HolderSet<EntityTypes>) -> bool {
     entity_type_in(set, "minecraft:player")
-}
-
-/// `Equippable.canBeEquippedBy` for one of the horse family.
-fn allows_mount(set: &HolderSet<EntityTypes>) -> bool {
-    MOUNT_TYPES.iter().any(|name| entity_type_in(set, name))
 }
 
 /// `Equippable.canBeEquippedBy` for an entity type id (absent `allowed_entities` allows

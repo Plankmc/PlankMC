@@ -56,6 +56,7 @@ use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `Evoker`'s fields.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -515,6 +516,7 @@ struct FangSpread {
     heading: f32,
     floor_band: (f64, f64),
     caster_uuid: u128,
+    caster_id: i32,
 }
 
 /// The two shapes a fang layout takes.
@@ -558,6 +560,7 @@ fn measure_fang_spread(cx: &mut AiCx<'_, '_>) -> Option<FangSpread> {
             quarry_facts.pos.y.max(caster_ground.y) + 1.0,
         ),
         caster_uuid: cx.mob.base().uuid,
+        caster_id: cx.mob.id,
     })
 }
 
@@ -592,7 +595,7 @@ fn place_fang_at(
     );
     create_fangs(
         world,
-        spread.caster_uuid,
+        (spread.caster_id, spread.caster_uuid),
         (
             spread.caster_ground.x + sideways,
             spread.caster_ground.z + forwards,
@@ -655,7 +658,7 @@ fn lay_straight_line(cx: &mut AiCx<'_, '_>, spread: &FangSpread) {
 /// below `min_y`, at the collision height of the block they stand in.
 fn create_fangs(
     world: &mut dyn crate::world::BlockWorld,
-    owner: u128,
+    (caster, owner): (i32, u128),
     (x, z): (f64, f64),
     (min_y, max_y): (f64, f64),
     angle: f32,
@@ -687,13 +690,10 @@ fn create_fangs(
         }
     }
     if found {
-        crate::entity::fangs::spawn(
-            world,
-            Vec3::new(x, f64::from(pos.y) + top, z),
-            angle,
-            delay,
-            Some(owner),
-        );
+        let at = Vec3::new(x, f64::from(pos.y) + top, z);
+        crate::entity::fangs::spawn(world, at, angle, delay, Some(owner));
+        let context = GameEventContext::of(EntityRef::Stored(caster));
+        world.post_game_event(GameEvent::ENTITY_PLACE, at, &context);
     }
 }
 
@@ -776,5 +776,11 @@ fn usher_one_attendant(cx: &mut AiCx<'_, '_>, vex_kind: i32, caster_uuid: u128) 
         &mut *cx.mob.world,
         attendant,
         crate::hooks::SpawnReason::Spell,
+    );
+    let context = GameEventContext::of(EntityRef::Stored(cx.mob.id));
+    cx.mob.world.post_game_event(
+        GameEvent::ENTITY_PLACE,
+        block_center(arrival.bound_block),
+        &context,
     );
 }

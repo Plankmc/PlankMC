@@ -77,11 +77,15 @@ Mojang's content and is not part of Plank; using it is subject to the
 [Minecraft EULA](https://www.minecraft.net/eula). A start whose EULA is not accepted stops
 before this download.
 
+The server reads the jar nested inside that download, extracted to
+`cache/mojang_<version>.server.jar`, and checks its SHA-1 at every start. When it is right, the
+downloaded jar is not needed any more; when it is missing or wrong, it is extracted again.
+
 To run offline (or air-gapped), copy a verified server jar to
 `cache/mojang_<version>.jar` before starting; Plank checks its SHA-1 and needs no network. If
-the jar is missing and cannot be downloaded, startup stops before the world opens with a message
-naming the expected checksum and the path the jar belongs at. `server.jar` downloads are logged
-once, with their URL.
+neither a right extracted jar nor a verified server jar is there and it cannot be downloaded,
+startup stops before the world opens with a message naming the expected checksums and the paths.
+`server.jar` downloads are logged once, with their URL.
 
 ## Releasing
 

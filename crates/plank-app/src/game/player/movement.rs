@@ -173,6 +173,10 @@ pub(super) struct Movement {
     move_dist: f32,
     /// `nextStep`: the walked distance of the next step sound.
     next_step: f32,
+    /// `crystalSoundIntensity`: the amethyst chime's rising intensity.
+    crystal_sound_intensity: f32,
+    /// `lastCrystalSoundPlayTick`: the tick count of the last amethyst chime.
+    last_crystal_sound_play_tick: i32,
     /// The step sounds the server-side travel and the accepted moves played, not sent yet.
     step_sounds: Vec<StepSound>,
     /// The movement game events the moves posted, not handed to the level yet (the level's
@@ -277,6 +281,8 @@ impl Movement {
             wall_damage: Vec::new(),
             move_dist: 0.0,
             next_step: 1.0,
+            crystal_sound_intensity: 0.0,
+            last_crystal_sound_play_tick: 0,
             step_sounds: Vec::new(),
             game_events: Vec::new(),
             vehicle: VehicleMove::default(),
@@ -299,6 +305,12 @@ impl Movement {
             self.last_sprint_jump = Some(now);
         }
         allowed
+    }
+
+    /// The player is not judged floating until its next accepted move.
+    pub(super) fn stop_floating(&mut self) {
+        self.client_is_floating = false;
+        self.above_ground_ticks = 0;
     }
 
     /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed, and the player is not
@@ -378,8 +390,9 @@ impl Player {
             }
             self.movement.received_position_this_tick = true;
         }
-        // M12 Q3: a player watching the end credits does not move.
-        if self.won_game {
+        // M12 Q3: a player watching the end credits does not move, nor does one whose exit
+        // from the end waits for chunks.
+        if self.won_game || self.awaiting_exit() {
             return;
         }
         // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are
@@ -620,8 +633,10 @@ impl Player {
             target.z - last_good.z,
         );
         let server_on_ground = self.movement.travel_on_ground.unwrap_or(self.on_ground);
-        // `jumpFromGround` when leaving the ground upwards.
-        if server_on_ground && !on_ground && delta.y > 0.0 {
+        // `jumpFromGround` when leaving the ground upwards. Its statistic and exhaustion
+        // (`ServerPlayer.jumpFromGround`) are applied with the move's record.
+        let jumped = server_on_ground && !on_ground && delta.y > 0.0;
+        if jumped {
             self.jump_from_ground(chunks);
         }
         let stands_on_something = self.movement.vertical_collision_below;
@@ -631,7 +646,6 @@ impl Player {
         if !version_26_4 && on_ground && !stands_on_something {
             self.force_send_player_support_blocks(chunks, start);
         }
-        let was_on_ground = self.on_ground;
         let world = ChunkBlocks::new(chunks, None);
         let old_box = self.pose_box(start);
         let context = self.collision_context(start);
@@ -713,13 +727,10 @@ impl Player {
             // `internalTeleport` back to the start, then `doCheckFallDamage` of no movement;
             // the move's contact record is dropped (`removeLatestMovementRecording`).
             self.teleport_to(start, target_yaw, target_pitch);
-            self.movement.vitals.fall_moves.push((
-                start,
-                self.pos,
-                was_on_ground,
-                on_ground,
-                false,
-            ));
+            self.movement
+                .vitals
+                .fall_moves
+                .push((start, self.pos, jumped, on_ground, false));
             return;
         }
 
@@ -745,7 +756,7 @@ impl Player {
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
             .vitals
-            .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+            .record_move(start, self.pos, jumped, on_ground, delta.y > 0.0);
         // `handlePlayerKnownMovement(clientDeltaMovement)` after the accepted move: a real
         // displacement resets the idle clock.
         self.reset_action_for_movement(Vec3::new(
@@ -1118,13 +1129,12 @@ impl Player {
     /// `Entity.applyMovementEmissionAndPlaySound` after the move from `start` by `moved`
     /// (M10b FX2, M11c2 GE): the walked distance grows by 0.6 times the lateral distance (the
     /// whole distance on a climbable block); past the next step, on a block that is not air,
-    /// the block under the feet gives the step sound and `step`; the next step comes one block
-    /// of walking later. In water, a step past the next one that makes no block step plays
-    /// `entity.player.swim` and posts `swim` (M10b FX4). No emission at all while flying or
-    /// sneaking on the ground (`Player.getMovementEmission`), and a swimming player makes no
-    /// step. Not implemented: the amethyst chime and the carpet and snow combinations (the block
-    /// above the step; see `docs/known-differences.md`). `swim_motion` is the motion after a
-    /// travel's move in water.
+    /// the block under the feet gives its step sound and `step`; the next step comes one block
+    /// of walking later. In water, a step past the next one plays `entity.player.swim` (also
+    /// when it made a block step) and posts `swim` only when it made none (M10b FX4). No
+    /// emission at all while flying or sneaking on the ground (`Player.getMovementEmission`),
+    /// and a swimming player makes no step. `swim_motion` is the motion after a travel's
+    /// move in water.
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's emission method, step by step"
@@ -1177,26 +1187,22 @@ impl Player {
         if self.movement.move_dist <= self.movement.next_step || blocks::is_air(supporting_state) {
             return;
         }
-        let crouching_still = self.crouching() && moved.y == 0.0;
+        // `isCrouching`: the pose, not the key.
+        let crouching_still = self.movement.pose == physics::Pose::Crouching && moved.y == 0.0;
         let swimming = self.movement.swimming;
         let steps_on = |state: u16| {
             !blocks::is_air(state)
                 && (on_ground || climbable(state) || crouching_still)
                 && !swimming
         };
+        let in_water = swim_motion.is_some() || self.movement.vitals.body.was_touching_water;
         let legacy_state = world.state(legacy);
         let mut vibrated = steps_on(legacy_state);
-        if vibrated && let Some(physics) = plank_data::physics::state(legacy_state) {
-            let sound_type = physics.sound_type();
-            // 26.4's block sound sets have optional events: a missing step event plays nothing.
-            if let Some(sound) = sound_type.step_event() {
-                self.movement.step_sounds.push(StepSound {
-                    sound,
-                    pos: at,
-                    volume: sound_type.volume * 0.15,
-                    pitch: sound_type.pitch,
-                });
-            }
+        if vibrated {
+            // `walkingStepSound`: `playStepSound` (the player's: water, or the primary step
+            // block above a carpet or snow layer), then the amethyst chime.
+            self.play_step_sound(world, at, legacy, legacy_state, in_water, swim_motion);
+            self.play_amethyst_step(at, legacy_state);
         }
         if on_pos != legacy {
             vibrated |= steps_on(supporting_state);
@@ -1218,7 +1224,6 @@ impl Player {
                 Some(supporting_state),
             );
         }
-        let in_water = swim_motion.is_some() || self.movement.vitals.body.was_touching_water;
         if !vibrated && in_water {
             #[allow(
                 clippy::cast_possible_truncation,
@@ -1228,9 +1233,8 @@ impl Player {
             #[allow(clippy::cast_precision_loss, reason = "a small walked distance")]
             let next = (walked + 1) as f32;
             self.movement.next_step = next;
-            if let Some(motion) = swim_motion {
-                self.push_swim_sound(at, motion);
-            }
+            let motion = swim_motion.unwrap_or(self.movement.vitals.body.motion);
+            self.push_swim_sound(at, motion);
             self.queue_game_event(plank_game::world::game_event::GameEvent::SWIM, at, None);
             return;
         }
@@ -1244,6 +1248,104 @@ impl Player {
             let next = (walked + 1) as f32;
             self.movement.next_step = next;
         }
+    }
+
+    /// `Player.playStepSound(onPos, onState)`: in water the swim sound and the muffled step;
+    /// otherwise the step of the block, or of the block just above it when that one is an
+    /// inside or combination step sound block (a combination surface then layers the muffled
+    /// step of `on_state` under its own).
+    fn play_step_sound(
+        &mut self,
+        world: &ChunkBlocks<'_>,
+        at: Vec3,
+        on_pos: BlockPos,
+        on_state: u16,
+        in_water: bool,
+        swim_motion: Option<Vec3>,
+    ) {
+        use plank_game::blocks::families::state::in_tag;
+        if in_water {
+            let motion = swim_motion.unwrap_or(self.movement.vitals.body.motion);
+            self.push_swim_sound(at, motion);
+            self.push_block_step(on_state, 0.05, 0.8, at);
+            return;
+        }
+        // `getPrimaryStepSoundBlockPos`: the block above an inside or combination step
+        // sound block.
+        let above = BlockPos::new(on_pos.x, on_pos.y + 1, on_pos.z);
+        let above_state = world.state(above);
+        let primary = if in_tag(above_state, "minecraft:inside_step_sound_blocks")
+            || in_tag(above_state, "minecraft:combination_step_sound_blocks")
+        {
+            above
+        } else {
+            on_pos
+        };
+        if primary == on_pos {
+            self.push_block_step(on_state, 0.15, 1.0, at);
+            return;
+        }
+        let primary_state = world.state(primary);
+        if in_tag(primary_state, "minecraft:combination_step_sound_blocks") {
+            // `playCombinationStepSounds`: the surface, then `playMuffledStepSound` of the
+            // block under it.
+            self.push_block_step(primary_state, 0.15, 1.0, at);
+            self.push_block_step(on_state, 0.05, 0.8, at);
+        } else {
+            self.push_block_step(primary_state, 0.15, 1.0, at);
+        }
+    }
+
+    /// One `Entity.playSound(soundType.getStepSound(), volume × factor, pitch × pitch_factor)`
+    /// at `at`: 26.4's block sound sets have optional events, and a missing step event plays
+    /// nothing.
+    fn push_block_step(&mut self, state: u16, factor: f32, pitch_factor: f32, at: Vec3) {
+        let Some(physics) = plank_data::physics::state(state) else {
+            return;
+        };
+        let sound_type = physics.sound_type();
+        if let Some(sound) = sound_type.step_event() {
+            self.movement.step_sounds.push(StepSound {
+                sound,
+                pos: at,
+                volume: sound_type.volume * factor,
+                pitch: sound_type.pitch * pitch_factor,
+            });
+        }
+    }
+
+    /// `Entity.walkingStepSound`'s amethyst chime: on a crystal sound block, at most once
+    /// per 20 ticks. The intensity decays by 0.997 per tick since the last chime, rises by
+    /// 0.07 (capped at one), and sets the volume `0.1 + 1.2 × intensity` and the pitch
+    /// `0.5 + intensity × U × 1.2`.
+    fn play_amethyst_step(&mut self, at: Vec3, state: u16) {
+        use plank_game::blocks::families::state::in_tag;
+        if !in_tag(state, "minecraft:crystal_sound_blocks") {
+            return;
+        }
+        let tick = self.movement.vitals.body.tick_count;
+        let last = self.movement.last_crystal_sound_play_tick;
+        if tick < last + 20 {
+            return;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a tick difference")]
+        let decay = 0.997_f32.powf((tick - last) as f32);
+        let intensity = (self.movement.crystal_sound_intensity * decay + 0.07).min(1.0);
+        self.movement.crystal_sound_intensity = intensity;
+        self.movement.last_crystal_sound_play_tick = tick;
+        let Some(sound) =
+            plank_game::blocks::sign::sound_id("minecraft:block.amethyst_block.chime")
+        else {
+            return;
+        };
+        let pitch = 0.5 + intensity * random_unit() * 1.2;
+        let volume = 0.1 + intensity * 1.2;
+        self.movement.step_sounds.push(StepSound {
+            sound,
+            pos: at,
+            volume,
+            pitch,
+        });
     }
 
     /// Queues a movement game event of this player at `origin` with the block `state` it
@@ -1674,9 +1776,10 @@ impl Player {
 
     /// The player as the fluid scan sees it.
     fn movement_facts(&self, pos: Vec3) -> PlayerFacts {
-        let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
+            known_movement: self.movement.vitals.known_movement,
+            input: self.ride_input(),
             knockback_resistance: self
                 .living
                 .attributes
@@ -1689,6 +1792,7 @@ impl Player {
                 .living
                 .attributes
                 .value("minecraft:block_interaction_range"),
+            luck: self.living.luck(),
             team: None,
             entity_id: self.entity_id(),
             view_distance: 10,
@@ -1698,7 +1802,8 @@ impl Player {
             game_mode: self.game_mode,
             alive: !self.living.is_dead_or_dying(),
             invulnerable_time: self.living.invulnerable_time,
-            sneaking: crouching,
+            // `isShiftKeyDown`, whatever the pose or flight.
+            sneaking: self.movement.shift_key_down,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.facts_on_ground(),
@@ -1749,6 +1854,15 @@ impl Player {
         self.reset_position();
     }
 
+    /// The rider's own tick (`LivingEntity.rideTick` and `Player.tick`'s ground flag): no
+    /// motion, no fall distance and not on the ground.
+    pub(crate) fn ride_tick(&mut self) {
+        self.movement.vitals.body.motion = Vec3::ZERO;
+        self.movement.travel_on_ground = None;
+        self.on_ground = false;
+        self.living.fall_distance = 0.0;
+    }
+
     // -----------------------------------------------------------------------------------------
     // Movement: helpers
     // -----------------------------------------------------------------------------------------
@@ -1758,7 +1872,7 @@ impl Player {
     }
 
     /// `absSnapTo(x, y, z)`: x and z clamped to ±3.0E7 again, y as given.
-    fn set_pos(&mut self, pos: Vec3) {
+    pub(super) fn set_pos(&mut self, pos: Vec3) {
         self.pos = clamp_horizontal(pos);
     }
 
@@ -1840,7 +1954,9 @@ impl Player {
         let old_box = entity.base.bounding_box();
         // `vehicleRestsOnSomething`: the vehicle's vertical collision flag before the move.
         let vehicle_rests = entity.base.vertical_collision_below;
-        let controls = entity.base.passenger_ids.first() == Some(&player_id);
+        // `vehicle.getControllingPassenger() == this.player`.
+        let controls = plank_game::entity::riding::controlling_player_in(world.as_dyn(), root)
+            == Some(player_id);
         let target = clamp_horizontal(Vec3::new(
             packet.x,
             packet.y.clamp(-MOVE_Y, MOVE_Y),
@@ -1909,6 +2025,12 @@ impl Player {
                 target.y - last_good.y,
                 target.z - last_good.z,
             );
+            // A living vehicle on a climbable block starts its fall again.
+            if plank_game::entity::riding::on_climbable(world.as_dyn(), root)
+                && let Some(entity) = world.context().entities.get_mut(root)
+            {
+                entity.base.fall_distance = 0.0;
+            }
             let _outcome = plank_game::entity::physics::movement::move_entity(
                 world,
                 root,
@@ -1996,8 +2118,7 @@ impl Player {
             // (26.4), one path for both versions (the move never runs the fall of a
             // player-controlled vehicle).
             let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
-            // `handlePlayerKnownMovement(clientDeltaMovement)` after the vehicle move.
-            self.reset_action_for_movement(client_movement);
+            self.handle_vehicle_known_movement(client_movement);
             // The fall step applies the cart's and every rider's causeFallDamage itself.
             let _ = plank_game::entity::physics::inside::client_vehicle_fall(
                 world,
@@ -2015,6 +2136,16 @@ impl Player {
             self.send_vehicle_correction(root, world);
             self.movement.vehicle.reset_at = tick;
         }
+    }
+
+    /// `handlePlayerKnownMovement` of a vehicle move: the rider's known movement is the
+    /// vehicle's, and a real move ends its idle time.
+    fn handle_vehicle_known_movement(&mut self, movement: Vec3) {
+        if movement.distance_squared(Vec3::ZERO) > f64::from(1.0e-5_f32) {
+            self.reset_last_action(crate::game::now_ms());
+        }
+        self.movement.vitals.known_movement = movement;
+        self.movement.received_movement_this_tick = true;
     }
 
     /// Sends the client the vehicle's real position (`ClientboundMoveVehiclePacket`).
@@ -2065,15 +2196,15 @@ impl ServerState {
         connections.sort_unstable();
         let mut pushed_mobs = false;
         for &connection in &connections {
-            let crouching = self.tracking.is_crouching(connection);
+            let shift_key_down = self.tracking.is_holding_shift(connection);
             let sprinting = self.tracking.is_sprinting(connection);
             let Some(player) = self.players.get_mut(&connection) else {
                 continue;
             };
-            if player.disconnected {
+            if player.disconnected || player.awaiting_exit() {
                 continue;
             }
-            player.set_movement_pose(crouching, sprinting);
+            player.set_movement_pose(shift_key_down, sprinting);
             let moved_to = player.server_travel(&self.world.chunks);
             // M10b FX2: `aiStep`'s `pushEntities` after the travel, from where the travel's
             // move left the player (D24 pushes between players, now at the moved box).
@@ -2084,9 +2215,21 @@ impl ServerState {
             let own = player.pose_box(moved_to);
             // The pusher's own collision rule: a `never` team pushes no mob.
             let pusher_team = self.block_changes.context.teams.member_id(player.name());
+            // `isPassengerOfSameVehicle`: nothing of one vehicle stack pushes itself.
+            let vehicle = player.vehicle();
+            let store = &self.block_changes.context.entities;
+            let root_of = |vehicle: Option<i32>| {
+                let mut root = vehicle?;
+                while let Some(below) = store.get(root).and_then(|e| e.base.vehicle) {
+                    root = below;
+                }
+                Some(root)
+            };
+            let own_root = root_of(vehicle);
             let others: Vec<(i32, Aabb)> = facts
                 .iter()
                 .filter(|f| f.entity_id != id && !f.spectator)
+                .filter(|f| own_root.is_none() || root_of(f.vehicle) != own_root)
                 .map(|f| (f.entity_id, f.bounding_box))
                 .collect();
             let pushes = plank_game::living::tick::push_entities(moved_to, &own, &others);
@@ -2101,6 +2244,7 @@ impl ServerState {
                 moved_to,
                 &own,
                 pusher_team,
+                vehicle,
             );
         }
         if pushed_mobs {
@@ -2166,6 +2310,14 @@ impl ServerState {
             let Some(target) = self.connection_of(target) else {
                 continue;
             };
+            // `LivingEntity.push(Entity)` does nothing on a sleeping body: neither moves.
+            if self
+                .players
+                .get(&target)
+                .is_some_and(|player| player.sleeping().is_some())
+            {
+                continue;
+            }
             for (who, sign) in [(target, 1.0), (connection, -1.0)] {
                 if let Some(player) = self.players.get_mut(&who) {
                     let body = &mut player.movement.vitals.body;
@@ -2429,6 +2581,15 @@ fn split_exp(text: &str) -> (String, i32) {
         digits.pop();
     }
     (digits, exponent.parse().unwrap_or(0))
+}
+
+/// One uniform float in `[0, 1)`: this read-only move path has no entity random, so it draws
+/// from fresh UUID bits (as the swim sound's pitch does).
+fn random_unit() -> f32 {
+    let bits = uuid::Uuid::new_v4().as_u128();
+    #[allow(clippy::cast_precision_loss, reason = "24 bits fit an f32 exactly")]
+    let unit = ((bits >> 40) & 0xFF_FFFF) as f32 / 16_777_216.0;
+    unit
 }
 
 #[cfg(test)]

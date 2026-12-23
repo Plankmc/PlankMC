@@ -655,3 +655,116 @@ fn structure_ai4_perch_tick_refreshes_direction_first() {
         assert_eq!(goal.looks_remaining, remaining);
     });
 }
+
+/// The berries are cleared after the harvest's draws are written back: what the block change
+/// itself draws stays drawn (here a dry coral block beside the vine, which draws its die-off
+/// delay at each shape update).
+#[test]
+fn a_glow_berry_harvest_keeps_the_draws_of_the_block_change() {
+    use crate::loot::random::RandomSource;
+    use crate::world::BlockWorld;
+    use plank_data::blocks as data;
+    use plank_types::BlockPos;
+
+    let harvest = |coral: bool| {
+        let mut h = harness();
+        let vine = BlockPos::new(2, 66, 0);
+        let berries = data::default_state("minecraft:cave_vines").unwrap();
+        let berries = crate::blocks::families::state::with_bool(berries, "berries", true);
+        h.world.put(
+            BlockPos::new(2, 67, 0),
+            data::default_state("minecraft:stone").unwrap(),
+        );
+        h.world.put(vine, berries);
+        if coral {
+            let coral = data::default_state("minecraft:tube_coral_block").unwrap();
+            h.world.put(BlockPos::new(3, 66, 0), coral);
+        }
+        h.world.context().random = crate::loot::random::LegacyRandom::new(9);
+        let mut goal = EatBerriesGoal::new(1.0, 12, 2);
+        goal.block_pos = vine;
+        h.run(|cx| goal.pick_glow_berry(cx, berries));
+        assert!(!crate::blocks::families::state::get_bool(
+            h.world.state(vine),
+            "berries"
+        ));
+        h.world.context().random.next_long()
+    };
+    assert_ne!(harvest(false), harvest(true));
+}
+
+/// The `block_change` posts after the fox picks the block `placed` at the berry position.
+fn berry_posts(h: &mut Harness, placed: u16) -> Vec<crate::world::memory::GameEventPost> {
+    let pos = plank_types::BlockPos::new(1, 64, 0);
+    h.world.listen(plank_types::BlockPos::new(3, 64, 3), 16);
+    h.world.put(pos, placed);
+    let mut goal = EatBerriesGoal::new(1.2, 12, 1);
+    goal.block_pos = pos;
+    h.run(|cx| goal.on_reached_target(cx));
+    h.world
+        .take_game_events()
+        .into_iter()
+        .filter(|post| post.event == crate::world::game_event::GameEvent::BLOCK_CHANGE)
+        .collect()
+}
+
+/// Sweet berries post no block state, glow berries the state without them.
+#[test]
+fn a_fox_picking_berries_posts_block_change() {
+    use crate::world::game_event::{GameEventContext, block_center};
+
+    let at = block_center(plank_types::BlockPos::new(1, 64, 0));
+    let state = |name: &str, key: &str, value: &str| {
+        plank_data::blocks::block(name)
+            .and_then(|block| block.state_with(&[(key, value)]))
+            .unwrap()
+    };
+
+    let mut h = harness();
+    let bush = state("minecraft:sweet_berry_bush", "age", "3");
+    let posts = berry_posts(&mut h, bush);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].origin, at);
+    assert_eq!(
+        posts[0].context,
+        GameEventContext::of(EntityRef::Stored(h.id))
+    );
+
+    let mut h = harness();
+    let vine = state("minecraft:cave_vines", "berries", "true");
+    let posts = berry_posts(&mut h, vine);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].origin, at);
+    assert_eq!(
+        posts[0].context,
+        GameEventContext::of_entity_and_state(
+            EntityRef::Stored(h.id),
+            state("minecraft:cave_vines", "berries", "false")
+        )
+    );
+}
+
+/// The berry that goes into the mouth is announced; it is not equippable, so as `unequip`.
+#[test]
+fn a_fox_taking_a_berry_in_its_mouth_posts_unequip() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness();
+    h.mob(|cx| cx.base_mut().tick_count = 1);
+    let pos = plank_types::BlockPos::new(1, 64, 0);
+    let bush = plank_data::blocks::block("minecraft:sweet_berry_bush")
+        .and_then(|block| block.state_with(&[("age", "3")]))
+        .unwrap();
+    h.world.listen(plank_types::BlockPos::new(3, 64, 3), 16);
+    h.world.put(pos, bush);
+    let mut goal = EatBerriesGoal::new(1.2, 12, 1);
+    goal.block_pos = pos;
+    h.run(|cx| goal.on_reached_target(cx));
+    let posts = h.world.take_game_events();
+    let changes: Vec<_> = posts
+        .iter()
+        .filter(|post| post.event == GameEvent::UNEQUIP)
+        .map(|post| post.context.source)
+        .collect();
+    assert_eq!(changes, [Some(EntityRef::Stored(h.id))]);
+}

@@ -13,7 +13,9 @@
 //!   brain ticks their saved memories (home, job site, meeting point, heard bell, last slept)
 //!   are compared.
 //! * [`poi_professions`]: workstation claims by profession (a nitwit and a farmer refuse a
-//!   lectern, an unemployed villager takes it, and losing the lectern frees the place again).
+//!   lectern, an unemployed villager takes it, and losing the lectern frees the place again);
+//! * [`farms_outside_the_activation_range`]: farmers and scared villagers 40 to 60 blocks from
+//!   the only player keep harvesting and calling iron golems.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -36,7 +38,7 @@ use plank_testkit::tick_cases::entity_tags;
 use plank_types::ChunkPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, pinned, preamble, setup, shape_only,
+    ALPHA, Lab, NOTE, Style, differential, differential_with, pinned, preamble, setup, shape_only,
 };
 
 // =============================================================================================
@@ -56,7 +58,12 @@ pub(crate) fn square(radius: i32) -> Vec<ChunkPos> {
 
 /// The saved entities of the loaded chunks carrying `tag`, after a `save-all flush`.
 pub(crate) async fn saved_with_tag(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<Compound>> {
-    let entities = lab.s.saved_entity_list(&square(2)).await?;
+    saved_with_tag_within(lab, tag, 2).await
+}
+
+/// [`saved_with_tag`] over the chunks within `radius` of the origin chunk.
+async fn saved_with_tag_within(lab: &mut Lab<'_>, tag: &str, radius: i32) -> Result<Vec<Compound>> {
+    let entities = lab.s.saved_entity_list(&square(radius)).await?;
     Ok(entities
         .into_iter()
         .filter(|e| entity_tags(e).split(',').any(|t| t == tag))
@@ -322,10 +329,15 @@ fn poi_professions_26_4() {
     });
 }
 
+/// A villager that walks for the whole profession scene can get far from its lectern, but it
+/// stops where entities stop ticking: at the simulation distance (4 chunks) around the player
+/// at the origin. Two chunks more than that are read.
+const WALK_RADIUS: i32 = 6;
+
 /// The profession data and the job-site memories of the villager carrying `tag`, one line
 /// each, in a fixed order.
 async fn poi_profession_lines(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<String>> {
-    let saved = saved_with_tag(lab, tag).await?;
+    let saved = saved_with_tag_within(lab, tag, WALK_RADIUS).await?;
     anyhow::ensure!(
         saved.len() == 1,
         "tag {tag}: {} villagers saved",
@@ -439,6 +451,201 @@ async fn poi_professions_body(lab: &mut Lab<'_>) -> Result<()> {
         lines.extend(poi_profession_lines(lab, tag).await?);
     }
     push(lab, "lectern replaced", lines);
+    Ok(())
+}
+
+// =============================================================================================
+// Villages outside the activation range
+// =============================================================================================
+
+/// The centres `(x, z)` of the eight farms: all 39 blocks or more from the player.
+const FARMS: [(i32, i32); 8] = [
+    (42, -24),
+    (42, -8),
+    (42, 8),
+    (42, 24),
+    (-42, -24),
+    (-42, -8),
+    (-42, 8),
+    (-42, 24),
+];
+/// The x centres of the two villager pens with a zombie, at z 42.
+const SCARES: [i32; 2] = [-22, 22];
+/// The top of a farm's glass wall. A farmer can climb its composter, a block high, in the
+/// corner of the pen: from there a wall two blocks high is one jump, and a farmer that got over
+/// it harvests nothing more. Measured with such walls: a third of the farms ended with at most
+/// two crops harvested, on the official server as on Plank (41 and 43 of 120), and in forty
+/// runs on Plank every one of those 110 farms had its farmer outside at the end. One run lost
+/// all eight farms like this. With a third block no farmer gets out.
+const FARM_WALL_TOP: i32 = -58;
+/// The top of a villager pen's glass wall.
+const SCARE_WALL_TOP: i32 = -59;
+/// The ticks the farmers work and the villagers are frightened.
+const WORK_TICKS: u32 = 4800;
+/// The crops the farms must have harvested together by then. Both limits come from the
+/// official server's own spread: with the walls of [`FARM_WALL_TOP`] it harvested 112, 119 and
+/// 108 crops and all eight farmers held their job site in each of three runs. The limit is
+/// about half of that.
+const LEAST_HARVEST: u32 = 60;
+/// The farmers that must still hold their job site by then.
+const LEAST_HOLDING: u32 = 6;
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn farms_outside_the_activation_range() {
+    differential("villages_outside_the_activation_range", |lab| {
+        Box::pin(outside_body(lab))
+    });
+}
+
+/// A glass pen up to the layer `top` around the 5 × 5 columns centred on `(x, z)`.
+fn pen(x: i32, z: i32, top: i32) -> [String; 2] {
+    [
+        format!(
+            "fill {} -60 {} {} {top} {} minecraft:glass",
+            x - 3,
+            z - 3,
+            x + 3,
+            z + 3
+        ),
+        format!(
+            "fill {} -60 {} {} {top} {} minecraft:air",
+            x - 2,
+            z - 2,
+            x + 2,
+            z + 2
+        ),
+    ]
+}
+
+/// The number a `fill` or `execute if entity` answer reports (0 when it reports none).
+fn answered_count(answer: &str) -> u32 {
+    answer
+        .split(|c: char| !c.is_ascii_digit())
+        .find_map(|word| word.parse().ok())
+        .unwrap_or(0)
+}
+
+async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
+    // Many walking villagers: their moves must not keep a settle going.
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    // Work hours for the whole scenario.
+    lab.cmd("time set 2000").await?;
+    for (x, z) in FARMS {
+        for command in pen(x, z, FARM_WALL_TOP) {
+            lab.cmd(&command).await?;
+        }
+        lab.cmd(&format!(
+            "fill {} -61 {} {} -61 {} minecraft:farmland",
+            x - 2,
+            z - 2,
+            x + 2,
+            z + 2
+        ))
+        .await?;
+        lab.cmd(&format!(
+            "setblock {} -60 {} minecraft:composter",
+            x - 2,
+            z - 2
+        ))
+        .await?;
+    }
+    for x in SCARES {
+        for command in pen(x, 42, SCARE_WALL_TOP) {
+            lab.cmd(&command).await?;
+        }
+    }
+    let answer = lab.cmd("time query gametime").await?;
+    let slept = plank_testkit::tick_cases::parse_game_time(&answer)?;
+    let common = "PersistenceRequired:1b,Silent:1b,VillagerDataFinalized:1b";
+    for (i, (x, z)) in FARMS.into_iter().enumerate() {
+        lab.cmd(&format!(
+            "summon minecraft:villager {x}.5 -60 {z}.5 {{Tags:[\"farm{i}\"],{common},VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:farmer\",level:2}}}}"
+        ))
+        .await?;
+    }
+    for x in SCARES {
+        for dx in -1..=1 {
+            lab.cmd(&format!(
+                "summon minecraft:villager {}.5 -60 41.5 {{{common},VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:nitwit\",level:1}},Brain:{{memories:{{\"minecraft:last_slept\":{{value:{slept}L}}}}}}}}",
+                x + dx
+            ))
+            .await?;
+        }
+    }
+    // Past the 200 ticks in which a new entity is always active.
+    lab.s.run_ticks("past the first ticks", 240).await?;
+    for (x, z) in FARMS {
+        lab.cmd(&format!(
+            "fill {} -60 {} {} -60 {} minecraft:wheat[age=7] replace minecraft:air",
+            x - 2,
+            z - 2,
+            x + 2,
+            z + 2
+        ))
+        .await?;
+    }
+    for x in SCARES {
+        lab.cmd(&format!(
+            "summon minecraft:zombie {x}.5 -60 44.5 {{NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{{head:{{id:\"minecraft:iron_helmet\"}}}}}}"
+        ))
+        .await?;
+    }
+    lab.s.run_ticks("work and fright", WORK_TICKS).await?;
+
+    let mut lines = Vec::new();
+    let mut total = 0;
+    let mut holding = 0;
+    for (i, (x, z)) in FARMS.into_iter().enumerate() {
+        let job_site = lab
+            .cmd(&format!(
+                "data get entity @e[tag=farm{i},limit=1] Brain.memories.\"minecraft:job_site\""
+            ))
+            .await?;
+        holding += u32::from(job_site.contains("[I; "));
+        let ripe = lab
+            .cmd(&format!(
+                "fill {} -60 {} {} -60 {} minecraft:air replace minecraft:wheat[age=7]",
+                x - 2,
+                z - 2,
+                x + 2,
+                z + 2
+            ))
+            .await?;
+        let harvested = 24_u32.saturating_sub(answered_count(&ripe));
+        total += harvested;
+        // Where the farmer ended up, for the reader of a red run.
+        let position = lab
+            .cmd(&format!("data get entity @e[tag=farm{i},limit=1] Pos"))
+            .await?;
+        lab.out.push(format!(
+            "{NOTE}farm {i}: {harvested} of 24 crops harvested, farmer at {}",
+            position.split("data: ").last().unwrap_or("?")
+        ));
+    }
+    lab.out.push(format!(
+        "{NOTE}{total} crops harvested, {holding} farmers hold their job site"
+    ));
+    lines.push(format!(
+        "at least {LEAST_HARVEST} crops harvested on the farms: {}",
+        total >= LEAST_HARVEST
+    ));
+    lines.push(format!(
+        "at least {LEAST_HOLDING} farmers hold their job site: {}",
+        holding >= LEAST_HOLDING
+    ));
+    let golems = lab
+        .cmd("execute if entity @e[type=minecraft:iron_golem]")
+        .await?;
+    let golems = if golems.contains("passed") {
+        answered_count(&golems)
+    } else {
+        0
+    };
+    lab.out.push(format!("{NOTE}iron golems: {golems}"));
+    lines.push(format!("an iron golem was called: {}", golems > 0));
+    push(lab, "outside the activation range", lines);
     Ok(())
 }
 

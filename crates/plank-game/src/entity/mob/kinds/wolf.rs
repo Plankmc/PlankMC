@@ -27,6 +27,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use super::super::anger::{self, NeutralAnger};
+use super::super::pickup::set_item_slot;
 use super::super::species::{
     CLASSIC, DEFAULT_COLLAR, PALE, Species, WOLF_SOUND_VARIANTS, WOLF_VARIANTS,
 };
@@ -50,6 +51,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::hooks::TargetReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
+use crate::world::game_event::GameEvent;
 
 /// `Wolf`'s fields: the tamable base, the sitting pose, the anger, the collar and the two
 /// variants.
@@ -380,6 +382,30 @@ pub fn check_spawn_rules(
             || crate::world::light::raw_brightness(world, pos, 0) > 8)
 }
 
+/// The held armour into the empty body slot, a guaranteed drop.
+fn equip_armor(cx: &mut MobCtx<'_>, player: i32, hand: Hand) {
+    let armor = cx.take_held(player, hand);
+    set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
+    cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
+}
+
+/// One repair item used up: an eighth of the armour's durability back, and the sound.
+fn repair_armor(cx: &mut MobCtx<'_>, body: &ItemStack) {
+    cx.shrink_held();
+    let unit = body.max_damage().unwrap_or(0) / 8;
+    let mut armor = body.clone();
+    armor.set(
+        plank_items::ComponentType::DAMAGE,
+        plank_items::ComponentValue::Int((armor.damage() - unit).max(0)),
+    );
+    cx.mob_mut().mob.equipment.set(EquipmentSlot::Body, armor);
+    // `this.playSound(SoundEvents.WOLF_ARMOR_REPAIR)`: at the wolf, unit volume and pitch,
+    // nothing for a silent wolf.
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:item.wolf_armor.repair") {
+        cx.sound(sound, 1.0, 1.0);
+    }
+}
+
 /// `Wolf.mobInteract`: see the module documentation.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     use crate::interaction::use_on::SwingSource;
@@ -394,6 +420,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if wolf.tame.tame {
         let max = cx.mob().living.max_health();
         if is_food(item) && cx.mob().living.health < max {
+            cx.use_player_item();
             let heal = 2.0 * nutrition(item);
             let health = cx.mob().living.health;
             cx.mob_mut().living.health = (health + heal).min(max);
@@ -403,11 +430,16 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
         // Wolf armour: equip into an empty body slot, or repair a damaged one while sitting.
-        if equippable_in_body(item) && body.is_empty() && owned && !cx.mob().is_baby() {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+        if body.is_empty()
+            && owned
+            && !cx.mob().is_baby()
+            && crate::menu::slot::is_equippable_on(
+                &cx.held_stack(player, hand),
+                EquipmentSlot::Body,
+                cx.type_id(),
+            )
+        {
+            equip_armor(cx, player, hand);
             return InteractionResult::Success(SwingSource::Client);
         }
         if wolf.tame.sitting
@@ -416,13 +448,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             && body.damage() > 0
             && item_tagged(item, "minecraft:repairs_wolf_armor")
         {
-            let unit = body.max_damage().unwrap_or(0) / 8;
-            let mut armor = body.clone();
-            armor.set(
-                plank_items::ComponentType::DAMAGE,
-                plank_items::ComponentValue::Int((armor.damage() - unit).max(0)),
-            );
-            cx.mob_mut().mob.equipment.set(EquipmentSlot::Body, armor);
+            repair_armor(cx, &body);
             return InteractionResult::Success(SwingSource::Client);
         }
         // Shears take a shearable body item off in the generic equipment path, ahead of
@@ -440,6 +466,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         let color = super::sheep::dye_of(item).unwrap_or(DEFAULT_COLLAR);
         if color != wolf.collar {
+            cx.consume_held();
             play_dye_sound(cx, player);
             wolf.collar = color;
             set_wolf_data(cx, &wolf);
@@ -462,6 +489,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if item.name() != "minecraft:bone" || anger::is_angry(cx) {
         return InteractionResult::Pass;
     }
+    cx.consume_held();
     if cx.e().next_int(3) == 0 {
         let uuid = cx
             .world
@@ -861,15 +889,6 @@ fn item_tagged(item: ItemId, tag: &'static str) -> bool {
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }
 
-/// Whether `item` equips in the body slot.
-fn equippable_in_body(item: ItemId) -> bool {
-    matches!(
-        ItemStack::of(item, 1).get(plank_items::ComponentType::EQUIPPABLE),
-        Some(plank_items::ComponentValue::Equippable(equippable))
-            if equippable.slot == EquipmentSlot::Body
-    )
-}
-
 /// The food component's nutrition of `item` (0 without one).
 #[allow(
     clippy::cast_precision_loss,
@@ -951,6 +970,7 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
             if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.wolf.shake") {
                 cx.sound(sound, 0.4, pitch);
             }
+            cx.game_event(GameEvent::ENTITY_ACTION);
         }
         wolf.shake_anim_o = wolf.shake_anim;
         wolf.shake_anim += 0.05;
@@ -1029,12 +1049,20 @@ pub fn absorbs_hurt(
         return false;
     };
     let max = armor.max_damage().unwrap_or(0);
+    // `Crackiness.WOLF_ARMOR.byDamage(...)` before and after `hurtAndBreak`: the crack cue
+    // plays when the stage changes (an item that breaks is empty, which is `NONE`).
+    let stage_before = crack_stage(armor.damage(), max);
     #[allow(
         clippy::cast_possible_truncation,
         reason = "Mth.ceil of a small damage"
     )]
     let taken = damage.ceil() as i32;
     let left = (armor.damage() + taken).min(max);
+    let stage_after = if left >= max {
+        0
+    } else {
+        crack_stage(left, max)
+    };
     let stack = if left >= max {
         ItemStack::EMPTY
     } else {
@@ -1050,7 +1078,83 @@ pub fn absorbs_hurt(
     {
         mob.mob.equipment.set(EquipmentSlot::Body, stack);
     }
+    if stage_before != stage_after {
+        play_sound(world, id, "minecraft:item.wolf_armor.crack");
+        // `level.sendParticles(new ItemParticleOption(ParticleTypes.ITEM,
+        // Items.ARMADILLO_SCUTE), getX(), getY() + 1.0, getZ(), 20, 0.2, 0.1, 0.2, 0.1)`.
+        if let Some(scute) = plank_items::ItemId::from_name("minecraft:armadillo_scute") {
+            let pos = world
+                .context_ref()
+                .entities
+                .get(id)
+                .map_or(Vec3::ZERO, |entity| entity.base.pos);
+            world
+                .context()
+                .events
+                .push(crate::world::events::WorldEvent::Particles {
+                    particle: crate::world::events::Particle::Item(scute),
+                    override_limiter: false,
+                    always_show: false,
+                    pos: [pos.x, pos.y + 1.0, pos.z],
+                    dist: [0.2, 0.1, 0.2],
+                    max_speed: [0.1, 0.1, 0.1],
+                    count: 20,
+                });
+        }
+    }
     true
+}
+
+/// `Crackiness.WOLF_ARMOR.byFraction` as an ordered value: the remaining durability fraction
+/// against 0.95, 0.69 and 0.32 (`NONE`, `LOW`, `MEDIUM`, `HIGH`). A stack with no maximum
+/// damage is not damageable and is `NONE`.
+fn crack_stage(damage: i32, max: i32) -> u8 {
+    if max <= 0 {
+        return 0;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "durability values are small")]
+    let fraction = (max - damage) as f32 / max as f32;
+    if fraction < 0.32 {
+        return 3;
+    }
+    if fraction < 0.69 {
+        return 2;
+    }
+    if fraction < 0.95 {
+        return 1;
+    }
+    0
+}
+
+/// `Entity.playSound(sound)` at the mob `id`: unit volume and pitch in its category, nothing
+/// for a silent mob.
+fn play_sound(world: &mut dyn crate::world::BlockWorld, id: i32, name: &str) {
+    let Some(sound) = super::super::sounds::sound_id(name) else {
+        return;
+    };
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if entity.base.silent {
+        return;
+    }
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let source = mob.sound_source();
+    let pos = entity.base.pos;
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
 }
 
 #[cfg(test)]

@@ -9,11 +9,13 @@ use plank_game::entity::RemovalReason;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
 use plank_game::entity::store::EntityStore;
+use plank_game::entity::vehicle::record::VehicleKind;
 use plank_game::world::BlockWorld as _;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, input_flags};
+use plank_types::Vec3;
 
 use super::ServerState;
 use super::player::Player;
@@ -29,7 +31,6 @@ pub(crate) fn ride_input(flags: u8) -> RideInput {
         sneak: flags & input_flags::SHIFT != 0,
         sprint: flags & input_flags::SPRINT != 0,
         // The pitch is a look value the level fills from the rider before steering.
-        rider_pitch: 0.0,
     }
 }
 
@@ -55,25 +56,69 @@ pub(crate) fn on_jump_command(
     state.refresh_store_records();
 }
 
-/// `handlePlayerCommand`'s `OPEN_INVENTORY`: the ridden mount's custom screen (a horse's or a
-/// camel's) when it has one.
+/// `handlePlayerCommand`'s `OPEN_INVENTORY`: the ridden vehicle's custom screen (a horse's
+/// or a camel's, a chest boat's chest) when it has one.
 pub(crate) fn on_open_inventory(state: &mut ServerState, connection: ConnectionId) {
     let Some(vehicle) = state.players.get(&connection).and_then(Player::vehicle) else {
         return;
     };
-    let opens = state
-        .block_changes
-        .context
-        .entities
-        .get(vehicle)
-        .is_some_and(|entity| match &entity.kind {
-            plank_game::entity::EntityKind::Mob(mob) => {
-                plank_game::entity::mob::kinds::horse::opens_mount_screen(mob)
-            }
-            _ => false,
-        });
-    if opens {
-        super::containers::open_mount_screen(state, connection, vehicle);
+    let Some(entity) = state.block_changes.context.entities.get(vehicle) else {
+        return;
+    };
+    match &entity.kind {
+        plank_game::entity::EntityKind::Mob(mob)
+            if plank_game::entity::mob::kinds::horse::opens_mount_screen(mob) =>
+        {
+            super::containers::open_mount_screen(state, connection, vehicle);
+        }
+        plank_game::entity::EntityKind::Vehicle(record)
+            if matches!(record.kind, VehicleKind::Boat { chest: true, .. }) =>
+        {
+            super::containers::open_and_announce(state, connection, vehicle, |state| {
+                super::containers::open_chest_boat(state, connection, vehicle);
+            });
+        }
+        _ => {}
+    }
+}
+
+impl ServerState {
+    /// `ServerPlayer.getKnownMovement` of `connection`'s player
+    /// ([`plank_game::entity::riding::player_known_movement`]).
+    pub(in crate::game) fn known_movement_of(&mut self, connection: ConnectionId) -> Vec3 {
+        let Some(player) = self.players.get(&connection) else {
+            return Vec3::ZERO;
+        };
+        let (id, vehicle, own) = (
+            player.entity_id(),
+            player.vehicle(),
+            player.vitals().known_movement,
+        );
+        if vehicle.is_none() {
+            return own;
+        }
+        let facts = self.player_facts();
+        let world = self.level_blocks().with_players(facts);
+        plank_game::entity::riding::player_known_movement(&world, id, vehicle, own)
+    }
+
+    /// `ServerPlayer.getKnownSpeed` of `connection`'s player
+    /// ([`plank_game::entity::riding::player_known_speed`]).
+    pub(in crate::game) fn known_speed_of(&mut self, connection: ConnectionId) -> Vec3 {
+        let Some(player) = self.players.get(&connection) else {
+            return Vec3::ZERO;
+        };
+        let (id, vehicle, own) = (
+            player.entity_id(),
+            player.vehicle(),
+            player.vitals().known_movement,
+        );
+        if vehicle.is_none() {
+            return own;
+        }
+        let facts = self.player_facts();
+        let world = self.level_blocks().with_players(facts);
+        plank_game::entity::riding::player_known_speed(&world, id, vehicle, own)
     }
 }
 
@@ -171,9 +216,8 @@ pub(crate) fn try_use_on_a_stick(
     )
 }
 
-/// A forced dismount of the player on `connection` (death, dimension change): the exit
-/// events fire but cannot cancel, and the placement runs.
-pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {
+/// `stopRiding` of the player on `connection`: the exit events can refuse it.
+pub(crate) fn stop_riding(state: &mut ServerState, connection: ConnectionId) {
     let Some(player) = state.players.get(&connection) else {
         return;
     };
@@ -182,8 +226,54 @@ pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {
     }
     let id = player.entity_id();
     let (mut world, mut players) = state.entity_phase_parts();
+    plank_game::entity::mount::dismount_player(&mut world, &mut players, id);
+    state.refresh_store_records();
+}
+
+/// `set_passengers` of `vehicle` to its trackers at once (a mount or dismount
+/// just made between ticks, as the tracker pass of the same tick sends it in
+/// vanilla), with the tracker diff marked sent so it does not repeat it.
+pub(crate) fn announce_passengers(state: &mut ServerState, vehicle: i32) {
+    let Some(passengers) = state
+        .block_changes
+        .context
+        .entities
+        .get(vehicle)
+        .map(|e| e.base.passenger_ids.clone())
+    else {
+        return;
+    };
+    let packet = plank_protocol::packets::play::SetPassengers {
+        vehicle: plank_protocol::types::VarInt(vehicle),
+        passengers: passengers
+            .iter()
+            .copied()
+            .map(plank_protocol::types::VarInt)
+            .collect(),
+    };
+    if let Ok(bytes) = plank_protocol::encode_packet(&packet) {
+        let bytes = bytes::Bytes::from(bytes);
+        state
+            .tracking
+            .send_to_entity_viewers(vehicle, &bytes, &mut state.players);
+    }
+    state.tracking.note_passengers_sent(vehicle, &passengers);
+}
+
+/// A forced dismount of the player on `connection` (death, dimension change): the exit
+/// events fire but cannot cancel, and the placement runs.
+pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    let Some(vehicle) = player.vehicle() else {
+        return;
+    };
+    let id = player.entity_id();
+    let (mut world, mut players) = state.entity_phase_parts();
     plank_game::entity::mount::force_dismount_player(&mut world, &mut players, id);
     state.refresh_store_records();
+    announce_passengers(state, vehicle);
 }
 
 /// The int words of a UUID, most significant first (vanilla's `UUIDUtil` NBT form).

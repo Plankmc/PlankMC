@@ -51,6 +51,7 @@ use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `SITDOWN_DURATION_TICKS`.
 pub const SIT_DOWN_TICKS: i64 = 40;
@@ -82,8 +83,6 @@ pub struct CamelState {
     pub dashing: bool,
     /// `dashCooldown`.
     pub dash_cooldown: i32,
-    /// `playerJumpPendingScale`: the stored jump charge to execute on the next travel (RD).
-    pub jump_pending: f32,
     /// `refuseToMove()` as the last tick left it (the riding hooks run during the next tick).
     pub refusing: bool,
     /// `isEating` (`EatingHaystack`).
@@ -310,22 +309,24 @@ fn set_pose_tick(cx: &mut MobCtx<'_>, tick: i64) {
     refresh(cx);
 }
 
-/// `sitDown`: the sit sound (`makeSound`), the pose and the tick `−time`.
+/// `sitDown`: the sit sound (`makeSound`), the entity action, the pose and the tick `−time`.
 pub fn sit_down(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none_or(CamelState::sitting) {
         return;
     }
     make_sound(cx, sit_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, -time);
 }
 
-/// `standUp`: the stand sound, the pose and the tick `time`.
+/// `standUp`: the stand sound, the entity action, the pose and the tick `time`.
 pub fn stand_up(cx: &mut MobCtx<'_>) {
     if !state(cx.mob()).is_some_and(CamelState::sitting) {
         return;
     }
     make_sound(cx, stand_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, time);
 }
@@ -335,6 +336,7 @@ pub fn stand_up_instantly(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none() {
         return;
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, full_stand_tick(time));
 }
@@ -764,6 +766,10 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
         }
         if state.dashing && state.dash_cooldown < 50 && (on_ground || in_liquid || riding) {
             state.dashing = false;
+            // `onSyncedDataUpdated` of the flag: a cooldown that ran out starts again.
+            if state.dash_cooldown == 0 {
+                state.dash_cooldown = DASH_COOLDOWN_TICKS;
+            }
         }
         if state.dash_cooldown > 0 {
             state.dash_cooldown -= 1;
@@ -841,9 +847,12 @@ pub fn look_control_frozen(world: &dyn BlockWorld, id: i32) -> bool {
     camel && crate::entity::mount::controlling_passenger(world, id).is_some()
 }
 
-/// `actuallyHurt`: the camel stands up at once.
-pub fn on_hurt(cx: &mut MobCtx<'_>) {
-    stand_up_instantly(cx);
+/// `actuallyHurt`: a hurt that goes through stands the camel up at once; a refused hit
+/// (cooldown, invulnerability, death) does nothing.
+pub fn on_hurt(cx: &mut MobCtx<'_>, outcome: &crate::living::damage::HurtOutcome) {
+    if outcome.hurt {
+        stand_up_instantly(cx);
+    }
 }
 
 /// `CamelBodyRotationControl`: the body does not turn while the camel refuses to move (it
@@ -972,40 +981,10 @@ pub fn player_controls(mob: &Mob) -> bool {
     super::super::saddle::is_saddled(mob)
 }
 
-/// `getRiddenInput`: zero while it refuses to move, else the horse input: the strafe halved,
-/// the forward key, the backward key quartered.
-pub fn ridden_input(
-    mob: &Mob,
-    input: crate::entity::riding::RideInput,
-    game_time: i64,
-) -> plank_types::Vec3 {
-    if state(mob).is_none_or(|camel| camel.refuses_to_move(game_time)) {
-        return plank_types::Vec3::ZERO;
-    }
-    let mut forward = input.zza();
-    if forward <= 0.0 {
-        forward *= 0.25;
-    }
-    plank_types::Vec3::new(f64::from(input.xxa() * 0.5), 0.0, f64::from(forward))
-}
-
-/// `getRiddenSpeed`: the movement speed, plus 0.1 while the rider sprints with the dash ready.
-pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
-    let speed = mob.living.attributes.value("minecraft:movement_speed");
-    let bonus = if rider_sprinting && state(mob).is_none_or(|camel| camel.dash_cooldown == 0) {
-        0.1_f32
-    } else {
-        0.0
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    {
-        speed as f32 + bonus
-    }
-}
-
-/// `tickRidden`: stand up when the rider pushes forward, the rider's rotation unless it
-/// refuses to move, then a pending jump on the ground.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: plank_types::Vec3) {
+/// `tickRidden`: the rider's rotation unless it refuses to move. The official method also
+/// stands a sitting camel up on the controller's `zza`, which only the rider's client sets,
+/// so a server never does (measured against Paper 26.3 and 26.4).
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let Some(rider_living) = cx.players.living(rider) else {
         return;
     };
@@ -1013,10 +992,6 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: plank_types::Vec3) {
         return;
     };
     let time = cx.game_time();
-    let forward = cx.players.ride_input(rider).zza() > 0.0;
-    if forward && camel.sitting() && !camel.in_pose_transition(time) {
-        stand_up(cx);
-    }
     let (yaw, pitch) = if camel.refuses_to_move(time) {
         (cx.base().yaw, cx.base().pitch)
     } else {
@@ -1035,66 +1010,6 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: plank_types::Vec3) {
         body.body_yaw = yaw;
         body.old_body_yaw = yaw;
     }
-    if cx.base().on_ground && camel.jump_pending > 0.0 {
-        execute_riders_jump(cx, camel.jump_pending);
-        if let Some(state) = state_mut(cx.mob_mut()) {
-            state.jump_pending = 0.0;
-        }
-    }
-}
-
-/// `executeRidersJump`: the dash impulse along the look direction (horizontal part
-/// normalised) scaled by `22.2222 * amount * movement_speed`, plus `1.4285 * amount *
-/// jump_power` up; the cooldown starts and the dash flag is set.
-fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32) {
-    let (pos, yaw, pitch, bounding_box) = {
-        let base = cx.base();
-        (base.pos, base.yaw, base.pitch, base.bounding_box())
-    };
-    let block_factor =
-        crate::living::travel::block_jump_factor(cx.world.as_dyn(), pos, &bounding_box);
-    let jump_boost = plank_data::effects::mob_effect_id("minecraft:jump_boost")
-        .and_then(|id| cx.mob().living.effects.amplifier(u32::from(id)));
-    let jump_power = crate::living::travel::jump_power(
-        cx.mob().living.attributes.value("minecraft:jump_strength"),
-        block_factor,
-        jump_boost,
-    );
-    let look = crate::interaction::clip::view_vector(pitch, yaw);
-    let horizontal = {
-        let length = (look.x * look.x + look.z * look.z).sqrt();
-        if length < 1.0e-4 {
-            (0.0, 0.0)
-        } else {
-            (look.x / length, look.z / length)
-        }
-    };
-    let movement = cx.mob().living.attributes.value("minecraft:movement_speed");
-    let amount = f64::from(amount);
-    // Java: `22.2222F * amount` is float, then promoted for the double movement speed;
-    // `1.4285F * amount * jumpMomentum` is float.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "vanilla mixes float and double"
-    )]
-    let amount_f = amount as f32;
-    let horizontal_scale = f64::from(22.2222_f32 * amount_f) * movement;
-    // `double jumpMomentum = getJumpPower()`: the float product promotes for the multiply.
-    let vertical = f64::from(1.4285_f32 * amount_f) * f64::from(jump_power);
-    {
-        let base = cx.base_mut();
-        base.motion = plank_types::Vec3::new(
-            base.motion.x + horizontal.0 * horizontal_scale,
-            base.motion.y + vertical,
-            base.motion.z + horizontal.1 * horizontal_scale,
-        );
-        base.needs_sync = true;
-    }
-    if let Some(state) = state_mut(cx.mob_mut()) {
-        state.dash_cooldown = DASH_COOLDOWN_TICKS;
-        state.dashing = true;
-    }
-    refresh(cx);
 }
 
 /// `PlayerRideableJumping.canJump`: not while refusing to move, and saddled.
@@ -1102,25 +1017,15 @@ pub fn can_jump(mob: &Mob) -> bool {
     state(mob).is_some_and(|camel| !camel.refusing) && super::super::saddle::is_saddled(mob)
 }
 
-/// `onPlayerJump(jumpAmount)`: with a saddle, the dash ready and on the ground, stores the
-/// jump scale for the next travel.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    let on_ground = cx.base().on_ground;
-    let scale = crate::entity::riding::jump_pending_scale(power);
-    if !super::super::saddle::is_saddled(cx.mob()) || !on_ground {
-        return;
-    }
-    if let Some(state) = state_mut(cx.mob_mut())
-        && state.dash_cooldown <= 0
-    {
-        state.jump_pending = scale;
-    }
-}
-
-/// `handleStartJump`: the dash sound, the entity-action game event and the dash flag.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, _scale: f32) {
+/// `handleStartJump`: the dash sound, the entity-action game event and the dash flag, whose
+/// change starts the cooldown (`onSyncedDataUpdated`). The dash itself is the client's.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     make_sound(cx, dash_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     if let Some(state) = state_mut(cx.mob_mut()) {
+        if !state.dashing && state.dash_cooldown == 0 {
+            state.dash_cooldown = DASH_COOLDOWN_TICKS;
+        }
         state.dashing = true;
     }
     refresh(cx);
@@ -1138,8 +1043,8 @@ pub fn jump_cooldown(mob: &Mob) -> i32 {
 
 /// `Camel.mobInteract`: the held item (saddle equips), food, else a ride when fewer than two
 /// passengers; a sneaking player would open the horse screen, which the menu package owns.
-/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); anything else
-/// that cannot ride fails outright, except a baby holding a golden dandelion, which alone
+/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); a ride consumes
+/// even when the mount is refused; anything else that cannot ride fails outright, except a baby holding a golden dandelion, which alone
 /// reaches the `Animal` super (the age lock).
 pub fn interact(
     cx: &mut MobCtx<'_>,
@@ -1149,10 +1054,12 @@ pub fn interact(
     use crate::interaction::use_on::{InteractionResult, SwingSource};
     let held = super::super::steer::held_item(cx.world.as_dyn(), player, hand);
     if super::super::saddle::try_equip_from_use(cx, player, hand) {
-        return InteractionResult::Success(SwingSource::Server);
+        return InteractionResult::Success(SwingSource::Client);
     }
-    if is_food(held) {
+    // `isFood` is the kind's own: a camel husk eats other things.
+    if super::is_food_for_mob(cx.mob(), cx.type_id(), held) {
         return if handle_eating(cx, player) {
+            cx.consume_held();
             InteractionResult::Success(SwingSource::Server)
         } else {
             InteractionResult::PassNoSuper
@@ -1160,10 +1067,14 @@ pub fn interact(
     }
     let passengers = cx.base().passenger_ids.len();
     let baby = cx.mob().is_baby();
-    if passengers < 2
-        && !baby
-        && crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id)
-    {
+    if passengers < 2 && !baby {
+        // `AbstractHorse.doPlayerRide`: the grazing ends before the player sits down.
+        if let Some(camel) = state_mut(cx.mob_mut()) {
+            camel.eating = false;
+        }
+        refresh(cx);
+        // Consumed whether or not the mount is allowed.
+        crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
         return InteractionResult::Consume;
     }
     let golden_holding =
@@ -1215,6 +1126,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32) -> bool {
         return false;
     }
     play_eating_sound(cx);
+    cx.game_event(GameEvent::EAT);
     true
 }
 
@@ -1405,6 +1317,69 @@ mod tests {
         (world, mob)
     }
 
+    /// Mounting a grazing camel ends the meal (`doPlayerRide`'s `setEating(false)`).
+    #[test]
+    fn mounting_a_grazing_camel_ends_the_meal() {
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let id = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        state_mut(m11d_mob_mut(&mut world, id)).unwrap().eating = true;
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+
+        interact(
+            &mut cx,
+            M11D_PLAYER,
+            crate::interaction::place_context::Hand::Main,
+        );
+
+        assert!(!state(m11d_mob(&world, id)).unwrap().eating);
+    }
+
+    /// A mount that is refused still consumes the click (`mobInteract` answers `CONSUME`
+    /// whatever `startRiding` said).
+    #[test]
+    fn a_refused_camel_mount_still_consumes() {
+        use crate::entity::players::PlayerPort;
+        use crate::interaction::use_on::InteractionResult;
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let id = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        let mut players = world.memory_players().clone();
+        players.set_boarding_cooldown(M11D_PLAYER, 20);
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+
+        let result = interact(
+            &mut cx,
+            M11D_PLAYER,
+            crate::interaction::place_context::Hand::Main,
+        );
+
+        assert_eq!(result, InteractionResult::Consume);
+        assert!(
+            players.vehicle(M11D_PLAYER).is_none(),
+            "the mount was refused"
+        );
+    }
+
     #[test]
     fn m11d_rd_camel_husk_rides_like_the_camel() {
         let (world, husk) = m11d_ridden("minecraft:camel_husk");
@@ -1448,66 +1423,8 @@ mod tests {
     }
 
     #[test]
-    fn m11d_rd_camel_input_is_zero_while_sitting() {
-        use crate::entity::riding::RideInput;
-        let (world, camel) = m11d_ridden("minecraft:camel");
-        let mob = m11d_mob(&world, camel);
-        let input = RideInput {
-            forward: true,
-            ..RideInput::default()
-        };
-        assert_eq!(
-            ridden_input(mob, input, world.game_time()),
-            plank_types::Vec3::new(0.0, 0.0, 1.0)
-        );
-        let sitting = CamelState {
-            last_pose_tick: -100,
-            ..CamelState::default()
-        };
-        // Sitting: no input at all.
-        assert_eq!(
-            ridden_input(
-                &Mob {
-                    species: Species::Camel(crate::entity::mob::species::CamelData {
-                        camel: sitting.clone()
-                    }),
-                    ..mob.clone()
-                },
-                input,
-                1000
-            ),
-            plank_types::Vec3::ZERO
-        );
-        // In a pose transition: still refused.
-        let transitioning = CamelState {
-            last_pose_tick: 1000,
-            ..CamelState::default()
-        };
-        assert_eq!(
-            ridden_input(
-                &Mob {
-                    species: Species::Camel(crate::entity::mob::species::CamelData {
-                        camel: transitioning
-                    }),
-                    ..mob.clone()
-                },
-                input,
-                1010
-            ),
-            plank_types::Vec3::ZERO
-        );
-    }
-
-    #[test]
-    fn m11d_rd_camel_dash_charges_and_impulses() {
+    fn m11d_rd_camel_start_jump_sets_the_dash_and_its_cooldown() {
         let (mut world, camel) = m11d_ridden("minecraft:camel");
-        world
-            .context()
-            .entities
-            .get_mut(camel)
-            .unwrap()
-            .base
-            .on_ground = true;
         let mut players = world.memory_players().clone();
         assert!(crate::entity::riding::on_jump_command(
             &mut world,
@@ -1518,21 +1435,10 @@ mod tests {
         ));
         let state = self::state(m11d_mob(&world, camel)).unwrap().clone();
         assert!(state.dashing);
-        assert_eq!(state.jump_pending, 1.0);
-        // The travel executes the pending dash: an upward and forward impulse, the cooldown.
-        let mut players = world.memory_players().clone();
-        let mut cx = MobCtx {
-            world: &mut world,
-            players: &mut players,
-            id: camel,
-        };
-        tick_ridden(&mut cx, M11D_PLAYER, plank_types::Vec3::ZERO);
-        let base = cx.base();
-        assert!(base.motion.y > 0.0, "{:?}", base.motion);
-        assert!(base.motion.z > 0.0, "{:?}", base.motion);
-        let state = self::state(cx.mob()).unwrap().clone();
         assert_eq!(state.dash_cooldown, DASH_COOLDOWN_TICKS);
-        assert_eq!(state.jump_pending, 0.0);
+        // The dash itself is the client's: the server gives the camel no motion.
+        let base = &world.context_ref().entities.get(camel).unwrap().base;
+        assert_eq!(base.motion, plank_types::Vec3::ZERO);
     }
 
     #[test]
@@ -1786,5 +1692,34 @@ mod tests {
             .count();
         assert_eq!(heard, 1, "the dash-ready sound plays once");
         assert_eq!(state(cx.mob()).unwrap().dash_cooldown, 0);
+    }
+
+    /// `setDashing(false)` passes `onSyncedDataUpdated`, which starts the cooldown anew when
+    /// it has already run out (a dash that stayed airborne past its cooldown).
+    #[test]
+    fn m11d_rd_camel_dash_ending_after_its_cooldown_starts_it_again() {
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        {
+            let camel_state = state_mut(m11d_mob_mut(&mut world, camel)).unwrap();
+            camel_state.dash_cooldown = 0;
+            camel_state.dashing = true;
+        }
+        world
+            .context()
+            .entities
+            .get_mut(camel)
+            .unwrap()
+            .base
+            .on_ground = true;
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: camel,
+        };
+        post_tick(&mut cx);
+        let after = state(cx.mob()).unwrap();
+        assert!(!after.dashing);
+        assert_eq!(after.dash_cooldown, 54);
     }
 }

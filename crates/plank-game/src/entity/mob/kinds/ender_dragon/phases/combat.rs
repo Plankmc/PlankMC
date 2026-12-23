@@ -137,35 +137,38 @@ impl StrafePhase {
 
     /// `findNewTarget`.
     fn find_new_target(&mut self, cx: &mut PhaseCx<'_>) {
-        if self.path.as_ref().is_none_or(DragonPath::is_done) {
-            let current = cx.find_closest_node();
-            let mut target = i32::try_from(current).unwrap_or(12);
-            if cx.random().next_int(8) == 0 {
-                self.clockwise = !self.clockwise;
-                target = target.wrapping_add(6);
-            }
-            if self.clockwise {
-                target = target.wrapping_add(1);
-            } else {
-                target = target.wrapping_sub(1);
-            }
-            if cx.fight.is_some_and(|fight| fight.alive_crystals > 0) {
-                target %= 12;
-                if target < 0 {
-                    target += 12;
-                }
-            } else {
-                target -= 12;
-                target &= 7;
-                target += 12;
-            }
-            let target = usize::try_from(target).unwrap_or(12);
-            self.path = cx.find_path(current, target, None);
-            if let Some(path) = &mut self.path {
-                path.advance();
-            }
+        // Only a finished (or missing) path is replaced; the dragon flies on either way.
+        let exhausted = self.path.as_ref().is_none_or(DragonPath::is_done);
+        if exhausted {
+            let start_node = cx.find_closest_node();
+            let goal_node = self.next_circle_node(cx, start_node);
+            self.path = cx
+                .find_path(start_node, goal_node, None)
+                .map(|mut planned| {
+                    planned.advance();
+                    planned
+                });
         }
         self.navigate(cx);
+    }
+
+    /// Where the circle goes from `start_node`: one step the current way round, or, one time
+    /// in eight, the other way round after crossing six nodes over.
+    fn next_circle_node(&mut self, cx: &mut PhaseCx<'_>, start_node: usize) -> usize {
+        let mut crossing = 0;
+        if cx.random().next_int(8) == 0 {
+            self.clockwise = !self.clockwise;
+            crossing = 6;
+        }
+        let step = if self.clockwise { 1 } else { -1 };
+        let unwrapped = i32::try_from(start_node).unwrap_or(12) + crossing + step;
+        // With crystals left the outer twelve nodes are circled, else the middle eight.
+        let node = if cx.fight.is_some_and(|fight| fight.alive_crystals > 0) {
+            unwrapped.rem_euclid(12)
+        } else {
+            ((unwrapped - 12) & 7) + 12
+        };
+        usize::try_from(node).unwrap_or(12)
     }
 
     /// `navigateToNextPathNode`.

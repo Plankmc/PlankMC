@@ -8,7 +8,8 @@
 //!
 //! **Growth** (`Hooks::ai_step`): while not age-locked, one tick per step; at 24000 it
 //! converts to a frog (`convertTo`, reason UNKNOWN: Paper has no tadpole transform reason in
-//! this enum). The frog then takes the variant of the biome at the conversion position,
+//! this enum); the conversion callback fudges the frog's position clear of whatever the
+//! tadpole grew beside. The frog then takes the variant of the biome at the conversion position,
 //! picked from the level random like a spawn.
 //!
 //! **Feeding** (`Hooks::interact`): frog food on a tadpole that is not age-locked advances
@@ -185,13 +186,15 @@ pub fn grow(cx: &mut MobCtx<'_>) -> bool {
     set_age(cx, age + 1)
 }
 
-/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant, the frog made
-/// persistent and the grow-up sound played by the tadpole.
+/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant; the callback makes the
+/// frog persistent, fudges it clear of whatever the tadpole grew beside (its larger box) and
+/// plays the grow-up sound of the tadpole.
 fn grow_up(cx: &mut MobCtx<'_>) -> bool {
     let Some(frog) = crate::entity::types::type_id("minecraft:frog") else {
         return false;
     };
     let pos = cx.base().pos;
+    let (prev_width, prev_height) = (cx.base().width, cx.base().height);
     // The frog takes the variant of the biome it grew up in (the design: "keeps the
     // variant by biome"), picked from the level random like a spawn.
     let block = crate::entity::ai::goal::target::block_of(pos);
@@ -215,6 +218,12 @@ fn grow_up(cx: &mut MobCtx<'_>) -> bool {
                 mob.mob.persistence_required = true;
                 super::super::spawn::sync_data(entity);
             }
+            crate::entity::physics::collide::fudge_position_after_size_change(
+                cx.world,
+                entity,
+                prev_width,
+                prev_height,
+            );
             if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.tadpole.grow_up") {
                 cx.sound(sound, 0.15, 1.0);
             }
@@ -250,6 +259,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     let ticks_left = (TICKS_TO_BE_FROG - age).max(0);
     let seconds = super::super::breeding::speed_up_seconds_when_feeding(ticks_left);
+    cx.consume_held();
     set_age(cx, age + seconds * 20);
     InteractionResult::Success(SwingSource::Server)
 }

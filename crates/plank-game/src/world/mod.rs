@@ -138,6 +138,61 @@ pub fn block_id(state: u16) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// A connected player in another level: what a death's loot can read of its killer. Kept in
+/// step with the players at every level view, so it holds plain values;
+/// [`AwayPlayer::facts`] builds the predicates' view of it when a death asks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AwayPlayer {
+    /// The profile id.
+    pub uuid: u128,
+    /// The entity id.
+    pub entity_id: i32,
+    /// The luck attribute.
+    pub luck: f32,
+    /// The feet.
+    pub feet: Vec3,
+    /// Half the width of the bounding box.
+    pub half_width: f64,
+    /// The height of the bounding box in the current pose.
+    pub height: f64,
+    /// Whether it stands on the ground.
+    pub on_ground: bool,
+    /// Whether it sneaks.
+    pub sneaking: bool,
+    /// Whether it flies in creative mode.
+    pub creative_flying: bool,
+    /// The game mode.
+    pub game_mode: plank_types::GameMode,
+    /// The keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
+    /// The main-hand stack (Looting).
+    pub main_hand: plank_items::ItemStack,
+}
+
+impl AwayPlayer {
+    /// What entity predicates read of the player.
+    pub fn facts(&self) -> crate::enchant::condition::EntityFacts {
+        let (feet, half) = (self.feet, self.half_width);
+        crate::enchant::location::player_entity_facts(
+            self.entity_id,
+            feet,
+            [
+                feet.x - half,
+                feet.y,
+                feet.z - half,
+                feet.x + half,
+                feet.y + self.height,
+                feet.z + half,
+            ],
+            self.on_ground,
+            self.sneaking,
+            self.creative_flying,
+            self.game_mode,
+            self.input,
+        )
+    }
+}
+
 /// What the rules keep for as long as the level lives (M9 design D37).
 #[derive(Debug)]
 pub struct WorldContext {
@@ -179,6 +234,13 @@ pub struct WorldContext {
     pub entities: EntityStore,
     /// Mob IDs whose last player attacker still needs its persistent UUID.
     pub pending_hurt_by_player: std::collections::BTreeSet<i32>,
+    /// Team moves queued by conversions for the application's board (see
+    /// [`crate::scoreboard::TeamTransfer`]).
+    pub pending_team_transfers: Vec<crate::scoreboard::TeamTransfer>,
+    /// The server's players in the other levels, as of the last world view
+    /// (`PlayerList.getPlayer` and `getEntityInAnyDimension` find them):
+    /// [`crate::world::BlockWorld::players`] lists this level's only.
+    pub away_players: Vec<AwayPlayer>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -189,6 +251,9 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The hand of the player using an item on a mob: lent by the application for one
+    /// interaction, `None` otherwise.
+    pub held_use: Option<crate::entity::mob::held::HeldUse>,
     /// The plain-text name of the player placing a block in progress, as a structure block
     /// reads it for its `author` (`StructureBlock.setPlacedBy`'s `createdBy`): lent by the
     /// application for one use, `None` otherwise.
@@ -414,11 +479,14 @@ impl WorldContext {
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
+            pending_team_transfers: Vec::new(),
+            away_players: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            held_use: None,
             placer_name: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
             optional_success: OptionalSuccessFlags::default(),
@@ -808,6 +876,8 @@ pub struct PlayerFacts {
     /// The entity id of the vehicle the player rides (M11d SK-R: the player side of a rider
     /// link; 26.4's explosion rules read it as `isPassenger`), `None` when it rides nothing.
     pub vehicle: Option<i32>,
+    /// `getLastClientInput`: the keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
@@ -847,6 +917,12 @@ pub struct PlayerFacts {
     pub explosion_knockback_resistance: f64,
     /// `minecraft:block_interaction_range` (the brush's view ray reads it).
     pub block_interaction_range: f64,
+    /// The movement the player's client last reported (`lastKnownClientMovement`): of the
+    /// player, or of the vehicle it steers ([`crate::entity::riding::player_known_movement`]
+    /// for `getKnownMovement`).
+    pub known_movement: Vec3,
+    /// `Player.getLuck`: the luck attribute, which death and archaeology loot read.
+    pub luck: f32,
 }
 
 impl PlayerFacts {
@@ -875,6 +951,7 @@ impl PlayerFacts {
             on_ground: true,
             in_powder_snow: false,
             vehicle: None,
+            input: crate::entity::riding::RideInput::default(),
             sprinting: false,
             swimming: false,
             invisible: false,
@@ -891,6 +968,8 @@ impl PlayerFacts {
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
             block_interaction_range: 4.5,
+            known_movement: Vec3::ZERO,
+            luck: 0.0,
         }
     }
 }

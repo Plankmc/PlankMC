@@ -126,8 +126,7 @@ fn chest_of_mut(mob: &mut super::super::Mob) -> Option<&mut ChestData> {
 }
 
 /// `AbstractChestedHorse.equipChest`: the chest flag, the pack inventory and the chest sound
-/// with the drawn pitch (the caller consumes the item when the interaction result consumes
-/// the action).
+/// with the drawn pitch.
 pub fn equip_chest(cx: &mut super::super::MobCtx<'_>, item: plank_items::ItemId) {
     if item.name() != "minecraft:chest" {
         return;

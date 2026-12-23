@@ -6,16 +6,16 @@
 //! (`fish`, with the fishing tool), the block's own table (`mine`, with the tool), or the
 //! target entity's table (`kill`); every context parameter is the one the official source
 //! builds for that source (origin, tool, this entity, the block state and block entity, the
-//! attacking and last-damage players and the magic damage source for a kill).
+//! attacking and last-damage players and the magic damage source for a kill). The command
+//! source's entity is `this` of a `fish`, `loot` or `mine` roll.
 //!
 //! The feedback counts tracked drops (one per successful placement, empty replacements
 //! included) and is not broadcast to operators; the result is that count.
 //!
-//! Differences from vanilla: a loot table id Plank does not ship is an unknown element, an
-//! inline table that references a predicate by id does not decode (no predicate registry),
-//! and a killed entity's facts carry its type, position and equipment only. In 26.4 the
-//! table argument's param-set validation is not modelled (no argument validation exists
-//! yet), so a table of the wrong param set rolls instead of failing validation. A
+//! In 26.4 a table argument that reads a parameter its source does not offer fails the
+//! parse (`argument.resource.validation_failed`).
+//!
+//! Differences from vanilla: a loot table id Plank does not load is an unknown element. A
 //! `replace block` run past the container's end fails after the slots before it, as
 //! vanilla's out-of-range `setItem` does (`command.failed`; without the Java exception text
 //! in its hover).
@@ -23,9 +23,11 @@
 use plank_brigadier::arguments::integer_min;
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
 use plank_game::enchant::condition::{EntityFacts, player_type};
+use plank_game::enchant::location::facts_from_world;
 use plank_game::entity::static_entity::StaticKind;
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::loot::entity::{default_table_id, roll_table};
+use plank_game::loot::eval::EntityRoll;
 use plank_game::loot::table::LootTable;
 use plank_game::menu::Storage;
 use plank_game::world::BlockWorld;
@@ -336,10 +338,47 @@ fn containing(pos: Vec3) -> BlockPos {
     )
 }
 
-/// Whether the source has an entity (`THIS_ENTITY`).
-fn source_has_entity(exec: &Exec<'_>) -> bool {
-    let source = exec.source();
-    source.entity.is_some() || source.store_entity.is_some()
+/// The facts of the command source's entity (`THIS_ENTITY`), with whether it is a
+/// player, as its own level knows it.
+fn source_entity(exec: &mut Exec<'_>) -> Option<(EntityFacts, bool)> {
+    let source = exec.source().clone();
+    if let Some(connection) = source.entity {
+        let state = exec.state();
+        let player = state.players.get(&connection)?;
+        let (id, level) = (player.entity_id(), player.level());
+        let found = state.in_level(level, false, |state| {
+            facts_from_world(&state.level_blocks(), EntityRef::Player(id))
+        });
+        let facts = found.flatten().unwrap_or_else(|| {
+            let mut facts = EntityFacts::at(EntityRef::Player(id), source.pos);
+            facts.type_id = player_type();
+            facts
+        });
+        return Some((facts, true));
+    }
+    let id = source.store_entity?;
+    let level = exec
+        .state()
+        .command_entities()
+        .iter()
+        .find(|view| view.id == id)
+        .map_or(source.level, |view| view.level);
+    let found = exec.state().in_level(level, false, |state| {
+        facts_from_world(&state.level_blocks(), EntityRef::Stored(id))
+    });
+    Some((found.flatten()?, false))
+}
+
+/// The entity parameters of a `fish`, `loot` or `mine` roll: the source entity as `this`.
+fn source_roll(this: &EntityFacts) -> EntityRoll<'_> {
+    EntityRoll {
+        this,
+        attacker: None,
+        direct_attacker: None,
+        source: None,
+        killed_by_player: false,
+        attacking_player: None,
+    }
 }
 
 /// The tool stack of a `fish` or `mine` branch.
@@ -423,7 +462,8 @@ fn roll_source(
             let value = context.argument::<LootTableValue>("loot_table")?.clone();
             let pos = loaded_block_pos(context, exec, "pos")?;
             let tool = resolve_tool(context, exec, source.tool)?;
-            let present = source_has_entity(exec);
+            let this = source_entity(exec);
+            let params = this.as_ref().map(|(facts, _)| source_roll(facts));
             let drops = {
                 let mut world = exec.state().level_blocks();
                 roll_table(
@@ -433,8 +473,8 @@ fn roll_source(
                     0,
                     None,
                     Some(&tool),
-                    present,
-                    None,
+                    params.is_some(),
+                    params.as_ref(),
                 )
             };
             Ok(Roll {
@@ -445,7 +485,8 @@ fn roll_source(
         SourceKind::Loot => {
             let value = context.argument::<LootTableValue>("loot_table")?.clone();
             let origin = containing(exec.source().pos);
-            let present = source_has_entity(exec);
+            let this = source_entity(exec);
+            let params = this.as_ref().map(|(facts, _)| source_roll(facts));
             let drops = {
                 let mut world = exec.state().level_blocks();
                 roll_table(
@@ -455,8 +496,8 @@ fn roll_source(
                     0,
                     None,
                     None,
-                    present,
-                    None,
+                    params.is_some(),
+                    params.as_ref(),
                 )
             };
             Ok(Roll {
@@ -467,7 +508,8 @@ fn roll_source(
         SourceKind::Mine => {
             let pos = loaded_block_pos(context, exec, "pos")?;
             let tool = resolve_tool(context, exec, source.tool)?;
-            let present = source_has_entity(exec);
+            let this = source_entity(exec);
+            let params = this.as_ref().map(|(facts, _)| source_roll(facts));
             let (state_id, table, table_id) = {
                 let world = exec.state().level_blocks();
                 let state_id = world.state(pos);
@@ -488,8 +530,8 @@ fn roll_source(
                     state_id,
                     Some(pos),
                     Some(&tool),
-                    present,
-                    None,
+                    params.is_some(),
+                    params.as_ref(),
                 )
             };
             Ok(Roll {
@@ -533,35 +575,20 @@ fn block_name_component(state: u16) -> TextComponent {
 /// The facts of a stored entity in the level being worked on, with its death loot table
 /// override and type name.
 fn stored_facts(
-    state: &ServerState,
+    state: &mut ServerState,
     id: i32,
 ) -> Option<(EntityFacts, Option<String>, Option<&'static str>)> {
     let entity = state.block_changes.context.entities.get(id)?;
-    let base = &entity.base;
-    let mut facts = EntityFacts::at(EntityRef::Stored(id), base.pos);
-    facts.type_id = u32::try_from(base.type_id).ok();
-    facts.on_ground = base.on_ground;
-    facts.on_fire = base.remaining_fire_ticks > 0;
-    facts.in_water = base.physics.in_water;
-    facts.silent = base.silent;
-    facts.fall_distance = base.fall_distance;
-    facts.tick_count = base.tick_count;
-    let mut death_table = None;
-    if let EntityKind::Mob(mob) = &entity.kind {
-        facts.baby = mob.is_baby();
-        facts.mob = true;
-        facts.equipment = plank_game::enchant::EQUIPMENT_ORDER
-            .into_iter()
-            .map(|slot| (slot, mob.mob.equipment.get(slot).clone()))
-            .filter(|(_, stack)| !stack.is_empty())
-            .collect();
-        death_table = mob
+    let type_name = plank_game::entity::types::type_name(entity.base.type_id);
+    let death_table = match &entity.kind {
+        EntityKind::Mob(mob) => mob
             .mob
             .death_loot_table
             .as_ref()
-            .map(|(table, _seed)| table.clone());
-    }
-    let type_name = plank_game::entity::types::type_name(base.type_id);
+            .map(|(table, _seed)| table.clone()),
+        _ => None,
+    };
+    let facts = facts_from_world(&state.level_blocks(), EntityRef::Stored(id))?;
     Some((facts, death_table, type_name))
 }
 
@@ -612,14 +639,17 @@ fn roll_kill(context: &Context, exec: &mut Exec<'_>) -> Result<Roll, CommandSynt
             ));
         }
     };
-    let (killer, killed_by_player) = killer_facts(exec);
+    let killer = source_entity(exec);
+    let killed_by_player = killer.as_ref().is_some_and(|(_, player)| *player);
+    let killer = killer.map(|(facts, _)| facts);
     let magic = plank_game::living::damage::DamageSource::of("minecraft:magic");
-    let entity_roll = plank_game::loot::eval::EntityRoll {
+    let entity_roll = EntityRoll {
         this: &facts,
         attacker: killer.as_ref(),
         direct_attacker: killer.as_ref(),
         source: Some(&magic),
         killed_by_player,
+        attacking_player: killer.as_ref().filter(|_| killed_by_player),
     };
     let origin = containing(exec.source().pos);
     let drops = {
@@ -639,27 +669,6 @@ fn roll_kill(context: &Context, exec: &mut Exec<'_>) -> Result<Roll, CommandSynt
         drops,
         table_id: Some(table_id),
     })
-}
-
-/// The command source entity as the kill roll's attacker, and whether it is a player
-/// (`LAST_DAMAGE_PLAYER`).
-fn killer_facts(exec: &mut Exec<'_>) -> (Option<EntityFacts>, bool) {
-    let source = exec.source().clone();
-    if let Some(connection) = source.entity {
-        let facts = exec.state().players.get(&connection).map(|player| {
-            let mut facts = EntityFacts::at(EntityRef::Player(player.entity_id()), source.pos);
-            facts.type_id = player_type();
-            facts
-        });
-        return (facts, true);
-    }
-    if let Some(id) = source.store_entity {
-        let found = exec
-            .state()
-            .in_level(source.level, false, |state| stored_facts(state, id));
-        return (found.flatten().map(|(facts, _, _)| facts), false);
-    }
-    (None, false)
 }
 
 /// Feeds the roll's drops to the target, tracking what took.
@@ -1116,5 +1125,246 @@ mod tests {
         let mut server = server();
         server.run("loot give @s fish minecraft:gameplay/fishing 0 -60 0 minecraft:fishing_rod");
         assert_eq!(server.only_key(), "commands.drop.success.single");
+    }
+
+    fn item_names(server: &mut super::super::setblock::test_support::Server) -> Vec<String> {
+        server.state.tick(std::time::Instant::now());
+        server
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(item) => Some(item.stack().item().name().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `dropChestLoot` passes the source's entity as `this`: the chicken's variant picks
+    /// the egg; a player source matches no variant.
+    #[test]
+    fn a_table_reads_the_source_entity() {
+        let mut server = server();
+        server.run("loot spawn 0.5 -60 0.5 loot minecraft:gameplay/chicken_lay");
+        assert_eq!(args(&server.chats()[0]), ["0"]);
+        server.run("summon chicken 3.5 -60 0.5 {variant:\"minecraft:cold\"}");
+        server.chats();
+        server.run(
+            "execute as @e[type=minecraft:chicken,limit=1] run loot spawn 0.5 -60 0.5 loot minecraft:gameplay/chicken_lay",
+        );
+        assert_eq!(item_names(&mut server), ["minecraft:blue_egg"]);
+    }
+
+    /// `dropKillLoot`'s `this` is the target with everything the table asks of it.
+    #[test]
+    fn kill_reads_the_wool_of_the_target() {
+        let mut server = server();
+        server.run("summon sheep 3.5 -60 0.5 {Color:14b}");
+        server.chats();
+        server.run("loot spawn 0.5 -60 0.5 kill @e[type=minecraft:sheep,limit=1]");
+        let names = item_names(&mut server);
+        assert!(
+            names.contains(&"minecraft:red_wool".to_owned()),
+            "{names:?}"
+        );
+    }
+
+    /// An inline table names the built-in predicates by id.
+    #[test]
+    fn an_inline_table_names_a_predicate() {
+        let table = "{pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stone\",condition:\"minecraft:tool/can_shear\"}]}]}";
+        let mut server = server();
+        server.run(&format!(
+            "loot spawn 0.5 -60 0.5 fish {table} 0 -60 0 minecraft:stick"
+        ));
+        assert_eq!(args(&server.chats()[0]), ["0"]);
+        server.run(&format!(
+            "loot spawn 0.5 -60 0.5 fish {table} 0 -60 0 minecraft:shears"
+        ));
+        assert_eq!(server.only_key(), "commands.drop.success.single");
+    }
+
+    /// 26.4 checks the table argument against the param set of its source; 26.3 does not.
+    #[test]
+    fn the_table_argument_is_checked_against_the_param_set_on_26_4() {
+        let mut server = server();
+        let ore = "loot give @s loot minecraft:blocks/coal_ore";
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || server.run(ore));
+        assert_eq!(server.only_key(), "commands.drop.success.single");
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run(ore);
+            assert_eq!(server.only_key(), "argument.resource.validation_failed");
+            server.run("loot give @s loot minecraft:entities/zombie");
+            assert_eq!(server.only_key(), "argument.resource.validation_failed");
+            // The tool conditions of stone are never true here, so what they guard is
+            // not checked.
+            server.run("loot give @s loot minecraft:blocks/stone");
+            assert_eq!(server.only_key(), "commands.drop.success.single");
+            server.run("loot give @s fish minecraft:gameplay/fishing 0 -60 0");
+            assert_eq!(server.only_key(), "commands.drop.success.single");
+        });
+    }
+
+    /// The official codec parses an inline table with registry lookups and every entity
+    /// sub-predicate it has; what Plank cannot read fails to parse rather than drop nothing.
+    #[test]
+    fn an_inline_table_is_refused_when_it_cannot_be_read() {
+        let mut server = server();
+        for entry in [
+            "{type:\"minecraft:loot_table\",value:\"minecraft:nope\"}",
+            "{type:\"minecraft:item\",name:\"minecraft:stone\",condition:{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{nope:{}}}}",
+        ] {
+            server.run(&format!(
+                "loot give @s loot {{pools:[{{rolls:1,entries:[{entry}]}}]}}"
+            ));
+            assert_eq!(
+                server.only_key(),
+                "argument.resource_or_id.failed_to_parse",
+                "{entry}"
+            );
+        }
+    }
+
+    /// An inline table takes the component predicates the game can evaluate, as the official
+    /// codec does, here the colour of the sheep that runs the command.
+    #[test]
+    fn an_inline_table_reads_a_component_predicate() {
+        let table = |components: &str| {
+            format!(
+                "{{pools:[{{rolls:1,entries:[{{type:\"minecraft:item\",name:\"minecraft:stone\",condition:{{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{{\"minecraft:components\":{{{components}}}}}}}}}]}}]}}"
+            )
+        };
+        let mut server = server();
+        server.run("summon minecraft:sheep 0.5 -60 0.5 {Color:14b}");
+        server.chats();
+        let as_sheep = "execute as @e[type=minecraft:sheep,limit=1] run loot give @a loot";
+        let stones = |server: &super::super::setblock::test_support::Server| {
+            let items = &server.state.players[&1].inventory().items;
+            (0..36)
+                .filter_map(|slot| items.stack(slot))
+                .map(|stack| stack.count())
+                .sum::<i32>()
+        };
+        server.run(&format!(
+            "{as_sheep} {}",
+            table("\"minecraft:sheep/color\":\"blue\"")
+        ));
+        server.chats();
+        assert_eq!(stones(&server), 0, "the sheep is not blue");
+        server.run(&format!("{as_sheep} {}", table("\"sheep/color\":\"red\"")));
+        server.chats();
+        assert_eq!(stones(&server), 1);
+        // What the game cannot evaluate still fails the parse.
+        for refused in [
+            "\"minecraft:custom_name\":\"x\"",
+            "\"minecraft:sheep/color\":\"purpleish\"",
+            "\"minecraft:frog/variant\":\"minecraft:nope\"",
+        ] {
+            server.run(&format!("loot give @s loot {}", table(refused)));
+            assert_eq!(
+                server.only_key(),
+                "argument.resource_or_id.failed_to_parse",
+                "{refused}"
+            );
+        }
+    }
+
+    /// 26.4: a function that reads a parameter the source lacks fails the check; a composite's
+    /// functions are not checked when its condition cannot pass.
+    #[test]
+    fn the_check_follows_each_function_and_entry_on_26_4() {
+        let entry = |entry: &str| format!("{{pools:[{{rolls:1,entries:[{entry}]}}]}}");
+        let item = |modifier: &str| {
+            entry(&format!(
+                "{{type:\"minecraft:item\",name:\"minecraft:book\",modifier:[{modifier}]}}"
+            ))
+        };
+        let refused = [
+            item("{type:\"minecraft:set_name\",name:\"x\",entity:\"attacker\"}"),
+            item("{type:\"minecraft:enchant_randomly\",include_additional_cost_component:true}"),
+            item(
+                "{type:\"minecraft:enchant_with_levels\",levels:5,include_additional_cost_component:true}",
+            ),
+        ];
+        let dead = entry(
+            "{type:\"minecraft:alternatives\",condition:{type:\"minecraft:killed_by_player\"},modifier:[{type:\"minecraft:set_name\",name:\"x\",entity:\"attacker\"}],children:[{type:\"minecraft:empty\"}]}",
+        );
+        let mut server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for table in &refused {
+                server.run(&format!("loot give @s loot {table}"));
+                assert_eq!(
+                    server.only_key(),
+                    "argument.resource.validation_failed",
+                    "{table}"
+                );
+            }
+            // No stack: the official feedback for any number but one.
+            server.run(&format!("loot give @s loot {dead}"));
+            assert_eq!(server.only_key(), "commands.drop.success.multiple");
+        });
+        // 26.3 has no check, and no source offers the cost's parameter.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            server.run(&format!("loot spawn 0.5 -60 0.5 loot {}", refused[2]));
+            server.chats();
+        });
+        server.state.tick(std::time::Instant::now());
+        let costs: Vec<bool> = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(item) => Some(
+                    item.stack()
+                        .get(plank_items::ComponentType::ADDITIONAL_TRADE_COST)
+                        .is_some(),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(costs, [false]);
+    }
+
+    /// The trial spawner reward tables are registered tables like any other.
+    #[test]
+    fn a_spawner_table_is_offered() {
+        let mut server = server();
+        server.run("loot give @s loot minecraft:spawners/trial_chamber/key");
+        assert_eq!(server.only_key(), "commands.drop.success.single");
+        assert!(
+            plank_game::loot::table_ids()
+                .contains(&"minecraft:spawners/trial_chamber/key".to_owned())
+        );
+    }
+
+    /// Tab completion parses with the lazy validator, so a table the source cannot use does
+    /// not stop the suggestions of the arguments after it.
+    #[test]
+    fn suggestions_go_on_after_a_table_that_fails_the_check() {
+        let server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let source = server.state.player_source(1).unwrap();
+            let registry = std::sync::Arc::clone(&server.state.commands);
+            let answer =
+                super::super::admin_common::with_suggestion_data(&server.state, Vec::new(), || {
+                    crate::game::commands::suggest::suggest(
+                        registry.dispatcher(),
+                        source,
+                        1,
+                        "loot spawn 0 0 0 fish minecraft:blocks/coal_ore 0 0 0 ",
+                    )
+                });
+            let texts: Vec<String> = answer
+                .expect("suggestions")
+                .suggestions
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect();
+            assert!(texts.contains(&"mainhand".to_owned()), "{texts:?}");
+        });
     }
 }

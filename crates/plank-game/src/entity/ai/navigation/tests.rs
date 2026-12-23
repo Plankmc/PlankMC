@@ -474,8 +474,13 @@ fn the_failure_throttle_after_10_failures() {
         assert!(!nav.move_to_entity(mob, target, 1.0));
         assert_eq!(nav.pathfind_failures, 11, "throttled, no search");
     });
-    world.set_game_time(40);
     world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+    // The 40 ticks are server ticks: they pass in a frozen game too.
+    world.context().entities.activation.set_server_tick(39);
+    with_mob(&mut world, id, |mob| {
+        assert!(!nav.move_to_entity(mob, target, 1.0));
+    });
+    world.context().entities.activation.set_server_tick(40);
     with_mob(&mut world, id, |mob| {
         assert!(nav.move_to_entity(mob, target, 1.0));
         assert_eq!(nav.pathfind_failures, 0);
@@ -557,4 +562,21 @@ fn collision_volumes_compare_by_union() {
     assert!(!same_volume(&[full], &[bottom]));
     assert!(same_volume(&[], &[]));
     assert!(!same_volume(&[], &[bottom]));
+}
+
+#[test]
+fn move_to_drops_a_missing_path_and_refuses_a_finished_one() {
+    let mut world = floor_world();
+    let id = add(&mut world, "zombie", Vec3::new(0.5, 1.0, 0.5));
+    let mut nav = PathNavigation::for_type(type_id("zombie"), 35.0);
+    with_mob(&mut world, id, |mob| {
+        assert!(nav.move_to_path(mob, Some(straight_path(5)), 1.0));
+        assert!(!nav.move_to_path(mob, None, 2.0));
+        assert!(nav.path().is_none());
+        let mut walked = straight_path(3);
+        walked.next = 3;
+        assert!(!nav.move_to_path(mob, Some(walked), 2.0));
+        assert_eq!(nav.path().unwrap().nodes.len(), 3);
+    });
+    assert_eq!(nav.speed_modifier(), 1.0);
 }

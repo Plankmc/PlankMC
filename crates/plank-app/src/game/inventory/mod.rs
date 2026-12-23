@@ -25,6 +25,7 @@ pub(crate) mod handlers;
 mod tests;
 
 use bytes::Bytes;
+use plank_game::entity::EntityRef;
 use plank_game::entity::item::{JavaRandom, player_drop};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::persist::{LoadedItems, encode_items};
@@ -32,7 +33,9 @@ use plank_game::inventory::player::{ItemDrop, PlayerInventory};
 use plank_game::loot::random::RandomSource;
 use plank_game::menu::{MenuOutput, MenuPacket, PlayerMenus, PlayerState};
 use plank_game::world::events::{SoundSource, WorldEvent, WorldEvents};
+use plank_game::world::game_event::post_equip_event;
 use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::registry::Holder;
 use plank_ports::{ConnectionId, PlayerItems};
 use plank_protocol::packets::play::block::sound_coord;
@@ -211,6 +214,28 @@ enum Effect {
     Award(plank_game::menu::MenuAward),
 }
 
+impl ServerState {
+    /// The equip game event of the player of `connection` for a `slot` that went from `old`
+    /// to `new` (only the armor slots are told).
+    pub(in crate::game) fn post_player_equip(
+        &mut self,
+        connection: ConnectionId,
+        slot: EquipmentSlot,
+        old: &ItemStack,
+        new: &ItemStack,
+    ) {
+        // No listener in the level: no world view to build.
+        if self.block_changes.context.game_events.is_empty() {
+            return;
+        }
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let wearer = EntityRef::Player(player.entity_id());
+        post_equip_event(&mut self.level_blocks(), wearer, slot, old, new);
+    }
+}
+
 /// Delivers what a packet handler's menu operation produced, in vanilla's order: the packets,
 /// with each sound played and each drop spawned at once at the point where it happened (see
 /// the module documentation).
@@ -222,7 +247,11 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
         sounds,
         refused_locked: _,
         awards,
+        equips,
     } = out;
+    for equip in equips {
+        state.post_player_equip(connection, equip.slot, &equip.previous, &equip.new);
+    }
     let end = packets.len();
     let mut effects: Vec<(usize, Effect)> = sounds
         .into_iter()
@@ -273,10 +302,17 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                     }
                 };
                 let except = menu_sound.except_player.then_some(connection);
-                if let Holder::Reference(sound) = menu_sound.sound {
+                let sound = match menu_sound.sound {
+                    Holder::Reference(sound) => SoundEventRef::registry(sound.id()),
+                    Holder::Direct(direct) => Some(SoundEventRef::Direct {
+                        location: direct.sound_id,
+                        fixed_range: direct.range,
+                    }),
+                };
+                if let Some(sound) = sound {
                     play_sound_now_except(
                         state,
-                        sound.id(),
+                        sound,
                         SoundSource::Players,
                         pos,
                         menu_sound.volume,
@@ -360,6 +396,9 @@ pub(crate) fn play_sound_now(
     volume: f32,
     pitch: f32,
 ) {
+    let Some(sound) = SoundEventRef::registry(sound) else {
+        return;
+    };
     play_sound_now_except(state, sound, source, pos, volume, pitch, None);
 }
 
@@ -367,16 +406,14 @@ pub(crate) fn play_sound_now(
 /// `Player.playSound`, which passes the player itself as the excepted entity).
 pub(crate) fn play_sound_now_except(
     state: &mut ServerState,
-    sound: u32,
+    sound: SoundEventRef,
     source: SoundSource,
     pos: [f64; 3],
     volume: f32,
     pitch: f32,
     except: Option<ConnectionId>,
 ) {
-    let Some(sound) = SoundEventRef::registry(sound) else {
-        return;
-    };
+    let range = crate::game::broadcast::sound_range(&sound, volume);
     let packet = Sound {
         sound,
         source: VarInt(source as i32),
@@ -387,7 +424,6 @@ pub(crate) fn play_sound_now_except(
         pitch,
         seed: state.block_changes.next_seed(),
     };
-    let range = 16.0 * f64::from(volume.max(1.0));
     let mut ids: Vec<ConnectionId> = state
         .players
         .iter()
@@ -463,7 +499,10 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
             }),
             // The outbox carries the inline form too; the event draws the seed either way.
             Holder::Direct(direct) => events.push(WorldEvent::DirectSound {
-                location: direct.sound_id,
+                sound: plank_game::world::events::DirectSound {
+                    location: direct.sound_id,
+                    fixed_range: direct.range,
+                },
                 source: SoundSource::Players,
                 pos,
                 volume,
@@ -474,30 +513,36 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
     }
 }
 
+/// One player's container menu broadcast now: `containerMenu.broadcastChanges`
+/// (the menu tick's slot diffs and the inventory listener, in that order).
+pub(crate) fn broadcast_menu_now(state: &mut ServerState, connection: ConnectionId) {
+    let mut out = MenuOutput::default();
+    // A container menu lends its storage (M7 W4-M).
+    super::containers::with_menus(state, connection, |menus, items, external, _| {
+        menus.tick(items, external, &mut out);
+    });
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
+    super::recipes::inventory_changed(
+        player,
+        state
+            .world
+            .level_state
+            .rules()
+            .get_bool("show_advancement_messages"),
+    );
+    deliver_to(player, &mut state.block_changes.context.events, out);
+}
+
 /// D7 step 6b for items: each player's container menu broadcast (with Paper's window-0
 /// resync while another menu is open), then equipment changes to the trackers.
 pub(crate) fn tick(state: &mut ServerState) {
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
     for connection in &connections {
-        let mut out = MenuOutput::default();
-        // A container menu lends its storage (M7 W4-M).
-        super::containers::with_menus(state, *connection, |menus, items, external, _| {
-            menus.tick(items, external, &mut out);
-        });
-        let Some(player) = state.players.get_mut(connection) else {
-            continue;
-        };
-        // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
-        super::recipes::inventory_changed(
-            player,
-            state
-                .world
-                .level_state
-                .rules()
-                .get_bool("show_advancement_messages"),
-        );
-        deliver_to(player, &mut state.block_changes.context.events, out);
+        broadcast_menu_now(state, *connection);
     }
     // A player who picked an item up this tick is checked at the next tick, like vanilla
     // (its check runs before the pickup), so others see the item's removal first.
@@ -572,6 +617,32 @@ pub(crate) fn before_quit_save(events: &mut WorldEvents, player: &mut Player) {
     // The connection is gone: only the drops matter.
     out.packets.clear();
     deliver_to(player, events, out);
+}
+
+/// The open menu closes and window 0 is emptied into the inventory as for a player that is
+/// still there, however it is leaving (a kick or a closed connection marks it disconnected
+/// first): the stacks on the cursor and in the 2x2 grid stay with it.
+pub(in crate::game) fn return_held_stacks(state: &mut ServerState, connection: ConnectionId) {
+    let Some(leaving) = state
+        .players
+        .get_mut(&connection)
+        .map(|player| player.swap_disconnected(false))
+    else {
+        return;
+    };
+    let mut out = MenuOutput::default();
+    super::containers::close_previous_menu(state, connection, &mut out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        let menu_state = player_state(player);
+        let inv = player.inventory_mut();
+        inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
+    }
+    deliver_now(state, connection, out);
+    if let Some(player) = state.players.get_mut(&connection)
+        && leaving
+    {
+        player.swap_disconnected(true);
+    }
 }
 
 /// After the quit save, vanilla's `Player.remove` closes window 0: the 2x2 grid's items are

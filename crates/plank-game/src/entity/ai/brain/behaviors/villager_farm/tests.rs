@@ -402,3 +402,33 @@ fn m11e_bf_share_throws_only_the_excess_past_twenty_four() {
     assert_eq!(thrown.len(), 1);
     assert_eq!(thrown[0].count(), 6, "only the part above twenty-four goes");
 }
+
+/// The farmer's hand changes are announced: bone meal is not equippable, so both taking it
+/// and putting it away are `unequip` (`onEquipItem`).
+#[test]
+fn bone_meal_in_the_farmers_hand_is_announced() {
+    use crate::world::game_event::GameEvent;
+
+    fn hand_events(h: &mut Harness) -> Vec<GameEvent> {
+        h.world
+            .take_game_events()
+            .into_iter()
+            .map(|post| post.event)
+            .filter(|event| [GameEvent::EQUIP, GameEvent::UNEQUIP].contains(event))
+            .collect()
+    }
+
+    let mut h = harness();
+    h.world.put(BlockPos::new(0, 63, 0), aged("wheat", 0));
+    give(&mut h, "minecraft:bone_meal", 2);
+    set_tick_count(&mut h, 10);
+    h.world.listen(BlockPos::new(0, 67, 0), 16);
+    let mut memories = memories();
+    let mut kind = VillagerBehavior::USE_BONEMEAL;
+    assert!(h.run(|cx| kind.check_extra(cx, &mut memories)));
+    h.world.take_game_events();
+    h.run(|cx| kind.start(cx, &mut memories, 50));
+    assert_eq!(hand_events(&mut h), [GameEvent::UNEQUIP]);
+    h.run(|cx| kind.stop(cx, &mut memories, 51));
+    assert_eq!(hand_events(&mut h), [GameEvent::UNEQUIP]);
+}

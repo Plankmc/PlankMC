@@ -621,6 +621,12 @@ pub(crate) fn refresh_brain(mob: &mut MobCtx<'_>, brain: &mut Brain) {
 
 /// `Villager.tick`'s tail: the unhappy counter and the gossip decay clock.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
+    count_down_unhappy(cx);
+    decay_gossip_and_sync(cx);
+}
+
+/// The unhappy counter's countdown.
+pub(crate) fn count_down_unhappy(cx: &mut MobCtx<'_>) {
     let unhappy = state(cx.mob()).map_or(0, |state| state.unhappy_counter);
     if unhappy > 0 {
         if let Some(state) = state_mut(cx.mob_mut()) {
@@ -634,13 +640,17 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
                 .set_typed(type_id, slot, DataValue::Int(value));
         }
     }
+}
+
+/// `maybeDecayGossip`, and the synched values following the record.
+pub(crate) fn decay_gossip_and_sync(cx: &mut MobCtx<'_>) {
+    let type_id = cx.type_id();
     let game_time = cx.game_time();
     if let Some(state) = state_mut(cx.mob_mut()) {
         state.maybe_decay_gossip(game_time);
     }
     // Profession, level and finalized changes (job site, level up, cure) reach the clients:
     // the synched values follow the record every tick; unchanged values stay clean.
-    let type_id = cx.type_id();
     if let Some((unhappy, villager, finalized)) =
         state(cx.mob()).map(|state| (state.unhappy_counter, state.data, state.finalized))
     {

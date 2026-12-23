@@ -122,7 +122,6 @@ fn use_main(
         signs: &mut signs,
         random: &mut random,
         containers: &mut hook,
-        sequences: None,
         hotbar: None,
     };
     use_item_on(world, &mut context, Hand::Main, stack, off_hand, at)
@@ -1133,4 +1132,31 @@ fn cocoa_jigsaw_frogspawn_and_copper_golem_statues() {
     // Copper golem statues face the player, waterlogged in water.
     place(&mut world, &who, "copper_golem_statue", top(p(2, -1, 2)));
     assert_eq!(get(world.state(p(2, 0, 2)), "facing"), Some("south"));
+}
+
+/// The rooted dirt roots are popped from the clicked face, which does nothing while
+/// `block_drops` is off (`Block.popResource`).
+#[test]
+fn tilling_rooted_dirt_obeys_block_drops() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.context().rules.block_drops = false;
+    world.put(p(8, 0, 0), s("rooted_dirt"));
+    let mut hoe = item("iron_hoe");
+    use_main(
+        &mut world,
+        &survivor(),
+        &mut hoe,
+        &ItemStack::EMPTY,
+        top(p(8, 0, 0)),
+    );
+    assert_eq!(world.state(p(8, 0, 0)), s("dirt"));
+    assert!(
+        !world
+            .context()
+            .events
+            .events()
+            .iter()
+            .any(|e| matches!(e, WorldEvent::SpawnItem { .. }))
+    );
 }

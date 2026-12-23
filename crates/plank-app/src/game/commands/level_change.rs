@@ -107,7 +107,13 @@ pub(crate) fn change_level(
         });
         return Ok(());
     }
-    // The command moves through `teleportTo`, which resets the flying counter on success.
+    // The command moves through `teleportTo`: a sleeping player leaves its bed first, in
+    // the level it sleeps in, and the flying counter restarts on success.
+    if let Some(current) = exec.state().player_level(connection) {
+        with_level(exec, current, |exec| {
+            exec.state().wake_player(connection, true, true);
+        });
+    }
     let transition = LevelTransition::new(level, pos, rot.0, rot.1)
         .with_relatives(relatives)
         .with_reset_flying_ticks();
@@ -131,6 +137,15 @@ pub(crate) fn change_entity_level(
     rot: (f32, f32),
     relatives: i32,
 ) -> Result<(), CommandSyntaxError> {
+    // A target already gone (a vehicle's move recreates its passenger under a new id)
+    // is skipped silently: official `Entity.teleport` returns null for a removed entity
+    // and `performTeleport` goes on.
+    let present = exec.state().in_level(from, false, |state| {
+        state.block_changes.context.entities.get(id).is_some()
+    });
+    if present == Some(false) {
+        return Ok(());
+    }
     match exec
         .state()
         .teleport_stored_across(from, id, level, pos, rot.0, rot.1, relatives)

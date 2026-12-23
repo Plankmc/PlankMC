@@ -18,7 +18,10 @@
 //! * `wander_2000_path_200`: the same plus 200 zombies that always path: whenever a pather's
 //!   navigation is done it is sent (`Navigator::move_to_pos`) to a random point 12 to 24
 //!   blocks away; a failed search waits 20 ticks before the next one. Those path searches run
-//!   inside the timed region.
+//!   inside the timed region;
+//! * `villagers_200_near` and `villagers_200_outside`: 200 adult villagers on the same floor,
+//!   with the player grid (all in range) and with one player 100 blocks beyond the floor's
+//!   edge (all outside the activation range, where they still tick their brains).
 //!
 //! Each scenario runs 100 untimed warm-up ticks, then 400 timed ticks of
 //! [`MemoryWorld::step`] (the whole tick: scheduled and random ticks, block events, the entity
@@ -97,8 +100,9 @@ fn state(name: &str) -> u16 {
     plank_data::blocks::default_state(name).expect("block state")
 }
 
-/// The floor, the pillars and the players; returns the world and the pillar columns.
-fn build_world(rng: &mut Rng) -> (MemoryWorld, Vec<bool>) {
+/// The floor, the pillars and the players; returns the world and the pillar columns. With
+/// `outside` the grid gives way to one player beyond the floor's edge.
+fn build_world(rng: &mut Rng, outside: bool) -> (MemoryWorld, Vec<bool>) {
     let mut world = MemoryWorld::new();
     world.seed_randoms(1, 2, 3);
     let stone = state("minecraft:stone");
@@ -115,7 +119,13 @@ fn build_world(rng: &mut Rng) -> (MemoryWorld, Vec<bool>) {
         }
     }
     let mut id = FIRST_PLAYER_ID;
-    let mut x = PLAYER_GRID / 2;
+    if outside {
+        let feet = Vec3::new(-99.5, f64::from(FLOOR_Y + 1), 100.5);
+        let mut facts = PlayerFacts::standing(id, feet);
+        facts.game_mode = GameMode::Creative;
+        world.add_player(facts);
+    }
+    let mut x = if outside { SIZE } else { PLAYER_GRID / 2 };
     while x < SIZE {
         let mut z = PLAYER_GRID / 2;
         while z < SIZE {
@@ -237,7 +247,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 fn run(name: &str, wanderers: usize, pathers: usize) {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let (mut world, pillar) = build_world(&mut rng);
+    let (mut world, pillar) = build_world(&mut rng, false);
     for i in 0..wanderers {
         let pos = free_spot(&mut rng, &pillar);
         world.add_mob(SPECIES[i % SPECIES.len()], pos);
@@ -286,11 +296,47 @@ fn run(name: &str, wanderers: usize, pathers: usize) {
     }
 }
 
+/// 200 villagers past their first 200 ticks. The warm-up is 200 ticks, so that the first
+/// inactive wake-ups are over before the timing starts.
+fn run_villagers(name: &str, outside: bool) {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let (mut world, pillar) = build_world(&mut rng, outside);
+    for _ in 0..200 {
+        let pos = free_spot(&mut rng, &pillar);
+        let id = world.add_mob("minecraft:villager", pos);
+        if let Some(entity) = world.context().entities.get_mut(id) {
+            entity.base.tick_count = 1000;
+            entity.base.on_ground = true;
+        }
+    }
+    for _ in 0..2 * WARMUP_TICKS {
+        world.step(1);
+    }
+    let mut ticks: Vec<f64> = (0..TIMED_TICKS)
+        .map(|_| {
+            let start = Instant::now();
+            world.step(1);
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    let mean = ticks.iter().sum::<f64>() / ticks.len() as f64;
+    ticks.sort_by(f64::total_cmp);
+    println!(
+        "{name}: mean {mean:.2} ms/tick, median {:.2}, p90 {:.2}, max {:.2} ({TIMED_TICKS} ticks, {} mobs at the end)",
+        percentile(&ticks, 0.5),
+        percentile(&ticks, 0.9),
+        ticks[ticks.len() - 1],
+        count_mobs(&mut world),
+    );
+}
+
 fn main() {
     // The in-memory worlds and the mob tick read dimension types and synchronized
     // registries from the official server jars.
     plank_mojang::testing::install_registries().expect("official server jar");
     run("empty", 0, 0);
+    run_villagers("villagers_200_near", false);
+    run_villagers("villagers_200_outside", true);
     run("wander_2000", WANDERERS, 0);
     run("wander_2000_path_200", WANDERERS, PATHERS);
 }

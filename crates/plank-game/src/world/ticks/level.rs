@@ -60,6 +60,8 @@ pub struct LevelTicks {
     next_trigger: HashMap<ChunkPos, i64>,
     /// `toRunThisTick`: the collected ticks that have not run yet.
     to_run: VecDeque<ScheduledTick>,
+    /// `alreadyRunThisTick`: the collected ticks taken to run during this run.
+    already_run: Vec<ScheduledTick>,
     /// `toRunThisTickSet`: `(type, position)` of `to_run`, built on the first query.
     will_tick: OnceLock<HashSet<(u32, BlockPos)>>,
 }
@@ -78,6 +80,7 @@ impl LevelTicks {
             registered: HashSet::new(),
             next_trigger: HashMap::new(),
             to_run: VecDeque::new(),
+            already_run: Vec::new(),
             will_tick: OnceLock::new(),
         }
     }
@@ -143,10 +146,17 @@ impl LevelTicks {
         self.to_run.len()
     }
 
+    /// This run's ticks, in the order `copyAreaFrom` reads them: those already taken to run
+    /// (the running one included), then those still waiting. Empty outside a run.
+    pub fn in_flight(&self) -> impl Iterator<Item = &ScheduledTick> {
+        self.already_run.iter().chain(&self.to_run)
+    }
+
     /// The next collected tick to run (`runCollectedTicks`): it leaves the will-tick set, and
     /// the set is rebuilt on the next query once it runs empty.
     fn next_to_run(&mut self) -> Option<ScheduledTick> {
         let tick = self.to_run.pop_front()?;
+        self.already_run.push(tick.clone());
         if let Some(set) = self.will_tick.get_mut() {
             set.remove(&(tick.kind, tick.pos));
             if set.is_empty() {
@@ -159,6 +169,7 @@ impl LevelTicks {
     /// `cleanupAfterTick`.
     fn cleanup(&mut self) {
         self.to_run.clear();
+        self.already_run.clear();
         self.will_tick = OnceLock::new();
     }
 }

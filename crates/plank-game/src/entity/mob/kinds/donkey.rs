@@ -132,33 +132,16 @@ impl super::d1::Hooks for Hooks {
         crate::entity::mob::kinds::horse::can_jump(mob)
     }
 
-    fn on_player_jump(&self, cx: &mut super::super::MobCtx<'_>, power: i32) {
-        crate::entity::mob::kinds::horse::on_player_jump(cx, power);
-    }
-
-    fn handle_start_jump(&self, cx: &mut super::super::MobCtx<'_>, scale: f32) {
-        crate::entity::mob::kinds::horse::handle_start_jump(cx, scale);
+    fn handle_start_jump(&self, cx: &mut super::super::MobCtx<'_>) {
+        crate::entity::mob::kinds::horse::handle_start_jump(cx);
     }
 
     fn handle_stop_jump(&self, cx: &mut super::super::MobCtx<'_>) {
         crate::entity::mob::kinds::horse::handle_stop_jump(cx);
     }
 
-    fn tick_ridden(&self, cx: &mut super::super::MobCtx<'_>, rider: i32, input: plank_types::Vec3) {
-        crate::entity::mob::kinds::horse::tick_ridden(cx, rider, input);
-    }
-
-    fn ridden_input(
-        &self,
-        mob: &super::super::Mob,
-        input: crate::entity::riding::RideInput,
-        _game_time: i64,
-    ) -> plank_types::Vec3 {
-        crate::entity::mob::kinds::horse::ridden_input(mob, input)
-    }
-
-    fn ridden_speed(&self, mob: &super::super::Mob, _rider_sprinting: bool) -> f32 {
-        crate::entity::mob::kinds::horse::ridden_speed(mob)
+    fn tick_ridden(&self, cx: &mut super::super::MobCtx<'_>, rider: i32) {
+        crate::entity::mob::kinds::horse::tick_ridden(cx, rider);
     }
 
     fn get_breed_offspring(
@@ -207,15 +190,16 @@ pub fn interact(
     crate::entity::mob::kinds::horse::interact(cx, player, hand)
 }
 
-/// The chest branch of the interaction: `Some` when a chest was equipped (the caller consumes
-/// the item), `None` when the abstract horse's rules apply instead.
+/// The chest branch of the interaction: `Some` when a chest was equipped, `None` when the
+/// abstract horse's rules apply instead.
 fn chest_use(
     cx: &mut super::super::MobCtx<'_>,
     player: i32,
     hand: crate::interaction::place_context::Hand,
 ) -> Option<crate::interaction::use_on::InteractionResult> {
     use crate::interaction::use_on::{InteractionResult, SwingSource};
-    if cx.base().vehicle.is_some() || cx.mob().is_baby() {
+    // `isVehicle`: carrying a rider.
+    if !cx.base().passenger_ids.is_empty() {
         return None;
     }
     let sneaking = cx
@@ -225,7 +209,20 @@ fn chest_use(
         .find(|facts| facts.entity_id == player)
         .is_some_and(|facts| facts.sneaking);
     let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
-    if tamed && sneaking {
+    let baby = cx.mob().is_baby();
+    if tamed && sneaking && !baby {
+        return None;
+    }
+    // A foal whose player holds a golden dandelion in either hand goes to the `Animal`
+    // rules.
+    let golden =
+        super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|facts| {
+            facts
+                .hands
+                .iter()
+                .any(|held| held.name() == "minecraft:golden_dandelion")
+        });
+    if baby && golden {
         return None;
     }
     let item = super::cow::hand_item(cx, player, hand)?;
@@ -239,6 +236,7 @@ fn chest_use(
         return None;
     }
     abstract_chested_horse::equip_chest(cx, item);
+    cx.consume_held();
     Some(InteractionResult::Success(SwingSource::Server))
 }
 

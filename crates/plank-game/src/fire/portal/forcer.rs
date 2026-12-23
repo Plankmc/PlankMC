@@ -371,27 +371,25 @@ fn can_host_frame(
     offset: i32,
     loaded: &mut HashSet<ChunkPos>,
 ) -> bool {
-    for width in -1..3 {
-        for height in -1..4 {
-            let pos = BlockPos::new(
-                origin.x + direction.0 * width + clockwise.0 * offset,
-                origin.y + height,
-                origin.z + direction.1 * width + clockwise.1 * offset,
+    // Columns first, bottom to top; the first failing cell ends the walk, so later cells
+    // load no chunk.
+    (-1..3)
+        .flat_map(|along| (-1..4).map(move |up| (along, up)))
+        .all(|(along, up)| {
+            let cell = BlockPos::new(
+                origin.x + direction.0 * along + clockwise.0 * offset,
+                origin.y + up,
+                origin.z + direction.1 * along + clockwise.1 * offset,
             );
-            loaded.insert(pos.chunk());
-            let state = world.state(pos);
-            if !is_destroyable(state) {
-                return false;
-            }
-            if height < 0 && !is_solid(state) {
-                return false;
-            }
-            if height >= 0 && !can_replace(world, pos) {
-                return false;
-            }
-        }
-    }
-    true
+            loaded.insert(cell.chunk());
+            let found = world.state(cell);
+            is_destroyable(found)
+                && if up < 0 {
+                    is_solid(found)
+                } else {
+                    can_replace(world, cell)
+                }
+        })
 }
 
 /// Paper's `BlockStateListPopulator`: writes kept in order, a position written again moving

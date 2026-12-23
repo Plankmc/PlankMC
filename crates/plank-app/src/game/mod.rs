@@ -28,6 +28,7 @@ mod debug;
 mod end;
 mod entities;
 mod environment;
+mod game_events;
 mod interaction;
 mod inventory;
 mod jigsaw_blocks;
@@ -73,6 +74,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use plank_game::loot::random::RandomSequences;
 use plank_ports::{
     ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, MapsSave, Outbound,
     PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
@@ -695,6 +697,10 @@ impl ServerState {
                     changes.context.features = features;
                 }
                 changes.context.hooks = hooks;
+                // `MinecraftServer.randomSequences`: seeded with the world seed, then handed
+                // from level to level (`BlockChanges::hand_over_shared`).
+                changes.context.loot_sequences =
+                    RandomSequences::from_saved(world_seed, info.random_sequences.as_ref());
                 changes.context.award = Box::new(awards.clone());
                 changes
             },
@@ -755,6 +761,8 @@ impl ServerState {
     fn apply_server_settings(&mut self) {
         self.tracking
             .set_broadcast_range_percentage(self.settings.broadcast_range_percentage());
+        self.tracking
+            .set_server_view_distance(i32::from(self.settings.view_distance));
         self.world
             .chunks
             .world_border
@@ -892,6 +900,20 @@ impl ServerState {
             .get(&connection)
             .is_some_and(Player::is_disconnected)
         {
+            return;
+        }
+        // A player whose exit from the end waits for chunks has left the end: nothing it
+        // sends acts on the world until it arrives (`player::respawn_hold`).
+        if self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+            && !passes_while_waiting(&packet)
+        {
+            // The client predicted its block changes: the acknowledgement takes them back.
+            if let Some(sequence) = predicted_sequence(&packet) {
+                self.block_changes.ack(connection, sequence);
+            }
             return;
         }
         // Paper's all-packets limiter runs on the network readers (play and
@@ -1610,12 +1632,39 @@ impl ServerState {
         now: Instant,
         previous_name: Option<&str>,
     ) {
+        if !self.game_data_built(&request) {
+            return;
+        }
         if !self.has_level(spawn.level) {
             spawn.level = LevelId::OVERWORLD;
         }
         self.in_level(spawn.level, false, |state| {
             state.place_player_in_level(request, spawn, now, previous_name);
         });
+    }
+
+    /// Whether the running release's recipes and advancements stand; the first join builds
+    /// them, and placing a player needs both. When one cannot be built the data is unusable:
+    /// the joining client is told why and the server is asked to stop, so nothing of this
+    /// player is loaded or saved.
+    fn game_data_built(&mut self, request: &JoinRequest) -> bool {
+        let version = plank_data::game_data::current();
+        let built = plank_game::recipe::try_manager_of(version)
+            .map(drop)
+            .and_then(|()| plank_game::advancement::AdvancementManager::try_of(version).map(drop));
+        let Err(error) = built else {
+            return true;
+        };
+        error!(
+            "Cannot place {}: {error}; stopping the server",
+            request.profile.name
+        );
+        kick_request(
+            request,
+            TextComponent::text(format!("The server cannot load its game data: {error}")),
+        );
+        self.request_stop();
+        false
     }
 
     /// [`Self::place_player`] once the game works on the player's level.
@@ -1641,6 +1690,7 @@ impl ServerState {
             self.tick_count,
             self.settings.chat_spam_threshold_seconds,
         );
+        self.wake_loaded_player(&mut player);
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
@@ -1751,6 +1801,7 @@ impl ServerState {
             }
             return;
         }
+        self.end_exit_wait_for_save(connection);
         // M12: the quit runs in the player's level (their chunk tickets and pearls are there).
         let Some(level) = self.player_level(connection) else {
             return;
@@ -1785,6 +1836,8 @@ impl ServerState {
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
+        // The mobs it held drop their leads; a saved mob keeps the UUID and relinks.
+        self.leash_holder_gone(player.uuid());
         // `onTrackingEnd`: the level's sleeping player list loses the player.
         self.update_sleeping_player_list();
         info!("{} lost connection: {reason}", player.name());
@@ -2025,6 +2078,7 @@ impl ServerState {
     /// viewers, pairing and changes, with each vehicle's passenger list for the
     /// pairing bundles.
     fn tick_player_tracking(&mut self) {
+        let is_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
         self.tracking.set_team_colors(&self.scoreboard.board);
         let mob_waypoints = self.mob_waypoint_views();
         let vehicle_passengers = self.vehicle_passenger_lists();
@@ -2033,12 +2087,13 @@ impl ServerState {
             &self.world.chunks,
             &mob_waypoints,
             &vehicle_passengers,
+            is_26_4,
         );
     }
 
     /// Each stored vehicle's passenger list by its entity id, for a rider's pairing
     /// bundle (`sendPairingData` builds the packet from the vehicle).
-    fn vehicle_passenger_lists(&self) -> rustc_hash::FxHashMap<i32, Vec<i32>> {
+    pub(super) fn vehicle_passenger_lists(&self) -> rustc_hash::FxHashMap<i32, Vec<i32>> {
         self.block_changes
             .context
             .entities
@@ -2049,6 +2104,10 @@ impl ServerState {
     }
 
     /// Steps 4b to 6d of a tick for the level worked on, with only its players in view.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the tick sequencer: one call per vanilla phase, in order"
+    )]
     fn tick_level(&mut self, now: Instant) {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
@@ -2199,10 +2258,17 @@ impl ServerState {
             self.drain_phase_outbox(mark);
             self.drain_entity_events();
         }
+        // 26.4's `sendEntityChanges` (ServerLevel.java:458, after
+        // `entityManager.tick`): the deferred sends, before the living ticks.
+        self.send_deferred_changes(
+            plank_data::game_data::current() == plank_data::GameVersion::V26_4,
+        );
         // Spigot's `max-tnt-per-tick` counter (M10 D18).
         self.block_changes.context.entities.reset_tnt_counter();
 
-        // 6b″ (M10 D8, D33). The player living ticks, in connection order.
+        // 6b″ (M10 D8, D33). The player living ticks, in connection order:
+        // vanilla's `ServerPlayer.doTick` (the living/use tick), after the
+        // level tick proper on both versions.
         self.tick_players_living();
         // M10 D42: the server-side travel of every player, after the living ticks.
         self.players_server_travel();
@@ -2212,6 +2278,16 @@ impl ServerState {
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
         self.lockstep_tick_end(runs);
+    }
+
+    /// 26.4's `sendEntityChanges` (ServerLevel.java:458, after
+    /// `entityManager.tick`): the store entities' and players' deferred
+    /// `sendChanges`, before the living ticks.
+    fn send_deferred_changes(&mut self, is_26_4: bool) {
+        if is_26_4 {
+            self.send_store_entity_changes();
+            self.tracking.send_player_changes(&mut self.players);
+        }
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
@@ -2265,6 +2341,13 @@ impl ServerState {
         // The root `stopwatches` saved data is global, like the scoreboard.
         let mut stopwatches = self.stopwatches.take_changes(monotonic_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
+        // The loot random sequences are global too, held by the level worked on.
+        let mut random_sequences = self
+            .block_changes
+            .context
+            .loot_sequences
+            .take_changes()
+            .map(Box::new);
         // Maps are their own saved-data files in one server-wide store, with the id counter.
         self.storage.save_maps(MapsSave {
             maps: self
@@ -2297,6 +2380,7 @@ impl ServerState {
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
                 save.stopwatches = stopwatches.take();
+                save.random_sequences = random_sequences.take();
                 save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,
@@ -2338,6 +2422,7 @@ impl ServerState {
                 continue;
             };
             let world_uuid = self.world_uuid_of(level);
+            self.end_exit_wait_for_save(*connection);
             let saved = self.in_level(level, false, |state| {
                 state.save_pearls(*connection);
                 // M10b (B22): the pearls leave the level with their owner (vanilla's
@@ -2450,6 +2535,7 @@ impl ServerState {
             panic_text(payload)
         );
         let recovered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.restore_levels_after_panic();
             if let Some(connection) = suspect {
                 if let Some(player) = self.players.get_mut(&connection) {
                     warn!("Disconnecting {} after the panic", player.name());
@@ -2469,6 +2555,8 @@ impl ServerState {
             }
         }));
         if recovered.is_err() {
+            // The recovery itself may have panicked inside a level (the quit path).
+            self.restore_levels_after_panic();
             error!(
                 "The recovery after the panic failed as well; the shutdown sequence will save \
                  what it can"
@@ -2484,7 +2572,10 @@ impl ServerState {
             "The game thread panicked during a tick: {}; saving the world and stopping",
             panic_text(payload)
         );
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.shutdown()));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.restore_levels_after_panic();
+            self.shutdown();
+        }));
         if stopped.is_err() {
             error!("The shutdown after the panic failed as well; storage reports what was lost");
         }
@@ -2513,6 +2604,57 @@ pub(crate) fn monotonic_ms() -> i64 {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let start = EPOCH.get_or_init(Instant::now);
     i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Whether `packet` is handled for a player whose exit from the end waits: the connection,
+/// the confirmations, the client's own settings, chat and commands, and closing a menu. Moves
+/// are handled and ignored.
+fn passes_while_waiting(packet: &play::Serverbound) -> bool {
+    use play::Serverbound as S;
+    matches!(
+        packet,
+        S::KeepAlive(_)
+            | S::PingRequest(_)
+            | S::AcceptTeleportation(_)
+            | S::ChunkBatchReceived(_)
+            | S::PlayerLoaded(_)
+            | S::ClientTickEnd(_)
+            | S::ClientInformation(_)
+            | S::ClientCommand(_)
+            | S::ConfigurationAcknowledged(_)
+            | S::CookieResponse(_)
+            | S::CustomPayload(_)
+            | S::CustomClickAction(_)
+            | S::ResourcePack(_)
+            | S::SeenAdvancements(_)
+            | S::RecipeBookChangeSettings(_)
+            | S::RecipeBookSeenRecipe(_)
+            | S::Chat(_)
+            | S::ChatAck(_)
+            | S::ChatSessionUpdate(_)
+            | S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CommandSuggestion(_)
+            | S::MovePlayerPos(_)
+            | S::MovePlayerPosRot(_)
+            | S::MovePlayerRot(_)
+            | S::MovePlayerStatusOnly(_)
+            | S::PlayerInput(_)
+            | S::SetCarriedItem(_)
+            | S::ContainerClose(_)
+    )
+}
+
+/// The block prediction sequence of `packet`.
+fn predicted_sequence(packet: &play::Serverbound) -> Option<i32> {
+    use play::Serverbound as S;
+    let sequence = match packet {
+        S::PlayerAction(action) => action.sequence.0,
+        S::UseItem(used) => used.sequence.0,
+        S::UseItemOn(used) => used.sequence.0,
+        _ => return None,
+    };
+    (sequence >= 0).then_some(sequence)
 }
 
 /// Whether `packet` is `player_command` `START_FALL_FLYING` (M10b B31: it runs after the

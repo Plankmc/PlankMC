@@ -38,6 +38,7 @@
 //! block change) and the advancement trigger are not implemented; a thrown item's velocity
 //! toward the player is the shared item throw helper's.
 
+use super::cow::DispenserShear;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::{Compound, Tag};
@@ -57,6 +58,7 @@ use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `CopperGolem.WEATHERING_TICK_FROM`: the shortest delay before the next oxidation.
 pub const WEATHERING_TICK_FROM: i32 = 504_000;
@@ -436,10 +438,7 @@ pub fn main_hand(mob: &Mob) -> ItemStack {
 
 /// `setItemSlot(MAINHAND, stack)`.
 pub fn set_main_hand(cx: &mut MobCtx<'_>, stack: ItemStack) -> ItemStack {
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, stack)
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, stack)
 }
 
 /// `EQUIPMENT_SLOT_ANTENNA` is the saddle equipment slot.
@@ -451,8 +450,7 @@ pub fn ready_for_shearing(mob: &Mob) -> bool {
     !antenna.is_air() && super::cow::item_tagged(antenna, "minecraft:shearable_from_copper_golem")
 }
 
-/// `mobInteract` (see the module documentation). The caller consumes and damages the hand
-/// item of a consuming result.
+/// `mobInteract` (see the module documentation).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
@@ -471,7 +469,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     // Shears take the antenna off.
     if item.name() == "minecraft:shears" && ready_for_shearing(cx.mob()) {
+        if !super::cow::may_shear(cx, player, hand) {
+            return InteractionResult::Pass;
+        }
         shear(cx, crate::world::events::SoundSource::Players);
+        cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
+        cx.wear_held(1);
         return InteractionResult::Success(SwingSource::Client);
     }
     // Honeycomb waxes it.
@@ -507,6 +510,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 });
         }
         set_next_weather_age(cx, IGNORE_WEATHERING_TICK);
+        cx.use_player_item();
         return InteractionResult::Success(SwingSource::Server);
     }
     // An axe un-waxes it, or scrapes one stage off.
@@ -515,6 +519,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             play_sound_at(cx, "minecraft:item.axe.wax_off");
             level_event_at_golem(cx, 3004);
             set_next_weather_age(cx, UNSET_WEATHERING_TICK);
+            cx.wear_held(1);
             return InteractionResult::Success(SwingSource::Server);
         }
         let state = weather_state(cx.mob());
@@ -523,6 +528,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             level_event_at_golem(cx, 3005);
             set_next_weather_age(cx, UNSET_WEATHERING_TICK);
             set_weather_state(cx, state.previous());
+            cx.wear_held(1);
             return InteractionResult::Success(SwingSource::Server);
         }
     }
@@ -531,8 +537,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the
 /// antenna comes off. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !ready_for_shearing(cx.mob()) {
+        return false;
+    }
+    if !super::cow::may_dispense_shear(cx, by) {
         return false;
     }
     shear(cx, crate::world::events::SoundSource::Blocks);
@@ -557,11 +566,7 @@ pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
                 except: None,
             });
     }
-    let antenna = cx
-        .mob_mut()
-        .mob
-        .equipment
-        .set(ANTENNA_SLOT, ItemStack::EMPTY);
+    let antenna = super::super::pickup::replace_item_slot(cx, ANTENNA_SLOT, ItemStack::EMPTY);
     let pos = cx.base().pos;
     crate::entity::mob::death::spawn_at_location(cx.world, [pos.x, pos.y + 1.5, pos.z], antenna);
 }
@@ -696,16 +701,13 @@ pub fn turn_to_statue(cx: &mut MobCtx<'_>) {
 /// drops its stack, undamaged, at the mob, from the entity random (the item's constructor).
 fn drop_preserved_equipment(cx: &mut MobCtx<'_>) {
     let mut dropped: Vec<ItemStack> = Vec::new();
-    {
-        let mob = cx.mob_mut();
-        for slot in crate::enchant::EQUIPMENT_ORDER {
-            if !mob.mob.drop_chances.is_preserved(slot) {
-                continue;
-            }
-            let stack = mob.mob.equipment.set(slot, ItemStack::EMPTY);
-            if !stack.is_empty() {
-                dropped.push(stack);
-            }
+    for slot in crate::enchant::EQUIPMENT_ORDER {
+        if !cx.mob().mob.drop_chances.is_preserved(slot) {
+            continue;
+        }
+        let stack = super::super::pickup::replace_item_slot(cx, slot, ItemStack::EMPTY);
+        if !stack.is_empty() {
+            dropped.push(stack);
         }
     }
     let pos = cx.base().pos;

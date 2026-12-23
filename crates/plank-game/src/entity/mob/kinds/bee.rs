@@ -528,9 +528,8 @@ pub fn is_food(item: ItemId) -> bool {
 /// `Bee.mobInteract`: a bee-food flower whose block gives the bee an effect (the wither
 /// rose's wither, the open eyeblossom's poison) applies it and answers success; every
 /// other item (a closed eyeblossom is not bee food) passes to the `Animal` super the
-/// dispatcher runs. The caller uses up the flower when the result consumes the action
-/// (`usePlayerItem`: one item in survival, kept in creative), as with the other
-/// feedings.
+/// dispatcher runs. The flower is used up (`usePlayerItem`: one item in survival, kept in
+/// creative), as with the other feedings.
 pub fn interact(
     cx: &mut MobCtx<'_>,
     player: i32,
@@ -548,6 +547,7 @@ pub fn interact(
         "minecraft:open_eyeblossom" => ("minecraft:poison", 25),
         _ => return InteractionResult::Pass,
     };
+    cx.use_player_item();
     if let Some(effect_id) = plank_data::effects::mob_effect_id(effect_name) {
         let instance =
             crate::living::effects::MobEffectInstance::new(u32::from(effect_id), duration, 0);

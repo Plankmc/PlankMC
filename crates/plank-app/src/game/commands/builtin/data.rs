@@ -17,17 +17,18 @@ use plank_brigadier::{
     ArgumentType, CommandSyntaxError, Requirement, argument, arguments::double_arg,
     arguments::get_double, arguments::get_integer, arguments::integer, literal,
 };
+use plank_game::blocks::shelf;
 use plank_game::entity::nbt as entity_nbt;
 use plank_game::world::BlockWorld;
 use plank_items::components::predicate::to_snbt;
 use plank_nbt::{Compound, Tag};
 use plank_types::text::{TextComponent, TranslationArg};
-use plank_types::{BlockPos, Identifier};
+use plank_types::{BlockPos, Identifier, Vec3};
 
 use super::setblock::loaded_block_pos;
 use crate::game::commands::arguments::{
     BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, NbtPath,
-    NbtPathArgument, NbtTagArgument, StorageArgument, is_too_deep, to_pretty_component,
+    NbtPathArgument, NbtTagArgument, Selected, StorageArgument, is_too_deep, to_pretty_component,
 };
 use crate::game::commands::level_change::target_level;
 use crate::game::commands::{
@@ -226,6 +227,11 @@ impl Op {
                     let targets =
                         path.get_or_create(&mut root, &|| Tag::Compound(Compound::new()))?;
                     for tag in targets {
+                        let tag = match tag {
+                            Selected::Live(tag) => tag,
+                            // A boxed array element is no compound.
+                            Selected::Copy(tag) => return Err(expected_object(&tag)),
+                        };
                         let Tag::Compound(object) = tag else {
                             return Err(expected_object(tag));
                         };
@@ -396,8 +402,16 @@ fn manipulate(
         let data = source.get_data(exec.state())?;
         let path = || context.argument::<NbtPath>("sourcePath");
         match mode {
-            SourceMode::Whole | SourceMode::StringWhole => vec![Tag::Compound(data)],
-            SourceMode::Path | SourceMode::StringPath => path()?.get(&Tag::Compound(data))?,
+            SourceMode::Whole => vec![Tag::Compound(data)],
+            SourceMode::Path => path()?.get(&Tag::Compound(data))?,
+            // `string` without a range still converts: every source tag becomes the text of
+            // `getAsText` (a compound, list or array is refused by it).
+            SourceMode::StringWhole => {
+                stringify(&[Tag::Compound(data)], |text| Ok(text.to_owned()))?
+            }
+            SourceMode::StringPath => stringify(&path()?.get(&Tag::Compound(data))?, |text| {
+                Ok(text.to_owned())
+            })?,
             SourceMode::StringStart => {
                 let start = get_integer(context, "start")?;
                 stringify(&path()?.get(&Tag::Compound(data))?, |text| {
@@ -534,10 +548,12 @@ impl Target {
         match self {
             Self::Block(pos) => {
                 let world = state.level_blocks();
-                world
+                let entity = world
                     .block_entity(*pos)
-                    .map(|entity| entity.nbt.clone())
-                    .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))
+                    .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
+                // `BlockDataAccessor.getData`: `saveWithFullMetadata` of the loaded entity,
+                // i.e. only the fields its type knows (Paper's own keys included).
+                Ok(block_data(entity.kind, &entity.nbt, *pos))
             }
             Self::Storage(id) => Ok(state.command_storage().get(id)),
             Self::Entity(target) => {
@@ -564,7 +580,11 @@ impl Target {
                 let entity = world
                     .block_entity_mut(*pos)
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
-                entity.nbt = data;
+                let kind = entity.kind;
+                // `BlockDataAccessor.setData`: `loadWithComponents(tag)` on the live entity;
+                // its save then writes only what the type reads back.
+                entity.nbt = block_data(kind, &data, *pos);
+                shelf::data_changed(&mut world, *pos);
                 world.block_changed(*pos);
                 Ok(())
             }
@@ -681,13 +701,91 @@ fn format_scale(scale: f64) -> String {
     format!("{scale:.2}")
 }
 
+/// The compound `/data` sees for the block entity of type `kind` at `pos`: the official
+/// server's load-and-save round trip (`loadWithComponents` then `saveWithFullMetadata`) plus
+/// the keys Paper's patched block entities read and write, since `/data` runs on Paper.
+fn block_data(kind: u32, saved: &Compound, pos: BlockPos) -> Compound {
+    let mut data = plank_game::block_entity::template::saved_template_entity(kind, saved, pos);
+    for (key, value) in paper_fields(kind, saved).iter() {
+        data.insert(key, value.clone());
+    }
+    data
+}
+
+/// The keys Paper's block entity save writes on top of vanilla's: the persistent data
+/// container every type keeps, and the per-type keys of Paper's patches, loaded with their
+/// defaults and saved every time (the sculk sensor's range only when it is set and differs
+/// from the default 8).
+fn paper_fields(kind: u32, saved: &Compound) -> Compound {
+    let name = plank_game::blocks::families::block_entity::kind_name(kind);
+    let mut out = Compound::new();
+    // `BlockEntity.loadAdditional`/`saveAdditional`: the container is replaced on load and
+    // written when it is not empty.
+    if let Some(values) = saved.compound("PublicBukkitValues")
+        && !values.is_empty()
+    {
+        out.insert("PublicBukkitValues", Tag::Compound(values.clone()));
+    }
+    match name {
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace" => {
+            out.insert(
+                "Paper.CookSpeedMultiplier",
+                Tag::Double(saved.double("Paper.CookSpeedMultiplier").unwrap_or(1.0)),
+            );
+        }
+        "minecraft:campfire" => {
+            let mut stop = [0_i8; 4];
+            if let Some(Tag::ByteArray(bytes)) = saved.get("Paper.StopCooking") {
+                for (slot, byte) in stop.iter_mut().zip(bytes.iter()) {
+                    *slot = i8::from(*byte == 1);
+                }
+            }
+            out.insert("Paper.StopCooking", Tag::ByteArray(stop.to_vec()));
+        }
+        "minecraft:beehive" => {
+            out.insert(
+                "Bukkit.MaxEntities",
+                Tag::Int(saved.int("Bukkit.MaxEntities").unwrap_or(3)),
+            );
+        }
+        "minecraft:beacon" => {
+            out.insert(
+                "Paper.Range",
+                Tag::Double(saved.double("Paper.Range").unwrap_or(-1.0)),
+            );
+        }
+        "minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor" => {
+            if let Some(range) = saved.int("Paper.ListenerRange")
+                && range != 8
+            {
+                out.insert("Paper.ListenerRange", Tag::Int(range));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// The saved data of one entity (a player's document or the record's `saveWithoutId`).
 fn entity_data(
     state: &mut crate::game::ServerState,
     target: &SelectorTarget,
 ) -> Result<Compound, CommandSyntaxError> {
     match target {
-        SelectorTarget::Player(player) => Ok(player_data(state, player.connection)),
+        SelectorTarget::Player(player) => {
+            // `/data` reads `NbtPredicate.getEntityTagToCompare`: the saved document with a
+            // player's held stack. The client's tag query has the document alone.
+            let mut data = player_data(state, player.connection);
+            let selected = state
+                .players
+                .get(&player.connection)
+                .map(crate::game::player::Player::main_hand_stack)
+                .filter(|stack| !stack.is_empty());
+            if let Some(Ok(tag)) = selected.map(|stack| stack.to_nbt()) {
+                data.insert("SelectedItem", Tag::Compound(tag));
+            }
+            Ok(data)
+        }
         SelectorTarget::Entity(view) => {
             let world = state.level_blocks();
             let entity = world
@@ -699,9 +797,35 @@ fn entity_data(
                 .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
             // `saveWithoutId` never writes the type id.
             data.remove("id");
+            if let Some(vehicle) = entity.base.vehicle {
+                insert_rider_pos(&mut data, state_pos(&world, vehicle), entity.base.pos);
+            }
             Ok(data)
         }
     }
+}
+
+/// The position of the stored entity `vehicle`.
+fn state_pos(world: &dyn BlockWorld, vehicle: i32) -> Option<Vec3> {
+    world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|entity| entity.base.pos)
+}
+
+/// `Entity.saveWithoutId` of a passenger: `Pos` is the vehicle's x and z with the rider's own
+/// y.
+fn insert_rider_pos(data: &mut Compound, vehicle: Option<Vec3>, own: Vec3) {
+    let at = vehicle.unwrap_or(own);
+    data.insert(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(at.x),
+            Tag::Double(own.y),
+            Tag::Double(at.z),
+        ]),
+    );
 }
 
 pub(crate) fn player_data(
@@ -726,15 +850,11 @@ pub(crate) fn player_data(
         );
     }
     player.write_sleeping(&mut data);
-    let pos = player.pos();
-    data.insert(
-        "Pos",
-        Tag::List(vec![
-            Tag::Double(pos.x),
-            Tag::Double(pos.y),
-            Tag::Double(pos.z),
-        ]),
-    );
+    let vehicle = player
+        .vehicle()
+        .and_then(|id| state.block_changes.context.entities.get(id))
+        .map(|entity| entity.base.pos);
+    insert_rider_pos(&mut data, vehicle, player.pos());
     data.insert(
         "Rotation",
         Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
@@ -976,6 +1096,20 @@ mod tests {
         }
     }
 
+    /// `EntityDataAccessor.getData` adds the held stack (`SelectedItem`), only when there is
+    /// one.
+    #[test]
+    fn data_get_of_a_player_shows_the_held_stack() {
+        let mut server = server();
+        server.run("data get entity @s SelectedItem");
+        assert_ne!(server.only_key(), "commands.data.entity.query");
+        server.run("give @s minecraft:shears");
+        server.chats();
+        server.run("data get entity @s SelectedItem.id");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.entity.query");
+    }
+
     #[test]
     fn storage_get_merge_and_modify() {
         let mut server = server();
@@ -1037,6 +1171,54 @@ mod tests {
         assert_eq!(args(&server.chats()[0]).last().unwrap(), "{x: 1}");
     }
 
+    /// `string` without a range still converts the source tags: an int becomes the text "7",
+    /// a path selecting several values converts each, and a whole compound source is refused
+    /// (`getAsText` accepts only strings and primitives).
+    #[test]
+    fn modify_string_converts_without_a_range() {
+        let mut server = server();
+        server.run("data merge storage test:text {n:7,s:\"ab\",l:[1,2],c:{x:1}}");
+        server.chats();
+        server.run("data modify storage test:text out set string storage test:text n");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:text out");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"7\"");
+        // A string source is its own text, not its SNBT form.
+        server.run("data modify storage test:text out set string storage test:text s");
+        server.chats();
+        server.run("data get storage test:text out");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"ab\"");
+        // Every value a path selects is converted.
+        server.run("data modify storage test:text list append string storage test:text l[]");
+        server.chats();
+        server.run("data get storage test:text list");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[\"1\", \"2\"]");
+        // A compound has no text form.
+        server.run("data modify storage test:text out set string storage test:text");
+        assert_eq!(server.only_key(), "commands.data.modify.expected_value");
+        server.run("data modify storage test:text out set string storage test:text c");
+        assert_eq!(server.only_key(), "commands.data.modify.expected_value");
+    }
+
+    /// The typed arrays are NBT collections for paths: an element reads, and an insert into
+    /// the array converts the value to the element type.
+    #[test]
+    fn typed_arrays_are_path_collections() {
+        let mut server = server();
+        server.run("data merge storage test:arr {a:[I;3,9],b:[B;1b,2b],c:[L;5L,7L]}");
+        server.chats();
+        server.run("data get storage test:arr a[-1]");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "9");
+        server.run("data get storage test:arr b[0]");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "1b");
+        server.run("data get storage test:arr c[]");
+        assert_eq!(server.only_key(), "commands.data.get.multiple");
+        server.run("data modify storage test:arr a insert 1 value 4");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:arr a");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[I; 3, 4, 9]");
+    }
+
     #[test]
     fn block_data_reads_and_writes() {
         let mut server = server();
@@ -1055,6 +1237,103 @@ mod tests {
         // Unloaded position.
         server.run("data get block 10000 -60 0 Items");
         assert_eq!(server.only_key(), "argument.pos.unloaded");
+    }
+
+    /// A block entity is reloaded and saved around `/data` (vanilla's `loadWithComponents`
+    /// then `saveWithFullMetadata`): a field its type does not read is gone at once, a field
+    /// it knows stays.
+    #[test]
+    fn block_data_round_trips_only_known_fields() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 chest");
+        server.chats();
+        server.run("data merge block 0 -60 0 {AuditFlag:1}");
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        server.run("data get block 0 -60 0 AuditFlag");
+        assert_eq!(server.only_key(), "arguments.nbtpath.nothing_found");
+        // A known field survives the round trip.
+        server.run("data merge block 0 -60 0 {CustomName:\"Box\"}");
+        server.chats();
+        server.run("data get block 0 -60 0 CustomName");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"Box\"");
+    }
+
+    /// Paper's own block entity keys survive `/data`: the persistent data container every
+    /// type keeps, and the keys Paper's patched loaders read and write again.
+    #[test]
+    fn paper_block_entity_keys_survive_data_round_trips() {
+        let mut server = server();
+        for (pos, block) in [
+            ("0 -60 0", "chest"),
+            ("1 -60 0", "furnace"),
+            ("2 -60 0", "campfire"),
+            ("3 -60 0", "beehive"),
+            ("4 -60 0", "beacon"),
+        ] {
+            server.run(&format!("setblock {pos} {block}"));
+        }
+        server.chats();
+        for command in [
+            "data merge block 0 -60 0 {PublicBukkitValues:{\"plugin:key\":1}}",
+            "data merge block 1 -60 0 {Paper.CookSpeedMultiplier:2.0d}",
+            "data merge block 2 -60 0 {Paper.StopCooking:[B;1b,0b,1b,0b]}",
+            "data merge block 3 -60 0 {Bukkit.MaxEntities:5}",
+            "data merge block 4 -60 0 {Paper.Range:12.0d}",
+        ] {
+            server.run(command);
+            assert_eq!(
+                server.only_key(),
+                "commands.data.block.modified",
+                "{command}"
+            );
+        }
+        for (pos, path, expected) in [
+            ("0 -60 0", "PublicBukkitValues.\"plugin:key\"", "1"),
+            ("1 -60 0", "\"Paper.CookSpeedMultiplier\"", "2.0d"),
+            ("2 -60 0", "\"Paper.StopCooking\"", "[B; 1b, 0b, 1b, 0b]"),
+            ("3 -60 0", "\"Bukkit.MaxEntities\"", "5"),
+            ("4 -60 0", "\"Paper.Range\"", "12.0d"),
+        ] {
+            server.run(&format!("data get block {pos} {path}"));
+            assert_eq!(args(&server.chats()[0]).last().unwrap(), expected, "{path}");
+        }
+        // modify, execute store and remove go through the same accessor.
+        server.run("data modify block 1 -60 0 \"Paper.CookSpeedMultiplier\" set value 3.0d");
+        server.chats();
+        server.run("data get block 1 -60 0 \"Paper.CookSpeedMultiplier\"");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "3.0d");
+        server.run(
+            "execute store result block 1 -60 0 \"Paper.CookSpeedMultiplier\" double 1 run \
+             data get block 3 -60 0 \"Bukkit.MaxEntities\"",
+        );
+        server.chats();
+        server.run("data get block 1 -60 0 \"Paper.CookSpeedMultiplier\"");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "5.0d");
+        server.run("data remove block 3 -60 0 \"Bukkit.MaxEntities\"");
+        server.chats();
+        server.run("data get block 3 -60 0 \"Bukkit.MaxEntities\"");
+        // The save writes the default back.
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "3");
+    }
+
+    /// A failed `set` on a typed array reports no change and is not written back: the block
+    /// entity keeps its array, and so does the command storage. The storage is Plank's
+    /// choice: the official server mutates its live compound before the failure is reported.
+    #[test]
+    fn setting_a_typed_array_to_a_non_number_changes_nothing() {
+        let mut server = server();
+        server.run("data merge storage test:bad {a:[I;3,9]}");
+        server.run("setblock 0 -60 0 end_gateway");
+        server.run("data merge block 0 -60 0 {exit_portal:[I;1,2,3]}");
+        server.chats();
+        server.run("data modify storage test:bad a[] set value \"x\"");
+        assert_eq!(server.only_key(), "commands.data.merge.failed");
+        server.run("data get storage test:bad a");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[I; 3, 9]");
+        server.run("data modify block 0 -60 0 exit_portal[] set value \"x\"");
+        assert_eq!(server.only_key(), "commands.data.merge.failed");
+        server.run("data get block 0 -60 0 exit_portal");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[I; 1, 2, 3]");
     }
 
     #[test]

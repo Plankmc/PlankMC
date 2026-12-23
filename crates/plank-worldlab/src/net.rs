@@ -67,9 +67,10 @@ use plank_worldgen::FlatGenerator;
 use crate::diff::{DiffReport, Expectations, Scope, diff_worlds_expecting};
 use crate::known::KnownDifferences;
 use crate::model::{
-    COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LIGHT_BYTES, LightState, NormalizedBlockEntity,
-    NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SECTION_BLOCKS, SkippedChunk,
-    SourceInfo, SourceKind, canonical_state_name, decode_heightmap, words_from_longs,
+    BiomeGrid, COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LIGHT_BYTES, LightState,
+    NormalizedBlockEntity, NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted,
+    SECTION_BIOMES, SECTION_BLOCKS, SkippedChunk, SourceInfo, SourceKind, canonical_state_name,
+    decode_heightmap, words_from_longs,
 };
 use crate::paper::PaperContainer;
 use crate::settings::{ColumnPos, CompareNetOptions, LevelType, OVERWORLD, WorldSpec};
@@ -411,6 +412,12 @@ pub fn normalize_chunk_packet(
             y,
             blocks: paletted(&section.blocks, |id| names.get(id)),
             biomes: paletted(&section.biomes, |id| biome_name(biomes, id)),
+            biome_grid: if section.biomes.len() > SECTION_BIOMES {
+                BiomeGrid::Blocks
+            } else {
+                BiomeGrid::Cells
+            },
+            noise_biomes: None,
             non_air: Some(section.non_air.cast_unsigned()),
             fluids: Some(section.fluids.cast_unsigned()),
         })

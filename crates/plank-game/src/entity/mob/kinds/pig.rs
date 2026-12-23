@@ -16,7 +16,6 @@
 //! interaction, and the lightning conversion to a zombified piglin (M11c).
 
 use plank_items::ItemId;
-use plank_types::Vec3;
 
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::{PIG_SOUND_VARIANTS, PIG_VARIANTS, PigData, Species};
@@ -76,7 +75,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     // `itemStack.interactLivingEntity`: the saddle equips.
     if super::super::saddle::try_equip_from_use(cx, player, hand) {
-        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
     InteractionResult::Pass
 }
@@ -86,23 +85,9 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     matches!(mob.species, Species::Pig(_))
 }
 
-/// `getRiddenInput`: forward only, whatever the keys are.
-pub fn ridden_input(_mob: &Mob, _input: crate::entity::riding::RideInput) -> Vec3 {
-    Vec3::new(0.0, 0.0, 1.0)
-}
-
-/// `getRiddenSpeed`: `movement_speed * 0.225 * boostFactor`.
-pub fn ridden_speed(mob: &Mob) -> f32 {
-    let speed = mob.living.attributes.value("minecraft:movement_speed");
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    {
-        (speed * 0.225 * f64::from(super::super::steer::boost_factor(mob))) as f32
-    }
-}
-
 /// `tickRidden`: the rider's yaw and half its pitch, the body and head turned with it, then
 /// the boost ticks.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: Vec3) {
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let Some(rider_living) = cx.players.living(rider) else {
         return;
     };

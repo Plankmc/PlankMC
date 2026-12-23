@@ -5848,6 +5848,30 @@ by 0.2 points. The per-cell path is unchanged. A pinning test comparing whole
 chunks against the per-cell lookup over cached, uncached and reverse-order
 neighbourhoods, in both versions, was kept.
 
+## 2026-12-22 — Villagers outside the activation range (`mobs_bench`)
+
+A villager outside the activation range now ticks its brain in the inactive tick, as
+Paper's does. `mobs_bench` has two scenarios for it: 200 adult villagers on the 200 × 200
+floor, inside the range (25 players) and outside it (one player 100 blocks beyond the edge);
+200 warm-up ticks, 400 timed. Release build, one thread, two cloud machines of the same
+type, the old code first built with the new scenarios.
+
+| Scenario | Mean | Median | p90 | Max |
+|---|---|---|---|---|
+| `villagers_200_outside`, before | 1.35 ms | 1.24 ms | 1.83 ms | 3.50 ms |
+| `villagers_200_outside`, after | 0.99 ms | 0.92 ms | 1.40 ms | 2.11 ms |
+| `villagers_200_near`, before | 2.18 ms | 2.05 ms | 2.79 ms | 4.78 ms |
+| `villagers_200_near`, after | 2.11 ms | 1.99 ms | 2.70 ms | 4.03 ms |
+| `wander_2000`, before (machine control) | 20.93 ms | 20.68 ms | 22.61 ms | 24.43 ms |
+| `wander_2000`, after (machine control) | 17.95 ms | 17.68 ms | 19.48 ms | 21.78 ms |
+
+A thinking villager outside the range costs about 5 µs per tick here, against about 11 µs
+inside it. The machine of the "before" run was about 15 % slower on the unchanged scenarios,
+so the drop from 1.35 to 0.99 ms is smaller than it looks and is not a claim of a speed-up.
+By reading (not measured), the old code was not cheap outside the range because its
+temporarily active ticks moved the villager, and a moving entity is then active for 100
+ticks.
+
 ## 2026-12-22 - Stronghold ring positions stored between starts (kept)
 
 A restart searched the 128 ring positions again. They are now stored in the cache

@@ -63,7 +63,7 @@ use plank_protocol::packets::play::{ClickType, ContainerButtonClick, Interaction
 use plank_protocol::types::{VarInt, direction};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
-    Expect, Kind, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server,
+    Expect, Kind, Known, Marks, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server,
     assert_rows, blind, rows, side_by_side,
 };
 use plank_testkit::stacks::stack;
@@ -402,8 +402,11 @@ async fn window0(s: &mut Script<'_>) -> Result<()> {
     s.join("Charlie").await?;
     s.quietly("tp Charlie 200.5 -60 0.5 0 90").await?;
     remove_far_animals(s).await?;
-    step!(s, "Charlie: held slot 9", "Charlie", |p| p
-        .set_carried_item(9));
+    // A kick like the 25 drops below: wait for Paper's leave line.
+    let marks = s.begin();
+    s.session("Charlie")?.set_carried_item(9).await?;
+    s.end_when("Charlie: held slot 9", &marks, saw_charlie_leave)
+        .await?;
     s.join("Charlie").await?;
     s.quietly("give Charlie minecraft:dirt 64").await?;
     // One socket write, so both servers handle the 25 drops in one tick (separate writes let
@@ -416,25 +419,28 @@ async fn window0(s: &mut Script<'_>) -> Result<()> {
     // with it); the row is then compared in full, unchanged.
     let marks = s.begin();
     s.session("Charlie")?.drop_items_at_once(25).await?;
-    s.end_when("Charlie: 25 drops at once", &marks, |script, marks| {
-        ["Alpha", "Bravo"].iter().all(|name| {
-            let Some(index) = script.players.iter().position(|p| p.name == *name) else {
-                return false;
-            };
-            let Some(mark) = marks[index] else {
-                return false;
-            };
-            script
-                .events_of(name, mark, Options::default())
-                .is_ok_and(|lines| {
-                    lines
-                        .iter()
-                        .any(|line| line.contains("multiplayer.player.left[Charlie]"))
-                })
-        })
-    })
-    .await?;
+    s.end_when("Charlie: 25 drops at once", &marks, saw_charlie_leave)
+        .await?;
     Ok(())
+}
+
+/// Whether Alpha and Bravo both got the line that Charlie left since `marks`.
+fn saw_charlie_leave(script: &Script<'_>, marks: &Marks) -> bool {
+    ["Alpha", "Bravo"].iter().all(|name| {
+        let Some(index) = script.players.iter().position(|p| p.name == *name) else {
+            return false;
+        };
+        let Some(mark) = marks[index] else {
+            return false;
+        };
+        script
+            .events_of(name, mark, Options::default())
+            .is_ok_and(|lines| {
+                lines
+                    .iter()
+                    .any(|line| line.contains("multiplayer.player.left[Charlie]"))
+            })
+    })
 }
 
 /// How long the animal removal waits for chunk entities to load and for deaths to end (a

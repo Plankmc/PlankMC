@@ -916,10 +916,7 @@ impl ServerState {
         if entity.is_player() {
             return Some("minecraft:player".to_owned());
         }
-        self.block_changes
-            .context
-            .entities
-            .get(entity.id())
+        self.stored_in_any_level(entity.id())
             .and_then(|entity| plank_game::entity::types::type_name(entity.base.type_id))
             .map(str::to_owned)
     }

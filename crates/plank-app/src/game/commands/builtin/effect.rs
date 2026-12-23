@@ -564,6 +564,11 @@ struct PlayerLiving<'a> {
     hands: [ItemStack; 2],
     abilities: Abilities,
     main_arm_is_right: bool,
+    /// The bed the player sleeps in, and where the player is.
+    sleeping: Option<plank_types::BlockPos>,
+    position: plank_types::Vec3,
+    yaw: f32,
+    pitch: f32,
     events: LivingEvents,
 }
 
@@ -593,6 +598,33 @@ impl LivingCtx for PlayerLiving<'_> {
         self.main_arm_is_right
     }
 
+    fn position(&self) -> plank_types::Vec3 {
+        self.position
+    }
+
+    fn is_sleeping(&self) -> bool {
+        self.sleeping.is_some()
+    }
+
+    fn stop_sleeping(&mut self) {
+        let Some(bed) = self.sleeping.take() else {
+            return;
+        };
+        let stand = crate::game::player::stand_up(
+            &mut self.world,
+            bed,
+            self.position,
+            self.yaw,
+            self.pitch,
+        );
+        self.position = stand.pos;
+        self.events.push(LivingEvent::StoppedSleeping {
+            pos: stand.pos,
+            yaw: stand.yaw,
+            pitch: stand.pitch,
+        });
+    }
+
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
     }
@@ -612,6 +644,8 @@ impl ServerState {
         let entity_id = player.entity_id();
         let hands = [player.main_hand_stack(), player.off_hand_stack()];
         let main_arm_is_right = player.main_hand() == 1;
+        let sleeping = player.sleeping().map(|sleep| sleep.pos);
+        let (position, yaw, pitch) = (player.pos(), player.yaw(), player.pitch());
         let mode = player.game_mode();
         let creative = mode == GameMode::Creative;
         let privileged = creative || mode == GameMode::Spectator;
@@ -627,6 +661,10 @@ impl ServerState {
             hands,
             abilities,
             main_arm_is_right,
+            sleeping,
+            position,
+            yaw,
+            pitch,
             events: LivingEvents::new(),
         };
         let result = act(&mut living, &mut ctx);
@@ -720,7 +758,7 @@ impl ServerState {
     }
 }
 
-fn update_packet(entity_id: VarInt, wire: &EffectWire) -> UpdateMobEffect {
+pub(in crate::game) fn update_packet(entity_id: VarInt, wire: &EffectWire) -> UpdateMobEffect {
     UpdateMobEffect {
         entity_id,
         effect: VarInt(i32::try_from(wire.effect).unwrap_or(i32::MAX)),

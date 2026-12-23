@@ -159,12 +159,25 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
                         1.0,
                         1.0,
                     );
+                    // The state it had, as for the drying step.
+                    post_block_event(
+                        world,
+                        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+                        pos,
+                        state,
+                    );
                 } else {
                     hatch_ghastling(world, pos, state);
                 }
             } else if level > 0 {
                 let drier = with_int(state, "hydration", level - 1);
                 world.set_block_default(pos, drier, UpdateFlags::CLIENTS);
+                post_block_event(
+                    world,
+                    crate::world::game_event::GameEvent::BLOCK_CHANGE,
+                    pos,
+                    state,
+                );
             }
         }
         _ => {}
@@ -1006,6 +1019,54 @@ mod tests {
         }
         assert_eq!(pending(&world, AT), None, "dry at 0: nothing more");
         assert!(sounds(&world).is_empty());
+    }
+
+    /// A hydration step of a dried ghast, up or down, posts `BLOCK_CHANGE` with the state it
+    /// had; the hatch and a dry ghast post no change.
+    #[test]
+    fn dried_ghast_hydration_steps_post_block_change() {
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let ghast = |hydration: i32, waterlogged: bool| {
+            sw(
+                "dried_ghast",
+                &[
+                    ("hydration", &hydration.to_string()),
+                    ("waterlogged", if waterlogged { "true" } else { "false" }),
+                ],
+            )
+        };
+        for (old, new) in [
+            (ghast(0, true), ghast(1, true)),
+            (ghast(2, true), ghast(3, true)),
+            (ghast(3, false), ghast(2, false)),
+            (ghast(1, false), ghast(0, false)),
+        ] {
+            let mut world = world_on("stone");
+            world.put(AT, old);
+            world.listen(AT, 16);
+            tick(&mut world, old, AT);
+            assert_eq!(world.state(AT), new);
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+            assert_eq!(posts[0].origin, block_center(AT));
+            assert_eq!(posts[0].context.source, None);
+            assert_eq!(posts[0].context.affected_state, Some(old));
+        }
+        for old in [ghast(0, false), ghast(3, true)] {
+            let mut world = world_on("stone");
+            world.put(AT, old);
+            world.listen(AT, 16);
+            tick(&mut world, old, AT);
+            let posts = world.take_game_events();
+            assert!(
+                posts
+                    .iter()
+                    .all(|post| post.event != GameEvent::BLOCK_CHANGE),
+                "{posts:?}"
+            );
+        }
     }
 
     /// The dried ghast's random tick (called directly: the families route only turtle eggs'

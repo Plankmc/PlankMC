@@ -31,6 +31,7 @@ use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::Hand;
 use plank_game::inventory::use_state::{self, AfterUse};
 use plank_game::world::events::{SoundSource, WorldEvent};
+use plank_game::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
@@ -148,13 +149,26 @@ impl ServerState {
     /// its use when the click's ray found a block; the used stack goes to the
     /// trackers and the living flags with the next tracker pass, as for a started use.
     pub(in crate::game) fn start_brushing(&mut self, connection: ConnectionId, hand: Hand) {
+        self.start_item_use(connection, hand, 200);
+    }
+
+    /// `startUsingItem` of the stack in `hand` for `duration` ticks (0 for an ender eye,
+    /// whose use lasts until the client releases it).
+    pub(in crate::game) fn start_item_use(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        duration: i32,
+    ) {
         let stack = self.hand_stack(connection, hand);
         if stack.is_empty() {
             return;
         }
         let facts = self.player_facts();
-        let Some(((), events)) = self.with_player_living(connection, &facts, |state, _, _| {
-            state.use_state.start(hand, stack.clone(), 200);
+        let Some(((), events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
+            state.use_state.start(hand, stack.clone(), duration);
+            // `startUsingItem`'s start vibration goes with it.
+            use_state::flush_use_vibrations_ctx(state, ctx);
         }) else {
             return;
         };
@@ -186,7 +200,14 @@ impl ServerState {
         let mut viewers: Vec<ConnectionId> = self
             .players
             .values()
-            .filter(|viewer| crate::game::tracking::can_see(viewer, player, percentage))
+            .filter(|viewer| {
+                crate::game::tracking::can_see(
+                    viewer,
+                    player,
+                    percentage,
+                    i32::from(self.settings.view_distance),
+                )
+            })
             .map(Player::connection_id)
             .collect();
         viewers.sort_unstable();
@@ -197,11 +218,24 @@ impl ServerState {
         }
     }
 
+    /// Posts a player's recorded use-boundary vibrations (`causeUseVibration`) at their
+    /// feet, with the player as the source.
+    pub(in crate::game) fn flush_player_use_vibrations(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let feet = player.pos();
+        for event in player.living.use_state.take_pending_vibrations() {
+            self.post_player_game_event(connection, event, feet, None);
+        }
+    }
+
     /// `stopUsingItem` (a hand swap).
     pub(in crate::game) fn stop_using_item(&mut self, connection: ConnectionId) {
         if let Some(player) = self.players.get_mut(&connection) {
             player.living.use_state.stop();
         }
+        self.flush_player_use_vibrations(connection);
         self.sync_use_flags(connection);
     }
 
@@ -267,6 +301,8 @@ impl ServerState {
                 );
                 self.resend_used_stack(connection, use_state::slot_of(hand), stack);
                 self.sync_use_flags(connection);
+                // `startUsingItem`'s start vibration, after the equipment update.
+                self.flush_player_use_vibrations(connection);
                 true
             }
             ConsumeStart::Instant => {
@@ -353,7 +389,8 @@ impl ServerState {
     }
 
     /// `TeleportRandomlyConsumeEffect.apply` for a player: the search, then `player_position`,
-    /// entity event 46 to the trackers and the player, the teleport sound at the destination
+    /// entity event 46 to the trackers and the player, `teleport` where the player left
+    /// from, the teleport sound at the destination
     /// (unless a silent 26.4 user), level event 2017 at the origin with the packed direction
     /// (only when `directional_particles`); the fall distance is reset.
     fn teleport_randomly(
@@ -363,12 +400,24 @@ impl ServerState {
         directional_particles: bool,
         silent: bool,
     ) {
+        let Some(seat) = self.players.get(&connection).map(Player::pos) else {
+            return;
+        };
+        // A rider gets off inside the first try, after its offsets were taken from the seat.
+        crate::game::riding::stop_riding(self, connection);
         let Some(origin) = self.players.get(&connection).map(Player::pos) else {
             return;
         };
         let target = {
             let mut world = self.level_blocks();
-            consume::teleport_randomly(&mut world, origin, PLAYER_WIDTH, PLAYER_HEIGHT, diameter)
+            consume::teleport_randomly(
+                &mut world,
+                seat,
+                origin,
+                PLAYER_WIDTH,
+                PLAYER_HEIGHT,
+                diameter,
+            )
         };
         let Some(target) = target else {
             return;
@@ -387,6 +436,7 @@ impl ServerState {
             self.tracking
                 .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
         }
+        self.post_player_game_event(connection, GameEvent::TELEPORT, origin, None);
         if !silent && let Some(sound) = consume::named_sound(consume::CHORUS_TELEPORT_SOUND) {
             crate::game::inventory::play_sound_now(
                 self,

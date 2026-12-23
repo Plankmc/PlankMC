@@ -72,16 +72,17 @@ pub fn saddle_sound(mob: &Mob) -> &'static str {
 }
 
 fn equip_saddle_with_sound(cx: &mut MobCtx<'_>, sound: bool) -> bool {
-    if is_saddled(cx.mob()) || !is_saddleable(cx) {
-        return false;
-    }
     let Some(saddle) = saddle_item() else {
         return false;
     };
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Saddle, ItemStack::of(saddle, 1));
+    equip_saddle_stack(cx, ItemStack::of(saddle, 1), sound)
+}
+
+fn equip_saddle_stack(cx: &mut MobCtx<'_>, saddle: ItemStack, sound: bool) -> bool {
+    if is_saddled(cx.mob()) || !is_saddleable(cx) {
+        return false;
+    }
+    super::pickup::replace_item_slot(cx, EquipmentSlot::Saddle, saddle);
     if sound && let Some(sound) = sound_id(saddle_sound(cx.mob())) {
         cx.sound(sound, 1.0, 1.0);
     }
@@ -89,12 +90,27 @@ fn equip_saddle_with_sound(cx: &mut MobCtx<'_>, sound: bool) -> bool {
 }
 
 /// `ItemStack.interactLivingEntity`'s saddle equip: the saddle held by `player` in `hand`
-/// equips into the mob's saddle slot (the item is consumed by the caller).
+/// equips into the mob's saddle slot: `split(1)` of the held stack, a guaranteed drop.
 pub fn try_equip_from_use(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
-    if super::steer::held_item(cx.world.as_dyn(), player, hand).name() != "minecraft:saddle" {
+    let held = cx.held_stack(player, hand);
+    let saddle = crate::menu::slot::equippable(&held).is_some_and(|equippable| {
+        equippable.slot == EquipmentSlot::Saddle && equippable.equip_on_interact
+    });
+    if !saddle
+        || !cx.mob().mob.equipment.get(EquipmentSlot::Saddle).is_empty()
+        || !crate::menu::slot::is_equippable_on(&held, EquipmentSlot::Saddle, cx.type_id())
+    {
         return false;
     }
-    equip_saddle(cx)
+    if !equip_saddle_stack(cx, held.copy_with_count(1), true) {
+        return false;
+    }
+    cx.shrink_held();
+    cx.mob_mut()
+        .mob
+        .drop_chances
+        .set(EquipmentSlot::Saddle, 2.0);
+    true
 }
 
 #[cfg(test)]
