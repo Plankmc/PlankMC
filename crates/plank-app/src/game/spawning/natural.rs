@@ -335,6 +335,16 @@ impl BlockWorld for SpawnWorld<'_> {
     fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
         self.chunks.poi.manager().find_meeting_point(center, radius)
     }
+
+    /// The level's village points of interest: the cat spawner and the siege ask them.
+    fn poi_manager(&mut self) -> Option<&mut plank_game::village::poi::PoiManager> {
+        Some(self.chunks.poi.manager_mut())
+    }
+
+    /// The village distance the patrol spawner keeps away from.
+    fn poi_sections_to_village(&self, pos: plank_types::SectionPos) -> i32 {
+        self.chunks.poi.manager().sections_to_village(pos)
+    }
 }
 
 #[cfg(test)]
