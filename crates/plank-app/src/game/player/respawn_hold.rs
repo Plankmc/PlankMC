@@ -17,10 +17,12 @@
 //!
 //! Leaving the end through its portal reads the same chunks (`EndPortalBlock` asks for the
 //! player's respawn position). Its portal journey (`game::portal`) waits the same way and keeps
-//! the walk's start itself. The traveller is alive, so meanwhile it is out of the end: like a
-//! player watching the credits it has no body, is not ticked, hurt or moved, and its packets
-//! that act on the world are dropped. Nothing of this is saved: a player who quits, or a server
-//! that stops, keeps the player in the end's portal and the exit starts again.
+//! the walk's start itself. The official server has moved the player in one step, so meanwhile
+//! it counts as alive and already gone from the end: what it owns goes on as for a player in
+//! another level (its pearls wait), and nothing in the end sees, targets, pushes or hurts it.
+//! It is not ticked or moved, and of its packets only the connection's, chat and commands are
+//! handled. A teleport replaces the arrival. Nothing of the wait is saved: a player who quits,
+//! or a server that stops, keeps the player in the end's portal and the exit starts again.
 
 use plank_game::living::respawn::{
     RespawnTarget, find_respawn_with, spawn_radius_for_border, world_spawn_unloaded_chunk,

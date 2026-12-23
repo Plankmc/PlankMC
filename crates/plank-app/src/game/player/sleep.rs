@@ -18,7 +18,7 @@ use plank_game::entity::players::SleepInfo;
 use plank_game::living::respawn::{Dismount, bed_rule, bed_sleep_height, leave_bed};
 use plank_game::world::BlockWorld;
 use plank_game::world::flags::UpdateFlags;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::entity::animate_action;
 use plank_protocol::packets::play::{Animate, SystemChat};
@@ -271,7 +271,7 @@ impl ServerState {
             .rules()
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
-        let (active, sleeping) = sleep_counts(&self.players);
+        let (active, sleeping) = self.level_sleep_counts();
         if sleeping == 0 {
             return;
         }
@@ -386,6 +386,25 @@ impl ServerState {
         player.set_sleeping(None);
     }
 
+    /// [`sleep_counts`] of the level worked on, with the players whose exit from the end
+    /// waits and leads here: the official server has them here already, awake.
+    fn level_sleep_counts(&self) -> (i32, i32) {
+        let (mut active, sleeping) = sleep_counts(&self.players);
+        let spawn_level = self.spawn_level();
+        for player in self.levels.away.values() {
+            let bound_for = player
+                .living
+                .respawn
+                .config
+                .and_then(|_| LevelId::from_name(player.living.respawn.config_dimension()))
+                .unwrap_or(spawn_level);
+            if player.awaiting_exit() && !player.is_spectator() && bound_for == self.world.level {
+                active += 1;
+            }
+        }
+        (active, sleeping)
+    }
+
     /// `ServerLevel.updateSleepingPlayerList`: recompute the sleep counts of the level
     /// worked on and announce the status above the hotbar only when they changed (with
     /// Paper's `anySleep` gate in [`sleep_status_changed`]). An empty level keeps the
@@ -400,7 +419,7 @@ impl ServerState {
             .rules()
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
-        let current = sleep_counts(&self.players);
+        let current = self.level_sleep_counts();
         let changed = sleep_status_changed(self.sleep_status, current);
         self.sleep_status = current;
         if changed {

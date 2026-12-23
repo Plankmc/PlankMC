@@ -910,7 +910,8 @@ impl ServerState {
         let away = &mut self.block_changes.context.away_players;
         let mut count = 0;
         for (connection, player) in self.players.iter().chain(self.levels.away.iter()) {
-            if player.level() == level || player.is_disconnected() {
+            // Still a player of the server while it waits for its exit from this level.
+            if (player.level() == level && !player.awaiting_exit()) || player.is_disconnected() {
                 continue;
             }
             let sneaking = self.tracking.is_crouching(*connection);
@@ -984,7 +985,7 @@ impl ServerState {
         let obstacles: Vec<Aabb> = self
             .players
             .values()
-            .filter(|p| p.level() == level && !p.is_spectator())
+            .filter(|p| p.level() == level && !p.is_spectator() && !p.awaiting_exit())
             .map(|p| {
                 let pos = p.pos();
                 [
@@ -1096,7 +1097,8 @@ fn player_snapshot(
         connections
             .into_iter()
             .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
-            .filter(|(_, player)| player.level() == level)
+            // A player waiting for its exit from the end is gone from it.
+            .filter(|(_, player)| player.level() == level && !player.awaiting_exit())
             .map(|(connection, player)| {
                 let feet = player.pos();
                 let crouching = tracking.is_crouching(connection);
@@ -1187,7 +1189,7 @@ pub(crate) fn player_snapshot_full(
     connections
         .into_iter()
         .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
-        .filter(|(_, player)| player.level() == level)
+        .filter(|(_, player)| player.level() == level && !player.awaiting_exit())
         .map(|(connection, player)| {
             let feet = player.pos();
             let crouching = tracking.is_crouching(connection);

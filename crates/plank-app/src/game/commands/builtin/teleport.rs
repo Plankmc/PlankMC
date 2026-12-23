@@ -503,6 +503,8 @@ impl ServerState {
         // `ServerPlayer.teleportTo`: a sleeping player leaves its bed first, so a relative
         // axis counts from where it then stands.
         self.wake_player(connection, true, true);
+        // A player waiting for its exit from the end is moved from where it is.
+        self.cancel_exit_wait(connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

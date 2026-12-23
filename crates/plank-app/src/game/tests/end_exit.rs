@@ -544,3 +544,228 @@ fn two_players_leave_the_end_at_once() {
     assert_eq!(missing_block_messages(alex), 0);
     assert_eq!(missing_block_messages(&bea), 0);
 }
+
+/// Alex's pearl in `level`, floating at `pos`; its id.
+fn floating_pearl(state: &mut ServerState, level: LevelId, pos: Vec3) -> i32 {
+    use plank_game::entity::projectile::Projectile;
+    use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+
+    let type_id = types::type_id("minecraft:ender_pearl").unwrap();
+    let info = types::info(type_id).unwrap();
+    let mut projectile = Projectile::for_type("minecraft:ender_pearl").unwrap();
+    projectile.common.owner = Some(uuid_of("Alex").as_u128());
+    let mut base = EntityBase::new(0, 0, type_id, pos, info.width, info.height);
+    base.old_pos = pos;
+    base.no_gravity = true;
+    state
+        .in_level(level, false, |state| {
+            state.add_store_entity(Entity {
+                base,
+                kind: EntityKind::Projectile(Box::new(projectile)),
+            })
+        })
+        .unwrap()
+}
+
+fn has_entity(state: &mut ServerState, level: LevelId, id: i32) -> bool {
+    state
+        .in_level(level, false, |state| {
+            state.block_changes.context.entities.get(id).is_some()
+        })
+        .unwrap()
+}
+
+/// A pearl held far from everything by its own ticket outlives its owner's wait.
+#[test]
+fn a_pearl_in_the_overworld_outlives_the_wait() {
+    let mut game = game();
+    let alex = game.3.clone();
+    let at = Vec3::new(-3999.5, -50.0, -3999.5);
+    visit(&mut game, 1, &alex, LevelId::OVERWORLD, at);
+    let pearl = floating_pearl(&mut game.0, LevelId::OVERWORLD, at);
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    assert!(has_entity(&mut game.0, LevelId::OVERWORLD, pearl));
+    open_exit(&mut game.0);
+    travel(&mut game);
+    run(&mut game.0, &game.1, &game.2, 5);
+    assert!(has_entity(&mut game.0, LevelId::OVERWORLD, pearl));
+}
+
+/// A pearl in the end is neither lost nor moved while its owner waits.
+#[test]
+fn a_pearl_in_the_end_waits_with_its_owner() {
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    let at = Vec3::new(100.5, 60.0, 0.5);
+    let pearl = floating_pearl(&mut game.0, LevelId::END, at);
+    open_exit(&mut game.0);
+    // Without the storage answering, the chunks stay away.
+    for _ in 0..10 {
+        game.0.tick(Instant::now());
+    }
+    assert!(game.0.players[&1].body_removed());
+    assert!(has_entity(&mut game.0, LevelId::END, pearl));
+    travel(&mut game);
+    assert!(has_entity(&mut game.0, LevelId::END, pearl));
+}
+
+fn start_waiting(game: &mut Game) {
+    open_exit(&mut game.0);
+    for _ in 0..5 {
+        game.0.tick(Instant::now());
+    }
+    assert!(game.0.players[&1].body_removed());
+}
+
+/// `/tp` of a waiting player to another level moves it there, and the exit is forgotten.
+#[test]
+fn a_tp_of_a_waiting_player_to_another_level_wins() {
+    let mut game = game();
+    let bed = BlockPos::new(FAR, -60, FAR);
+    far_bed(&mut game, bed);
+    set_respawn(&mut game.0, 1, "minecraft:overworld", bed, false);
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    super::dimension::clear(&alex);
+    game.0.console_command("tp Alex 10.5 -60 10.5");
+    assert_eq!(game.0.player_level(1), Some(LevelId::OVERWORLD));
+    assert!(!game.0.players[&1].body_removed());
+    run(&mut game.0, &game.1, &game.2, 60);
+    assert_eq!(game.0.players[&1].pos(), Vec3::new(10.5, -60.0, 10.5));
+    assert_eq!(super::dimension::all::<Respawn>(&alex).len(), 1);
+}
+
+/// `/tp` of a waiting player inside the end keeps it there.
+#[test]
+fn a_tp_of_a_waiting_player_inside_the_end_wins() {
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    game.0
+        .console_command("execute in minecraft:the_end run tp Alex 110.5 70 10.5");
+    assert!(!game.0.players[&1].body_removed());
+    run(&mut game.0, &game.1, &game.2, 60);
+    assert_eq!(game.0.player_level(1), Some(LevelId::END));
+    assert_eq!(game.0.players[&1].pos(), Vec3::new(110.5, 70.0, 10.5));
+}
+
+/// A diamond stack on the cursor and a stone stack in the 2x2 grid.
+fn hold_stacks(state: &mut ServerState) {
+    let player = state.players.get_mut(&1).unwrap();
+    let menu = &mut player.inventory_mut().menus.inventory;
+    menu.local[0] = plank_items::ItemSlot::from_stack(stack("minecraft:stone", 3));
+    menu.core.carried = stack("minecraft:diamond", 7);
+}
+
+fn stack(name: &str, count: i32) -> plank_items::ItemStack {
+    plank_items::ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), count)
+}
+
+/// Both held stacks are in the saved inventory and nothing lies in the end.
+fn assert_saved_with_the_stacks(game: &mut Game) {
+    let save = game.1.player(uuid_of("Alex")).unwrap();
+    let saved = format!("{:?}", save.fields.items.unwrap().inventory);
+    assert!(saved.contains("minecraft:diamond"), "{saved}");
+    assert!(saved.contains("minecraft:stone"), "{saved}");
+    let lying = game
+        .0
+        .in_level(LevelId::END, false, |state| state.item_count())
+        .unwrap();
+    assert_eq!(lying, 0);
+}
+
+#[test]
+fn a_quit_while_waiting_keeps_the_held_stacks() {
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    hold_stacks(&mut game.0);
+    game.0
+        .handle(Inbound::Leave { connection: 1 }, Instant::now());
+    game.1.complete_all();
+    assert_saved_with_the_stacks(&mut game);
+}
+
+#[test]
+fn a_stop_while_waiting_keeps_the_held_stacks() {
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    hold_stacks(&mut game.0);
+    game.0.shutdown();
+    assert_saved_with_the_stacks(&mut game);
+}
+
+/// With `disable-end-credits` the first exit waits for a far bed like a later one.
+#[test]
+fn an_exit_without_credits_reaches_a_far_bed() {
+    let mut game = game();
+    Arc::make_mut(&mut game.0.settings).disable_end_credits = true;
+    let bed = BlockPos::new(FAR, -60, FAR);
+    far_bed(&mut game, bed);
+    set_respawn(&mut game.0, 1, "minecraft:overworld", bed, false);
+    let alex = game.3.clone();
+    visit(
+        &mut game,
+        1,
+        &alex,
+        LevelId::END,
+        Vec3::new(100.5, 49.0, 0.5),
+    );
+    run(&mut game.0, &game.1, &game.2, 400);
+    *game.0.players.get_mut(&1).unwrap().portal_state().0 = 0;
+    super::dimension::clear(&alex);
+    open_exit(&mut game.0);
+    travel(&mut game);
+    near(game.0.players[&1].pos(), bed);
+    assert!(
+        super::dimension::all::<GameEvent>(&alex)
+            .iter()
+            .all(|event| event.event != 4)
+    );
+}
+
+/// An adventure default game mode takes the spawn column's height fix-up, once its chunk is
+/// there.
+#[test]
+fn the_exit_in_adventure_mode_takes_the_spawn_column() {
+    let mut game = game();
+    Arc::make_mut(&mut game.0.settings).game_mode = plank_types::GameMode::Adventure;
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    open_exit(&mut game.0);
+    travel(&mut game);
+    assert_eq!(game.0.players[&1].pos(), Vec3::new(0.5, -60.0, 0.5));
+}
+
+/// A block action predicted by a waiting client is acknowledged, so it takes it back.
+#[test]
+fn a_waiting_client_s_block_action_is_acknowledged() {
+    use plank_protocol::packets::play::{BlockChangedAck, PlayerAction, PlayerActionKind};
+
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    super::dimension::clear(&alex);
+    game.0.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: Serverbound::PlayerAction(PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos: BlockPos::new(100, 48, 0),
+                face: plank_protocol::types::direction::UP,
+                sequence: plank_protocol::types::VarInt(9),
+            }),
+        },
+        Instant::now(),
+    );
+    game.0.tick(Instant::now());
+    let acks = super::dimension::all::<BlockChangedAck>(&alex);
+    assert!(acks.iter().any(|ack| ack.sequence.0 == 9));
+}

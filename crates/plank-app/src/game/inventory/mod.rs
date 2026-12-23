@@ -619,6 +619,19 @@ pub(crate) fn before_quit_save(events: &mut WorldEvents, player: &mut Player) {
     deliver_to(player, events, out);
 }
 
+/// The open menu closes and window 0 is emptied into the inventory, for a player that is
+/// still there: the stacks on the cursor and in the 2x2 grid stay with it.
+pub(in crate::game) fn return_held_stacks(state: &mut ServerState, connection: ConnectionId) {
+    let mut out = MenuOutput::default();
+    super::containers::close_previous_menu(state, connection, &mut out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        let menu_state = player_state(player);
+        let inv = player.inventory_mut();
+        inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
+    }
+    deliver_now(state, connection, out);
+}
+
 /// After the quit save, vanilla's `Player.remove` closes window 0: the 2x2 grid's items are
 /// dropped (they were not saved).
 pub(crate) fn after_quit_save(events: &mut WorldEvents, player: &mut Player) {

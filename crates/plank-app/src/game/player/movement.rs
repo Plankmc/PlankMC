@@ -2200,7 +2200,7 @@ impl ServerState {
             let Some(player) = self.players.get_mut(&connection) else {
                 continue;
             };
-            if player.disconnected {
+            if player.disconnected || player.awaiting_exit() {
                 continue;
             }
             player.set_movement_pose(crouching, sprinting);

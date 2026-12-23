@@ -544,9 +544,8 @@ impl ServerState {
                         .players
                         .get(&connection)
                         .is_some_and(Player::awaiting_exit)
-                    && let Some(level) = self.player_level(connection)
                 {
-                    self.return_to_level(connection, level);
+                    self.cancel_exit_wait(connection);
                 }
                 continue;
             }
@@ -1031,21 +1030,11 @@ impl ServerState {
                     .rules()
                     .get_bool("allow_entering_nether_using_portals")
             });
-        if let Traveller::Player(connection) = journey.traveller
-            && self
-                .players
-                .get(&connection)
-                .is_some_and(Player::awaiting_exit)
-        {
-            // A change of level places the player anew; a teleport within the level (or a
-            // refused one) needs it back in the level first.
-            if refused || arrival.level == journey.from {
-                self.return_to_level(connection, journey.from);
-            } else if let Some(player) = self.players.get_mut(&connection) {
-                player.end_exit_wait();
-            }
-        }
         if refused {
+            // A player waiting for this exit is still where it was: back into the level.
+            if let Traveller::Player(connection) = journey.traveller {
+                self.cancel_exit_wait(connection);
+            }
             return;
         }
         match journey.traveller {
@@ -1069,8 +1058,58 @@ impl ServerState {
         if player.awaiting_exit() {
             return;
         }
-        player.await_exit();
-        self.in_level(level, true, |state| state.leave_level(connection));
+        self.in_level(level, true, |state| {
+            let seen = state.leave_level_keeping_view(connection);
+            if let Some(player) = state.players.get_mut(&connection) {
+                player.await_exit(seen);
+            }
+        });
+    }
+
+    /// Forgets the exit journey of `connection`'s player.
+    pub(in crate::game) fn drop_exit_journey(&mut self, connection: ConnectionId) {
+        self.levels
+            .journeys
+            .pending
+            .retain(|journey| journey.traveller != Traveller::Player(connection));
+    }
+
+    /// Ends the wait of `connection`'s player, if any, where it stands: the journey goes and
+    /// the player is back in its level.
+    pub(in crate::game) fn cancel_exit_wait(&mut self, connection: ConnectionId) {
+        if !self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+        {
+            return;
+        }
+        self.drop_exit_journey(connection);
+        if let Some(level) = self.player_level(connection) {
+            self.return_to_level(connection, level);
+        }
+    }
+
+    /// Before a waiting player is saved for good (a quit or a stop): it is back in the end's
+    /// portal with no portal cooldown, so the next join leaves again, and the stacks on its
+    /// cursor and in its 2x2 grid are back in its inventory, to travel with it.
+    pub(in crate::game) fn end_exit_wait_for_save(&mut self, connection: ConnectionId) {
+        if !self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+        {
+            return;
+        }
+        self.cancel_exit_wait(connection);
+        if let Some(level) = self.player_level(connection) {
+            self.in_level(level, false, |state| {
+                if let Some(player) = state.players.get_mut(&connection) {
+                    *player.portal_state().0 = 0;
+                }
+                super::inventory::return_held_stacks(state, connection);
+            });
+        }
     }
 
     /// Puts a player whose exit waited back into `level`, where it stood.
@@ -1080,7 +1119,10 @@ impl ServerState {
             let Some(mut player) = state.players.remove(&connection) else {
                 return;
             };
-            player.end_exit_wait();
+            for id in player.end_exit_wait() {
+                player.send(&plank_protocol::packets::play::RemoveEntities::single(id));
+            }
+            player.resend_after_wait();
             let center = player.ticket_chunk();
             let ignored = player.is_spectator()
                 && !state
