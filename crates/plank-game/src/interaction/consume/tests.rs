@@ -671,7 +671,7 @@ fn a_missing_sound_draws_no_random_numbers() {
 /// through the level even for a silent user; 26.4 plays them through the user (its own
 /// source, nothing when silent) while still drawing both pitches.
 #[test]
-fn food_sounds_follow_the_users_silence_only_in_26_4() {
+fn food_sounds_go_through_the_user_in_26_4_and_a_silent_player_is_heard() {
     use plank_data::{GameVersion, game_data};
 
     let apple = stack("apple", 1);

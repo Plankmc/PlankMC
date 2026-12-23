@@ -12,18 +12,6 @@
 //!   (`Crea`). A row is compared cell by cell; values that run with the clock are compared by
 //!   class (held or gone).
 //!
-//! Values that differ for another reason than the respawn are left out, each with a row
-//! "Open" in `docs/known-differences.md` or read from a source both servers have:
-//!
-//! * "Player flags from the file are not applied": `CustomName`, `Silent`, `NoGravity`,
-//!   `Glowing` and `Invulnerable` (their synched values and the glowing flag are masked, and
-//!   `Invulnerable` is not set), and the invisible flag of a spectator;
-//! * "`/data get entity` of a player": the inventory, ender chest, selected slot, recipe
-//!   book, previous game mode, abilities, shoulders and `seenCredits` are read from the saved
-//!   file, the live item probes and the packets instead;
-//! * "Keys a saved player carries": `waypoint_transmit_range` and `attack_damage` are
-//!   left out of the saved attribute lists, and an empty `equipment` counts as none;
-//!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
 //!     -E 'test(/^differential_respawn::/)'
@@ -128,6 +116,13 @@ fn edit_player(world: &std::path::Path, name: &str) {
     last.insert("pos", Tag::IntArray(vec![11, 12, 13]));
     data.insert("LastDeathLocation", Tag::Compound(last));
     data.insert("seenCredits", Tag::Byte(i8::from(name == DEE)));
+    data.insert("CustomName", Tag::String("Named".into()));
+    for key in ["CustomNameVisible", "Glowing", "Silent", "NoGravity"] {
+        data.insert(key, Tag::Byte(1));
+    }
+    if name == KIP {
+        data.insert("Invulnerable", Tag::Byte(1));
+    }
     let path = player_file(world, name);
     std::fs::write(&path, encode_gzip_nbt(&data).unwrap()).unwrap();
     let old = path.with_extension("dat_old");
@@ -172,27 +167,13 @@ const FILE_KEYS: &[&str] = &[
     "current_impulse_context_reset_grace_time",
     "seenCredits",
     "RootVehicle",
+    "CustomName",
+    "CustomNameVisible",
+    "Glowing",
+    "Silent",
+    "NoGravity",
+    "Invulnerable",
 ];
-
-/// The saved attribute list without the instances of the "Keys a saved player carries" row of `docs/known-differences.md`.
-fn without_carried_instances(scene: &str, key: &str, tag: &Tag) -> Tag {
-    let Tag::List(list) = tag else {
-        return tag.clone();
-    };
-    if key != "attributes" {
-        return tag.clone();
-    }
-    // The row names `attack_damage` for the spectator and the creative player only.
-    let other_mode = matches!(scene, "spectator" | "creative");
-    let carried = |entry: &Tag| {
-        matches!(entry, Tag::Compound(c) if match c.string("id") {
-            Some("minecraft:waypoint_transmit_range") => true,
-            Some("minecraft:attack_damage") => other_mode,
-            _ => false,
-        })
-    };
-    Tag::List(list.iter().filter(|e| !carried(e)).cloned().collect())
-}
 
 /// A tag as text with compound keys and list elements sorted and durations reduced to
 /// infinite or finite.
@@ -260,6 +241,24 @@ const PATHS: &[&str] = &[
     "respawn.forced",
     "SelectedItem.id",
     "SelectedItem.count",
+    "CustomName",
+    "CustomNameVisible",
+    "Glowing",
+    "Silent",
+    "Invulnerable",
+    "NoGravity",
+    "previousPlayerGameType",
+    "SelectedItemSlot",
+    "recipeBook.isGuiOpen",
+    "recipeBook.isFilteringCraftable",
+    "abilities.flying",
+    "abilities.mayfly",
+    "abilities.invulnerable",
+    "abilities.instabuild",
+    "EnderItems[{Slot:0b}].count",
+    "Inventory[{Slot:2b}].count",
+    "Inventory[{Slot:4b}].id",
+    "seenCredits",
 ];
 
 /// The transient and effect modifiers, which are not saved: `(attribute, modifier)`.
@@ -633,10 +632,6 @@ impl Run<'_> {
             }
         }
         for (index, value) in latest {
-            // No flag set reads the same as no flags ever sent.
-            if index == 0 && value == "b0" {
-                continue;
-            }
             self.put(scene, &format!("own data {index}"), "before", value);
         }
     }
@@ -1114,10 +1109,7 @@ fn file_rows(world: &std::path::Path) -> Rows {
     ] {
         let data = read_player(world, name);
         for key in FILE_KEYS {
-            // "Keys a saved player carries": Paper writes an empty `equipment`.
-            let stored = data.get(key).filter(
-                |tag| !matches!(tag, Tag::Compound(c) if *key == "equipment" && c.is_empty()),
-            );
+            let stored = data.get(key);
             let value = stored.map_or_else(
                 || "absent".to_owned(),
                 |tag| {
@@ -1128,7 +1120,6 @@ fn file_rows(world: &std::path::Path) -> Rows {
                         Tag::Double(v) => Some(v.to_string()),
                         _ => None,
                     };
-                    let tag = &without_carried_instances(scene, key, tag);
                     simple.map_or_else(|| canon(key, tag), |s| class(key, &s))
                 },
             );
@@ -1178,14 +1169,6 @@ fn statistic_class(phase: &str, before: i64, ticks: i64) -> String {
 
 /// One synched value in its compared form.
 fn data_row(index: u8, value: &EntityDataValue) -> String {
-    // "Player flags from the file are not applied": the name and its flags.
-    if matches!(index, 2..=5) {
-        return "left out".to_owned();
-    }
-    if let (0, EntityDataValue::Byte(flags)) = (index, value) {
-        // Without the invisible (0x20) and glowing (0x40) bits of the same row.
-        return format!("b{}", flags & !0x60);
-    }
     let text = data_value_text(value);
     match index {
         1 => class("Air", &text),

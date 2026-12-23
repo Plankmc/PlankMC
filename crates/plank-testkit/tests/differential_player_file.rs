@@ -56,13 +56,7 @@ const PAPER_KEYS: &[&str] = &[
 ];
 
 /// Paper's respawn memory inside `bukkit`.
-const PAPER_BUKKIT_KEYS: &[&str] = &[
-    "newExp",
-    "newTotalExp",
-    "newLevel",
-    "expToDrop",
-    "keepLevel",
-];
+const PAPER_BUKKIT_KEYS: &[&str] = &["newExp", "newTotalExp", "newLevel", "expToDrop"];
 
 /// `(scene, key)` to the compared text.
 type Rows = BTreeMap<(String, String), String>;
