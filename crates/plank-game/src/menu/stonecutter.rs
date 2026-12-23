@@ -23,7 +23,7 @@ use super::slot::{Slot, SlotKind, Source};
 use super::workstation::{Pitch, WorkContext, WorkEffect, clear_container, local_stack, set_local};
 use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerState};
 use crate::inventory::player::ItemDrop;
-use crate::recipe::{RecipeKind, manager, matching};
+use crate::recipe::{RecipeIdx, RecipeKind, manager, matching};
 
 /// The input slot.
 pub const SLOT_INPUT: usize = 0;
@@ -39,6 +39,14 @@ pub fn stonecutter_menu_type() -> Option<i32> {
 
 /// The results of the stonecutting recipes that accept `item`, in registry order.
 pub fn recipes_for(stack: &ItemStack) -> Vec<ItemStack> {
+    entries_for(stack)
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect()
+}
+
+/// [`recipes_for`] with each result's recipe.
+fn entries_for(stack: &ItemStack) -> Vec<(RecipeIdx, ItemStack)> {
     if stack.is_empty() {
         return Vec::new();
     }
@@ -48,7 +56,9 @@ pub fn recipes_for(stack: &ItemStack) -> Vec<ItemStack> {
         .iter()
         .filter(|entry| entry.input.test(stack.item()))
         .filter_map(|entry| match &recipes.get(entry.recipe)?.kind {
-            RecipeKind::Stonecutting { result, .. } => Some(matching::create(result)),
+            RecipeKind::Stonecutting { result, .. } => {
+                Some((entry.recipe, matching::create(result)))
+            }
             _ => None,
         })
         .collect()
@@ -68,7 +78,7 @@ pub fn accepts_input(stack: &ItemStack) -> bool {
 pub struct StonecutterMenu {
     ctx: WorkContext,
     selected: i32,
-    results: Vec<ItemStack>,
+    results: Vec<(RecipeIdx, ItemStack)>,
     /// The item the recipe list was built for.
     input: ItemStack,
     last_sound_time: i64,
@@ -103,7 +113,7 @@ impl StonecutterMenu {
             self.input = input.clone();
             self.selected = -1;
             set_local(access, SLOT_RESULT, ItemStack::EMPTY);
-            self.results = recipes_for(&input);
+            self.results = entries_for(&input);
         }
     }
 
@@ -112,8 +122,7 @@ impl StonecutterMenu {
         let result = usize::try_from(index)
             .ok()
             .and_then(|i| self.results.get(i))
-            .cloned()
-            .unwrap_or(ItemStack::EMPTY);
+            .map_or(ItemStack::EMPTY, |(_, result)| result.clone());
         set_local(access, SLOT_RESULT, result);
     }
 }
@@ -212,6 +221,12 @@ impl MenuLogic for StonecutterMenu {
             self.ctx.note_result(taken.clone());
         }
         let mut input = local_stack(access, SLOT_INPUT);
+        let used = usize::try_from(self.selected)
+            .ok()
+            .and_then(|i| self.results.get(i));
+        if let Some(&(recipe, _)) = used {
+            self.ctx.note_used_recipe(recipe, vec![input.clone()]);
+        }
         input.shrink(1);
         let remaining = !input.is_empty();
         set_local(access, SLOT_INPUT, input);

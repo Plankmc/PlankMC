@@ -230,7 +230,8 @@ pub struct TickSetup {
     /// jar under `plugins/`, for example). Plank ignores them.
     pub paper_files: Vec<(String, Vec<u8>)>,
     /// Extra `server.properties` entries for Paper (for example `pause-when-empty-seconds`,
-    /// which a script without a player must switch off). Plank ignores them.
+    /// which a script without a player must switch off). Plank takes
+    /// `pause-when-empty-seconds` from them and ignores the rest.
     pub paper_properties: Vec<(String, String)>,
     /// Keep the nether and the end loaded, with this level type (for example
     /// `minecraft:flat_all_dimensions`), as `PaperProps::with_dimensions` does for Paper;
@@ -265,7 +266,8 @@ impl Default for TickSetup {
 }
 
 impl TickSetup {
-    /// The same setup with this `server.properties` entry for Paper (Plank ignores it).
+    /// The same setup with this `server.properties` entry (see
+    /// [`TickSetup::paper_properties`]).
     #[must_use]
     pub fn with_paper_property(mut self, key: &str, value: &str) -> Self {
         self.paper_properties
@@ -495,6 +497,13 @@ impl TickServer {
                 settings.view_distance = setup.view_distance;
                 settings.simulation_distance = setup.simulation_distance;
                 settings.spawn_protection = 0;
+                for (key, value) in &setup.paper_properties {
+                    if key == "pause-when-empty-seconds" {
+                        settings.pause_when_empty_seconds = value
+                            .parse()
+                            .context("pause-when-empty-seconds is a number")?;
+                    }
+                }
                 let mut config = reference_world(world.path());
                 if let Some(level_type) = &setup.dimensions {
                     config = with_dimensions(config);

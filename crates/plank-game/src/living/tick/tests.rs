@@ -1044,7 +1044,7 @@ fn fire_melts_frozen_players_only_in_26_4() {
         game_data::with_version(version, || {
             let mut rig = Rig::new(feet);
             rig.state.ticks_frozen = 50;
-            ignite_for_ticks(&mut rig.state, 100);
+            ignite_for_ticks(&mut rig.state, 100, false);
             rig.body.is_in_powder_snow = true;
             let mut report = TickReport::default();
             let mut ctx = Ctx {

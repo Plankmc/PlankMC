@@ -985,7 +985,7 @@ fn write_slots(
                 .get_mut(&connection)
                 .map_or_default(crate::game::player::Player::take_advancement_messages);
             for message in messages {
-                crate::game::chat::broadcast_advancement(&mut state.players, message);
+                crate::game::chat::broadcast_advancement(state, message);
             }
             Ok(count)
         }
@@ -1050,7 +1050,7 @@ pub(super) fn broadcast_player_changes(
         .get_mut(&connection)
         .map_or_default(crate::game::player::Player::take_advancement_messages);
     for message in messages {
-        crate::game::chat::broadcast_advancement(&mut state.players, message);
+        crate::game::chat::broadcast_advancement(state, message);
     }
 }
 

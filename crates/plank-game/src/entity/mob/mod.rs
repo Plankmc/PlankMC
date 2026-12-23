@@ -115,6 +115,19 @@ impl Mob {
         }
     }
 
+    /// The owner of a tamable animal (`TamableAnimal`: the wolf, the cat, the parrot and the
+    /// two nautiluses; the horse family is ownable but no tamable animal).
+    pub fn tamable_owner(&self) -> Option<u128> {
+        match &self.species {
+            Species::Wolf(data) => data.tame.owner,
+            Species::Cat(data) => data.tame.owner,
+            Species::Parrot(data) => data.tame.owner,
+            Species::Nautilus(data) => data.base.tame.owner,
+            Species::ZombieNautilus(data) => data.base.tame.owner,
+            _ => None,
+        }
+    }
+
     /// `isBaby`: a zombie's baby flag, or an ageable mob's negative age.
     pub fn is_baby(&self) -> bool {
         match (&self.species, self.species.zombie()) {

@@ -1416,6 +1416,7 @@ impl ServerState {
                             .is_some_and(|first| {
                                 state.players.values().any(|p| p.entity_id() == first)
                             });
+                        state.block_changes.context.entities.note_player(entity_id);
                         if let Some(vehicle) = state.block_changes.context.entities.get_mut(new_id)
                             && !vehicle.base.passenger_ids.contains(&entity_id)
                         {
@@ -1429,6 +1430,11 @@ impl ServerState {
                 }
             }
         }
+        let transition =
+            LevelTransition::new(arrival.level, arrival.pos, arrival.yaw, arrival.pitch)
+                .with_relatives(arrival.relatives)
+                .with_after(arrival.after);
+        self.teleport_spectators(from, id, transition);
         Some(new_id)
     }
 

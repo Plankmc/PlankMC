@@ -63,6 +63,7 @@ mod player_port;
 mod projectile_view;
 mod pufferfish;
 pub(super) mod static_view;
+mod strays;
 mod summon;
 mod vehicle_view;
 
@@ -314,6 +315,7 @@ impl ItemStore {
                 .into_iter()
                 .flatten()
                 .filter_map(|&id| store.get(id))
+                .filter(|entity| !store.travels_with_player(entity))
             {
                 match nbt::encode_root(entity, &|id| store.get(id)) {
                     Some(compound) => out.push(compound),
@@ -417,7 +419,7 @@ fn disk_map(
     let mut map: FxHashMap<ChunkPos, Vec<Compound>> = FxHashMap::default();
     for entity in store.iter() {
         let chunk = chunk_of(entity);
-        if skip.contains(&chunk) {
+        if skip.contains(&chunk) || store.travels_with_player(entity) {
             continue;
         }
         // M11b (design D11): a vehicle carries its stored passengers; a passenger is not saved
@@ -735,6 +737,15 @@ fn plain_name(entity: &Entity, type_name: &str) -> String {
         return name;
     }
     plank_data::lang::get_or_key(&description(entity, type_name)).to_owned()
+}
+
+/// `Entity.getDisplayName` of a record without its team's format (a death message adds it
+/// at the death), `None` for an unknown type.
+pub(in crate::game) fn record_display_name(entity: &Entity) -> Option<TextComponent> {
+    let info = type_info(entity.base.type_id)?;
+    let type_id = Identifier::parse(info.name).ok()?;
+    let name = name_component(entity, info.name);
+    Some(display_name(name, &type_id, entity.base.uuid))
 }
 
 /// `Entity.getName`: the custom name, else the translatable description (an item entity's
@@ -1240,10 +1251,9 @@ impl ServerState {
         }
     }
 
-    /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
-    /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
-    /// `Ready` join it with fresh entity ids and pair at once (D9).
-    fn entity_lifecycle(&mut self) {
+    /// The records of the chunks that unloaded leave the store and are unpaired; called
+    /// right after the unloads, before a move can put another record into those chunks.
+    pub(in crate::game) fn drop_unloaded_records(&mut self) {
         let mut unloaded = FxHashSet::default();
         for pos in std::mem::take(&mut self.world.chunks.items.unloaded_chunks) {
             let store = &mut self.block_changes.context.entities;
@@ -1265,6 +1275,13 @@ impl ServerState {
                 &unloaded,
             );
         }
+    }
+
+    /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
+    /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
+    /// `Ready` join it with fresh entity ids and pair at once (D9).
+    pub(in crate::game) fn entity_lifecycle(&mut self) {
+        self.drop_unloaded_records();
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
             let record = self.redecode_mob(record);
             let mob = matches!(record.kind, EntityKind::Mob(_));
@@ -1599,7 +1616,17 @@ impl ServerState {
         self.fill_last_hurt_by_player();
         // Conversions since the last drain move their team membership to the new UUIDs.
         self.drain_team_transfers();
+        // Consecutive commands share one view of every player; no other event sees it.
+        let mut view = false;
         for event in self.block_changes.context.events.entities.take() {
+            if matches!(
+                event,
+                EntityEvent::CommandBlock { .. } | EntityEvent::CommandBlockRun { .. }
+            ) {
+                view |= self.open_command_view();
+            } else if std::mem::take(&mut view) {
+                self.close_command_view();
+            }
             match event {
                 EntityEvent::PlayerHurt {
                     target,
@@ -1673,6 +1700,9 @@ impl ServerState {
                 other => self.apply_entity_event(&other),
             }
         }
+        if view {
+            self.close_command_view();
+        }
         self.refresh_store_records();
     }
 
@@ -1733,7 +1763,7 @@ impl ServerState {
             store_entity: Some(id),
             silent: false,
             anchor: Anchor::Feet,
-            signed_command: false,
+            signed_command: None,
             callback: crate::game::commands::ResultCallback::default(),
         };
         let source = source.with_callback(move |state, success, _result| {
@@ -1759,6 +1789,7 @@ impl ServerState {
     /// Runs every queued command-block execution now, in queue order, leaving the other
     /// queued side effects for the phase drain. Called between scheduled block ticks so a
     /// run lands where vanilla's inline `execute` lands: before the next scheduled tick.
+    /// The command view it opens stays open for the caller to close.
     pub(super) fn drain_command_block_runs(&mut self) {
         loop {
             let runs = self
@@ -1770,6 +1801,7 @@ impl ServerState {
             if runs.is_empty() {
                 break;
             }
+            self.open_command_view();
             for event in runs {
                 let EntityEvent::CommandBlockRun { pos } = event else {
                     unreachable!("take_matching kept only command block runs");
@@ -1876,7 +1908,7 @@ impl ServerState {
                 store_entity: None,
                 silent: false,
                 anchor: Anchor::Feet,
-                signed_command: false,
+                signed_command: None,
                 callback: crate::game::commands::ResultCallback::default(),
             };
             let source = source.with_callback(move |state, success, _result| {
@@ -2159,6 +2191,13 @@ impl ServerState {
             }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
+            EntityEvent::PetDied {
+                id,
+                owner,
+                credit,
+                combat,
+                attackers,
+            } => self.tell_pet_owner(*id, *owner, *credit, combat, attackers),
             EntityEvent::ReleasePoi { dimension, claim } => {
                 if let Some(world) =
                     LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))
@@ -2401,6 +2440,7 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
         })
 }
 
+mod pet_death;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

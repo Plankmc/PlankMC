@@ -240,6 +240,8 @@ fn a_death_keeps_score_modifiers_cooldowns_impulse_and_sprinting() {
         living.experience.score = 77;
         living.cooldowns.add("plank:long", 6000);
         living.impulse.set(Vec3::new(1.0, 2.0, 3.0), 6000);
+        living.arrow_count = 2;
+        living.stinger_count = 2;
     }
     assert!(game.0.tracking.is_sprinting(1));
     die_and_respawn(&mut game);
@@ -248,6 +250,7 @@ fn a_death_keeps_score_modifiers_cooldowns_impulse_and_sprinting() {
     assert_eq!(living.attributes.value("minecraft:armor"), 3.0, "modifier");
     assert!(living.cooldowns.is_on_cooldown("plank:long"), "cooldown");
     assert!(living.impulse.grace > 0, "impulse");
+    assert_eq!((living.arrow_count, living.stinger_count), (0, 0), "stuck");
     let speed = living
         .attributes
         .instance("minecraft:movement_speed")

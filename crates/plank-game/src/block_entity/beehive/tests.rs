@@ -427,6 +427,7 @@ fn m11d_be_occupant_codec_round_trips() {
             exit_tick_counter: 12,
         }],
         saved_flower_pos: Some(BlockPos::new(3, 4, 5)),
+        ..BeehiveLive::default()
     };
     let mut out = Compound::new();
     live.encode(&mut out);
@@ -891,4 +892,32 @@ fn m11d_be_hive_digest_matches_the_oracle() {
         let got = hash(&text);
         assert_eq!(&got, want, "{}", case.label);
     }
+}
+
+/// Paper's `Bukkit.MaxEntities` is the hive's capacity (3 without it).
+#[test]
+fn a_hive_takes_bees_up_to_its_saved_capacity() {
+    let stored_after_one_more = |max: Option<i32>| {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        let state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+        world.set_block_default(pos, state, UpdateFlags::ALL);
+        let bee = Compound::new()
+            .with("entity_data", Compound::new().with("id", "minecraft:bee"))
+            .with("ticks_in_hive", 0)
+            .with("min_ticks_in_hive", 600);
+        let entity = world.block_entity_mut(pos).unwrap();
+        entity
+            .nbt
+            .insert(BEES, Tag::List(vec![Tag::Compound(bee); 3]));
+        if let Some(max) = max {
+            entity.nbt.insert("Bukkit.MaxEntities", max);
+        }
+        let id = world.add_mob("minecraft:bee", Vec3::new(0.5, 65.0, 0.5));
+        add_occupant(&mut world, pos, id);
+        hive(&mut world, pos).stored.len()
+    };
+    assert_eq!(stored_after_one_more(None), 3);
+    assert_eq!(stored_after_one_more(Some(2)), 3);
+    assert_eq!(stored_after_one_more(Some(5)), 4);
 }

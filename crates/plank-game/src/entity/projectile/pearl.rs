@@ -141,10 +141,11 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
     let owner = super::owner(world.as_dyn(), players, id);
     match owner {
         Some(EntityRef::Player(player)) => {
-            // Paper's `ServerPlayer.teleport` refuses a sleeping player: the pearl is gone
-            // and nothing else happens.
-            let refused = plank_data::game_data::current() == plank_data::GameVersion::V26_3
-                && players.sleeping(player).is_some();
+            // A sleeping owner is not teleported: the pearl is gone and nothing else
+            // happens (the official `isAllowedToTeleportOwner` and Paper's
+            // `ServerPlayer.teleport`; measured on the Paper 26.3 and 26.4 servers,
+            // `differential_paper_gates`).
+            let refused = players.sleeping(player).is_some();
             if let Some(before) = players
                 .living(player)
                 .filter(|living| living.alive && !refused)

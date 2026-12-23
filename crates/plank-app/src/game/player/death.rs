@@ -270,6 +270,7 @@ impl ServerState {
                 |viewer| rules.death_message_visible(viewer.name(), &victim_name),
             );
         }
+        self.release_shoulders(connection);
         // M11c1 ZF: `tellNeutralMobsThatIDied` with `forgive_dead_players`.
         plank_game::entity::mob::anger::tell_player_died(&mut self.level_blocks(), who.uuid, pos);
         // 5. The experience orbs.
@@ -281,6 +282,8 @@ impl ServerState {
             }
             self.drain_entity_events();
         }
+        // Paper's `die`: a dead spectator watches nothing.
+        self.reset_camera(connection);
         // 6. Fire, frozen ticks, entity event 3, the combat recheck, the death location.
         let Some(player) = self.players.get_mut(&connection) else {
             return;

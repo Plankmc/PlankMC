@@ -23,11 +23,6 @@
 //!   file, the live item probes and the packets instead;
 //! * "Keys a saved player carries": `waypoint_transmit_range` and `attack_damage` are
 //!   left out of the saved attribute lists, and an empty `equipment` counts as none;
-//! * "Bee summoned angry at a player" and "Parrot saved on a player's shoulder": no stingers
-//!   and no shoulder entities (their synched values are masked).
-//!
-//! The explosion impact position and the waypoint icon are compared once the branch that
-//! saves them is merged.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -143,6 +138,8 @@ fn edit_player(world: &std::path::Path, name: &str) {
 
 /// The top-level keys of a player file that are compared.
 const FILE_KEYS: &[&str] = &[
+    "current_explosion_impact_pos",
+    "locator_bar_icon",
     "Health",
     "Air",
     "Fire",
@@ -224,6 +221,8 @@ fn canon(key: &str, tag: &Tag) -> String {
 
 /// The `data get entity` paths, the ones that run with the clock first.
 const PATHS: &[&str] = &[
+    "current_explosion_impact_pos",
+    "locator_bar_icon",
     "Fire",
     "Air",
     "TicksFrozen",
@@ -586,7 +585,12 @@ impl Run<'_> {
             self.cmd(&format!(
                 "execute at {name} run summon minecraft:arrow ~ ~2.6 ~ {{Motion:[0.0,-1.0,0.0],damage:0.5d}}"
             ));
+            let [a, b, c, d] = uuid_ints(name);
+            self.cmd(&format!(
+                "execute at {name} run summon minecraft:bee ~1 ~1 ~ {{Tags:[\"bee\"],anger_end_time:999999999L,angry_at:[I;{a},{b},{c},{d}]}}"
+            ));
             self.pump(session, 3000).await;
+            self.cmd("kill @e[type=minecraft:bee]");
         }
         if name == KIP {
             // No gravity attribute: hovering is no offence on either server.
@@ -980,17 +984,20 @@ impl Run<'_> {
         self.cmd(&format!("gamemode survival {name}"));
         self.cmd(&format!("tp {name} 2.5 4 12.5"));
         self.pump(&mut session, 1000).await;
+        // Slow ticks: the second `/kill` falls inside the hurt window on a busy host too.
+        self.cmd("tick rate 4");
         self.kill_and_respawn_at_once(&mut session, scene, name, "first")
             .await;
         let at_once = self
             .kill_and_respawn_at_once(&mut session, scene, name, "at once")
             .await;
         self.put(scene, "dies again at once", "after", at_once.to_string());
-        self.pump(&mut session, 3000).await;
+        self.pump(&mut session, 8000).await;
         let later = self
             .kill_and_respawn_at_once(&mut session, scene, name, "later")
             .await;
         self.put(scene, "dies again later", "later", later.to_string());
+        self.cmd("tick rate 20");
         session.disconnect().await.unwrap();
     }
 
@@ -1166,9 +1173,7 @@ fn statistic_class(phase: &str, before: i64, ticks: i64) -> String {
 /// One synched value in its compared form.
 fn data_row(index: u8, value: &EntityDataValue) -> String {
     // "Player flags from the file are not applied": the name and its flags.
-    // Stingers (13) need a sting, which Plank's summoned bee does not do, and the shoulders
-    // (19, 20) are not set.
-    if matches!(index, 2..=5 | 13 | 19 | 20) {
+    if matches!(index, 2..=5) {
         return "left out".to_owned();
     }
     if let (0, EntityDataValue::Byte(flags)) = (index, value) {

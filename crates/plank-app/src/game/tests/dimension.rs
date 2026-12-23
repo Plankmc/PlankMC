@@ -10,6 +10,7 @@ use plank_protocol::packets::play::{
     PlayerPosition, RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat,
     UpdateAttributes,
 };
+use plank_protocol::packets::play::{OptionalVarInt, SetCamera, SpectatorAction};
 use plank_types::{TextComponent, Vec3};
 
 use super::levels::{NETHER_UUID, run, saved_in, state_with_levels, three_levels};
@@ -1170,4 +1171,77 @@ fn a_mob_killer_left_in_another_level_keeps_the_kill_credit() {
         Some(plank_game::entity::EntityRef::Stored(zombie)),
     );
     assert_eq!(killed_by(&state, "minecraft:zombie"), 1);
+}
+
+/// Alex, a spectator in the overworld, watching the entity `target` two blocks away.
+fn watch_from_the_overworld(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    rx: &Channel,
+    target: i32,
+) {
+    send(
+        state,
+        1,
+        Serverbound::SpectatorAction(SpectatorAction {
+            target: OptionalVarInt(Some(target)),
+        }),
+    );
+    run(state, storage, rx, 2);
+    assert_eq!(state.players[&1].camera(), Some(target));
+}
+
+/// `Entity.teleportSpectators`: a watched player or entity that goes to the nether takes its
+/// watcher along, which then has its own view.
+#[test]
+fn a_target_changing_level_takes_its_spectator_along() {
+    for player_target in [true, false] {
+        let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(uuid_of("Alex"), saved_in(1));
+        storage.script_player(uuid_of("Bea"), saved_in(1));
+        let alex = join(&mut state, &storage, &rx, 1, "Alex");
+        join(&mut state, &storage, &rx, 2, "Bea");
+        run(&mut state, &storage, &rx, 8);
+        for connection in [1, 2] {
+            send(
+                &mut state,
+                connection,
+                Serverbound::PlayerLoaded(PlayerLoaded),
+            );
+        }
+        state.console_command("gamemode spectator Alex");
+        let target = if player_target {
+            state.players[&2].entity_id()
+        } else {
+            state.console_command("summon minecraft:cow 2.5 -60 0.5 {NoGravity:1b,NoAI:1b}");
+            run(&mut state, &storage, &rx, 3);
+            state
+                .command_entities()
+                .into_iter()
+                .find(|e| e.type_id.to_string() == "minecraft:cow")
+                .map(|e| e.id)
+                .unwrap()
+        };
+        watch_from_the_overworld(&mut state, &storage, &rx, target);
+        clear(&alex);
+
+        let who = if player_target {
+            "Bea"
+        } else {
+            "@e[type=minecraft:cow]"
+        };
+        state.console_command(&format!(
+            "execute in minecraft:the_nether run tp {who} 8.5 70 -3.5"
+        ));
+        run(&mut state, &storage, &rx, 2);
+        assert_eq!(state.player_level(1), Some(LevelId::NETHER), "{who}");
+        assert_eq!(state.players[&1].pos(), Vec3::new(8.5, 70.0, -3.5), "{who}");
+        assert_eq!(state.players[&1].camera(), None, "{who}");
+        let own = state.players[&1].entity_id();
+        assert_eq!(
+            all::<SetCamera>(&alex).last().map(|c| c.camera_id.0),
+            Some(own),
+            "{who}"
+        );
+    }
 }

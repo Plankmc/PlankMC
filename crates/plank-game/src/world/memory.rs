@@ -938,6 +938,31 @@ impl PlayerPort for MemoryPlayers {
         self.hurt_with(world, player, &hit.source, hit.amount, hit.knockback)
     }
 
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        let Some(target) = self.players.get_mut(&player) else {
+            return 0.0;
+        };
+        let mut ctx = MemoryLivingCtx {
+            world,
+            id: player,
+            uuid: target.uuid,
+            facts: target.facts,
+            yaw: target.yaw,
+            pitch: target.pitch,
+            motion: &mut target.motion,
+            knockback: HitKnockback::FromSource,
+            events: &mut target.events,
+        };
+        crate::combat::shield::apply_item_blocking(&mut target.state, &mut ctx, source, amount)
+            .unwrap_or(0.0)
+    }
+
     fn set_last_hurt_mob(
         &mut self,
         world: &mut dyn BlockWorld,
@@ -960,6 +985,7 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per player change")]
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         let Some(target) = self.players.get_mut(&player) else {
             return;
@@ -970,9 +996,10 @@ impl PlayerPort for MemoryPlayers {
                 // `igniteForSeconds`: `seconds × 20` ticks, truncated.
                 #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
                 let ticks = (seconds * 20.0) as i32;
-                crate::living::tick::ignite_for_ticks(&mut target.state, ticks);
+                crate::living::tick::ignite_for_ticks(&mut target.state, ticks, false);
             }
             PlayerChange::AddArrow => target.state.arrow_count += 1,
+            PlayerChange::AddStinger => target.state.stinger_count += 1,
             PlayerChange::AddEffect { effect, source } => {
                 add_effect_to(target, world, player, effect, source);
             }

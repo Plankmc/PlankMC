@@ -336,10 +336,20 @@ fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> S
         let _ = write!(
             text,
             " Records that stay behind: chunks {chunks}, entity records {entities}, POI \
-             records {poi} (older than 26.3, damaged or without a DataVersion), and {} player \
-             or saved-data files. They stay on disk but are not shown in 26.4 until the \
-             Minecraft version that wrote them upgrades them.",
-            survey.older_documents
+             records {poi} (older than 26.3, damaged or without a DataVersion). They stay on \
+             disk but are not shown in 26.4 until the Minecraft version that wrote them \
+             upgrades them."
+        );
+    }
+    let documents =
+        survey.older_documents + survey.damaged_documents + survey.unversioned_documents;
+    if documents > 0 {
+        use std::fmt::Write as _;
+
+        let _ = write!(
+            text,
+            " Player or saved-data files copied unchanged: {documents} (older than 26.3, \
+             damaged or without a DataVersion)."
         );
     }
     text.push_str(" [Y/N]");

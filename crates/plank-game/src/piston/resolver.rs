@@ -63,7 +63,10 @@ pub fn resolve(
     };
     let state = world.state(start);
     if !is_pushable(world, state, start, push, false, facing) {
-        if extending && push_reaction(state) == Some(PushReaction::Popped) {
+        if extending
+            && push_reaction(state) == Some(PushReaction::Popped)
+            && !crate::loot::drops::keeps_locked_stack(world, start)
+        {
             resolver.structure.to_destroy.push(start);
             return Some(resolver.structure);
         }
@@ -129,7 +132,9 @@ pub fn is_pushable(
         }
         match push_reaction(state) {
             Some(PushReaction::Immoveable) | None => return false,
-            Some(PushReaction::Popped) => return allow_destroy,
+            Some(PushReaction::Popped) => {
+                return allow_destroy && !crate::loot::drops::keeps_locked_stack(world, pos);
+            }
             Some(PushReaction::Push) => return movement == connection,
             Some(PushReaction::PushPull | PushReaction::IgnoreEntity) => {}
         }
@@ -538,5 +543,26 @@ mod tests {
             false,
             Direction::West
         ));
+    }
+
+    /// A popped container holding a stack Plank cannot decode does not move.
+    #[test]
+    fn piston_leaves_a_pot_with_an_undecodable_stack() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let pot = |id: &str| {
+            let mut world = world_with_piston(false);
+            world.set_block_default(
+                p(1, 0),
+                s("decorated_pot"),
+                crate::world::flags::UpdateFlags::ALL,
+            );
+            let item = plank_nbt::Compound::new().with("id", id).with("count", 1);
+            let entity = world.block_entity_mut(p(1, 0)).unwrap();
+            entity.nbt.insert("item", plank_nbt::Tag::Compound(item));
+            world
+        };
+        let structure = extend(&pot("minecraft:stone")).unwrap();
+        assert_eq!(xs(&structure.to_destroy), [(1, 0, 0)]);
+        assert_eq!(extend(&pot("mymod:thing")), None);
     }
 }

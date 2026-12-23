@@ -915,3 +915,32 @@ fn m11d_seam_vehicle_runs_the_leash_tick() {
     );
     assert_eq!(dropped_leads(&world), 1, "the lead is dropped");
 }
+
+/// A container vehicle holding a stack Plank cannot decode takes no hit, so its contents
+/// are not scattered without that stack.
+#[test]
+fn a_vehicle_with_an_undecodable_stack_cannot_be_broken() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for name in ["minecraft:chest_minecart", "minecraft:oak_chest_boat"] {
+        let broken = |id: &str| {
+            let item = Compound::new()
+                .with("id", id)
+                .with("count", 1)
+                .with("Slot", 0i8);
+            let mut world = MemoryWorld::new();
+            let cart = stored(name).with("Items", Tag::List(vec![Tag::Compound(item)]));
+            let entity = spawn(&mut world, &cart);
+            let source = DamageSource::of("minecraft:player_attack");
+            tick::hurt(&mut world, entity, &source, 100.0, false);
+            tick::hurt(&mut world, entity, &source, 1.0, true);
+            tick::destroy(&mut world, entity);
+            world
+                .context_ref()
+                .entities
+                .get(entity)
+                .is_some_and(|e| e.base.is_alive())
+        };
+        assert!(!broken("minecraft:stone"), "{name}");
+        assert!(broken("mymod:thing"), "{name}");
+    }
+}

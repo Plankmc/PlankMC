@@ -32,6 +32,8 @@ pub fn reset_after_death(state: &mut LivingState, keep_inventory: bool) {
     state.fall_fly_ticks = 0;
     state.arrow_count = 0;
     state.remove_arrow_time = 0;
+    state.stinger_count = 0;
+    state.remove_stinger_time = 0;
     // The combat memory.
     state.combat = fresh.combat;
     state.last_hurt_by_mob = None;

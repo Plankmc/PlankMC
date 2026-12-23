@@ -51,7 +51,7 @@
 use std::collections::HashSet;
 
 use plank_data::shapes::Aabb;
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::collide::floor;
 use super::fluid::FluidHeights;
@@ -173,6 +173,9 @@ pub struct ContactBody {
     pub landing: Option<Landing>,
     /// `remainingFireTicks`.
     pub remaining_fire_ticks: i32,
+    /// A player with the invulnerable ability: at most 1 fire tick is stored
+    /// ([`ContactBody::set_fire_ticks`]).
+    pub fire_capped: bool,
     /// `TicksFrozen`.
     pub ticks_frozen: i32,
     /// `isInPowderSnow`, set by the freeze effect for any touched block (the stored entity's
@@ -249,6 +252,7 @@ impl Default for ContactBody {
             fluid_heights: FluidHeights::default(),
             landing: None,
             remaining_fire_ticks: 0,
+            fire_capped: false,
             ticks_frozen: 0,
             in_powder_snow: false,
             stuck_speed_multiplier: Vec3::ZERO,
@@ -375,6 +379,7 @@ impl ContactBody {
             eye_height,
             on_ground: facts.on_ground,
             remaining_fire_ticks: -PLAYER_FIRE_IMMUNE_TICKS,
+            fire_capped: matches!(facts.game_mode, GameMode::Creative | GameMode::Spectator),
             alive: facts.alive,
             no_physics: facts.spectator,
             living: true,
@@ -435,8 +440,17 @@ impl ContactBody {
             ticks
         };
         if self.remaining_fire_ticks < ticks {
-            self.remaining_fire_ticks = ticks;
+            self.set_fire_ticks(ticks);
         }
+    }
+
+    /// `setRemainingFireTicks`: an invulnerable player keeps at most 1.
+    pub fn set_fire_ticks(&mut self, ticks: i32) {
+        self.remaining_fire_ticks = if self.fire_capped {
+            ticks.min(1)
+        } else {
+            ticks
+        };
     }
 
     /// `igniteForSeconds`: `floor(seconds × 20)` ticks.
@@ -1377,10 +1391,10 @@ pub fn fire_ignite(world: &mut dyn BlockWorld, body: &mut ContactBody) {
         return;
     }
     if body.remaining_fire_ticks < 0 {
-        body.remaining_fire_ticks += 1;
+        body.set_fire_ticks(body.remaining_fire_ticks + 1);
     } else if body.entity.is_player() {
         let extra = world.context().random.next_int_origin_bound(1, 3);
-        body.remaining_fire_ticks += extra;
+        body.set_fire_ticks(body.remaining_fire_ticks + extra);
     }
     if body.remaining_fire_ticks >= 0 {
         body.ignite_for_seconds(8.0);
@@ -1418,7 +1432,7 @@ pub fn burn_tick(host: &mut dyn ContactHost, body: &mut ContactBody, in_lava: bo
     if body.remaining_fire_ticks % 20 == 0 && !in_lava {
         host.hurt(body, &DamageSource::of("minecraft:on_fire"), 1.0);
     }
-    body.remaining_fire_ticks -= 1;
+    body.set_fire_ticks(body.remaining_fire_ticks - 1);
 }
 
 /// The part of `Entity.baseTick` after the fluid update for the non-living stored entity

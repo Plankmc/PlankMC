@@ -39,6 +39,8 @@ use super::secure_chat::PlayerChatState;
 use super::world::World;
 use crate::ServerSettings;
 
+/// The spectator camera.
+mod camera;
 mod movement;
 // M10 (design D45): the player's living tick, falls, item use, experience, death and respawn.
 mod death;
@@ -994,9 +996,9 @@ impl Player {
         self.send_abilities();
     }
 
-    /// `setCamera(this)` of the gamemode change: teleport to its own place, then the
+    /// `setCamera(this)`: teleport to its own place, then the
     /// `set_camera` packet with its own id — only when another entity was watched.
-    fn reset_camera_to_self(&mut self) {
+    pub(in crate::game) fn reset_camera_to_self(&mut self) {
         if self.camera.take().is_some() {
             let pos = self.pos;
             let (yaw, pitch) = (self.yaw, self.pitch);
@@ -1087,6 +1089,19 @@ impl Player {
     /// The main-hand stack for game rules (a locked stack counts as empty).
     pub fn main_hand_stack(&self) -> plank_items::ItemStack {
         self.inventory.items.main_hand_stack()
+    }
+
+    /// Whether a Riptide spin is running (living flag bit 4).
+    pub(crate) fn is_auto_spin_attack(&self) -> bool {
+        self.living.use_state.flags & plank_game::interaction::shoot::SPIN_FLAG != 0
+    }
+
+    /// `Player.getWeaponItem`: the trident of a running Riptide spin, else the main hand.
+    pub fn weapon_stack(&self) -> plank_items::ItemStack {
+        if self.is_auto_spin_attack() && !self.living.spin_attack_item.is_empty() {
+            return self.living.spin_attack_item.clone();
+        }
+        self.main_hand_stack()
     }
 
     /// The off-hand stack for game rules (a locked stack counts as empty).
@@ -1338,7 +1353,7 @@ impl Player {
     pub fn send_inventory_menu(&mut self) {
         let mut out = plank_game::menu::MenuOutput::default();
         let inv = &mut self.inventory;
-        inv.menus.send_all_data(&mut inv.items, None, &mut out);
+        inv.menus.send_inventory_data(&mut inv.items, &mut out);
         super::inventory::send_packets(self, out.packets);
     }
 

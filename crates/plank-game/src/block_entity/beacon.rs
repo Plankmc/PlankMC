@@ -284,6 +284,19 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
     world.context().beacon_beams.insert(pos, runtime);
 }
 
+/// `BeaconBlockEntity.setRemoved` of the beacon `entity` taken from `pos`: its beam goes, and
+/// a lit one with a beam sounds its deactivation (Paper asks for both).
+pub fn set_removed(world: &mut dyn BlockWorld, pos: BlockPos, entity: &plank_world::BlockEntity) {
+    let beam = world
+        .context()
+        .beacon_beams
+        .remove(&pos)
+        .is_some_and(|runtime| !runtime.beam_sections.is_empty());
+    if beam && entity.nbt.int(LEVELS).unwrap_or(0) > 0 {
+        play_sound(world, pos, "minecraft:block.beacon.deactivate");
+    }
+}
+
 /// The surface height of the column of `(x, z)` (`Level.getHeight(WORLD_SURFACE, x, z)`).
 fn column_height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
     crate::village::siege::height(world, x, z)

@@ -34,6 +34,7 @@ use crate::enchant::location::{
     run_location_changed_slot, run_tick_effects, stop_location_based_effects, with_level_random,
 };
 use crate::entity::EntityRef;
+use crate::entity::mount;
 use crate::entity::physics::fluid;
 use crate::entity::physics::inside::{self, ContactBody, ContactHost};
 use crate::entity::physics::movement::{FallDamage, Movement};
@@ -150,11 +151,17 @@ pub fn is_on_fire(state: &LivingState) -> bool {
     state.fire_ticks > 0
 }
 
-/// `igniteForTicks`: the fire ticks become at least `ticks`.
-pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32) {
+/// `igniteForTicks`: the fire ticks become at least `ticks`, stored as
+/// [`set_fire_ticks`] does.
+pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32, invulnerable: bool) {
     if state.fire_ticks < ticks {
-        state.fire_ticks = ticks;
+        set_fire_ticks(state, ticks, invulnerable);
     }
+}
+
+/// `setRemainingFireTicks`: a player with the `invulnerable` ability keeps at most 1.
+pub fn set_fire_ticks(state: &mut LivingState, ticks: i32, invulnerable: bool) {
+    state.fire_ticks = if invulnerable { ticks.min(1) } else { ticks };
 }
 
 /// `isFullyFrozen`.
@@ -314,6 +321,9 @@ pub struct TickReport {
     pub expired_cooldowns: Vec<String>,
     /// The death time reached 20: the body is due for removal (D31).
     pub body_removal_due: bool,
+    /// The eyes are under water and the ridden vehicle throws its rider off
+    /// ([`mount::dismounts_underwater`]).
+    pub leaves_vehicle: bool,
     /// The portal blocks the contact pass found the player inside (M12 Q2), in call order:
     /// the application marks the player's portal process with them.
     pub portals: Vec<(
@@ -350,6 +360,7 @@ pub fn player_tick(
     detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
+    super::arrows::tick_stingers(state);
 
     if body.tick_count % 20 == 0 {
         report.steps.push(TickStep::CombatRecheck);
@@ -696,6 +707,7 @@ fn contact_body(
     contact.fall_distance = state.fall_distance;
     contact.touched_water = state.touched_water;
     contact.remaining_fire_ticks = state.fire_ticks;
+    contact.fire_capped = ctx.abilities().invulnerable;
     contact.ticks_frozen = state.ticks_frozen;
     contact.in_powder_snow = body.is_in_powder_snow;
     contact.stuck_speed_multiplier = body.stuck_speed;
@@ -798,6 +810,14 @@ fn tick_air(
         {
             state.air = (state.air + 4).min(MAX_AIR);
         }
+        let id = ctx.entity_id();
+        let world = ctx.world();
+        report.leaves_vehicle = world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .and_then(|player| player.vehicle)
+            .is_some_and(|vehicle| mount::dismounts_underwater(world.as_dyn(), vehicle));
     } else if state.air < MAX_AIR {
         state.air = (state.air + 4).min(MAX_AIR);
     }
@@ -1089,8 +1109,9 @@ fn apply_outcomes(
                 state.attributes.remove_modifier(&attribute, &modifier.id);
             }
             EnchantOutcome::Ignite { seconds } => {
+                let invulnerable = ctx.abilities().invulnerable;
                 #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
-                ignite_for_ticks(state, (seconds * 20.0) as i32);
+                ignite_for_ticks(state, (seconds * 20.0) as i32, invulnerable);
             }
             EnchantOutcome::Damage { kind, amount } => {
                 hurt(state, ctx, report, &kind, amount);

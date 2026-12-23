@@ -55,9 +55,9 @@
 //! # `spectator_action` (CB §1.9)
 //!
 //! A spectator asks to watch a pickable entity within reach (squared distance below
-//! `(entity_interaction_range + 3)²`, inside the border): `set_camera` with its id; no target
-//! returns the view to the player. The camera does not follow the target afterwards and the
-//! player is not moved (a known gap, see the hand-off of M10 W4 CI).
+//! `(entity_interaction_range + 3)²`, inside the border): it is teleported there and sent
+//! `set_camera` with the id; a request without a target, or for the entity already watched,
+//! does nothing. The camera then follows the target (`player/camera.rs`).
 
 use plank_data::entities::entity_type_id;
 use plank_data::shapes::Aabb;
@@ -74,6 +74,7 @@ use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InteractEntity, PlayerRef};
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{distance_to_box_squared, within_world_border};
+use plank_game::interaction::shoot::SPIN_ATTACK_DAMAGE;
 use plank_game::interaction::use_on::{InteractionResult, SwingSource};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
@@ -83,7 +84,7 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::entity::{hand as entity_hand, swing_type};
-use plank_protocol::packets::play::{self, SetCamera, SwingAnimation};
+use plank_protocol::packets::play::{self, SwingAnimation};
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
@@ -290,6 +291,25 @@ impl ServerState {
         }
         self.attack_target(connection, target);
         self.detect_equipment_updates(connection);
+    }
+
+    /// `Player.doAutoAttackOnTouch`: `attack` on what the Riptide spin ran into, without the
+    /// attack packet's reach and charge checks.
+    pub(in crate::game) fn spin_attack_touch(
+        &mut self,
+        connection: ConnectionId,
+        victim: EntityRef,
+    ) {
+        let Some(target) = self.combat_target(victim.id()) else {
+            return;
+        };
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let creative = player.game_mode() == GameMode::Creative;
+        let attack_speed = player.living().attributes.value(names::ATTACK_SPEED);
+        let ticker = self.tracking.attack_strength(connection);
+        self.perform_attack(connection, &target, ticker, attack_speed, creative);
     }
 
     /// The checks of `attack` after the self kick, then the attack itself.
@@ -509,12 +529,21 @@ impl ServerState {
         );
         let living = player.living();
         let attributes = &living.attributes;
+        // `Player.attack` during a Riptide spin: its damage and its trident.
+        let attack_damage = if player.is_auto_spin_attack() {
+            f64::from(SPIN_ATTACK_DAMAGE)
+        } else {
+            attributes.value(names::ATTACK_DAMAGE)
+        };
+        let weapon = player.weapon_stack();
+        let main_hand = Some(player.main_hand_stack()).filter(|held| *held != weapon);
         Some(AttackerSnapshot {
             id: player.entity_id(),
             pos: player.pos(),
             yaw: player.yaw(),
-            weapon: player.main_hand_stack(),
-            attack_damage: attributes.value(names::ATTACK_DAMAGE),
+            weapon,
+            main_hand,
+            attack_damage,
             attack_knockback: attributes.value(names::ATTACK_KNOCKBACK),
             strength,
             fall_distance: living.fall_distance,
@@ -1363,7 +1392,7 @@ impl ServerState {
     }
 
     /// Serverbound `spectator_action` (id 63): a spectator asks to watch the entity `target`
-    /// (`None`: its own view).
+    /// (without one, nothing happens).
     pub(in crate::game) fn handle_spectator_action(
         &mut self,
         connection: ConnectionId,
@@ -1372,41 +1401,35 @@ impl ServerState {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
-        if !player.is_spectator() {
+        let Some(id) = target.filter(|_| player.is_spectator()) else {
+            return;
+        };
+        let own = player.entity_id();
+        let Some(target) = self.combat_target(id).filter(|t| {
+            within_world_border(&self.world.border(), t.block_pos) && t.kind.pickable()
+        }) else {
+            return;
+        };
+        if !self.within_interaction_range(connection, player, &target.bounding_box)
+            || player.camera().unwrap_or(own) == id
+        {
             return;
         }
-        let own = player.entity_id();
-        let rotation = (player.yaw(), player.pitch());
-        let mut camera_pos = None;
-        let camera = match target {
-            None => own,
-            Some(id) => {
-                let Some(target) = self.combat_target(id).filter(|t| {
-                    within_world_border(&self.world.border(), t.block_pos) && t.kind.pickable()
-                }) else {
-                    return;
-                };
-                if !self.within_interaction_range(connection, player, &target.bounding_box) {
-                    return;
-                }
-                let bb = target.bounding_box;
-                camera_pos = Some(Vec3::new(
-                    f64::midpoint(bb[0], bb[3]),
-                    bb[1],
-                    f64::midpoint(bb[2], bb[5]),
-                ));
-                id
-            }
-        };
-        if let Some(player) = self.players.get_mut(&connection) {
-            // `ServerPlayer.setCamera` teleports the spectator to the camera first.
-            if let Some(pos) = camera_pos {
-                player.command_teleport(pos, rotation.0, rotation.1, 0);
-            }
-            player.set_camera_entity(target);
-            player.send(&SetCamera {
-                camera_id: VarInt(camera),
+        if id == own {
+            self.reset_camera(connection);
+            return;
+        }
+        let pos = self
+            .players
+            .values()
+            .find(|other| other.entity_id() == id)
+            .map(Player::pos)
+            .or_else(|| {
+                let store = &self.block_changes.context.entities;
+                store.get(id).map(|entity| entity.base.pos)
             });
+        if let Some(pos) = pos {
+            self.watch_entity(connection, id, pos);
         }
     }
 

@@ -1026,28 +1026,11 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         .iter()
         .filter(|player| player.alive && !player.spectator)
         .filter(|player| {
-            // `Player.aiStep`'s touch area: the box grown by (1, 0.5, 1), or for a rider
-            // the box joined with its vehicle's, grown sideways only.
             let ridden = player
                 .vehicle
                 .and_then(|vehicle| store.get(vehicle))
                 .map(Entity::bounding_box);
-            let mut b = player.bounding_box;
-            if let Some(vehicle) = ridden {
-                for axis in 0..3 {
-                    b[axis] = b[axis].min(vehicle[axis]);
-                    b[axis + 3] = b[axis + 3].max(vehicle[axis + 3]);
-                }
-            }
-            let up = if ridden.is_some() { 0.0 } else { 0.5 };
-            let area = [
-                b[0] - 1.0,
-                b[1] - up,
-                b[2] - 1.0,
-                b[3] + 1.0,
-                b[4] + up,
-                b[5] + 1.0,
-            ];
+            let area = crate::entity::riding::pickup_area(player.bounding_box, ridden);
             own[0] < area[3]
                 && own[3] > area[0]
                 && own[1] < area[4]

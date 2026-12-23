@@ -491,3 +491,25 @@ fn bite_dip_draws_from_the_synchronised_stream() {
     run(GameVersion::V26_3);
     run(GameVersion::V26_4);
 }
+
+/// The caught item entity keeps the pickup delay a new item entity has: none.
+#[test]
+fn a_caught_item_can_be_picked_up_at_once() {
+    let mut world = pool(3);
+    world.context().entity_random = JavaRandom::new(77);
+    let facts = add_player(&mut world);
+    let id = bobbing(&mut world, &facts);
+    hook_mut(&mut world, id).nibble = 12;
+    assert_eq!(retrieve(&mut world, id, &fisher(&facts), &rod()), 1);
+    let delays: Vec<i32> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(item) => Some(item.pickup_delay),
+            _ => None,
+        })
+        .collect();
+    assert!(!delays.is_empty());
+    assert!(delays.iter().all(|&delay| delay == 0), "{delays:?}");
+}

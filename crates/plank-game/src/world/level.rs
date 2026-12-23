@@ -36,6 +36,11 @@ pub fn block_tick_step(world: &mut dyn BlockWorld) -> bool {
     runner::step(world, TickKind::Block)
 }
 
+/// Whether the next [`block_tick_step`] ticks a command block.
+pub fn next_block_tick_is_command_block(world: &mut dyn BlockWorld) -> bool {
+    runner::next_is_command_block(world)
+}
+
 /// Forgets the block run list after the last [`block_tick_step`].
 pub fn finish_block_ticks(world: &mut dyn BlockWorld) {
     runner::finish(world, TickKind::Block);
