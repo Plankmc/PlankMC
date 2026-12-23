@@ -1338,10 +1338,10 @@ fn a_rider_is_saved_with_the_vehicle_at_its_own_position() {
     pump(&mut state, &storage, &rx);
     let saved = storage.player(uuid_of("Alex")).unwrap();
     assert_eq!(saved.fields.pos, [seat.x, seat.y, seat.z]);
-    let entity = saved
-        .raw
-        .as_ref()
-        .and_then(|raw| raw.compound("RootVehicle"))
+    // The document the world folder gets, not only what storage was handed.
+    let stored = plank_anvil::player::merge_player(&saved, uuid_of("Alex"), 0);
+    let entity = stored
+        .compound("RootVehicle")
         .and_then(|root| root.compound("Entity"))
         .expect("the stored stack");
     assert_eq!(
