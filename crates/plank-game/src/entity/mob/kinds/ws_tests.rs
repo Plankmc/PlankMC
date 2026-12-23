@@ -1159,6 +1159,7 @@ fn wither_defaults_are_not_synched() {
     let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
     h.world.step(2);
     let base = &h.world.context_ref().entities.get(h.id).unwrap().base;
+    let sent = base.data.clone().pack_dirty_typed(base.type_id);
     for name in [
         "DATA_TARGET_A",
         "DATA_TARGET_B",
@@ -1166,6 +1167,9 @@ fn wither_defaults_are_not_synched() {
         "DATA_NO_GRAVITY",
     ] {
         let slot = crate::entity::data::index(base.type_id, name).unwrap();
-        assert_eq!(base.data.get(slot), None, "{name}");
+        assert!(
+            sent.iter().all(|(index, _)| *index != slot),
+            "{name}: {sent:?}"
+        );
     }
 }
