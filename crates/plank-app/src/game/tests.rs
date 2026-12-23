@@ -40,6 +40,8 @@ pub(crate) mod levels;
 mod movement;
 /// What a caught panic leaves behind across levels.
 mod panic;
+/// Spectator camera, rider pickup, underwater dismounts, fire, armour cover and shoulders.
+mod player_rules;
 /// Plugin hooks and channels (ADR 0022).
 mod plugins;
 /// Portal travel (M12 Q2).
