@@ -902,6 +902,20 @@ impl ServerState {
         {
             return;
         }
+        // A player whose exit from the end waits for chunks has left the end: nothing it
+        // sends acts on the world until it arrives (`player::respawn_hold`).
+        if self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+            && !passes_while_waiting(&packet)
+        {
+            // The client predicted its block changes: the acknowledgement takes them back.
+            if let Some(sequence) = predicted_sequence(&packet) {
+                self.block_changes.ack(connection, sequence);
+            }
+            return;
+        }
         // Paper's all-packets limiter runs on the network readers (play and
         // configuration), the only paths packets reach this loop by, so a packet
         // handled here has already been counted there.
@@ -1787,6 +1801,7 @@ impl ServerState {
             }
             return;
         }
+        self.end_exit_wait_for_save(connection);
         // M12: the quit runs in the player's level (their chunk tickets and pearls are there).
         let Some(level) = self.player_level(connection) else {
             return;
@@ -2407,6 +2422,7 @@ impl ServerState {
                 continue;
             };
             let world_uuid = self.world_uuid_of(level);
+            self.end_exit_wait_for_save(*connection);
             let saved = self.in_level(level, false, |state| {
                 state.save_pearls(*connection);
                 // M10b (B22): the pearls leave the level with their owner (vanilla's
@@ -2588,6 +2604,57 @@ pub(crate) fn monotonic_ms() -> i64 {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let start = EPOCH.get_or_init(Instant::now);
     i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Whether `packet` is handled for a player whose exit from the end waits: the connection,
+/// the confirmations, the client's own settings, chat and commands, and closing a menu. Moves
+/// are handled and ignored.
+fn passes_while_waiting(packet: &play::Serverbound) -> bool {
+    use play::Serverbound as S;
+    matches!(
+        packet,
+        S::KeepAlive(_)
+            | S::PingRequest(_)
+            | S::AcceptTeleportation(_)
+            | S::ChunkBatchReceived(_)
+            | S::PlayerLoaded(_)
+            | S::ClientTickEnd(_)
+            | S::ClientInformation(_)
+            | S::ClientCommand(_)
+            | S::ConfigurationAcknowledged(_)
+            | S::CookieResponse(_)
+            | S::CustomPayload(_)
+            | S::CustomClickAction(_)
+            | S::ResourcePack(_)
+            | S::SeenAdvancements(_)
+            | S::RecipeBookChangeSettings(_)
+            | S::RecipeBookSeenRecipe(_)
+            | S::Chat(_)
+            | S::ChatAck(_)
+            | S::ChatSessionUpdate(_)
+            | S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CommandSuggestion(_)
+            | S::MovePlayerPos(_)
+            | S::MovePlayerPosRot(_)
+            | S::MovePlayerRot(_)
+            | S::MovePlayerStatusOnly(_)
+            | S::PlayerInput(_)
+            | S::SetCarriedItem(_)
+            | S::ContainerClose(_)
+    )
+}
+
+/// The block prediction sequence of `packet`.
+fn predicted_sequence(packet: &play::Serverbound) -> Option<i32> {
+    use play::Serverbound as S;
+    let sequence = match packet {
+        S::PlayerAction(action) => action.sequence.0,
+        S::UseItem(used) => used.sequence.0,
+        S::UseItemOn(used) => used.sequence.0,
+        _ => return None,
+    };
+    (sequence >= 0).then_some(sequence)
 }
 
 /// Whether `packet` is `player_command` `START_FALL_FLYING` (M10b B31: it runs after the

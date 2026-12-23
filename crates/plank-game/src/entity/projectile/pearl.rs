@@ -68,6 +68,11 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let owner_uuid = projectile.common.owner;
     let owner = owner_uuid.and_then(|uuid| resolve_uuid(world.as_dyn(), players, uuid));
     let elsewhere = elsewhere_owner(players, owner, owner_uuid);
+    // The official server has moved such an owner before the pearl's next tick: the pearl
+    // waits for it.
+    if elsewhere.is_some_and(|other| other.changing_level) {
+        return;
+    }
     let dead_player_owner = match (owner, elsewhere) {
         (Some(EntityRef::Player(player)), _) => players.living(player).is_some_and(|l| !l.alive),
         (None, Some(other)) => !other.alive && !other.won_game,

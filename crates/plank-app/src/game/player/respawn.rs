@@ -18,7 +18,7 @@
 //!    configuration (Paper, SPIGOT-5988). A respawn in another level leaves the old one first
 //!    (`removePlayerImmediately`, `game::player::dimension`). The respawn first waits, on the
 //!    death screen, until the chunks it reads are loaded (M12 SP, `player::respawn_hold`:
-//!    vanilla loads them on the spot);
+//!    vanilla loads them on the spot; an exit from the end waits out of the level);
 //! 3. `restoreFrom`: a fresh living state (full health, new food, no effects) keeping the
 //!    attribute base values, the respawn data and last death location and the enchantment
 //!    seed; the inventory, experience and score only with `keep_inventory` (or for a
@@ -465,9 +465,13 @@ impl ServerState {
     /// `findRespawnPositionAndUseSpawnBlock(false, DO_NOTHING)` for `connection`'s player (M12
     /// Q2: leaving the end through its portal): the respawn point without consuming an anchor
     /// charge, or the world spawn with the missing-block flag when the point is gone.
+    ///
+    /// `first` is the walk's start from the journey's wait ([`ServerState::respawn_reads_ready`]),
+    /// which must have answered `Go`.
     pub(in crate::game) fn portal_respawn_transition(
         &mut self,
         connection: ConnectionId,
+        first: Option<i32>,
     ) -> super::LevelTransition {
         let radius = self
             .world
@@ -475,7 +479,7 @@ impl ServerState {
             .rules()
             .get_int("respawn_radius")
             .unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius, false, None);
+        let destination = self.respawn_destination(connection, radius, false, first);
         let mut transition = super::LevelTransition::new(
             destination.level,
             destination.pos,
