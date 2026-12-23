@@ -359,6 +359,7 @@ fn run(
     // effects at once (the old stacks were stopped inside the detect step).
     if !changed.is_empty() {
         activate_equipment_location(world, id, &changed);
+        record_worn_equipment(world, id, &changed);
     }
     // `LivingEntity.onAttributeUpdated` for `SCALE` refreshes the dimensions: a stale
     // box (a scale changed by an effect, an equipment modifier or a command since the
@@ -554,6 +555,25 @@ fn enchant_tick_effects(world: &mut dyn BlockWorld, id: i32) {
     });
     world.context().entity_random = entity_random;
     apply_enchant_outcomes(world, id, outcomes);
+}
+
+/// `handleEquipmentChanges` records the very stacks the location effects just ran on, so
+/// what they wore off (Soul Speed's boots) is no further change. A stack that broke is left
+/// for the next detection, which takes the item's modifiers off.
+fn record_worn_equipment(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    changed: &[(EquipmentSlot, ItemStack)],
+) {
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    for (slot, _) in changed {
+        let worn = mob.mob.equipment.get(*slot).clone();
+        if !worn.is_empty() {
+            mob.mob.applied_equipment.set(*slot, worn);
+        }
+    }
 }
 
 /// `EnchantmentHelper.runLocationChangedEffects(level, current, this, slot)` for each

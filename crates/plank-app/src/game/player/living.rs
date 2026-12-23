@@ -1136,6 +1136,56 @@ impl ServerState {
         self.drain_entity_events();
     }
 
+    /// The location effects of a changed slot, as `collectEquipmentChanges` runs them in
+    /// the same detection as the items' attribute modifiers: at a player's action too, not
+    /// at its next living tick. The wear they cause (Soul Speed's boots) is part of this
+    /// detection: the stack recorded as seen is the worn one.
+    pub(in crate::game) fn run_equipment_location(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let applied = &player.movement.vitals.body.applied_equipment;
+        let current = crate::game::inventory::equipment::current_equipment(player);
+        if player.body_removed() || current.as_slice() == applied.as_slice() {
+            return;
+        }
+        let entity_id = player.entity_id();
+        let facts = self.player_facts();
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let mut input = TickInput::standing(player.pos());
+        if let Some(own) = facts.iter().find(|f| f.entity_id == entity_id) {
+            input.eyes = own.eyes;
+            input.bounding_box = own.bounding_box;
+        }
+        input.game_mode = player.game_mode();
+        input.flying = player.is_flying();
+        input.in_water = player.movement.vitals.body.was_touching_water;
+        let outcome = self.with_player_living(connection, &facts, |state, body, ctx| {
+            tick::equipment_location_effects(state, body, ctx, &input, &current)
+        });
+        let Some((item_damage, events)) = outcome else {
+            return;
+        };
+        self.apply_living_events(connection, events);
+        for (slot, amount) in item_damage {
+            self.damage_equipment(connection, slot, amount);
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            let index = EQUIPMENT_ORDER.iter().position(|s| *s == slot);
+            let worn = index.map(|index| {
+                crate::game::inventory::equipment::current_equipment(player)[index].clone()
+            });
+            if let (Some(index), Some(worn)) = (index, worn)
+                && let Some(applied) = player.movement.vitals.body.applied_equipment.get_mut(index)
+            {
+                *applied = worn;
+            }
+        }
+    }
+
     /// `change_item_damage` of an enchantment effect (Soul Speed's boots):
     /// `ItemStack.hurtAndBreak` on the stack in `slot` with the level random (Unbreaking
     /// applies, creative players are spared, a locked slot is left alone). A stack that breaks
@@ -1349,6 +1399,9 @@ impl ServerState {
             if let Some(((), events)) = outcome {
                 self.apply_living_events(connection, events);
                 self.post_player_equip(connection, update.slot, &old, &new);
+                // The detection of this tick: before the living tick, so the location
+                // effects and the items' modifiers go together.
+                self.detect_equipment_updates(connection);
             }
         }
     }

@@ -1206,6 +1206,23 @@ fn detect_equipment_changes(
     }
 }
 
+/// The location part of a `detectEquipmentUpdates` that runs outside the living tick (after
+/// a player's action, or once another part of the server changed a slot). Returns the item
+/// damage the new stacks' effects asked for. The caller wears the equipment and records the
+/// worn stacks in [`PlayerBody::applied_equipment`]: the official server runs the effects
+/// on the stack it records afterwards, so that wear is no further change.
+pub fn equipment_location_effects(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, i32)> {
+    let mut report = TickReport::default();
+    detect_equipment_changes(state, body, ctx, input, equipment, &mut report);
+    report.item_damage
+}
+
 /// `LivingEntity.checkFallDamage`'s `onChangedBlock` for a player landing: the
 /// location-based enchantment effects rerun in the landing block, even when the
 /// player never left it. Returns the item damage the effects asked for (the caller

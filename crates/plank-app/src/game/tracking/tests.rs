@@ -3173,3 +3173,179 @@ fn a_spectator_looking_through_another_entity_is_not_seen_by_spectators() {
         "Alpha's own camera is himself, so Charlie still sees Alpha"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// One equipment detection per change
+// ---------------------------------------------------------------------------------------------
+
+/// How the boots reach the feet.
+#[derive(Debug, Clone, Copy)]
+enum Equip {
+    /// A shift click in the player's own inventory.
+    Click,
+    /// The slot written from outside (`/item`).
+    Command,
+    /// A dispenser's equipment.
+    Dispenser,
+    /// A use in the hand.
+    Use,
+}
+
+fn soul_speed_boots() -> plank_items::ItemStack {
+    use plank_items::{ComponentType, ComponentValue};
+    let mut boots = stack("minecraft:diamond_boots");
+    boots.set(
+        ComponentType::ENCHANTMENTS,
+        ComponentValue::Enchantments(Arc::new(plank_items::components::records::Enchantments {
+            levels: std::collections::BTreeMap::from([(
+                plank_items::registry::Ref::from_name("minecraft:soul_speed").unwrap(),
+                3,
+            )]),
+        })),
+    );
+    boots
+}
+
+/// Soul Speed wears its boots by chance (4 %) while the detection that found them runs its
+/// location effects. `collectEquipmentChanges` runs them on the very stack that
+/// `handleEquipmentChanges` then copies, so that wear is no second change: every equip sends
+/// each attribute once, the item's and the location effects' together, and the viewers get
+/// one `set_equipment`. Repeated on both places of the tracker interval until every way of
+/// equipping has seen worn boots.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scene: every way, then its checks"
+)]
+fn soul_speed_boots_are_detected_once() {
+    use plank_game::world::BlockWorld as _;
+    let mut game = game(2);
+    let survival = |pos| StoredPlayer {
+        game_type: Some(0),
+        ..stored_at(pos, true)
+    };
+    let alpha = game.join(1, "Alpha", Some(survival([6.5, -60.0, 7.5])), 10);
+    let bravo = game.join(2, "Bravo", Some(survival([8.5, -60.0, -8.5])), 10);
+    game.walk(1, Vec3::new(6.5, -60.0, 7.5), true);
+    game.walk(2, Vec3::new(8.5, -60.0, -8.5), true);
+    game.ticks(10);
+    let soul_sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    assert!(game.state.level_blocks().set_block_default(
+        BlockPos::new(8, -61, -9),
+        soul_sand,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    game.ticks(10);
+    let entity = game.entity_id(2);
+    let names = [
+        "minecraft:armor",
+        "minecraft:armor_toughness",
+        "minecraft:movement_speed",
+        "minecraft:movement_efficiency",
+    ];
+    let mut failures = Vec::new();
+    for way in [Equip::Click, Equip::Command, Equip::Dispenser, Equip::Use] {
+        let mut worn = 0;
+        for round in 0..200 {
+            set_item(&mut game, 2, 36, plank_items::ItemStack::EMPTY);
+            set_item(&mut game, 2, 0, plank_items::ItemStack::EMPTY);
+            game.ticks(4);
+            if !matches!(way, Equip::Command | Equip::Dispenser) {
+                set_item(&mut game, 2, 0, soul_speed_boots());
+            }
+            game.ticks(4 + round % 2);
+            alpha.0.lock().unwrap().clear();
+            bravo.0.lock().unwrap().clear();
+            match way {
+                Equip::Click => {
+                    let menu = game.player(2).inventory().menus.container_menu();
+                    let click = plank_protocol::packets::play::ContainerClick {
+                        container_id: VarInt(menu.container_id()),
+                        state_id: VarInt(menu.core.state_id()),
+                        slot: 36,
+                        button: 0,
+                        input: plank_protocol::packets::play::inventory::ClickType::QuickMove,
+                        changed_slots: Vec::new(),
+                        carried: plank_protocol::types::HashedStack::EMPTY,
+                    };
+                    game.send(2, Serverbound::ContainerClick(click));
+                }
+                Equip::Command => set_item(&mut game, 2, 36, soul_speed_boots()),
+                Equip::Dispenser => game
+                    .state
+                    .block_changes
+                    .context
+                    .player_equipment_updates
+                    .push(plank_game::world::PlayerEquipmentUpdate {
+                        player: entity,
+                        slot: plank_items::components::equippable::EquipmentSlot::Feet,
+                        stack: soul_speed_boots(),
+                    }),
+                Equip::Use => {
+                    // At most nine use packets pass in 300 ms (Paper's limiter).
+                    std::thread::sleep(Duration::from_millis(40));
+                    game.send(
+                        2,
+                        Serverbound::UseItem(plank_protocol::packets::play::UseItem {
+                            hand: plank_protocol::packets::play::InteractionHand::MainHand,
+                            sequence: VarInt(1),
+                            yaw: 0.0,
+                            pitch: 0.0,
+                        }),
+                    );
+                }
+            }
+            game.ticks(8);
+            let feet = game.player(2).inventory().items.stack(36).unwrap();
+            assert!(
+                !feet.is_empty(),
+                "{way:?} {round}: the boots are on the feet"
+            );
+            if feet.damage() > 0 {
+                worn += 1;
+            }
+            for (viewer, recorder) in [("self", &bravo), ("viewer", &alpha)] {
+                let updates: Vec<_> = attribute_updates(recorder, 0, entity)
+                    .into_iter()
+                    .map(|body| {
+                        plank_protocol::decode_exact::<
+                            plank_protocol::packets::play::entity::UpdateAttributes,
+                        >(&body)
+                        .unwrap()
+                    })
+                    .collect();
+                let counts = names.map(|name| {
+                    let id = super::attributes::attribute_id(name);
+                    updates
+                        .iter()
+                        .flat_map(|update| &update.attributes)
+                        .filter(|snapshot| snapshot.attribute.0 == id)
+                        .count()
+                });
+                if counts != [1; 4] || updates.len() != 1 {
+                    failures.push(format!(
+                        "{way:?} round {round} (damage {}) {viewer}: {counts:?} in {} packets",
+                        feet.damage(),
+                        updates.len()
+                    ));
+                }
+            }
+            let equipment = packets(&alpha)
+                .into_iter()
+                .filter(|(id, body)| *id == cb::SET_EQUIPMENT && body.starts_with(&varint(entity)))
+                .count();
+            if equipment != 1 {
+                failures.push(format!(
+                    "{way:?} round {round} (damage {}): {equipment} set_equipment",
+                    feet.damage()
+                ));
+            }
+        }
+        assert!(
+            worn > 0,
+            "{way:?}: the boots never wore, nothing was proven"
+        );
+    }
+    failures.truncate(24);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

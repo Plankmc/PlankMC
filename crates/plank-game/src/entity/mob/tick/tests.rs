@@ -1150,6 +1150,63 @@ fn mob_with_soul_speed_boots_gets_the_modifier_and_particles() {
     assert_eq!(bursts, 1, "one soul burst on the periodic tick");
 }
 
+/// The wear Soul Speed puts on a mob's boots by chance while their location effects start
+/// (`collectEquipmentChanges`) is part of that detection: the next one sees no change.
+#[test]
+fn mob_boots_worn_while_equipped_are_no_second_change() {
+    let mut world = MemoryWorld::new();
+    let sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), sand);
+        }
+    }
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let put = |world: &mut MemoryWorld, feet: ItemStack| {
+        let entity = world.context().entities.get_mut(cow).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            unreachable!("a cow is a mob");
+        };
+        mob.mob.equipment.set(EquipmentSlot::Feet, feet);
+    };
+    let step = |world: &mut MemoryWorld| {
+        world.step(1);
+        let entity = world.context().entities.get_mut(cow).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            unreachable!("a cow is a mob");
+        };
+        mob.living.attributes.take_dirty()
+    };
+    // With no player near, the mob does not tick every tick: 40 ticks hold two of its own.
+    let settle =
+        |world: &mut MemoryWorld| -> Vec<String> { (0..40).flat_map(|_| step(world)).collect() };
+    let mut worn = 0;
+    for _ in 0..100 {
+        put(&mut world, ItemStack::EMPTY);
+        settle(&mut world);
+        put(&mut world, boots.clone());
+        let equipped = (0..40)
+            .map(|_| step(&mut world))
+            .find(|names| !names.is_empty())
+            .expect("the mob ticked");
+        assert!(equipped.iter().any(|name| name == "minecraft:armor"));
+        let feet = mob(&world, cow).mob.equipment.get(EquipmentSlot::Feet);
+        worn += i32::from(feet.damage() > 0);
+        assert_eq!(settle(&mut world), Vec::<String>::new());
+    }
+    assert!(worn > 0, "the boots never wore, nothing was proven");
+}
+
 /// A mob's Soul Speed modifier follows its boots: picked up (equipped) while standing on
 /// soul sand it activates without a block change, and removed with the boots.
 #[test]
