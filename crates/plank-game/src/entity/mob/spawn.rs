@@ -299,7 +299,7 @@ pub fn sync_data(entity: &mut Entity) {
     let type_id = entity.base.type_id;
     let data = &mut entity.base.data;
     if let Some(slot) = index(type_id, "DATA_HEALTH_ID") {
-        data.set(slot, DataValue::Float(mob.living.health));
+        data.set_float(type_id, slot, mob.living.health);
     }
     if let Some(slot) = index(type_id, "DATA_MOB_FLAGS_ID") {
         let flags = u8::from(mob.mob.no_ai)
