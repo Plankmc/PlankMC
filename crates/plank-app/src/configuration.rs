@@ -4,7 +4,7 @@ use bytes::Bytes;
 use plank_data::GameVersion;
 use plank_data::registry::{registry_data_tables, synced_registries};
 use plank_data::tags::network_tags;
-use plank_ports::ConfigurationPlan;
+use plank_ports::{ConfigurationPlan, PackOffer};
 use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
     ResourcePackPush, SelectKnownPacksRequest, ServerLinkEntry, ServerLinkType, ServerLinks,
@@ -17,12 +17,12 @@ use tracing::warn;
 
 use crate::settings::ServerResourcePack;
 
-/// The vanilla core data pack, which every vanilla client of the same version knows.
-pub fn core_pack(game_version: GameVersion) -> KnownPack {
+/// The vanilla core data pack of `release`, which every vanilla client of that release knows.
+pub fn core_pack(release: &str) -> KnownPack {
     KnownPack {
         namespace: "minecraft".into(),
         id: "core".into(),
-        version: game_version.family().into(),
+        version: release.into(),
     }
 }
 
@@ -50,7 +50,26 @@ pub fn build_plan(
     let mut brand_data = Vec::new();
     brand.encode(&mut brand_data)?;
 
-    let known_packs = vec![core_pack(game_version)];
+    let known_packs = vec![core_pack(game_version.release_name())];
+    // A client of another accepted release knows the core pack under its own release name, so
+    // it is offered that one and still skips the registry contents.
+    let mut alternate_offers = Vec::new();
+    for &protocol in game_version.accepted_protocols() {
+        let Some(release) = game_version.release_of_protocol(protocol) else {
+            continue;
+        };
+        if protocol == game_version.protocol() {
+            continue;
+        }
+        let packs = vec![core_pack(release)];
+        alternate_offers.push(PackOffer {
+            protocol,
+            request: encode(&SelectKnownPacksRequest {
+                packs: packs.clone(),
+            })?,
+            known_packs: packs,
+        });
+    }
     let mut initial = vec![encode(&CustomPayload {
         channel: id("minecraft:brand"),
         data: RawBytes(brand_data),
@@ -122,6 +141,7 @@ pub fn build_plan(
     Ok(ConfigurationPlan {
         initial,
         known_packs,
+        alternate_offers,
         registries,
         registries_with_data,
         resource_pack_push,

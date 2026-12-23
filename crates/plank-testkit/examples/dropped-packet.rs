@@ -91,6 +91,7 @@ impl ConfigurationSource for Control {
         Arc::new(ConfigurationPlan {
             initial: vec![self.known_packs.clone().into()],
             known_packs: Vec::new(),
+            alternate_offers: Vec::new(),
             registries: Vec::new(),
             registries_with_data: Vec::new(),
             resource_pack_push: None,

@@ -215,9 +215,9 @@ fn guard_game_version(
                  {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
                  was not modified",
                 config.world.level_name,
-                from.name(),
+                from.release_name(),
                 version.stored,
-                to.name()
+                to.release_name()
             ));
         }
         _ => {

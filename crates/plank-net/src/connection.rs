@@ -15,7 +15,7 @@ use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{
     FrameCompressor, FrameDecoder, FrameEncoder, FrameError, split_packet_id,
 };
-use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
+use plank_protocol::packets::configuration::{self as cfg, ClientInformation, KnownPack};
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::{login, play, status};
@@ -184,11 +184,16 @@ struct Conn {
     state: State,
     /// Translates the canonical packet ids and payload ids to the client's version.
     adapter: VersionAdapter,
+    /// The protocol the client announced in its handshake. A mode can serve several (26.4 and
+    /// 26.4.1 clients share one), so every computation that depends on the client's own
+    /// protocol reads it from here and never from the server's version.
+    client_protocol: i32,
 }
 
 impl Conn {
     fn new(stream: TcpStream, adapter: VersionAdapter) -> Self {
         let (reader, writer) = stream.into_split();
+        let client_protocol = adapter.session().protocol();
         Self {
             reader,
             writer,
@@ -199,6 +204,7 @@ impl Conn {
             deadline: None,
             state: State::Handshake,
             adapter,
+            client_protocol,
         }
     }
 
@@ -396,15 +402,20 @@ fn protocol_mismatch(
     protocol: i32,
     game_version: plank_data::GameVersion,
 ) -> Option<TextComponent> {
-    if protocol == game_version.protocol() {
+    if game_version.accepts_protocol(protocol) {
         return None;
     }
-    let outdated = protocol < game_version.protocol();
+    let oldest = game_version
+        .accepted_protocols()
+        .first()
+        .copied()
+        .unwrap_or_else(|| game_version.protocol());
+    let outdated = protocol < oldest;
     Some(match game_version {
         plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
-            format!("Outdated client! Please use {}", game_version.family())
+            format!("Outdated client! Please use {}", game_version.release_name())
         } else {
-            format!("Outdated server! I'm still on {}", game_version.family())
+            format!("Outdated server! I'm still on {}", game_version.release_name())
         }),
         plank_data::GameVersion::V26_4 => TextComponent::translatable(
             if outdated {
@@ -412,7 +423,7 @@ fn protocol_mismatch(
             } else {
                 "multiplayer.disconnect.outdated_server"
             },
-            vec![TextComponent::text(game_version.family())],
+            vec![TextComponent::text(game_version.release_name())],
         ),
     })
 }
@@ -458,6 +469,10 @@ pub(crate) async fn handle(
         )));
     }
     let intention: Intention = decode_exact(body)?;
+    conn.client_protocol = intention.protocol_version.0;
+    // The adapter learns the client's own protocol too, for the packets whose wire form
+    // differs between the protocols one mode accepts.
+    conn.adapter = conn.adapter.clone().with_client_protocol(conn.client_protocol);
     trace!(
         "connection {id} ({}): protocol={} intent={:?} host_len={}",
         shared.settings.loggable_address(peer),
@@ -542,6 +557,16 @@ async fn status_intent(conn: &mut Conn, shared: &Shared) -> Result<()> {
     status_phase(conn, shared).await
 }
 
+/// The protocol the status answer announces: a client whose protocol the mode accepts gets
+/// its own number back, so its server list shows no mismatch; any other gets the canonical one.
+fn status_protocol(game_version: plank_data::GameVersion, client: i32) -> i32 {
+    if game_version.accepts_protocol(client) {
+        client
+    } else {
+        game_version.protocol()
+    }
+}
+
 async fn status_phase(conn: &mut Conn, shared: &Shared) -> Result<()> {
     let mut answered = false;
     loop {
@@ -549,7 +574,10 @@ async fn status_phase(conn: &mut Conn, shared: &Shared) -> Result<()> {
         match status::Serverbound::decode_packet(&packet)? {
             status::Serverbound::StatusRequest(_) if !answered => {
                 answered = true;
-                let json = shared.ports.status.status().to_json();
+                let mut status = shared.ports.status.status();
+                status.protocol =
+                    status_protocol(shared.settings.game_version, conn.client_protocol);
+                let json = status.to_json();
                 conn.send(&status::StatusResponse { json }).await?;
             }
             status::Serverbound::PingRequest(ping) => {
@@ -992,7 +1020,7 @@ async fn authenticate_26_4(
     let Ok(keys) = SessionKeys::derive(
         &shared_secret,
         SessionCommonInfo {
-            protocol_version: conn.adapter.session().protocol(),
+            protocol_version: conn.client_protocol,
             salt,
             authentication_requested: true,
         },
@@ -1284,9 +1312,10 @@ async fn handle_pack_answer(
 async fn send_registries(
     conn: &mut Conn,
     plan: &ConfigurationPlan,
+    offered: &[KnownPack],
     response: &cfg::SelectKnownPacksResponse,
 ) -> Result<()> {
-    let registries = if response.packs == plan.known_packs {
+    let registries = if response.packs == offered {
         &plan.registries
     } else {
         info!(
@@ -1335,7 +1364,9 @@ async fn configuration_loop(
 ) -> Result<ConfiguredClient> {
     let plan = shared.ports.configuration.plan();
     conn.set_state(State::Configuration);
-    for packet in &plan.initial {
+    // The known packs request names the core pack of the client's own release.
+    let (opening, offered_packs) = plan.opening(conn.client_protocol);
+    for packet in opening {
         conn.send_raw(packet).await?;
     }
 
@@ -1375,7 +1406,7 @@ async fn configuration_loop(
                 }
                 cfg::Serverbound::SelectKnownPacks(response) => {
                     packs_answered = true;
-                    send_registries(conn, &plan, &response).await?;
+                    send_registries(conn, &plan, offered_packs, &response).await?;
                     registries_sent = true;
                     if let Some(push) = &plan.resource_pack_push
                         && !pack_sent
@@ -1775,7 +1806,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
                     (-1, "unknown"),
                     |(id, _)| {
                         let name = plank_protocol::version_ids::table(
-                            adapter.canonical().name(),
+                            adapter.canonical().family(),
                             "play",
                             "clientbound",
                         )

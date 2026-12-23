@@ -197,6 +197,7 @@ mod tests {
             Arc::new(Self {
                 initial: Vec::new(),
                 known_packs: Vec::new(),
+                alternate_offers: Vec::new(),
                 registries: Vec::new(),
                 registries_with_data: Vec::new(),
                 resource_pack_push: None,
@@ -211,6 +212,7 @@ mod tests {
             Arc::new(ConfigurationPlan {
                 initial: self.initial.clone(),
                 known_packs: self.known_packs.clone(),
+                alternate_offers: Vec::new(),
                 registries: self.registries.clone(),
                 registries_with_data: self.registries_with_data.clone(),
                 resource_pack_push: self.resource_pack_push.clone(),

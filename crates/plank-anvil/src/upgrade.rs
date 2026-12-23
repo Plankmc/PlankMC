@@ -60,9 +60,9 @@ impl UpgradeMarker {
         let text = format!(
             "Plank world upgrade in progress: {} ({}) -> {} ({}).\n\
              This copy is incomplete. Delete it and copy the original again.\n",
-            from.name(),
+            from.release_name(),
             from.data_version(),
-            to.name(),
+            to.release_name(),
             to.data_version()
         );
         fs::write(&path, text).map_err(|source| UpgradeError::Io {
@@ -368,7 +368,7 @@ pub fn upgrade_world(
     info!(
         "Upgraded the world copy to Minecraft {}: {} chunks, {} entity records, {} POI \
          records, {} player files, {} saved-data files",
-        to.name(),
+        to.release_name(),
         report.chunks,
         report.entity_records,
         report.poi_records,
@@ -1087,8 +1087,8 @@ pub enum UpgradeError {
         "the world at {} is stored by Minecraft {} and cannot be upgraded to {}; only a 26.3 \
          world upgrades to 26.4",
         world.display(),
-        from.name(),
-        to.name()
+        from.release_name(),
+        to.release_name()
     )]
     Unsupported {
         /// The world folder.
