@@ -67,7 +67,7 @@ use super::{Projectile, ProjectileKind, begin_tick, can_hit_entity, end_tick, ge
 use crate::award::{stat, trigger};
 use crate::enchant::condition::{EffectContext, requirements_met};
 use crate::entity::events::EntityEvent;
-use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, RANDOM_MOTION, SpawnSpec};
+use crate::entity::item::{self, RANDOM_MOTION, SpawnSpec};
 use crate::entity::physics::movement::{self, MoverType};
 use crate::entity::physics::{fluid, inside};
 use crate::entity::players::PlayerPort;
@@ -1181,7 +1181,8 @@ fn catch(
         let spec = SpawnSpec {
             pos: [pos.x, pos.y, pos.z],
             motion: RANDOM_MOTION,
-            pickup_delay: DEFAULT_PICKUP_DELAY,
+            // The official constructor sets none.
+            pickup_delay: 0,
             thrower: None,
         };
         if let Some(entity) = item::spawn(world, stack, &spec)
