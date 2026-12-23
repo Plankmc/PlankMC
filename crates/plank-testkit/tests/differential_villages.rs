@@ -461,11 +461,22 @@ const FARMS: [(i32, i32); 8] = [
 ];
 /// The x centres of the two villager pens with a zombie, at z 42.
 const SCARES: [i32; 2] = [-22, 22];
+/// The top of a farm's glass wall. A farmer can climb its composter, a block high, in the
+/// corner of the pen: from there a wall two blocks high is one jump, and a farmer that got over
+/// it harvests nothing more. Measured with such walls: a third of the farms ended with at most
+/// two crops harvested, on the official server as on Plank (41 and 43 of 120), and in forty
+/// runs on Plank every one of those 110 farms had its farmer outside at the end. One run lost
+/// all eight farms like this. With a third block no farmer gets out.
+const FARM_WALL_TOP: i32 = -58;
+/// The top of a villager pen's glass wall.
+const SCARE_WALL_TOP: i32 = -59;
 /// The ticks the farmers work and the villagers are frightened.
 const WORK_TICKS: u32 = 4800;
 /// The crops the farms must have harvested together by then. Both limits come from the
-/// official server's own spread alone: over three runs it harvested 58, 21 and 37 crops and
-/// 8, 5 and 7 farmers still held their job site.
+/// official server's own spread alone, measured with walls two blocks high: over three runs it
+/// harvested 58, 21 and 37 crops and 8, 5 and 7 farmers still held their job site. With the
+/// walls of [`FARM_WALL_TOP`] the farms harvest more (92 to 122 crops in twenty runs on
+/// Plank), and the limits stay as they were.
 const LEAST_HARVEST: u32 = 10;
 /// The farmers that must still hold their job site by then.
 const LEAST_HOLDING: u32 = 4;
@@ -478,18 +489,18 @@ fn farms_outside_the_activation_range() {
     });
 }
 
-/// A glass pen two blocks high around the 5 × 5 columns centred on `(x, z)`.
-fn pen(x: i32, z: i32) -> [String; 2] {
+/// A glass pen up to the layer `top` around the 5 × 5 columns centred on `(x, z)`.
+fn pen(x: i32, z: i32, top: i32) -> [String; 2] {
     [
         format!(
-            "fill {} -60 {} {} -59 {} minecraft:glass",
+            "fill {} -60 {} {} {top} {} minecraft:glass",
             x - 3,
             z - 3,
             x + 3,
             z + 3
         ),
         format!(
-            "fill {} -60 {} {} -59 {} minecraft:air",
+            "fill {} -60 {} {} {top} {} minecraft:air",
             x - 2,
             z - 2,
             x + 2,
@@ -513,7 +524,7 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
     // Work hours for the whole scenario.
     lab.cmd("time set 2000").await?;
     for (x, z) in FARMS {
-        for command in pen(x, z) {
+        for command in pen(x, z, FARM_WALL_TOP) {
             lab.cmd(&command).await?;
         }
         lab.cmd(&format!(
@@ -532,7 +543,7 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     }
     for x in SCARES {
-        for command in pen(x, 42) {
+        for command in pen(x, 42, SCARE_WALL_TOP) {
             lab.cmd(&command).await?;
         }
     }
@@ -595,8 +606,14 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
         let harvested = 24_u32.saturating_sub(answered_count(&ripe));
         total += harvested;
-        lab.out
-            .push(format!("{NOTE}farm {i}: {harvested} of 24 crops harvested"));
+        // Where the farmer ended up, for the reader of a red run.
+        let position = lab
+            .cmd(&format!("data get entity @e[tag=farm{i},limit=1] Pos"))
+            .await?;
+        lab.out.push(format!(
+            "{NOTE}farm {i}: {harvested} of 24 crops harvested, farmer at {}",
+            position.split("data: ").last().unwrap_or("?")
+        ));
     }
     lab.out.push(format!(
         "{NOTE}{total} crops harvested, {holding} farmers hold their job site"
