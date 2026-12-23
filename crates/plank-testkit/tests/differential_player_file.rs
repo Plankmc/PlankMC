@@ -25,8 +25,8 @@ use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::State;
 use plank_protocol::packets::play::{
-    ClientTickEnd, InteractionHand, MovePlayerPos, ServerboundPlayerAbilities, SetCarriedItem,
-    SetEntityData, UseItemOn,
+    ClientTickEnd, EntityTagQuery, InteractionHand, MovePlayerPos, ServerboundPlayerAbilities,
+    SetCarriedItem, SetEntityData, TagQuery, UseItemOn,
 };
 use plank_protocol::types::{BlockHitResult, VarInt};
 use plank_testkit::client::{LoginOptions, Session};
@@ -166,6 +166,7 @@ struct Run<'a> {
     rcon: Rcon,
     rows: Rows,
     observer: Option<Session>,
+    transaction: i32,
 }
 
 impl Run<'_> {
@@ -178,18 +179,20 @@ impl Run<'_> {
         self.rcon.command(command).unwrap().trim().to_owned()
     }
 
-    async fn pump(&mut self, session: &mut Session, millis: u64) {
+    /// Runs the client for `millis`; `false` once the server has disconnected it.
+    async fn pump(&mut self, session: &mut Session, millis: u64) -> bool {
         for _ in 0..(millis / 50).max(1) {
-            if session.trace().disconnect().is_some() {
-                return;
+            if session.pump_for(Duration::from_millis(50)).await.is_err() {
+                return false;
             }
-            session.pump_for(Duration::from_millis(50)).await.unwrap();
-            // A kicked client's connection closes under the send.
-            let _ = session.send(&ClientTickEnd).await;
+            if session.send(&ClientTickEnd).await.is_err() {
+                return false;
+            }
             if let Some(observer) = self.observer.as_mut() {
                 observer.pump_for(Duration::from_millis(1)).await.unwrap();
             }
         }
+        true
     }
 
     async fn join(&self, name: &str) -> Session {
@@ -201,18 +204,76 @@ impl Run<'_> {
         session
     }
 
-    /// The `data get entity` answer as a compound, and its rows.
-    fn data_get(&mut self, scene: &str, name: &str) {
+    /// The player's whole saved data as `data get entity` reads it, taken through the
+    /// operator's entity tag query (the command's text is cut short on Paper), as rows; and
+    /// the answers of the command itself for single paths.
+    async fn data_get(&mut self, scene: &str, name: &str, entity_id: i32) {
         println!("step {:?} data get {scene}", self.kind);
-        let answer = self.cmd(&format!("data get entity {name}"));
-        let Some((_, text)) = answer.split_once("entity data: ") else {
-            self.put(scene, "data get", answer);
-            return;
+        self.transaction += 1;
+        let transaction = self.transaction;
+        let observer = self.observer.as_mut().unwrap();
+        let mark = observer.mark();
+        observer
+            .send(&EntityTagQuery {
+                transaction_id: VarInt(transaction),
+                entity_id: VarInt(entity_id),
+            })
+            .await
+            .unwrap();
+        let answered = |packet: &plank_testkit::client::Captured| {
+            short(packet.name()) == "tag_query"
+                && packet
+                    .decode_spawn_form::<TagQuery>()
+                    .is_ok_and(|q| q.transaction_id.0 == transaction)
         };
-        println!("raw {:?} {scene} {text}", self.kind);
-        match plank_nbt::snbt::parse(text) {
-            Ok(Tag::Compound(data)) => key_rows(&mut self.rows, scene, &data),
-            other => self.put(scene, "data get", format!("unreadable: {other:?}")),
+        let found = observer
+            .pump_until(Duration::from_secs(10), &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(answered)
+            })
+            .await
+            .unwrap();
+        let tag = if found {
+            observer.trace().packets[mark..]
+                .iter()
+                .find(|p| answered(p))
+                .and_then(|p| p.decode_spawn_form::<TagQuery>().unwrap().tag.0)
+        } else {
+            None
+        };
+        match tag {
+            Some(Tag::Compound(data)) => {
+                println!(
+                    "raw {:?} {scene} {:?}",
+                    self.kind,
+                    data.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>()
+                );
+                key_rows(&mut self.rows, scene, &data);
+            }
+            other => self.put(scene, "tag query", format!("{other:?}")),
+        }
+        for path in [
+            "UUID",
+            "Pos",
+            "Dimension",
+            "playerGameType",
+            "previousPlayerGameType",
+            "SelectedItemSlot",
+            "SelectedItem",
+            "Inventory[0]",
+            "EnderItems[0]",
+            "abilities.flying",
+            "DataVersion",
+            "seenCredits",
+        ] {
+            let answer = self.cmd(&format!("data get entity {name} {path}"));
+            let answer = answer
+                .split_once("entity data: ")
+                .map_or(answer.as_str(), |(_, v)| v);
+            self.put(scene, &format!("command {path}"), answer);
         }
     }
 
@@ -254,7 +315,7 @@ impl Run<'_> {
             };
             self.put("flags observed", &format!("data {index}"), value);
         }
-        self.data_get(scene, FLAG);
+        self.data_get(scene, FLAG, own).await;
         self.test(scene, "team", "team list red");
         for (key, filter) in [
             ("selector Silent", "Silent:1b"),
@@ -290,10 +351,8 @@ impl Run<'_> {
         // Held in the air far longer than the 80 ticks of the floating kick.
         self.cmd(&format!("tp {FLAG} 2.5 12 2.5 0 0"));
         self.pump(&mut session, 1000).await;
+        let mut alive = true;
         for _ in 0..50 {
-            if session.trace().disconnect().is_some() {
-                break;
-            }
             let _ = session
                 .send(&MovePlayerPos {
                     x: 2.5,
@@ -302,11 +361,13 @@ impl Run<'_> {
                     flags: 0,
                 })
                 .await;
-            self.pump(&mut session, 200).await;
+            alive = self.pump(&mut session, 200).await;
+            if !alive {
+                break;
+            }
         }
-        let kicked = session.trace().disconnect().is_some();
-        self.put("flags tests", "kicked while hovering", kicked.to_string());
-        if !kicked {
+        self.put("flags tests", "kicked while hovering", (!alive).to_string());
+        if alive {
             self.cmd(&format!("tp {FLAG} 2.5 4 2.5 0 0"));
             self.pump(&mut session, 500).await;
             session.disconnect().await.unwrap();
@@ -380,7 +441,8 @@ impl Run<'_> {
             "ride {FULL} mount @e[type=minecraft:oak_boat,tag=ridden,limit=1]"
         ));
         self.pump(&mut session, 3000).await;
-        self.data_get(scene, FULL);
+        let own = session.trace().own_entity_id().unwrap();
+        self.data_get(scene, FULL, own).await;
         for (key, filter) in [
             ("selector SelectedItemSlot", "SelectedItemSlot:4"),
             (
@@ -434,7 +496,8 @@ impl Run<'_> {
                 .unwrap();
         }
         self.pump(&mut session, 1500).await;
-        self.data_get(mode, name);
+        let own = session.trace().own_entity_id().unwrap();
+        self.data_get(mode, name, own).await;
         session.disconnect().await.unwrap();
     }
 
@@ -462,14 +525,17 @@ impl Run<'_> {
             .await
             .unwrap();
         self.pump(&mut session, 1000).await;
-        self.data_get(scene, SLEEP);
+        let own = session.trace().own_entity_id().unwrap();
+        self.data_get(scene, SLEEP, own).await;
         session.disconnect().await.unwrap();
         self.cmd("time set 1000");
     }
 }
 
 fn run_server(kind: Kind, version: GameVersion) -> Rows {
-    let mut base = TickSetup::default().with_dimensions("minecraft:flat_all_dimensions");
+    let mut base = TickSetup::default()
+        .with_dimensions("minecraft:flat_all_dimensions")
+        .with_operators(&[OBS]);
     base.version = version;
     let names = [OBS, FLAG, FULL, CREA, SPEC, SLEEP];
     // Every player joins once, so that both servers write a player file.
@@ -503,6 +569,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         rcon,
         rows: Rows::new(),
         observer: None,
+        transaction: 0,
     };
     for command in [
         "gamerule natural_health_regeneration false",
