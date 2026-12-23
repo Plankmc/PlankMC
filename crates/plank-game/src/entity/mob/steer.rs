@@ -30,8 +30,10 @@ pub const MAX_BOOST_TIME: i32 = 700;
 pub const BOOST_DRAW_BOUND: i32 = 841;
 /// The 26.4 draw: `nextIntBetweenInclusive(140, 700)` is `nextInt(561) + 140`.
 pub const BOOST_DRAW_RANGE_26_4: i32 = MAX_BOOST_TIME - MIN_BOOST_TIME + 1;
-/// `FoodOnAStickItem`'s durability per boost.
-pub const BOOST_USE_DAMAGE: i32 = 7;
+/// `FoodOnAStickItem`'s durability per boost of a carrot on a stick (`Items`).
+pub const CARROT_BOOST_DAMAGE: i32 = 7;
+/// The same of a warped fungus on a stick.
+pub const FUNGUS_BOOST_DAMAGE: i32 = 1;
 /// The pig's steering item.
 pub const CARROT_ON_A_STICK: &str = "minecraft:carrot_on_a_stick";
 /// The strider's steering item.
@@ -265,7 +267,12 @@ pub fn use_on_a_stick(
             .set_typed(type_id, slot, crate::entity::data::DataValue::Int(total));
     }
     let before = stack.clone();
-    let broke = durability::hurt_and_break(stack, BOOST_USE_DAMAGE, creative, &mut context.random)
+    let damage = if before.item().name() == WARPED_FUNGUS_ON_A_STICK {
+        FUNGUS_BOOST_DAMAGE
+    } else {
+        CARROT_BOOST_DAMAGE
+    };
+    let broke = durability::hurt_and_break(stack, damage, creative, &mut context.random)
         == Durability::Broke;
     if broke {
         *stack = fishing_rod_from(&before);
