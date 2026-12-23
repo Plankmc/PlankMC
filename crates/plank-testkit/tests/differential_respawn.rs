@@ -299,6 +299,13 @@ fn class(path: &str, text: &str) -> String {
             }
         }
         ("AbsorptionAmount", Some(v)) => held(v > 0.0),
+        // Only the seed written into the player files is compared, not a drawn one.
+        ("XpSeed", Some(v)) => if (v - 1234.0).abs() < 0.5 {
+            "1234"
+        } else {
+            "drawn"
+        }
+        .to_owned(),
         ("foodLevel", Some(v)) => if v >= 20.0 { "20" } else { "drained" }.to_owned(),
         ("foodSaturationLevel", Some(v)) => if (v - 5.0).abs() < 1.0e-6 {
             "5"
@@ -1137,7 +1144,13 @@ fn compare(version: GameVersion) {
     let keys: std::collections::BTreeSet<_> = paper.keys().chain(plank.keys()).collect();
     let cell = |rows: &Rows, key: &(String, String, String)| {
         let text = rows.get(key).map_or("-", String::as_str);
-        text.chars().take(240).collect::<String>()
+        // Saved attribute lists are long, and the difference can be anywhere in them.
+        let limit = if key.1 == "file attributes" {
+            3000
+        } else {
+            240
+        };
+        text.chars().take(limit).collect::<String>()
     };
     // One line per value, its phases side by side.
     let mut lines: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
