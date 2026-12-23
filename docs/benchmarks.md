@@ -5847,23 +5847,25 @@ beyond the noise band in the bulk cells or the End, and only in the view cell
 by 0.2 points. The per-cell path is unchanged. A pinning test comparing whole
 chunks against the per-cell lookup over cached, uncached and reverse-order
 neighbourhoods, in both versions, was kept.
+
 ## 2026-12-23 - Fresh start: conversion worker memory and the second biome table removed
 
 Base `bf971188b`. After the two fresh-start changes above, a server that had just created
 its world held more memory for the whole session (10 minutes measured): with 10 idle bots
-joining that same process the session peak was 9 to 14 % higher than with both changes
-off. The earlier
-session measurements restarted the server before the bots joined, which hid it. Live heap
-bytes were the same in every arm: all of it was freed memory the allocator kept, 31 to
-38 MiB of it in the arenas of the finished template conversion threads and 3 to 4 MiB a
-hole in the main heap, left by a second copy of the biome parameter tables that the ring
-prefetch built and freed.
+joining that same process the session peak was 5 to 14 % higher than with both changes
+off. The earlier session measurements restarted the server before the bots joined, which
+hid it. Live heap bytes were the same in every arm: all of it was freed memory the
+allocator kept, 31 to 38 MiB of it in the arenas of the finished template conversion
+threads and 3 to 4 MiB a hole in the main heap, left by a second copy of the biome
+parameter tables that the ring prefetch built and freed.
 
 Two forms were measured against NOF12 (the base with both changes off), on a 6-vCPU cloud
-VM, server pinned to 4 CPUs: fresh world, 10 bots on the same process, held until about
-410 s after the join so that the first autosave of the joined chunks and players (6000
-ticks, where the peak rises by about 4 MiB) is inside the window. Six paired sessions per
-mode and form; median paired change [range]. The limit is +1.0 % session peak.
+VM, server pinned to 4 CPUs (the only size measured): fresh world, 10 bots on the same
+process, held until about 410 s after the join so that the first autosave of the joined
+chunks and players (6000 ticks, where the peak rises by about 4 MiB) is inside the window.
+Six paired sessions per mode and form; median paired change [range]. The limit is +1.0 %
+session peak. S and S2 were measured in different jobs, each against its own NOF12 pairs,
+so the two columns of a mode are not a paired comparison of S with S2.
 
 | | S 26.3 | S 26.4 | S2 26.3 | S2 26.4 |
 |---|---:|---:|---:|---:|
@@ -5874,12 +5876,12 @@ mode and form; median paired change [range]. The limit is +1.0 % session peak.
 
 S converts the templates on the calling thread (the worker pool is gone) and fails in
 26.4. S2 is S plus one set of biome tables shared between the prefetch and the generator,
-and passes in both modes; it is what was kept. S2 keeps the wall time to Done of the
-parallel form (2.5 s in 26.3, 2.2 s in 26.4, against 3.2 and 2.9 s for NOF12). A second
-copy of the NOF12 binary read up to 1.2 % above the first in the session peak, about 1 MiB
-of it file-backed memory that came with how the copy was written; the compared binaries
-were written the same way and had equal file-backed memory. The
-template table, the template cache files, ring positions and biomes are unchanged.
+and passes in both modes; it is what was kept. S2 reaches Done in 2.5 s in 26.3 and 2.2 s
+in 26.4, against 3.2 and 2.9 s for NOF12, about what the parallel form did in an earlier
+job (2.4 and 2.1 s). A second copy of the NOF12 binary read up to 1.2 % above the first in
+the session peak, about 1 MiB of it file-backed memory that came with how the copy was
+written; the compared binaries were written the same way and had equal file-backed memory.
+The template table, the template cache files, ring positions and biomes are unchanged.
 
 Not changed here: on a restart of a saved world the ring search still runs in the
 background (the first entry above), which costs CPU to Done there.
@@ -5887,5 +5889,5 @@ background (the first entry above), which costs CPU to Done there.
 Chunk generation is unchanged: bulk pregeneration of 4225 chunks with one worker, base
 against S2, four rotated rounds, cold builds: CPU per chunk +0.08 % in 26.3 (12.69 and
 12.71 ms) and -0.27 % in 26.4 (12.71 and 12.68 ms), with identical decompressed chunk
-payloads in every round of both modes. Resident memory at the end of those runs was 6 to
-8 % lower with S2.
+payloads in every round of both modes. Resident memory at the end of those runs was 6 to 8
+% lower with S2.
