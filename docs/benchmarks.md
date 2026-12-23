@@ -5908,3 +5908,157 @@ Peak RSS did not rise beyond its band in any cell, and the decompressed chunk
 payloads by position were identical to the base in every one-worker run of both
 measurements. A test compares the upscale with a plain block-by-block reference
 over hand-made and random cell grids.
+
+## 2026-12-22 - Stronghold ring positions stored between starts (kept)
+
+A restart searched the 128 ring positions again. They are now stored in the cache
+folder and read on the ring thread. Three blocks on separate 6-vCPU cloud VMs
+(server pinned to 4 CPUs, seed 1234567890, rotated arm order, cold builds), arms
+BASE, BASE again, the change with a stored file and without one; 26.3 / 26.4,
+medians, change with a file against BASE:
+
+| measure | BASE | stored file | noise (BASE/BASE) |
+|---|---|---|---|
+| CPU, saved world, no players, 30 s past start | 3.62 / 3.52 s | 0.40 / 0.30 s | 0.9 / 0.8 % |
+| first new chunk, joining at Done | 1.85 / 1.94 s | 1.27 / 1.29 s | 3.9 / 2.5 % |
+| first new chunk, joining 15 s later | 1.24 / 1.25 s | 1.25 / 1.27 s | 2.2 / 5.9 % |
+| existing chunks, joining at Done: first chunk | 0.42 / 0.41 s | 0.29 / 0.30 s | 4.0 / 1.4 % |
+| the same join, longest tick | 126 / 82 ms | 57 / 38 ms | 12 / 17 % |
+| the same join, ticks over 50 ms | 8 / 8 | 4 / 0 | |
+| idle RSS, saved world | 58.0 / 58.3 MB | 58.0 / 58.1 MB | 0.7 / 0.8 % |
+| first `/locate` of a stronghold | 23.6 / 23.8 ms | 23.1 / 23.0 ms | 1.3 / 2.7 % |
+
+Without a file every figure above is within noise of BASE. Time to `Done` did not
+get worse.
+
+A first version also started a second background thread on a new world, to store
+the positions at once. With it the session peak of a new 26.4 world with 10 bots
+was 320 MB or more in 7 of 8 runs; without it in 2 of 5, and in 2 of 11 for the
+two BASE copies, so the thread was removed. In the job with five runs per arm the
+mean peak was 317.7 MB for BASE, 323.0 MB with the thread and 317.5 MB without
+it, with single runs of the adopted code from 306.8 to 323.6 MB: these runs did
+not show that the peak stays within 1 % of BASE, nor that it does not, and did not
+measure heap in use and free heap (both settled on 2026-12-23, below). The bot sessions lasted 80 s, which ends before
+the first autosave. A new world writes the file during its setup, on the startup
+thread (the spawn search needs the rings).
+
+## 2026-12-23 - Fresh start: conversion worker memory and the second biome table removed
+
+Base `bf971188b`. After the two fresh-start changes above, a server that had just created
+its world held more memory for the whole session (10 minutes measured): with 10 idle bots
+joining that same process the session peak was 5 to 14 % higher than with both changes
+off. The earlier session measurements restarted the server before the bots joined, which
+hid it. Live heap bytes were the same in every arm: all of it was freed memory the
+allocator kept, 31 to 38 MiB of it in the arenas of the finished template conversion
+threads and 3 to 4 MiB a hole in the main heap, left by a second copy of the biome
+parameter tables that the ring prefetch built and freed.
+
+Two forms were measured against NOF12 (the base with both changes off), on a 6-vCPU cloud
+VM, server pinned to 4 CPUs (the only size measured): fresh world, 10 bots on the same
+process, held until about 410 s after the join so that the first autosave of the joined
+chunks and players (6000 ticks, where the peak rises by about 4 MiB) is inside the window.
+Six paired sessions per mode and form; median paired change [range]. The limit is +1.0 %
+session peak. S and S2 were measured in different jobs, each against its own NOF12 pairs,
+so the two columns of a mode are not a paired comparison of S with S2.
+
+| | S 26.3 | S 26.4 | S2 26.3 | S2 26.4 |
+|---|---:|---:|---:|---:|
+| session peak vs NOF12 | +0.92 % [+0.44..+1.61] | +1.36 % [+0.01..+1.99] | +0.20 % [-0.31..+1.36] | -0.32 % [-2.29..+0.50] |
+| RSS at Done vs NOF12 | +1.9 % | +3.4 % | +0.8 % | +0.6 % |
+| wall to Done vs NOF12 | -23.3 % | -24.2 % | -22.4 % | -24.3 % |
+| CPU to Done vs NOF12 | -16.7 % | -16.7 % | -16.5 % | -17.2 % |
+
+S converts the templates on the calling thread (the worker pool is gone) and fails in
+26.4. S2 is S plus one set of biome tables shared between the prefetch and the generator,
+and passes in both modes on this base; it is what was kept (on the merged base it does not:
+last entry of this date). S2 reaches Done in 2.5 s in 26.3 and 2.2 s
+in 26.4, against 3.2 and 2.9 s for NOF12, about what the parallel form did in an earlier
+job (2.4 and 2.1 s). A second copy of the NOF12 binary read up to 1.2 % above the first in
+the session peak, about 1 MiB of it file-backed memory that came with how the copy was
+written; the compared binaries were written the same way and had equal file-backed memory.
+The template table, the template cache files, ring positions and biomes are unchanged.
+
+Not changed here: what a restart of a saved world costs. The ring search there ran
+in the background of every start until the ring positions were stored (the entry of
+2026-12-22 above).
+
+Chunk generation is unchanged: bulk pregeneration of 4225 chunks with one worker, base
+against S2, four rotated rounds, cold builds: CPU per chunk +0.08 % in 26.3 (12.69 and
+12.71 ms) and -0.27 % in 26.4 (12.71 and 12.68 ms), with identical decompressed chunk
+payloads in every round of both modes. Resident memory at the end of those runs was 6 to 8
+% lower with S2.
+
+## 2026-12-23 - Fresh start: no second generator for the placeholder spawn height
+
+Creating a noise world built a biome source, a generator and the terrain of one chunk for
+a placeholder spawn height that the spawn search then replaced. The world is now created
+with the official noise spawn height, 64. Fresh start without players, a 6-vCPU cloud VM,
+4 server CPUs, cold builds, eight rotated rounds; medians, paired against the base, with
+noise from a duplicate base:
+
+| | 26.3 base | 26.3 change | 26.4 base | 26.4 change |
+|---|---:|---:|---:|---:|
+| CPU to Done | 4.37 s | -1.14 % (noise 0.23 %) | 4.31 s | -0.81 % (noise 0.35 %) |
+| wall to Done | 2.15 s | +0.35 % (noise 0.47 %) | 2.07 s | -0.08 % (noise 0.28 %) |
+| RSS at Done | 96.7 MiB | -2.09 % (noise 0.12 %) | 97.6 MiB | -1.55 % (noise 0.32 %) |
+| RSS 8 s later | 98.9 MiB | -2.33 % (noise 0.12 %) | 99.8 MiB | -1.68 % (noise 0.30 %) |
+
+The gain is CPU and memory; the wall time does not change. Every finished start stores the
+same spawn as before.
+
+Stored chunks were compared between the base and the final code, with one pregeneration
+thread (the server on 2 CPUs) and pregeneration radius 16, normal terrain of seed
+1234567890 and amplified terrain of seed -777, in 26.3 and 26.4: all 1089 chunk records
+of each of the four worlds are the same bytes, by position, with the two play-time fields
+zeroed. A second copy of the base gave the same. With several pregeneration threads the
+chunks already vary from run to run.
+
+A new world is stored as not initialised until the spawn search's result is saved, so a
+first start killed before that searches again on the next start and gets the same spawn.
+
+## 2026-12-23 - Stored ring positions on top of the fresh-start changes
+
+The new-world session peak that the entry of 2026-12-22 left open, measured again
+with the two fresh-start changes above in the base: a 6-vCPU cloud VM, server
+pinned to 4 CPUs, new world, 10 bots on the process that created it, held until
+about 410 s after the join (past the first autosave). Base, the same binary again
+and the base with the stored ring positions, paired within one round and VM, five
+pairs per mode. Median paired session peak of the change against the base: +0.02 %
+in 26.3 [-0.83..+0.42], -0.03 % in 26.4 [-0.32..+1.31]; the two copies of the base
+differed by up to 0.96 %. Heap in use and free but held heap were the same in both.
+
+Stored chunks are the same bytes with and without the file: one pregeneration and
+one generation thread, pregeneration radius 32 and 256 chunks around a stronghold
+loaded after a restart, in 26.3 and 26.4, the two play-time fields zeroed.
+
+## 2026-12-23 - The fresh-start changes on the merged base
+
+The three entries above were measured on their own bases. After the world data moved
+to being read from the server jar at first start, the same forms were measured again
+on the base with that change (two faster-creation forms on: ring prefetch and
+parallel template conversion) against the assembled head, 6-vCPU cloud VMs, server
+pinned to 4 CPUs, cold builds, empty template cache for every new world. Do not
+expect the 30 MiB of the older base here: the base itself holds far less.
+
+New world, RSS at `Done`, 6 starts per arm, medians; "off" is the head with the ring
+prefetch, the background ring start and the parallel conversion all switched off:
+
+| | 26.3 | 26.4 |
+|---|---:|---:|
+| base | 101.3 MiB | 105.5 MiB |
+| head | 95.3 MiB | 95.7 MiB |
+| off | 92.6 MiB | 92.0 MiB |
+
+The head takes about two thirds of the extra memory away. Heap in use is the same
+with the changes on and off; the head holds 2.4 to 2.5 MiB more freed memory.
+
+Session peak past the first autosave (new world, 10 bots on the process that created
+it, about 410 s after the join), head against "off", four pairs per version, medians:
++4.1 MiB (+1.6 %) in 26.3 and +3.0 MiB (+1.1 %) in 26.4; single pairs from +1.2 to
++10.8 MiB. The limit of 1 % that held on the older base is not met here.
+
+Against the base, two runs per arm with 10 bots for 90 s (before the first
+autosave): peak 270.3 to 266.3 MiB in 26.3 and 281.4 to 274.3 MiB in 26.4; time to
+`Done` 2.68 to 2.71 s and 2.34 to 2.41 s (1 to 3 % longer, the one-thread
+conversion). Restart of a saved world without players, three runs per arm, CPU 15 s
+after `Done`: 3.67 to 0.46 s and 3.59 to 0.38 s (the stored ring positions).

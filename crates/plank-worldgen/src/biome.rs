@@ -77,6 +77,14 @@ impl MultiNoiseBiomeSource {
         })
     }
 
+    /// A source over any parameter list.
+    #[cfg(test)]
+    pub(crate) fn of(values: Vec<(ParameterPoint, u32)>) -> Result<Self, BiomeSourceError> {
+        Ok(Self {
+            parameters: ParameterList::new(values)?,
+        })
+    }
+
     /// The distinct biomes in parameter order (`BiomeSource.possibleBiomes`).
     pub fn possible_biomes(&self) -> Vec<u32> {
         let mut seen = Vec::new();
@@ -272,6 +280,17 @@ impl BiomeSource {
     /// `minecraft:` namespace).
     pub fn multi_noise(preset: &str) -> Result<Self, BiomeSourceError> {
         MultiNoiseBiomeSource::from_preset(preset).map(Self::MultiNoise)
+    }
+
+    /// Whether both are multi-noise sources that hold the same parameter tables (clones
+    /// of one source).
+    pub fn shares_tables_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::MultiNoise(one), Self::MultiNoise(two)) => {
+                one.parameters.shares_tables_with(&two.parameters)
+            }
+            _ => false,
+        }
     }
 
     /// A fixed source of the biome named `biome` (`plains` or `minecraft:plains`).

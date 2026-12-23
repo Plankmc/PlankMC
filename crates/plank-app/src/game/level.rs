@@ -344,6 +344,7 @@ impl LevelState {
             stopwatches: None,
             random_sequences: None,
             poi_ticket_repair_done: None,
+            initialized: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
             // the other levels).
             level: LevelId::OVERWORLD,
@@ -377,6 +378,7 @@ impl LevelState {
             stopwatches: None,
             random_sequences: None,
             poi_ticket_repair_done: None,
+            initialized: None,
             level,
             game_time: self.game_time,
             clocks: self.clocks.iter().map(ClockInstance::snapshot).collect(),

@@ -844,6 +844,18 @@ impl NoiseChunkGenerator {
         self
     }
 
+    /// Keeps the stronghold ring positions in `store`: a later start of the same world
+    /// setup reads them instead of searching again. The positions are the same either way.
+    /// Call it before generating anything.
+    #[must_use]
+    pub fn with_ring_store(
+        mut self,
+        store: Arc<dyn crate::structure::ring_cache::RingStore>,
+    ) -> Self {
+        self.starts.remember_rings(store, &self.settings_id);
+        self
+    }
+
     /// The structure and structure set registries.
     pub const fn structure_registry(&self) -> &StructureRegistry {
         &self.structure_registry
@@ -1071,19 +1083,6 @@ impl NoiseChunkGenerator {
                 }
             },
         );
-    }
-
-    /// The Y a new world spawns at: the first free block above the generated terrain surface
-    /// (motion-blocking heightmap) at block (0, 0). Vanilla searches for a spawn column with
-    /// the climate sampler; Plank keeps the spawn at (0, 0).
-    pub fn surface_spawn_height(&self, dimension: &'static DimensionType) -> i32 {
-        let chunk = self.terrain_chunk(ChunkPos::new(0, 0), dimension);
-        let storage = chunk
-            .heightmaps()
-            .get(HeightmapKind::MotionBlocking)
-            .cloned()
-            .unwrap_or_else(|| chunk.primed_heightmap(HeightmapKind::MotionBlocking));
-        chunk.min_y() + i32::try_from(storage.get(0)).unwrap_or(0)
     }
 
     /// The noise biome a chunk stores for a quart cell (`y` already clamped to the chunk):

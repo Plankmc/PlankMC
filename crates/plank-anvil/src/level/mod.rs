@@ -883,22 +883,7 @@ impl LevelDocuments {
                 .and_then(|o| o.compound("data")),
             self.level_dat.compound("Data").unwrap_or(&empty),
         );
-        if let Some(overrides) = &mut self.level_overrides {
-            overrides.insert("DataVersion", gate::current_data_version());
-            let data = overrides.compound_entry("data");
-            data.insert("game_time", save.game_time);
-            if let Some(setting) = save.difficulty {
-                let settings = DifficultySettings {
-                    difficulty: setting.difficulty,
-                    locked: setting.locked,
-                    ..stored_difficulty
-                };
-                data.insert("difficulty_settings", settings.to_compound());
-            }
-            if let Some(spawn) = save.spawn {
-                data.insert("spawn", saved_data::spawn_compound(spawn));
-            }
-        }
+        self.apply_overworld_overrides(save, stored_difficulty);
         level_dat::apply_world_values(
             self.level_dat.compound_entry("Data"),
             save,
@@ -915,6 +900,44 @@ impl LevelDocuments {
             document.insert("DataVersion", gate::current_data_version());
             saved_data::write_weather(document.compound_entry("data"), weather);
             self.weather_saved = true;
+        }
+    }
+
+    /// The overworld's part of a save in its `paper/level_overrides`, and the `initialized`
+    /// flag in `level.dat` too.
+    fn apply_overworld_overrides(&mut self, save: &LevelSave, stored: DifficultySettings) {
+        if let Some(initialized) = save.initialized {
+            self.level_dat
+                .compound_entry("Data")
+                .insert("initialized", initialized);
+        }
+        let Some(overrides) = &mut self.level_overrides else {
+            return;
+        };
+        overrides.insert("DataVersion", gate::current_data_version());
+        let data = overrides.compound_entry("data");
+        data.insert("game_time", save.game_time);
+        if let Some(setting) = save.difficulty {
+            let settings = DifficultySettings {
+                difficulty: setting.difficulty,
+                locked: setting.locked,
+                ..stored
+            };
+            data.insert("difficulty_settings", settings.to_compound());
+        }
+        if let Some(spawn) = save.spawn {
+            data.insert("spawn", saved_data::spawn_compound(spawn));
+        }
+        if let Some(initialized) = save.initialized {
+            data.insert("initialized", initialized);
+        }
+        // A process that died between the two files of the search's save left `level.dat`
+        // false: the next save repairs it, so no other level copies the stale value.
+        if data.boolean("initialized") == Some(true) {
+            let level = self.level_dat.compound_entry("Data");
+            if level.boolean("initialized") == Some(false) {
+                level.insert("initialized", true);
+            }
         }
     }
 
@@ -1346,6 +1369,14 @@ pub(crate) fn read_level(
         dimensions,
         levels,
         spawn: spawn(override_data, level_data, &others),
+        // As Paper, the overworld's overrides decide; `level.dat` only without them. A
+        // world whose `level.dat` puts the spawn in another level counts as initialised:
+        // its import left the overrides false with that level's coordinates in them.
+        initialized: spawn_is_elsewhere(level_data)
+            || override_data
+                .and_then(|o| o.boolean("initialized"))
+                .or_else(|| level_data.boolean("initialized"))
+                .unwrap_or(true),
         game_time: override_data
             .and_then(|o| o.long("game_time"))
             .or_else(|| level_data.long("Time"))
@@ -1492,6 +1523,14 @@ fn writable(found: SavedDoc) -> Option<Compound> {
         SavedDoc::Absent => Some(saved_data::wrap(Compound::new())),
         SavedDoc::Refused(_) | SavedDoc::Unreadable(_) => None,
     }
+}
+
+/// Whether `level.dat`'s `spawn` names a level other than the overworld.
+fn spawn_is_elsewhere(level_data: &Compound) -> bool {
+    level_data
+        .compound("spawn")
+        .and_then(saved_data::spawn_dimension)
+        .is_some_and(|dimension| Some(dimension.as_str()) != LevelId::OVERWORLD.name())
 }
 
 /// Paper's respawn dimension: `level.dat`'s `paperSpawnDimension`, else the dimension of its
