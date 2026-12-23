@@ -306,12 +306,12 @@ fn bar_value(lab: &Lab<'_>, mark: usize) -> String {
         .skip(mark)
         .filter(|packet| packet.name_for(version) == "minecraft:boss_event")
         .filter_map(|packet| decode_in::<BossEvent>(version, packet).ok())
-        .filter_map(|event| match event.operation {
+        .rev()
+        .find_map(|event| match event.operation {
             BossEventOperation::Add { progress, .. }
             | BossEventOperation::UpdateProgress(progress) => Some(format!("{progress:.4}")),
             _ => None,
         })
-        .last()
         .unwrap_or_else(|| "unchanged".to_owned())
 }
 
@@ -421,13 +421,11 @@ fn raider_nbt(tag: &str, more: &str) -> String {
 async fn summon_joiners(lab: &mut Lab<'_>) -> Result<()> {
     for (index, kind) in JOINERS.iter().enumerate() {
         let rider = if *kind == "ravager" {
-            format!(
-                ",Passengers:[{{id:\"minecraft:pillager\",Tags:[\"ours\",\"rider\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:1b}}]"
-            )
+            ",Passengers:[{id:\"minecraft:pillager\",Tags:[\"ours\",\"rider\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:1b}]"
         } else {
-            String::new()
+            ""
         };
-        let nbt = raider_nbt(kind, &rider);
+        let nbt = raider_nbt(kind, rider);
         lab.cmd(&format!(
             "summon minecraft:{kind} {}.5 -60 12.5 {nbt}",
             index * 3
@@ -677,7 +675,7 @@ async fn zombie_door_body(lab: &mut Lab<'_>) -> Result<()> {
         let mut stages = Vec::new();
         let mut breaks = false;
         for packet in alpha_packets(lab).iter().skip(mark) {
-            match packet.name_for(version).as_ref() {
+            match packet.name_for(version) {
                 "minecraft:block_destruction" => {
                     if let Ok(crack) = decode_in::<BlockDestruction>(version, packet) {
                         stages.push(crack.progress);
