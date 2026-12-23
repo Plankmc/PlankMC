@@ -35,6 +35,8 @@
 //! implementation allows every claim and reports nothing, so it neither changes the ticket
 //! accounting nor draws from any random.
 
+use std::sync::OnceLock;
+
 use plank_types::{BlockPos, ChunkPos, SectionPos};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -786,6 +788,9 @@ pub struct PoiManager<H: PoiOccupancyHooks = NoPoiOccupancy> {
     sections: FxHashMap<SectionPos, PoiSection>,
     /// The chunks whose records are loaded: a section missing there holds no place.
     loaded: FxHashSet<ChunkPos>,
+    /// The village center sections, found on the first read after a change: village
+    /// distance is asked for by many mobs a tick.
+    centers: OnceLock<Vec<SectionPos>>,
     hooks: H,
 }
 
@@ -808,6 +813,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         Self {
             sections: FxHashMap::default(),
             loaded: FxHashSet::default(),
+            centers: OnceLock::new(),
             hooks,
         }
     }
@@ -861,21 +867,25 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
 
     /// The loaded section at `pos`, mutably.
     pub fn section_mut(&mut self, pos: SectionPos) -> Option<&mut PoiSection> {
+        self.centers.take();
         self.sections.get_mut(&pos)
     }
 
     /// Puts a section loaded from storage in the index (`SectionStorage.onSectionLoad`).
     pub fn insert_section(&mut self, pos: SectionPos, section: PoiSection) -> Option<PoiSection> {
+        self.centers.take();
         self.sections.insert(pos, section)
     }
 
     /// Drops a section, handing it back for saving (`SectionStorage` on unload).
     pub fn remove_section(&mut self, pos: SectionPos) -> Option<PoiSection> {
+        self.centers.take();
         self.sections.remove(&pos)
     }
 
     /// `PoiManager.add`: registers a point of interest, creating its section.
     pub fn add(&mut self, pos: BlockPos, kind: PoiKind) -> Option<PoiRecord> {
+        self.centers.take();
         self.sections
             .entry(section_of(pos))
             .or_insert_with(PoiSection::fresh)
@@ -884,6 +894,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
 
     /// `PoiManager.remove`: drops the record at `pos`, if its section is loaded.
     pub fn remove(&mut self, pos: BlockPos) -> Option<PoiRecord> {
+        self.centers.take();
         self.sections.get_mut(&section_of(pos))?.remove(pos)
     }
 
@@ -1148,6 +1159,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
             {
                 continue;
             }
+            self.centers.take();
             let taken = self
                 .sections
                 .get_mut(&section_of(candidate.pos))
@@ -1169,6 +1181,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     /// `None` when no record is loaded there (vanilla throws); `Some(false)` when every ticket
     /// was free already. The hooks see a successful release.
     pub fn release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        self.centers.take();
         let section = self.sections.get_mut(&section_of(pos))?;
         let kind = section.get_type(pos)?;
         let released = section.release(pos)?;
@@ -1315,26 +1328,22 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     /// `SectionTracker` stops propagating at `levelCount - 2` (level 5), so a section six or
     /// more away reads 7, the default, and level 6 is never assigned.
     pub fn sections_to_village(&self, pos: SectionPos) -> i32 {
-        for distance in 0..=MAX_PROPAGATED_DISTANCE {
-            for dy in -distance..=distance {
-                for dx in -distance..=distance {
-                    for dz in -distance..=distance {
-                        if dx.abs().max(dy.abs()).max(dz.abs()) != distance {
-                            continue;
-                        }
-                        let probe = SectionPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-                        if self
-                            .sections
-                            .get(&probe)
-                            .is_some_and(PoiSection::is_village_center)
-                        {
-                            return distance;
-                        }
-                    }
-                }
-            }
-        }
-        MAX_VILLAGE_DISTANCE + 1
+        let centers = self.centers.get_or_init(|| {
+            self.sections
+                .iter()
+                .filter(|(_, section)| section.is_village_center())
+                .map(|(pos, _)| *pos)
+                .collect()
+        });
+        centers
+            .iter()
+            .map(|center| {
+                let (dx, dy, dz) = (center.x - pos.x, center.y - pos.y, center.z - pos.z);
+                dx.abs().max(dy.abs()).max(dz.abs())
+            })
+            .filter(|distance| *distance <= MAX_PROPAGATED_DISTANCE)
+            .min()
+            .unwrap_or(MAX_VILLAGE_DISTANCE + 1)
     }
 
     /// `ServerLevel.isCloseToVillage`: within `distance` sections of a village center.
@@ -1356,6 +1365,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         may_have_poi: bool,
         blocks: impl FnOnce(&mut dyn FnMut(BlockPos, PoiKind)),
     ) {
+        self.centers.take();
         if let Some(section) = self.sections.get_mut(&pos) {
             section.refresh(|out| {
                 if may_have_poi {

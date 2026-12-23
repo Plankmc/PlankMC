@@ -254,7 +254,8 @@ pub fn pos_toward_direction(cx: &mut MobCtx<'_>, reach: f64, heading: BlockPos) 
     ))
 }
 
-/// `RandomPos.generateRandomPos(supplier, weight)`: 10 attempts, the best weight wins.
+/// `RandomPos.generateRandomPos(supplier, weight)`: 10 attempts, the best weight wins; a
+/// weight of minus infinity never does.
 pub fn generate_random_pos(
     cx: &mut MobCtx<'_>,
     mut supplier: impl FnMut(&mut MobCtx<'_>) -> Option<BlockPos>,
@@ -264,7 +265,7 @@ pub fn generate_random_pos(
     for _ in 0..ATTEMPTS {
         if let Some(pos) = supplier(cx) {
             let value = weight(cx, pos);
-            if best.is_none_or(|(best_value, _)| value > best_value) {
+            if value > best.map_or(f64::NEG_INFINITY, |(best_value, _)| best_value) {
                 best = Some((value, pos));
             }
         }
@@ -417,7 +418,7 @@ pub fn land_pos_with_weight(
             continue;
         };
         let value = weight(cx, pos);
-        if best.is_none_or(|(best_value, _)| value > best_value) {
+        if value > best.map_or(f64::NEG_INFINITY, |(best_value, _)| best_value) {
             best = Some((value, pos));
         }
     }

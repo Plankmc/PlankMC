@@ -1191,3 +1191,46 @@ fn m11e_a_raid_spawns_its_first_wave_of_live_raiders() {
         .count();
     assert!(raiders > 0, "no raiders; the raid is {raid:?}");
 }
+
+/// At night an idle zombie walks into a village, to an occupied point of interest
+/// (`MoveThroughVillageGoal`).
+#[test]
+fn an_idle_zombie_walks_to_a_village_at_night() {
+    use plank_game::village::poi::PoiKind;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Spectator);
+    state.console_command("time set midnight");
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    {
+        let mut world = state.level_blocks();
+        for x in -20..=20 {
+            for z in -8..=8 {
+                world.set_block_default(BlockPos::new(x, -61, z), stone, UpdateFlags::ALL);
+            }
+        }
+    }
+    let poi = BlockPos::new(12, -60, 0);
+    let manager = state.world.chunks.poi.manager_mut();
+    manager.add(poi, PoiKind::Home);
+    manager.take(|_| true, |_, _| true, poi, 1, 0);
+    let id = summon(&mut state, "minecraft:zombie", Vec3::new(-11.5, -60.0, 0.5));
+    let mut closest = f64::MAX;
+    for _ in 0..600 {
+        state.tick(Instant::now());
+        let pos = state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .pos;
+        closest = closest.min((pos.x - 12.5).hypot(pos.z - 0.5));
+    }
+    assert!(closest < 6.0, "the zombie came no closer than {closest}");
+}

@@ -16,6 +16,9 @@ use crate::entity::ai::goal::target::{
 };
 use crate::entity::ai::goal::{GoalKind, LOOK, TARGET};
 use crate::entity::ai::path::fixture::{load_digests, sha16};
+use crate::entity::mob::kinds::fox::goals::FoxStrollThroughVillageGoal;
+use crate::util::java_random::JavaRandom;
+use crate::village::poi::PoiKind;
 
 /// The world position of the fixture cell `(x, y, z)`, standing in its centre.
 fn at(x: i32, y: i32, z: i32) -> Vec3 {
@@ -604,4 +607,105 @@ fn move_through_village_never_finds_a_village() {
     assert!(!h.run(|cx| goal.can_use(cx)));
     assert_eq!(goal.visited.len(), 16, "one visited point dropped");
     assert_eq!(next_e(&mut h), expected(1, |_| {}));
+}
+
+/// A home at `pos`, claimed by someone unless `free`.
+fn home(h: &mut crate::entity::ai::test_support::Harness, pos: BlockPos, free: bool) {
+    let poi = h.world.poi_mut();
+    poi.add(pos, PoiKind::Home);
+    if !free {
+        poi.take(|_| true, |_, _| true, pos, 1, 0);
+    }
+}
+
+/// A navigator that accepts any destination and finds a path to it.
+fn pathing(h: &mut crate::entity::ai::test_support::Harness, target: BlockPos) {
+    h.nav.stable = true;
+    h.nav.accept = true;
+    h.nav.path = Some(Path {
+        nodes: Vec::new(),
+        next: 0,
+        target,
+        reached: true,
+        dist_to_target: 0.0,
+    });
+}
+
+#[test]
+fn move_through_village_paths_to_an_occupied_point_of_interest() {
+    let poi = BlockPos::new(8, 64, 0);
+    let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
+    home(&mut h, poi, false);
+    pathing(&mut h, poi);
+    let mut goal = MoveThroughVillageGoal::new(1.0, true, 4);
+    seed_e(&mut h, 1);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.poi, Some(poi));
+    assert_eq!(
+        h.nav.requests,
+        [NavRequest::CreatePathToPos { pos: poi, reach: 0 }]
+    );
+    // The zombie does not break doors, and doors are left open to plan through after.
+    assert!(h.nav.open_doors);
+    h.run(|cx| goal.start(cx));
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    h.nav.done = true;
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+    h.run(|cx| goal.stop(cx));
+    assert_eq!(goal.visited, [poi]);
+    // The only point of interest has been visited.
+    assert!(!h.run(|cx| goal.can_use(cx)));
+}
+
+#[test]
+fn move_through_village_ignores_free_places_and_the_day() {
+    let poi = BlockPos::new(8, 64, 0);
+    for (free, daytime) in [(true, false), (false, true)] {
+        let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
+        home(&mut h, poi, free);
+        pathing(&mut h, poi);
+        if daytime {
+            day(&mut h);
+        }
+        let mut goal = MoveThroughVillageGoal::new(1.0, true, 4);
+        seed_e(&mut h, 1);
+        assert!(!h.run(|cx| goal.can_use(cx)), "{free} {daytime}");
+        assert!(h.nav.requests.is_empty(), "{free} {daytime}");
+        // No draw: there is no village to walk through, or it is day.
+        assert_eq!(next_e(&mut h), expected(1, |_| {}), "{free} {daytime}");
+    }
+}
+
+#[test]
+fn a_fox_strolls_towards_a_village_at_night() {
+    let poi = BlockPos::new(40, 64, 0);
+    let interval = FoxStrollThroughVillageGoal::default().interval;
+    let seed = (0..100_000)
+        .find(|&seed| JavaRandom::new(seed).next_int(interval) == 0)
+        .unwrap();
+    for village in [true, false] {
+        let mut h = harness("fox", Vec3::new(0.5, 64.0, 0.5));
+        if village {
+            home(&mut h, poi, false);
+        }
+        pathing(&mut h, poi);
+        let mut goal = FoxStrollThroughVillageGoal::default();
+        seed_e(&mut h, seed);
+        assert_eq!(h.run(|cx| goal.can_use(cx)), village);
+        if !village {
+            continue;
+        }
+        // The land position nearest the village in sections.
+        let wanted = goal.wanted.unwrap();
+        assert!(wanted.x > 0, "{wanted:?}");
+        h.nav.done = true;
+        h.run(|cx| goal.tick(cx));
+        let moved = h
+            .nav
+            .requests
+            .iter()
+            .any(|request| matches!(request, NavRequest::MoveToPos { .. }));
+        let near = closer_to_center_than(wanted, Vec3::new(0.5, 64.0, 0.5), 10.0);
+        assert_eq!(moved, !near, "{wanted:?}");
+    }
 }
