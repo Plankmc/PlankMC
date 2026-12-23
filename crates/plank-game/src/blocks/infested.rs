@@ -8,6 +8,7 @@
 //! the poof animation ([`spawn_after_break`]); a silverfish merging into a block or waking its
 //! friends goes through [`infested_by_host`] and [`host_by_infested`].
 
+use crate::entity::EntityKind;
 use plank_data::blocks::block_of_state;
 use plank_items::{ComponentType, ItemStack};
 use plank_types::{BlockPos, Vec3};
@@ -116,7 +117,13 @@ pub fn spawn_infestation(world: &mut dyn BlockWorld, pos: BlockPos) {
         f64::from(pos.y),
         f64::from(pos.z) + 0.5,
     );
-    let mob = spawn::create(world, silverfish, at);
+    let mut mob = spawn::create(world, silverfish, at);
+    // `snapTo(..., 0, 0)`; Paper's also sets the head yaw.
+    mob.base.yaw = 0.0;
+    mob.base.old_yaw = 0.0;
+    if let EntityKind::Mob(record) = &mut mob.kind {
+        record.mob.body.head_yaw = 0.0;
+    }
     if let Some(id) = spawn::add_mob(world, mob, SpawnReason::SilverfishBlock) {
         world
             .context()
