@@ -337,3 +337,48 @@ fn the_pause_leaves_the_chunks_alone_while_saving_is_off() {
         "the player is saved"
     );
 }
+
+/// The block at `x y z` of the overworld.
+fn block(state: &ServerState, x: i32, y: i32, z: i32) -> u16 {
+    state.block_state_at(BlockPos::new(x, y, z))
+}
+
+/// The height of the one entity of the store.
+fn height(state: &ServerState) -> f64 {
+    let mut entities = state.block_changes.context.entities.iter();
+    let entity = entities.next().expect("the item");
+    assert!(entities.next().is_none(), "one entity");
+    entity.base.pos.y
+}
+
+/// What a tick would move stays where it is while a paused server loads a join's chunks: an
+/// item in the air, a scheduled block tick (sand over air) and a fluid tick (a water source).
+#[test]
+fn nothing_moves_while_a_paused_server_prepares_a_join() {
+    let (mut state, storage, rx) = paused();
+    console(&mut state, "forceload add 320 320");
+    run(&mut state, &storage, &rx, 10);
+    console(&mut state, "setblock 322 -61 322 minecraft:stone");
+    console(&mut state, "setblock 322 -60 322 minecraft:water");
+    console(&mut state, "setblock 325 -50 325 minecraft:sand");
+    console(
+        &mut state,
+        "summon minecraft:item 328.5 -50 328.5 {Item:{id:\"minecraft:stone\",count:1}}",
+    );
+    let sand = block(&state, 325, -50, 325);
+    let beside = block(&state, 323, -60, 322);
+    run(&mut state, &storage, &rx, 100);
+    let gate = prepare(&mut state, 1, "Alex");
+    assert_eq!(
+        gate_answer(&mut state, &storage, &rx, &gate),
+        SpawnGate::Ready
+    );
+    assert_eq!(state.tick_count, 19, "no tick ran");
+    assert_eq!(block(&state, 325, -50, 325), sand, "the sand hangs");
+    assert_eq!(block(&state, 323, -60, 322), beside, "the water waits");
+    assert_eq!(height(&state), -50.0, "the item hangs");
+    finish(&mut state, 1, "Alex");
+    run(&mut state, &storage, &rx, 30);
+    assert_ne!(block(&state, 325, -50, 325), sand, "the sand fell");
+    assert_ne!(block(&state, 323, -60, 322), beside, "the water flowed");
+}
