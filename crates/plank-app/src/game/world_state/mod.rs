@@ -240,10 +240,24 @@ impl ServerState {
         true
     }
 
-    /// `MinecraftServer.setDifficultyLocked`; every player gets `change_difficulty`.
+    /// `MinecraftServer.setDifficultyLocked`: every level takes the lock, and every player
+    /// gets `change_difficulty` with their own level's difficulty.
     pub(crate) fn set_difficulty_locked(&mut self, locked: bool) {
-        let packet = self.world.level_state.set_difficulty_locked(locked);
-        broadcast(&mut self.players, &packet);
+        for level in self.level_ids() {
+            let Some(state) = self.level_state_mut(level) else {
+                continue;
+            };
+            let packet = state.set_difficulty_locked(locked);
+            for player in self
+                .players
+                .values_mut()
+                .chain(self.levels.away.values_mut())
+            {
+                if player.level() == level {
+                    player.send(&packet);
+                }
+            }
+        }
     }
 
     // --- weather ------------------------------------------------------------------------------
