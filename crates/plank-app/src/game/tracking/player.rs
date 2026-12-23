@@ -178,6 +178,7 @@ impl SynchedData {
         let living = player.living_data();
         let values = AvatarData {
             flags: (u8::from(living.on_fire) * FLAG_ON_FIRE)
+                | (u8::from(player.sprinting_kept()) * FLAG_SPRINTING)
                 | (u8::from(living.invisible) * FLAG_INVISIBLE)
                 | (u8::from(living.glowing) * FLAG_GLOWING),
             air: living.air,

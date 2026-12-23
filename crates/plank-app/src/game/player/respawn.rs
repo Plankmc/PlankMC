@@ -782,11 +782,26 @@ impl Player {
         all
     }
 
+    /// Whether the player, the same entity over a death or a change of level, still sprints:
+    /// `setSprinting` sets its flag and the speed modifier together, and the modifier stays
+    /// with the player while the trackers start anew.
+    pub(in crate::game) fn sprinting_kept(&self) -> bool {
+        self.living
+            .attributes
+            .instance(names::MOVEMENT_SPEED)
+            .is_some_and(|speed| {
+                speed
+                    .modifier(plank_game::attribute::player::SPRINTING_ID)
+                    .is_some()
+            })
+    }
+
     /// Paper's `refreshEntityData`: every synched data value of the respawned player
     /// (`packAll`, defaults included), in index order.
     pub(super) fn all_entity_data(&self) -> Vec<EntityDataItem> {
         let living = self.living_data();
         let flags = (u8::from(living.on_fire) * SHARED_FLAG_ON_FIRE)
+            | (u8::from(self.sprinting_kept()) * SHARED_FLAG_SPRINTING)
             | (u8::from(living.invisible) * SHARED_FLAG_INVISIBLE)
             | (u8::from(living.glowing) * SHARED_FLAG_GLOWING);
         let effects = self.living.effects.data();
@@ -858,6 +873,8 @@ impl Player {
 
 /// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
 const SHARED_FLAG_ON_FIRE: u8 = 1;
+/// `Entity.FLAG_SPRINTING`.
+const SHARED_FLAG_SPRINTING: u8 = 1 << 3;
 /// Shared flags bit of invisibility (bit 5).
 const SHARED_FLAG_INVISIBLE: u8 = 1 << 5;
 /// Shared flags bit of glowing (bit 6).
