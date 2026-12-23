@@ -261,6 +261,7 @@ impl ServerState {
                 |viewer| rules.death_message_visible(viewer.name(), &victim_name),
             );
         }
+        self.release_shoulders(connection);
         // M11c1 ZF: `tellNeutralMobsThatIDied` with `forgive_dead_players`.
         plank_game::entity::mob::anger::tell_player_died(&mut self.level_blocks(), who.uuid, pos);
         // 5. The experience orbs.

@@ -513,6 +513,10 @@ pub fn hurt(
         state.last_damage = Some((source.clone(), game_time));
     }
     observe_damage(ctx, source, dealt);
+    // Paper's `Player.hurtServer`: after a successful hurt, its death included.
+    if !blocked && ctx.has_shoulder_entities() {
+        ctx.events().push(LivingEvent::ReleaseShoulders);
+    }
     HurtOutcome {
         hurt: !blocked,
         dealt,

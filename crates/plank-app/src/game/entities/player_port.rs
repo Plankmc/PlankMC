@@ -736,20 +736,9 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
+        self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })?;
-        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
-        // `hurtServer`); the level tick respawns them.
-        if outcome.hurt
-            && let Some(shoulders) =
-                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(self, world, target)
-            && let Some(player) = self.players.get_mut(&connection)
-        {
-            player.push_pending_shoulder(shoulders.left);
-            player.push_pending_shoulder(shoulders.right);
-        }
-        Some(outcome)
+        })
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance
@@ -979,6 +968,18 @@ impl GamePlayers<'_> {
                 // (`ServerState::apply_living_events`); this port runs hurt and change
                 // events only.
                 LivingEvent::DropItem { .. } => {}
+                // M11d PR: the level tick respawns what came off.
+                LivingEvent::ReleaseShoulders => {
+                    if let Some(shoulders) =
+                        plank_game::entity::mob::shoulder::remove_entities_on_shoulder(
+                            self, world, entity_id,
+                        )
+                        && let Some(player) = self.players.get_mut(&connection)
+                    {
+                        player.push_pending_shoulder(shoulders.left);
+                        player.push_pending_shoulder(shoulders.right);
+                    }
+                }
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),

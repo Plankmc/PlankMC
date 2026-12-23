@@ -14,7 +14,7 @@ use crate::interaction::item_use::LONG_USE;
 use crate::interaction::place_context::{mth_cos, mth_sin};
 use crate::inventory::durability::is_damageable;
 use crate::living::damage::DamageSource;
-use crate::living::{LivingCtx, LivingState};
+use crate::living::{LivingCtx, LivingEvent, LivingState};
 use crate::world::BlockWorld;
 
 /// The fewest use ticks a trident is released after (`TridentItem.THROW_THRESHOLD_TIME`).
@@ -140,6 +140,10 @@ pub(super) fn release(
     hurt_without_breaking(&mut weapon, archer.infinite, ctx.world());
     if spin > 0.0 {
         state.spin_attack_ticks = RIPTIDE_TICKS;
+        // `startAutoSpinAttack` shakes the shoulders off.
+        if ctx.has_shoulder_entities() {
+            ctx.events().push(LivingEvent::ReleaseShoulders);
+        }
         state.use_state.flags |= SPIN_FLAG;
         // `player.push(xd, yd, zd)`: the look scaled to the spin strength.
         let push = riptide_push(archer.yaw, archer.pitch, spin);

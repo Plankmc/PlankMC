@@ -137,7 +137,7 @@ impl ServerState {
         // `ServerPlayer.setGameMode` to spectator: the shoulder entities come off, the
         // player stops riding, stops using its item and stops its location-based effects.
         if mode == GameMode::Spectator {
-            self.drop_shoulders_now(connection);
+            self.release_shoulders(connection);
             crate::game::riding::dismount_now(self, connection);
             self.stop_using_item(connection);
             self.stop_location_effects(connection);
