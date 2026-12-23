@@ -1889,6 +1889,18 @@ pub struct RaiderData {
 }
 
 impl RaiderData {
+    /// The fields as the raid rules read them (`ticksOutsideRaid` lives in the raid book).
+    pub fn state(&self) -> crate::village::raid_raider::RaiderState {
+        crate::village::raid_raider::RaiderState {
+            raid: self.raid,
+            wave: self.wave,
+            can_join_raid: self.can_join_raid,
+            patrol_leader: self.patrol_leader,
+            ticks_outside_raid: 0,
+            celebrating: false,
+        }
+    }
+
     /// `readAdditionalSaveData` of `PatrollingMonster` then `Raider`.
     pub fn load(&mut self, nbt: &Compound) {
         self.patrol_target = match nbt.get("patrol_target") {

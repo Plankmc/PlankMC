@@ -212,9 +212,8 @@ pub fn ai_step_pre(cx: &mut MobCtx<'_>) {
     if cx.e().next_float() < 7.5e-4 {
         cx.entity_event(WITCH_PARTICLES_EVENT);
     }
-    // `Raider.updateNoActionTime` (from `Monster.aiStep`).
-    let body = &mut cx.mob_mut().mob.body;
-    body.no_action_time = body.no_action_time.wrapping_add(2);
+    // `super.aiStep()`: the raider's join, then `Raider.updateNoActionTime`.
+    super::illager::raider_ai_step(cx);
 }
 
 /// The drink a witch that is not drinking picks (four `E` rolls at most, see the module

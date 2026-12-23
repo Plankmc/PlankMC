@@ -24,7 +24,8 @@ use super::raid::{
     SpawnSearch, SpawnedGroup, dist_sqr, tick_raids,
 };
 use super::raid_raider::{
-    NoRaiders, RaidMembership, RaidRaiders, RaiderFacts, RaiderHooks, RaiderLookup,
+    NoRaiders, RaidMembership, RaidRaiders, RaiderFacts, RaiderHooks, RaiderLookup, join_raid,
+    raid_of,
 };
 use super::raid_rewards::{HeroAward, RaidRewardHooks};
 use super::raid_store::RaidLevel;
@@ -39,6 +40,7 @@ use crate::hooks::{PlayerRef, SpawnReason};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::difficulty::DifficultyInstance;
+use crate::world::events::WorldEvent;
 
 /// The raid book that lives in the level's context: the per-raid raider state the cleanup
 /// keeps (the ticks each raider spends outside a raid).
@@ -561,16 +563,119 @@ impl RaidHost for LiveHost<'_> {
     }
 
     fn living_health(&mut self, _raid: i32, membership: &RaidMembership) -> f32 {
-        let store = &self.world.context_ref().entities;
-        membership
-            .raiders()
-            .filter_map(|uuid| store.id_of_uuid(uuid).and_then(|id| store.get(id)))
-            .filter(|entity| entity.base.is_alive())
-            .filter_map(|entity| match &entity.kind {
-                EntityKind::Mob(mob) => Some(mob.living.health),
+        living_health(self.world.as_dyn(), membership)
+    }
+}
+
+/// `Raid.getHealthOfLivingRaiders` over the entity store.
+fn living_health(world: &dyn BlockWorld, membership: &RaidMembership) -> f32 {
+    let store = &world.context_ref().entities;
+    membership
+        .raiders()
+        .filter_map(|uuid| store.id_of_uuid(uuid).and_then(|id| store.get(id)))
+        .filter(|entity| entity.base.is_alive())
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => Some(mob.living.health),
+            _ => None,
+        })
+        .sum()
+}
+
+/// `Raid.updateBossbar` outside the raid tick: the new progress goes to the players that see
+/// the bar ([`WorldEvent::RaidBarProgress`]). Nothing for a raid without a record.
+pub fn update_bossbar(world: &mut dyn BlockWorld, raid: i32) {
+    let Some(total) = world
+        .raid_level()
+        .and_then(|level| level.raids()?.get(raid).map(|data| data.total_health))
+    else {
+        return;
+    };
+    let health = world
+        .context_ref()
+        .raids
+        .get(raid)
+        .map(|runtime| living_health(world.as_dyn(), runtime.membership()));
+    let Some(health) = health else {
+        return;
+    };
+    let context = world.context();
+    let Some(runtime) = context.raids.get_mut(raid) else {
+        return;
+    };
+    let bar = runtime.boss_bar().id();
+    let players = runtime.boss_bar().players().to_vec();
+    for packet in runtime.update_bar(health, total) {
+        if let BossBarPacket::Progress(progress) = packet {
+            context.events.push(WorldEvent::RaidBarProgress {
+                bar,
+                players: players.clone(),
+                progress,
+            });
+        }
+    }
+}
+
+/// `Raid.joinRaid(level, wave, raider, null, true)` for the stored raider `id`: a member of
+/// `wave` whose health counts in the raid's total, the bar updated, the saved data dirty, the
+/// raid and wave on the raider (saved as `RaidId` and `Wave`), allowed to join, and its ticks
+/// outside a raid started over. A join neither elects a leader nor hands out a banner.
+/// Returns whether the raid and the raider exist.
+pub fn raider_joins(world: &mut dyn BlockWorld, raid: i32, wave: i32, id: i32) -> bool {
+    let Some((uuid, health)) =
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .and_then(|entity| match &entity.kind {
+                EntityKind::Mob(mob) if mob.species.raider().is_some() => {
+                    Some((entity.base.uuid, mob.living.health))
+                }
                 _ => None,
             })
-            .sum()
+    else {
+        return false;
+    };
+    if raid_of(world, raid).is_none() {
+        return false;
+    }
+    let _ = join_raid(world, raid, wave, uuid, false);
+    if let Some(data) = world
+        .raid_level()
+        .and_then(|level| level.raids_mut()?.get_mut(raid))
+    {
+        data.total_health += health;
+    }
+    update_bossbar(world, raid);
+    world.context().raid_book.rejoined(raid, uuid, id);
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(data) = mob.species.raider_mut()
+    {
+        data.raid = Some(raid);
+        data.wave = wave;
+        data.can_join_raid = true;
+    }
+    true
+}
+
+/// `Raider.hurtServer`: before the hurt, a raider of an active raid updates the raid's bar.
+pub fn raider_hurt(world: &mut dyn BlockWorld, id: i32) {
+    let Some(uuid) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| match &entity.kind {
+            EntityKind::Mob(mob) if mob.species.raider().is_some() => Some(entity.base.uuid),
+            _ => None,
+        })
+    else {
+        return;
+    };
+    let Some((raid, _wave)) = world.context_ref().raids.raider_raid(uuid) else {
+        return;
+    };
+    if raid_of(world, raid).is_some_and(|raid| raid.active) {
+        update_bossbar(world, raid);
     }
 }
 
@@ -716,8 +821,8 @@ pub fn tick_level_raids(world: &mut dyn BlockWorld) -> Vec<RaidOutput> {
 }
 
 /// `Raid.removeFromRaid` for a raider that died: the raider leaves its raid's membership (a
-/// dead wave leader is dropped), a player that killed it becomes a hero, and the saved data
-/// is dirty. `killer` is the killing player's UUID. Returns whether the raider was in a raid.
+/// dead wave leader is dropped) and forgets the raid, the bar is updated, a player that killed
+/// it becomes a hero, and the saved data is dirty. `killer` is the killing player's UUID. Returns whether the raider was in a raid.
 pub fn raider_died(world: &mut dyn BlockWorld, uuid: u128, killer: Option<u128>) -> bool {
     let Some((raid, _wave)) = world.context_ref().raids.raider_raid(uuid) else {
         return false;
@@ -733,6 +838,14 @@ pub fn raider_died(world: &mut dyn BlockWorld, uuid: u128, killer: Option<u128>)
         }
         level.mark_raids_dirty();
     }
+    let store = &mut world.context().entities;
+    if let Some(entity) = store.id_of_uuid(uuid).and_then(|id| store.get_mut(id))
+        && let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(data) = mob.species.raider_mut()
+    {
+        data.raid = None;
+    }
+    update_bossbar(world, raid);
     true
 }
 

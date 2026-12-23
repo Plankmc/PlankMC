@@ -118,6 +118,16 @@ pub enum WorldEvent {
         /// Event parameter.
         b1: u8,
     },
+    /// The progress of a raid's boss bar, changed outside the raid tick (a raider joined, was
+    /// hurt or died), to the players that see the bar.
+    RaidBarProgress {
+        /// The bar's UUID.
+        bar: u128,
+        /// The players tracking it.
+        players: Vec<u128>,
+        /// The new progress.
+        progress: f32,
+    },
     /// `block_destruction` to every other player within 32 blocks (`destroyBlockProgress`).
     BlockDestruction {
         /// Entity id of the digging player (who does not receive it).

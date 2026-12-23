@@ -491,6 +491,13 @@ impl<L: RaiderLookup> RaidRaiders<L> {
         self.raids.get(&raid)
     }
 
+    /// The book's part of `Raid.joinRaid`: the raider's ticks outside a raid start over.
+    pub fn rejoined(&mut self, raid: i32, uuid: u128, entity: i32) {
+        let aux = self.raids.entry(raid).or_default();
+        aux.ticks_outside.remove(&uuid);
+        aux.joined.insert(entity);
+    }
+
     /// Sets whether `uuid` of `raid` is celebrating (`Raider.setCelebrating`).
     pub fn set_celebrating(&mut self, raid: i32, uuid: u128, celebrating: bool) {
         let aux = self.raids.entry(raid).or_default();

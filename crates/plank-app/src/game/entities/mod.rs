@@ -1335,6 +1335,21 @@ impl ServerState {
             wave,
             patrol_leader,
         };
+        // `level.getRaids().get(raidId)`: a raid that is gone leaves the raider without one.
+        if self
+            .world
+            .raids
+            .store()
+            .is_some_and(|store| store.get(raid_id).is_none())
+        {
+            if let Some(entity) = self.block_changes.context.entities.get_mut(id)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+                && let Some(data) = mob.species.raider_mut()
+            {
+                data.raid = None;
+            }
+            return;
+        }
         let runtimes = &mut self.block_changes.context.raids;
         if runtimes.get(raid_id).is_none() {
             runtimes.entry(raid_id, || i64::from(raid_id));

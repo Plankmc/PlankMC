@@ -14,13 +14,15 @@ use super::{Flags, LOOK, MOVE, TARGET, reduced_tick_delay};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::path::path::Path;
+use crate::entity::data::{DataValue, index};
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::species::{Species, WitchData};
 use crate::hooks::{Decision, EntityPickupItem, ItemRef, TargetReason};
+use crate::village::raid_live::raider_joins;
 use crate::village::raid_raider::{
     CurrentRaid, cannot_pick_up_banner, celebrate_sound, celebration_can_use, current_raid,
-    has_active_raid, is_village, join_raid, move_through_village_raid_ok,
-    pathfind_to_raid_can_continue, pathfind_to_raid_can_use, wave_leader,
+    has_active_raid, is_village, move_through_village_raid_ok, pathfind_to_raid_can_continue,
+    pathfind_to_raid_can_use, wave_leader,
 };
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -408,7 +410,10 @@ impl RaiderGoal {
                     });
                 }
             }
-            Self::RaiderCelebration(goal) => goal.celebrating = true,
+            Self::RaiderCelebration(goal) => {
+                goal.celebrating = true;
+                set_celebrating_flag(cx.mob, true);
+            }
             Self::RaiderMoveThroughVillage(goal) => move_through_start(cx, goal),
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_start(cx, goal),
             Self::RaiderOpenDoor(goal) => goal.start(cx),
@@ -433,7 +438,10 @@ impl RaiderGoal {
                 }
                 set_aggressive(cx.mob, true);
             }
-            Self::RaiderCelebration(goal) => goal.celebrating = false,
+            Self::RaiderCelebration(goal) => {
+                goal.celebrating = false;
+                set_celebrating_flag(cx.mob, false);
+            }
             Self::RaiderMoveThroughVillage(goal) => move_through_stop(cx, goal),
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_stop(goal),
             Self::RaiderOpenDoor(goal) => goal.stop(cx),
@@ -601,11 +609,7 @@ fn recruit_nearby(cx: &mut AiCx<'_, '_>, current: &CurrentRaid) {
         if !raider_can_join(cx.mob.world, id) {
             continue;
         }
-        let _ = join_raid(cx.mob.world, raid, wave, uuid, false);
-        if let Some(data) = raider_data(cx.mob.world, id) {
-            data.wave = wave;
-            data.can_join_raid = true;
-        }
+        let _ = raider_joins(cx.mob.world, raid, wave, id);
     }
 }
 
@@ -887,6 +891,16 @@ fn celebration_can_use_goal(cx: &mut AiCx<'_, '_>) -> bool {
     let has_target = cx.mob.target().is_some();
     let current = current(cx);
     celebration_can_use(alive, has_target, current.as_ref())
+}
+
+/// `Raider.setCelebrating`: the synched `IS_CELEBRATING`.
+fn set_celebrating_flag(mob: &mut MobCtx<'_>, celebrating: bool) {
+    let type_id = mob.type_id();
+    if let Some(slot) = index(type_id, "IS_CELEBRATING") {
+        mob.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(celebrating));
+    }
 }
 
 /// `RaiderCelebration.tick`: the celebration sound every `nextInt(50)` and a jump every

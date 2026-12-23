@@ -704,6 +704,15 @@ impl RaidRuntime {
         self.wave_spawn_pos
     }
 
+    /// `Raid.updateBossbar`: the bar's progress is the living raiders' share of the total
+    /// health (NaN stays NaN, as `Mth.clamp` leaves it); returns the packets it sends.
+    pub(crate) fn update_bar(&mut self, health: f32, total_health: f32) -> Vec<BossBarPacket> {
+        let mut packets = Vec::new();
+        self.boss_bar
+            .set_progress(mth_clamp(health / total_health, 0.0, 1.0), &mut packets);
+        packets
+    }
+
     /// The raid's private random stream (`Raid.random`): the boss bar's draws and RA's spawn
     /// draws share it.
     pub fn random_mut(&mut self) -> &mut LegacyRandom {
@@ -1128,8 +1137,8 @@ impl Raid<'_> {
         let health = tick
             .host
             .living_health(self.data.id, self.runtime.membership());
-        let progress = mth_clamp(health / self.data.total_health, 0.0, 1.0);
-        self.set_progress(tick, progress);
+        let packets = self.runtime.update_bar(health, self.data.total_health);
+        self.send(tick, packets);
     }
 
     /// `updatePlayers`: tracks every alive player whose nearest active raid is this one and
@@ -1203,7 +1212,9 @@ impl Raid<'_> {
         let mut leader = None;
         let mut raider_ids = Vec::new();
         for raider in &spawned.raiders {
-            self.runtime.membership.join(raider.uuid, raider.leader);
+            self.runtime
+                .membership
+                .join_in_wave(raider.uuid, wave, raider.leader);
             self.data.total_health += raider.health;
             tick.host.joined(self.data.id, raider.entity);
             if raider.leader {

@@ -819,12 +819,59 @@ fn m11e_rv_celebration_goal_follows_a_lost_raid() {
         panic!("celebration")
     };
     assert!(state.is_celebrating());
+    assert!(celebrating_flag(&mut harness), "IS_CELEBRATING is synched");
     harness.run(|cx| goal.tick(cx));
     harness.run(|cx| goal.stop(cx));
+    assert!(!celebrating_flag(&mut harness));
     let RaiderGoal::RaiderCelebration(state) = &goal else {
         panic!("celebration")
     };
     assert!(!state.is_celebrating());
+}
+
+/// The synched `IS_CELEBRATING` of the harness's mob.
+fn celebrating_flag(harness: &mut Harness) -> bool {
+    harness.mob(|mob| {
+        let slot = crate::entity::data::index(mob.type_id(), "IS_CELEBRATING").unwrap();
+        matches!(
+            mob.base().data.get(slot),
+            Some(crate::entity::data::DataValue::Boolean(true))
+        )
+    })
+}
+
+/// `Raider.canJoinPatrol`: a raider in an active raid is no patrol companion, so a patroller
+/// with only such a neighbour stops patrolling.
+#[test]
+fn a_raider_in_an_active_raid_is_no_patrol_companion() {
+    use crate::entity::ai::goal::patrol::PatrolGoal;
+
+    for (in_raid, patrolling) in [(true, false), (false, true)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        let other = harness
+            .world
+            .add_mob("minecraft:vindicator", Vec3::new(3.0, 64.0, 0.5));
+        if in_raid {
+            let uuid = harness
+                .world
+                .context()
+                .entities
+                .get(other)
+                .unwrap()
+                .base
+                .uuid;
+            assert!(join_raid(&mut harness.world, 2, 1, uuid, false));
+        }
+        harness.mob(|mob| {
+            let data = mob.mob_mut().species.raider_mut().unwrap();
+            data.patrolling = true;
+            data.patrol_target = Some(BlockPos::new(200, 64, 0));
+        });
+        let mut goal = PatrolGoal::default();
+        harness.run(|cx| goal.tick(cx));
+        let now = harness.mob(|mob| mob.mob().species.raider().unwrap().patrolling);
+        assert_eq!(now, patrolling, "companion in a raid: {in_raid}");
+    }
 }
 
 #[test]

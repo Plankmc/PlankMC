@@ -15,9 +15,13 @@
 //! - **`RaiderOpenDoorGoal`** opens doors only during an active raid.
 
 use super::super::MobCtx;
+use super::super::species::RaiderData;
+use crate::entity::EntityRef;
 use crate::entity::ai::LivingFacts;
 use crate::entity::ai::targeting;
 use crate::entity::mob::tick::type_tagged;
+use crate::village::raid_live::raider_joins;
+use crate::village::raid_raider::{RaiderState, nearby_active_raid, raid_of};
 
 /// `AbstractIllager.IllagerArmPose`, in declaration order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -160,7 +164,7 @@ pub(crate) fn raider_finalize(
     let Some(raider) = fin.mob.species.raider_mut() else {
         return;
     };
-    raider.can_join_raid = !witch || reason != SpawnReason::Natural;
+    raider.can_join_raid = RaiderState::can_join_from_spawn(witch, reason == SpawnReason::Natural);
     if leader_roll {
         raider.patrol_leader = true;
     }
@@ -204,11 +208,61 @@ pub fn patrolling_spawn_rule(
     super::zombie::valid_spawn_floor(world.state(below))
 }
 
-/// `Raider.updateNoActionTime` (from `Monster.aiStep`, before `LivingEntity.aiStep`): the
-/// no-action time grows by 2.
-pub fn raider_no_action_time(cx: &mut MobCtx<'_>) {
+/// `Raider.aiStep`'s own part and the `Raider.updateNoActionTime` that follows it
+/// (`Monster.aiStep`), both before `LivingEntity.aiStep`. A live raider that may join: without
+/// a raid it joins the one nearby on every 20th game tick; in a raid, a player or iron golem
+/// target resets its no-action time. Then the no-action time grows by 2. Paper's inactive
+/// tick has no part of this.
+pub fn raider_ai_step(cx: &mut MobCtx<'_>) {
+    join_or_stay(cx);
     if cx.entity().is_some() {
         let body = &mut cx.mob_mut().mob.body;
         body.no_action_time = body.no_action_time.wrapping_add(2);
+    }
+}
+
+/// The join and the no-action reset of [`raider_ai_step`].
+fn join_or_stay(cx: &mut MobCtx<'_>) {
+    if cx.entity().is_none() || !cx.is_alive() {
+        return;
+    }
+    let Some(state) = cx.mob().species.raider().map(RaiderData::state) else {
+        return;
+    };
+    if !state.can_join_raid {
+        return;
+    }
+    if state.raid.is_some() {
+        let target_is_player_or_golem = match cx.target() {
+            Some(EntityRef::Player(_)) => true,
+            Some(EntityRef::Stored(id)) => {
+                cx.world
+                    .context_ref()
+                    .entities
+                    .get(id)
+                    .is_some_and(|target| {
+                        crate::entity::types::type_id("minecraft:iron_golem")
+                            == Some(target.base.type_id)
+                    })
+            }
+            None => false,
+        };
+        if state.target_resets_no_action(target_is_player_or_golem) {
+            cx.mob_mut().mob.body.no_action_time = 0;
+        }
+        return;
+    }
+    let game_time = cx.world.game_time();
+    if game_time % 20 != 0 {
+        return;
+    }
+    let pos = cx.base().block_pos();
+    let nearby = nearby_active_raid(&mut *cx.world, pos);
+    let no_action_time = cx.mob().mob.body.no_action_time;
+    let Some(raid) = state.nearby_raid_to_join(game_time, nearby, true, no_action_time) else {
+        return;
+    };
+    if let Some(groups) = raid_of(&mut *cx.world, raid).map(|raid| raid.groups_spawned) {
+        let _ = raider_joins(&mut *cx.world, raid, groups, cx.id);
     }
 }

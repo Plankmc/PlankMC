@@ -1131,6 +1131,44 @@ fn m11e_a_loaded_raider_rejoins_its_saved_raid() {
     );
 }
 
+/// A raider loaded with the `RaidId` of a raid that is gone has no raid (`raids.get` gives
+/// none), so it may join another.
+#[test]
+fn a_loaded_raider_forgets_a_raid_that_is_gone() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:pillager")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(0.5),
+                plank_nbt::Tag::Double(-60.0),
+                plank_nbt::Tag::Double(0.5),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![0, 0, 0, 7]))
+        .with("Health", 24.0_f32)
+        .with("RaidId", 9_i32)
+        .with("CanJoinRaid", true);
+    let Decoded::Record(record) = nbt::decode(&stored) else {
+        panic!("the raider decodes into a record");
+    };
+    let uuid = record.base.uuid;
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.entity_lifecycle();
+    let entities = &state.block_changes.context.entities;
+    let entity = entities
+        .id_of_uuid(uuid)
+        .and_then(|id| entities.get(id))
+        .expect("the raider");
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("a mob");
+    };
+    assert_eq!(mob.species.raider().and_then(|raider| raider.raid), None);
+    assert!(state.block_changes.context.raids.get(9).is_none());
+}
+
 /// A raid on a village spawns its first wave of live raiders (M11e): the raid's cooldown runs
 /// out, the horn sounds and the raiders stand in the level.
 #[test]

@@ -157,7 +157,7 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, _brain: Option<&mut Brain>) 
 
 /// The species part of `aiStep` before `LivingEntity.aiStep`.
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    super::illager::raider_ai_step(cx);
 }
 
 /// The species part of `aiStep`.

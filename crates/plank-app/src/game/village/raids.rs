@@ -11,15 +11,18 @@ use plank_game::village::raid_rewards::hero_effect;
 use plank_game::village::raid_store::{RaidLevel, RaidsStore};
 use plank_game::world::events::SoundSource;
 use plank_nbt::Compound;
+use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
     BossBarColor, BossBarOverlay, BossEvent, BossEventOperation, Sound, SoundEventRef,
 };
 use plank_protocol::types::VarInt;
 use plank_types::BlockPos;
+use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
 use crate::game::ServerState;
+use crate::game::player::Player;
 
 /// The raids of one level and whether they changed since they were last saved.
 ///
@@ -86,6 +89,24 @@ impl RaidLevel for RaidsLevel {
     }
 }
 
+/// Sends one boss event of the bar `bar` to each online player in `viewers`.
+pub(in crate::game) fn send_bar(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    viewers: &[u128],
+    bar: u128,
+    operation: BossEventOperation,
+) {
+    let packet = BossEvent {
+        id: Uuid::from_u128(bar),
+        operation,
+    };
+    for player in players.values_mut() {
+        if viewers.contains(&player.uuid().as_u128()) {
+            player.send(&packet);
+        }
+    }
+}
+
 /// The distance within which the raid horn reaches a player outside the raid's bar.
 const HORN_RANGE: f64 = 64.0;
 /// How far the horn is placed from the player (`Raid.playSound`'s 13 blocks).
@@ -114,7 +135,8 @@ impl ServerState {
                 bar,
                 name,
                 progress,
-            } => self.send_bar(
+            } => send_bar(
+                &mut self.players,
                 &[player],
                 bar,
                 BossEventOperation::Add {
@@ -128,16 +150,31 @@ impl ServerState {
                 },
             ),
             RaidOutput::BarRemove { player, bar } => {
-                self.send_bar(&[player], bar, BossEventOperation::Remove);
+                send_bar(
+                    &mut self.players,
+                    &[player],
+                    bar,
+                    BossEventOperation::Remove,
+                );
             }
             RaidOutput::BarName { bar, players, name } => {
-                self.send_bar(&players, bar, BossEventOperation::UpdateName(name.text()));
+                send_bar(
+                    &mut self.players,
+                    &players,
+                    bar,
+                    BossEventOperation::UpdateName(name.text()),
+                );
             }
             RaidOutput::BarProgress {
                 bar,
                 players,
                 progress,
-            } => self.send_bar(&players, bar, BossEventOperation::UpdateProgress(progress)),
+            } => send_bar(
+                &mut self.players,
+                &players,
+                bar,
+                BossEventOperation::UpdateProgress(progress),
+            ),
             RaidOutput::Horn {
                 pos, seed, players, ..
             } => self.send_horn(pos, seed, &players),
@@ -170,21 +207,6 @@ impl ServerState {
                         plank_game::award::trigger::HERO_OF_THE_VILLAGE,
                     ),
                 );
-            }
-        }
-    }
-
-    /// Sends one boss event of the bar `bar` to each online player in `players`.
-    fn send_bar(&mut self, players: &[u128], bar: u128, operation: BossEventOperation) {
-        let packet = BossEvent {
-            id: Uuid::from_u128(bar),
-            operation,
-        };
-        for uuid in players {
-            if let Some(connection) = self.connection_of_uuid(*uuid)
-                && let Some(player) = self.players.get_mut(&connection)
-            {
-                player.send(&packet);
             }
         }
     }

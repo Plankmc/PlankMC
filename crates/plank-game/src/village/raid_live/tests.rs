@@ -5,7 +5,9 @@ use plank_types::Vec3;
 
 use super::*;
 use crate::entity::EntityRef;
-use crate::entity::mob::death;
+use crate::entity::mob::species::RaiderData;
+use crate::entity::mob::{MobCtx, death, kinds};
+use crate::entity::players::NoPlayers;
 use crate::living::damage::DamageSource;
 use crate::village::poi::PoiKind;
 use crate::village::raid::{RaidData, RaidStatus};
@@ -97,6 +99,7 @@ fn the_first_wave_spawns_raiders_that_join_the_raid() {
     for id in &spawned {
         let entity = world.context_ref().entities.get(*id).expect("raider");
         assert!(runtime.membership().contains(entity.base.uuid));
+        assert_eq!(runtime.membership().wave_of(entity.base.uuid), Some(1));
         let EntityKind::Mob(mob) = &entity.kind else {
             panic!("a mob");
         };
@@ -255,4 +258,158 @@ fn the_raids_rule_off_stops_the_raid() {
     world.context().rules.raids = false;
     let _ = tick_level_raids(&mut world);
     assert!(world.raids().expect("store").get(1).is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// `Raider.aiStep`: joining a raid that runs
+// ---------------------------------------------------------------------------------------------
+
+/// The level after its first wave, its events drained.
+fn level_with_a_wave() -> MemoryWorld {
+    let mut world = level();
+    let _ = tick_until(&mut world, |world| !raider_ids(world).is_empty());
+    let _ = world.context().events.drain().count();
+    world
+}
+
+/// A raider of `kind` beside the village that may join, as a spawn egg leaves it.
+fn lone_raider(world: &mut MemoryWorld, kind: &str) -> i32 {
+    let id = world.add_mob(kind, Vec3::new(10.5, 64.0, 10.5));
+    raider_mut(world, id).can_join_raid = true;
+    id
+}
+
+fn raider_mut(world: &mut MemoryWorld, id: i32) -> &mut RaiderData {
+    let entity = world.context().entities.get_mut(id).expect("raider");
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("a mob");
+    };
+    mob.species.raider_mut().expect("a raider")
+}
+
+fn mob_of(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    let entity = world.context().entities.get_mut(id).expect("raider");
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("a mob");
+    };
+    mob
+}
+
+fn ai_step(world: &mut MemoryWorld, id: i32) {
+    let mut players = NoPlayers;
+    kinds::pre_ai_step(&mut MobCtx {
+        world,
+        players: &mut players,
+        id,
+    });
+}
+
+fn raid_data(world: &MemoryWorld) -> RaidData {
+    world.raids().expect("store").get(1).expect("raid").clone()
+}
+
+fn member_of(world: &MemoryWorld, id: i32) -> Option<(i32, i32)> {
+    let uuid = world.context_ref().entities.get(id)?.base.uuid;
+    world.context_ref().raids.raider_raid(uuid)
+}
+
+fn bar_progress(world: &mut MemoryWorld) -> Vec<f32> {
+    world
+        .context()
+        .events
+        .drain()
+        .filter_map(|event| match event {
+            WorldEvent::RaidBarProgress { progress, .. } => Some(progress),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_raider_kind_joins_the_nearby_raid_on_a_twentieth_tick() {
+    for kind in [
+        "minecraft:pillager",
+        "minecraft:vindicator",
+        "minecraft:evoker",
+        "minecraft:illusioner",
+        "minecraft:ravager",
+        "minecraft:witch",
+    ] {
+        let mut world = level_with_a_wave();
+        let id = lone_raider(&mut world, kind);
+        let before = raid_data(&world).total_health;
+        world.set_game_time(39);
+        ai_step(&mut world, id);
+        assert_eq!(member_of(&world, id), None, "{kind}: not a 20th tick");
+        assert_eq!(mob_of(&mut world, id).mob.body.no_action_time, 2, "{kind}");
+        world.set_game_time(40);
+        ai_step(&mut world, id);
+        assert_eq!(member_of(&world, id), Some((1, 1)), "{kind}");
+        let raider = *raider_mut(&mut world, id);
+        assert_eq!((raider.raid, raider.wave), (Some(1), 1), "{kind}");
+        assert!(!raider.patrol_leader, "{kind}: a join elects no leader");
+        let health = mob_of(&mut world, id).living.health;
+        let after = raid_data(&world).total_health;
+        assert!((after - before - health).abs() < 1e-3, "{kind}: the health");
+        assert_eq!(mob_of(&mut world, id).mob.body.no_action_time, 4, "{kind}");
+    }
+}
+
+#[test]
+fn a_raider_that_may_not_join_stays_out() {
+    let mut world = level_with_a_wave();
+    let id = lone_raider(&mut world, "minecraft:vindicator");
+    raider_mut(&mut world, id).can_join_raid = false;
+    world.set_game_time(40);
+    ai_step(&mut world, id);
+    assert_eq!(member_of(&world, id), None);
+    raider_mut(&mut world, id).can_join_raid = true;
+    mob_of(&mut world, id).mob.body.no_action_time = 2401;
+    ai_step(&mut world, id);
+    assert_eq!(member_of(&world, id), None, "stuck for too long");
+}
+
+#[test]
+fn a_raider_in_a_raid_that_targets_a_player_does_not_grow_idle() {
+    let mut world = level_with_a_wave();
+    let id = lone_raider(&mut world, "minecraft:vindicator");
+    world.set_game_time(40);
+    ai_step(&mut world, id);
+    world.set_game_time(41);
+    mob_of(&mut world, id).mob.body.no_action_time = 500;
+    ai_step(&mut world, id);
+    assert_eq!(mob_of(&mut world, id).mob.body.no_action_time, 502);
+    mob_of(&mut world, id).mob.target = Some(EntityRef::Player(PLAYER));
+    ai_step(&mut world, id);
+    assert_eq!(mob_of(&mut world, id).mob.body.no_action_time, 2);
+}
+
+#[test]
+fn the_bar_follows_a_raiders_join_hurt_and_death() {
+    let mut world = level_with_a_wave();
+    let id = lone_raider(&mut world, "minecraft:vindicator");
+    let wave = raider_ids(&world)[0];
+    mob_of(&mut world, wave).living.health = 1.0;
+    world.set_game_time(40);
+    ai_step(&mut world, id);
+    let joined = bar_progress(&mut world);
+    assert_eq!(joined.len(), 1, "{joined:?}");
+    assert!(joined[0] > 0.0 && joined[0] < 1.0, "{joined:?}");
+    // `hurtServer` reads the health before this hit: the last one shows on the next.
+    mob_of(&mut world, id).living.health = 1.0;
+    raider_hurt(&mut world, id);
+    let hurt = bar_progress(&mut world);
+    assert!(hurt.len() == 1 && hurt[0] < joined[0], "{hurt:?}");
+    mob_of(&mut world, id).living.health = 0.0;
+    let source = DamageSource {
+        kind: "minecraft:generic".to_owned(),
+        direct: None,
+        causing: None,
+        position: None,
+    };
+    death::die(&mut world, id, &source);
+    let died = bar_progress(&mut world);
+    assert!(died.len() == 1 && died[0] < hurt[0], "{died:?}");
+    assert_eq!(raider_mut(&mut world, id).raid, None);
+    assert_eq!(member_of(&world, id), None);
 }
