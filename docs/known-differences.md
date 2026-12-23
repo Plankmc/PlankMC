@@ -486,6 +486,7 @@ The following are open differences in the village systems ([ADR 0028](adr/0028-v
 | Area | Paper | Plank | Status |
 |---|---|---|---|
 | Gossip serialization | List order can depend on JVM identity hashes | Compare gossip entries as a set, not by saved order | Intentional |
+| Raider of a stopped raid | A raider of a raid that was removed is saved without `RaidId` | It is saved with the old `RaidId` until it loads again, when the id of a raid that is gone is dropped; `data get entity` shows the difference | Later |
 | Raid iteration | The raid map uses JVM hash order | Raids are visited in stored order; their world view is a start-of-tick snapshot, so changes can appear a tick later | Later |
 | Hero awards | Victory also awards a statistic and advancement | Victory awards the hero effect, the `raid_win` statistic and the `hero_of_the_village` trigger (spectators skipped, as vanilla) | Equivalent |
 | Enchantment providers | Difficulty-based equipment providers apply where called | `by_cost_with_difficulty` applies for the mob spawn equipment: the cost over the difficulty-opened span, the weighted selection and its compatibility loop | None |

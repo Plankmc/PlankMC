@@ -69,9 +69,20 @@ pub struct PartRef {
     pub head_like: bool,
 }
 
+/// What a raider of a raid left the store with: the raid still counts it until its cleanup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepartedRaider {
+    /// Its health.
+    pub health: f32,
+    /// Whether it led a patrol.
+    pub patrol_leader: bool,
+}
+
 /// The store; see the module documentation.
 #[derive(Debug, Default)]
 pub struct EntityStore {
+    /// The removed raiders of a raid, by UUID, until the raid's cleanup takes them.
+    departed_raiders: FxHashMap<u128, DepartedRaider>,
     /// The records by id, boxed so a lookup touches a small table (M11a performance).
     entities: FxHashMap<i32, Slot>,
     /// The ids of the records, ascending (the iteration order of [`EntityStore::iter`]).
@@ -247,10 +258,30 @@ impl EntityStore {
             self.remove_navigating(id);
         }
         entity.base.removal = Some(reason);
+        if let super::EntityKind::Mob(mob) = &entity.kind
+            && let Some(raider) = mob.species.raider()
+            && raider.raid.is_some()
+        {
+            let departed = DepartedRaider {
+                health: mob.living.health,
+                patrol_leader: raider.patrol_leader,
+            };
+            self.departed_raiders.insert(entity.base.uuid, departed);
+        }
         self.index.remove(IndexEntry::Entity(id));
         self.leave_tick_list(id);
         self.activation.forget(id);
         Some(entity)
+    }
+
+    /// What the raider `uuid` left with, while its raid has not cleaned it up.
+    pub fn departed_raider(&self, uuid: u128) -> Option<DepartedRaider> {
+        self.departed_raiders.get(&uuid).copied()
+    }
+
+    /// [`Self::departed_raider`], forgotten from now on.
+    pub fn forget_departed_raider(&mut self, uuid: u128) -> Option<DepartedRaider> {
+        self.departed_raiders.remove(&uuid)
     }
 
     /// `ActivationRange.activateEntities` for this tick: every player's box against every

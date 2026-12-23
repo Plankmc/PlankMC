@@ -104,6 +104,17 @@ impl ServerState {
         );
     }
 
+    /// Runs `f` on the raid runtimes of the parked level `level`.
+    pub(in crate::game) fn with_parked_raids(
+        &mut self,
+        level: LevelId,
+        f: impl FnOnce(&mut plank_game::village::raid::RaidRuntimes),
+    ) {
+        if let Some(parked) = self.levels.parked.get_mut(&level) {
+            f(&mut parked.changes.context.raids);
+        }
+    }
+
     /// The loaded levels in vanilla's order.
     pub(crate) fn level_ids(&self) -> Vec<LevelId> {
         let mut ids: Vec<LevelId> = self.levels.parked.keys().copied().collect();

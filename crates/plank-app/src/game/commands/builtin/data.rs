@@ -880,7 +880,13 @@ fn set_entity_data(
         entity_nbt::AppliedLoad::Invalid => {
             Err(command_error_key("commands.data.entity.invalid", vec![]))
         }
-        entity_nbt::AppliedLoad::Kept | entity_nbt::AppliedLoad::Discarded => {
+        entity_nbt::AppliedLoad::Kept => {
+            state.resolve_display_text(id);
+            // `readAdditionalSaveData` ran again: a raider adds itself to its raid again.
+            state.rejoin_saved_raid(id);
+            Ok(())
+        }
+        entity_nbt::AppliedLoad::Discarded => {
             state.resolve_display_text(id);
             Ok(())
         }

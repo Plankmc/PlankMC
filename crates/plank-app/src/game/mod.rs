@@ -1899,6 +1899,7 @@ impl ServerState {
         self.command_players.remove(&connection);
         self.debug.player_left(connection);
         self.channels.player_left(connection);
+        self.forget_raid_viewer(player.uuid().as_u128());
         self.entities.remove_player(connection);
         // Paper closes the open menu and drops the carried stack before the save (M7 D21).
         containers::player_left(self, connection, &mut player);

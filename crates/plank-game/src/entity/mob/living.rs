@@ -77,6 +77,10 @@ impl LivingCtx for StoredMobLiving<'_> {
         self.id
     }
 
+    fn hurt_server(&mut self, health: f32) {
+        crate::village::raid_live::raider_hurt(self.world, self.id, health);
+    }
+
     fn world(&mut self) -> &mut dyn BlockWorld {
         &mut *self.world
     }

@@ -84,6 +84,9 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
+    // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero,
+    // before `LivingEntity.die` asks the death event: a cancelled death has left too.
+    raider_leaves_raid(world, id, source);
     tell_owner(world, id);
     super::kinds::villager::tell_witnesses(world, id, source);
     super::kinds::villager::release_all_pois(world, id);
@@ -214,8 +217,6 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         }
         Decision::Allow => {}
     }
-    // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero.
-    raider_leaves_raid(world, id, source);
     // (5) The sound, the killing blow, the post-event.
     let mut players = NoPlayers;
     let mut cx = MobCtx {

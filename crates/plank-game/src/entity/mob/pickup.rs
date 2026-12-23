@@ -199,7 +199,7 @@ pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::Mob
 
 /// `pickUpItem(item)`: equips what it can, then the take animation, the shrink and the
 /// discard of an emptied item.
-fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
+pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
     // M11e BF: a villager stores picked items in its inventory (`Villager.pickUpItem`).
     if matches!(cx.mob().species, super::species::Species::Villager(_)) {
         crate::entity::ai::brain::behaviors::villager_farm::pick_up_item(cx, item_entity);
@@ -229,6 +229,10 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
             let count = stack.count();
             finish_take(cx, item_entity, &stack, count);
         }
+        return;
+    }
+    // `Raider.pickUpItem`: the wave without a leader gets one.
+    if crate::entity::ai::goal::raider::take_leader_banner(cx, item_entity, &stack) {
         return;
     }
     // M11c1 IP: without a raid a pillager only picks up banners (`Pillager.pickUpItem`).

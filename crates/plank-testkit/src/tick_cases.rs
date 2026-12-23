@@ -216,6 +216,9 @@ pub struct TickSetup {
     /// A world folder to start from (copied; the copy is the server's); `None` creates a new
     /// flat world.
     pub world: Option<PathBuf>,
+    /// Keeps the entities of [`Self::world`] (a world a scene saved): Paper is not told to
+    /// kill what it starts with.
+    pub keep_entities: bool,
     /// The most scheduled block ticks one game tick runs (M9 design D4): Paper's
     /// `environment.max-block-ticks` (in its `config/paper-world-defaults.yml`) and Plank's
     /// `plank.toml [ticks] max-block-ticks`. `None` keeps both defaults (65 536).
@@ -254,6 +257,7 @@ impl Default for TickSetup {
             operators: vec!["Alpha".to_owned()],
             random_tick_speed: 0,
             world: None,
+            keep_entities: false,
             max_block_ticks: None,
             biome: None,
             paper_files: Vec::new(),
@@ -688,7 +692,7 @@ impl TickServer {
             let answer = rcon.command(rule)?;
             println!("{:?} `{rule}`: {}", self.kind(), answer.trim());
         }
-        if self.kind() == Kind::Paper {
+        if self.kind() == Kind::Paper && !setup.keep_entities {
             // The flat world starts with animals.
             rcon.command("kill @e[type=!minecraft:player]")?;
             std::thread::sleep(Duration::from_secs(2));

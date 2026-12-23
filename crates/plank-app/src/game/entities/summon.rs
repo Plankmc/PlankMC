@@ -275,6 +275,7 @@ impl ServerState {
         // the vehicle (their constructor draws), at the command's position.
         let mut riders =
             nbt::take_passenger_records(&mut entity, &mut self.block_changes.context.entity_random);
+        let mut loaded = Vec::new();
         let added = {
             let mut world = self.level_blocks();
             entity.base.id = world.context().entity_ids.next();
@@ -283,6 +284,10 @@ impl ServerState {
                 rider.base.pos = pos;
                 rider.base.old_pos = pos;
                 plank_game::entity::mount::link(rider, &mut entity);
+            }
+            if !finalize {
+                loaded.push(entity.base.id);
+                loaded.extend(riders.iter().map(|rider| rider.base.id));
             }
             if finalize {
                 let mut group = SpawnGroupData::default();
@@ -306,6 +311,10 @@ impl ServerState {
             }
             added
         };
+        // `Raider.readAdditionalSaveData` runs for the command's NBT too.
+        for id in loaded {
+            self.rejoin_saved_raid(id);
+        }
         self.push_chunk_levels();
         self.drain_entity_events();
         added.ok_or(SummonError::DuplicateUuid)

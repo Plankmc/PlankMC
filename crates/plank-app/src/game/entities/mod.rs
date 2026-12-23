@@ -1366,8 +1366,6 @@ impl ServerState {
                 // M11a: `readAdditionalSaveData`'s part that needs the level (the skeleton's
                 // weapon goal).
                 plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
-                // M11e: a raider loaded with a saved RaidId rejoins its raid.
-                self.rejoin_saved_raid(id);
             }
         }
         // The chunks that became Ready since the last entity phase have their villagers
@@ -1392,7 +1390,7 @@ impl ServerState {
     /// saved wave (and leads it again when it is a patrol leader). The store is the level's
     /// saved data; the runtimes are its transient raid state, created on demand and seeded by
     /// raid id like the raid tick does.
-    fn rejoin_saved_raid(&mut self, id: i32) {
+    pub(in crate::game) fn rejoin_saved_raid(&mut self, id: i32) {
         let Some((uuid, raid_id, wave, patrol_leader)) = self
             .block_changes
             .context
@@ -1422,12 +1420,50 @@ impl ServerState {
             wave,
             patrol_leader,
         };
+        // `level.getRaids().get(raidId)`: a raid that is gone leaves the raider without one.
+        if self
+            .world
+            .raids
+            .store()
+            .is_some_and(|store| store.get(raid_id).is_none())
+        {
+            if let Some(entity) = self.block_changes.context.entities.get_mut(id)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+                && let Some(data) = mob.species.raider_mut()
+            {
+                data.raid = None;
+            }
+            return;
+        }
         let runtimes = &mut self.block_changes.context.raids;
         if runtimes.get(raid_id).is_none() {
             runtimes.entry(raid_id, || i64::from(raid_id));
         }
-        if let Some(store) = self.world.raids.store() {
-            runtimes.reconcile_raider(store, &loaded);
+        let joined = self
+            .world
+            .raids
+            .store()
+            .and_then(|store| runtimes.reconcile_raider(store, &loaded));
+        if joined.is_none() {
+            return;
+        }
+        // `Raid.addWaveMob` ends with the bar and the dirty flag; `setLeader` puts the banner
+        // back on a patrol leader.
+        if patrol_leader
+            && let Some(entity) = self.block_changes.context.entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            use plank_items::components::equippable::EquipmentSlot;
+            mob.mob.equipment.set(
+                EquipmentSlot::Head,
+                plank_game::entity::mob::kinds::illager::ominous_banner(),
+            );
+            mob.mob.drop_chances.set(EquipmentSlot::Head, 2.0);
+        }
+        let mut world = self.level_blocks();
+        plank_game::village::raid_live::update_bossbar(&mut world, raid_id);
+        if let Some(level) = world.raid_level() {
+            level.mark_raids_dirty();
         }
     }
 
@@ -1535,6 +1571,8 @@ impl ServerState {
             nbt::take_passenger_records(&mut record, &mut self.block_changes.context.entity_random);
         let id = self.add_store_entity_unpaired(record);
         added.push(id);
+        // M11e: a raider loaded with a saved RaidId rejoins its raid, ridden or riding.
+        self.rejoin_saved_raid(id);
         if let Some(vehicle) = vehicle {
             let store = &mut self.block_changes.context.entities;
             if let Some(rider) = store.get_mut(id) {
