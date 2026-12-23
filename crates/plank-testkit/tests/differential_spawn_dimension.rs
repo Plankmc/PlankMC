@@ -29,9 +29,7 @@ use plank_config::PlankConfig;
 use plank_data::GameVersion;
 use plank_nbt::Compound;
 use plank_net::RconSettings;
-use plank_protocol::packets::play::{
-    ClientCommand, ClientCommandAction, Login, PlayerPosition, Respawn, SetDefaultSpawnPosition,
-};
+use plank_protocol::packets::play::{Login, PlayerPosition, Respawn, SetDefaultSpawnPosition};
 use plank_testkit::client::{Captured, LoginOptions, Session, decode};
 use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::{
@@ -231,18 +229,17 @@ async fn play(
     if die {
         // A player is invulnerable until its client has loaded the level (or 60 ticks).
         session.pump_for(Duration::from_secs(4)).await.unwrap();
+        let mark = session.mark();
         let reply = rcon.command(&format!("kill {name}")).unwrap();
         rows.push(("death kill".to_owned(), reply.trim().to_owned()));
+        // The client asks to respawn as soon as it is told it died.
         settle(&mut session).await;
-        let mark = session.mark();
-        session
-            .send(&ClientCommand {
-                action: ClientCommandAction::PerformRespawn,
-            })
-            .await
-            .unwrap();
-        settle(&mut session).await;
-        for (k, v) in seen(&session, mark) {
+        let death = seen(&session, mark);
+        assert!(
+            death.iter().any(|(k, _)| *k == "respawn level"),
+            "no respawn for {name}: {death:?}"
+        );
+        for (k, v) in death {
             rows.push((format!("death {k}"), v));
         }
     }
