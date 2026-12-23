@@ -66,6 +66,7 @@ const KIP: &str = "Kip";
 const CRED: &str = "Cred";
 const SPEC: &str = "Spec";
 const CREA: &str = "Crea";
+const TWICE: &str = "Twice";
 const OBS: &str = "Obs";
 
 /// The overworld of `flat_all_dimensions` is sandstone up to y 3: players stand at y 4.
@@ -971,6 +972,73 @@ impl Run<'_> {
         session.disconnect().await.unwrap();
     }
 
+    /// A second `/kill` right after a respawn that was asked for at once, and one later.
+    async fn twice(&mut self) {
+        let scene = "second death";
+        let name = TWICE;
+        let mut session = self.join(name).await;
+        self.cmd(&format!("gamemode survival {name}"));
+        self.cmd(&format!("tp {name} 2.5 4 12.5"));
+        self.pump(&mut session, 1000).await;
+        self.kill_and_respawn_at_once(&mut session, scene, name, "first")
+            .await;
+        let at_once = self
+            .kill_and_respawn_at_once(&mut session, scene, name, "at once")
+            .await;
+        self.put(scene, "dies again at once", "after", at_once.to_string());
+        self.pump(&mut session, 3000).await;
+        let later = self
+            .kill_and_respawn_at_once(&mut session, scene, name, "later")
+            .await;
+        self.put(scene, "dies again later", "later", later.to_string());
+        session.disconnect().await.unwrap();
+    }
+
+    /// Whether `/kill` kills; a death is answered by the respawn request with no wait.
+    async fn kill_and_respawn_at_once(
+        &mut self,
+        session: &mut Session,
+        scene: &str,
+        name: &str,
+        which: &str,
+    ) -> bool {
+        let mark = session.mark();
+        let answer = self.cmd(&format!("kill {name}"));
+        println!("raw {:?} {scene} {which}: {answer}", self.kind);
+        let died = session
+            .pump_until(Duration::from_secs(3), &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| short(p) == "player_combat_kill")
+            })
+            .await
+            .unwrap();
+        if died {
+            let mark = session.mark();
+            session
+                .send(&ClientCommand {
+                    action: ClientCommandAction::PerformRespawn,
+                })
+                .await
+                .unwrap();
+            let back = session
+                .pump_until(Duration::from_secs(20), &mut |t| {
+                    t.packets
+                        .get(mark..)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|p| short(p) == "respawn")
+                })
+                .await
+                .unwrap();
+            assert!(back, "{:?} {scene} {which}: no respawn packet", self.kind);
+            session.wait_ready().await.unwrap();
+        }
+        died
+    }
+
     /// A spectator watching an armour stand, and a flying creative player.
     async fn modes(&mut self, scene: &str, name: &str) {
         let mut session = self.join(name).await;
@@ -1179,6 +1247,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         run.credits().await;
         run.modes("spectator", SPEC).await;
         run.modes("creative", CREA).await;
+        run.twice().await;
         if let Some(observer) = run.observer.take() {
             observer.disconnect().await.unwrap();
         }

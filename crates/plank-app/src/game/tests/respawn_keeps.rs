@@ -3,7 +3,8 @@
 //! (`plank-testkit`'s `differential_respawn`).
 
 use plank_protocol::packets::play::{
-    ClientCommand, ClientCommandAction, PlayerCommand, Serverbound, player_command_action,
+    ClientCommand, ClientCommandAction, PlayerCommand, PlayerLoaded, Serverbound,
+    player_command_action,
 };
 use plank_protocol::types::VarInt;
 use plank_types::Vec3;
@@ -41,9 +42,21 @@ fn game() -> Game {
     let (mut state, storage, rx) = state(2);
     let alex = join(&mut state, &storage, &rx, 1, "Alex");
     let mut game = (state, storage, rx, alex);
-    // Past the load window, so that the client's commands count.
-    ticks(&mut game, 80);
+    ticks(&mut game, 8);
+    loaded(&mut game);
+    ticks(&mut game, 30);
     game
+}
+
+/// The client says it has loaded the level: its commands count and it can be hurt.
+fn loaded(game: &mut Game) {
+    game.0.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: Serverbound::PlayerLoaded(PlayerLoaded),
+        },
+        Instant::now(),
+    );
 }
 
 fn run(game: &mut Game, command: &str) {
@@ -83,6 +96,7 @@ fn respawn(game: &mut Game) {
         ticks(game, 1);
     }
     assert!(!game.0.players[&1].is_dead(), "the respawn revives");
+    loaded(game);
 }
 
 fn die_and_respawn(game: &mut Game) {
@@ -166,23 +180,27 @@ fn cursed_armour_follows_the_inventory_rule() {
     }
 }
 
+/// Measured against Paper (`differential_respawn`): the player keeps its hurt window, so a
+/// `/kill` right after an immediate respawn does nothing.
 #[test]
-fn a_second_death_at_once_keeps_and_drops_as_the_first() {
+fn a_second_death_waits_for_the_hurt_window_and_goes_as_the_first() {
     let mut game = game();
     run(&mut game, "gamerule keep_inventory true");
     equip(&mut game, &GEAR);
     ticks(&mut game, 5);
     let dressed = worn(&game);
-    for _ in 0..2 {
-        run(&mut game, "kill Alex");
-        respawn(&mut game);
-    }
-    ticks(&mut game, 5);
+    run(&mut game, "kill Alex");
+    respawn(&mut game);
+    run(&mut game, "kill Alex");
+    assert!(!game.0.players[&1].is_dead(), "inside the hurt window");
+    ticks(&mut game, 30);
+    die_and_respawn(&mut game);
     assert_eq!(worn(&game), dressed);
     run(&mut game, "gamerule keep_inventory false");
+    ticks(&mut game, 30);
     die_and_respawn(&mut game);
     assert_eq!(living(&game).attributes.value("minecraft:armor"), 0.0);
-    assert_eq!(living(&game).max_health(), 20.0);
+    assert_eq!(living(&game).max_health().to_bits(), 20.0_f32.to_bits());
 }
 
 #[test]
