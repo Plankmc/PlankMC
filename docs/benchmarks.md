@@ -4787,7 +4787,7 @@ candidate in a per-block rotated order. Ratios are paired inside a block, median
 the three blocks; the noise band is the largest `|duplicate / baseline - 1|`.
 
 | Candidate | Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
-|---|---|---|---|---:|---:|---:|
+|---|---|---|---:|---:|---:|
 | `84e98417`: cell-type memo in the walk evaluator | mobs | CPU ms/tick | 0.999 [0.999-1.017] | 1.003 [1.002-1.004] | 0.4 % |
 | | mobs | MSPT mean | 0.999 [0.998-1.020] | 1.006 [1.002-1.006] | 0.6 % |
 | | mobs | MSPT p95 | 1.005 [0.997-1.039] | 1.008 [1.000-1.025] | 2.5 % |
