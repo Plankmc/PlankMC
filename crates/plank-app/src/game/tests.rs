@@ -16,6 +16,9 @@ use plank_world::Chunk;
 use super::*;
 use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
+/// The player file's flags, keys and attributes, and the data a command reads of a player.
+mod player_file;
+
 /// Packed and `DUMMY` block entities of loaded chunks.
 mod block_entity_load;
 /// The boss bar seam (M11c2 BB).

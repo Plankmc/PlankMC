@@ -316,6 +316,11 @@ fn stab_skips_a_player_in_its_invulnerable_window() {
     assert!(hit_targets(&world, &jab).is_empty());
     world.add_player(standing(3, Vec3::new(2.2, Y, 0.5)));
     assert_eq!(hit_targets(&world, &jab), [EntityRef::Player(3)]);
+    // The permanent flag is `isInvulnerable` for a player too.
+    let mut flagged = standing(3, Vec3::new(2.2, Y, 0.5));
+    flagged.invulnerable = true;
+    world.add_player(flagged);
+    assert!(hit_targets(&world, &jab).is_empty(), "Invulnerable:1b");
 }
 
 /// The sulfur cube's `isInvulnerableToPiercingWeapon` override: a primed cube is hit even when

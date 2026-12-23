@@ -264,7 +264,13 @@ impl ServerState {
         };
         #[allow(clippy::cast_possible_truncation, reason = "Java's (int) cast")]
         let sound = plank_game::living::tick::fall_sound(damage as i32);
-        if let Some(sound) = plank_game::blocks::sign::sound_id(sound) {
+        let silent = self
+            .players
+            .get(&connection)
+            .is_some_and(|player| player.flags().silent);
+        if !plank_game::living::mutes_own_sound(silent)
+            && let Some(sound) = plank_game::blocks::sign::sound_id(sound)
+        {
             self.send_sound_near(Some(connection), sound, pos, 1.0, 1.0);
         }
         self.hurt_player(target, &DamageSource::of("minecraft:fly_into_wall"), damage);

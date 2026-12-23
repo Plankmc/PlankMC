@@ -397,6 +397,7 @@ impl ContactBody {
             sneaking: facts.sneaking,
             spawn_protection: facts.spawn_protection,
             pushed_by_fluid: !facts.creative_flying,
+            silent: facts.silent,
             ..Self::default()
         }
     }
@@ -1604,7 +1605,9 @@ pub fn play_sound(
     volume: f32,
     pitch: f32,
 ) {
-    push_sound(world, body, sound, volume, pitch, None);
+    if !body.silent {
+        push_sound(world, body, sound, volume, pitch, None);
+    }
 }
 
 /// `Entity.playSound(sound, volume, pitch)`: [`play_sound`], except that a player's sound is
@@ -1617,11 +1620,14 @@ pub fn play_entity_sound(
     volume: f32,
     pitch: f32,
 ) {
-    let except = match body.entity {
-        EntityRef::Player(id) => Some(id),
-        EntityRef::Stored(_) => None,
-    };
-    push_sound(world, body, sound, volume, pitch, except);
+    // `Player.playSound` overrides the form that reads the silent flag.
+    match body.entity {
+        EntityRef::Player(id) => push_sound(world, body, sound, volume, pitch, Some(id)),
+        EntityRef::Stored(_) if !body.silent => {
+            push_sound(world, body, sound, volume, pitch, None);
+        }
+        EntityRef::Stored(_) => {}
+    }
 }
 
 fn push_sound(
@@ -1632,9 +1638,6 @@ fn push_sound(
     pitch: f32,
     except: Option<i32>,
 ) {
-    if body.silent {
-        return;
-    }
     let Some(sound) = crate::blocks::sign::sound_id(sound) else {
         return;
     };

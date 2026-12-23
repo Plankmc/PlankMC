@@ -249,9 +249,10 @@ impl ServerState {
         // Custom suggestion providers (e.g. `/op` suggests online non-ops) read the online
         // players and the admin lists from this snapshot.
         let entity_views = self.command_entities();
-        let answer = super::builtin::admin_common::with_suggestion_data(self, entity_views, || {
-            suggest(self.commands.dispatcher(), source, id, command)
-        });
+        let answer =
+            super::builtin::admin_common::with_suggestion_data(self, command, entity_views, || {
+                suggest(self.commands.dispatcher(), source, id, command)
+            });
         let Some(answer) = answer else {
             return;
         };

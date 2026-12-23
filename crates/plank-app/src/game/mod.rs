@@ -1747,10 +1747,24 @@ impl ServerState {
             enforces_secure_chat,
             channels.as_ref(),
         );
+        // `placeNewPlayer`'s `sendPostEffects`, for a file that names some.
+        if !player.flags().post_effects.is_empty() {
+            player.send_post_effects();
+        }
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
         self.tracking.set_team_colors(&self.scoreboard.board);
         self.tracking.add_player(&mut player, &self.players);
+        // `Entity.load`: the file's `Team` takes the player in, under its UUID as Paper's
+        // load names it.
+        if let Some(team) = player.saved_team().map(str::to_owned)
+            && self.scoreboard.board.team(&team).is_some()
+        {
+            let holder = id.hyphenated().to_string();
+            self.scoreboard_change().join_team(&holder, &team);
+            self.broadcast_scoreboard(&scoreboard::team_join(&team, &[holder]));
+            player.mark_team_joined();
+        }
         // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
         self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());

@@ -1,6 +1,10 @@
 //! What a respawn resets. Paper keeps the player object over a death and over the end
 //! credits and resets only a short list after a death, so the living state and the body are
 //! kept here too: a value added later is kept unless it is added to these lists.
+//!
+//! The values the application keeps beside this state are kept the same way: the flags of the
+//! player file (with the mark of the team its file named) and the sleep counter, none of which
+//! `reset` touches.
 
 use plank_types::Vec3;
 
@@ -26,7 +30,8 @@ pub fn reset_after_death(state: &mut LivingState, keep_level: bool) {
     let spin = state.use_state.flags & SPIN_FLAG;
     state.use_state = fresh.use_state;
     state.use_state.flags |= spin;
-    state.air = fresh.air;
+    // `resetPlayerState`: the air is the player's own maximum (`max_air` stays).
+    state.air = state.max_air;
     state.fire_ticks = fresh.fire_ticks;
     state.ticks_frozen = fresh.ticks_frozen;
     state.fall_distance = fresh.fall_distance;

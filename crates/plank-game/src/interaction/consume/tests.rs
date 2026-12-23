@@ -671,7 +671,7 @@ fn a_missing_sound_draws_no_random_numbers() {
 /// through the level even for a silent user; 26.4 plays them through the user (its own
 /// source, nothing when silent) while still drawing both pitches.
 #[test]
-fn food_sounds_follow_the_users_silence_only_in_26_4() {
+fn food_sounds_go_through_the_user_in_26_4_and_a_silent_player_is_heard() {
     use plank_data::{GameVersion, game_data};
 
     let apple = stack("apple", 1);
@@ -727,17 +727,17 @@ fn food_sounds_follow_the_users_silence_only_in_26_4() {
         assert!(events.iter().any(|event| matches!(event,
             LivingEvent::LevelSound { sound, .. } if *sound == burp)));
     }
-    // 26.4: the user's own source; a silent user plays neither sound.
-    let events = run(GameVersion::V26_4, false);
-    assert_eq!(eat_sound(&events), Some((eat, "Players".to_owned())));
-    let events = run(GameVersion::V26_4, true);
-    assert!(eat_sound(&events).is_none(), "silent 26.4 eat: {events:?}");
-    assert!(
-        !events.iter().any(|event| matches!(event,
-            LivingEvent::Sound { sound, .. } | LivingEvent::LevelSound { sound, .. }
-                if *sound == burp)),
-        "silent 26.4 burp: {events:?}"
-    );
+    // 26.4: the user's own source. `Player.playSound` does not read the silent flag, so a
+    // silent player is heard like any other.
+    for silent in [false, true] {
+        let events = run(GameVersion::V26_4, silent);
+        assert_eq!(eat_sound(&events), Some((eat, "Players".to_owned())));
+        assert!(
+            events.iter().any(|event| matches!(event,
+                LivingEvent::Sound { sound, .. } if *sound == burp)),
+            "26.4 burp, silent {silent}: {events:?}"
+        );
+    }
 }
 
 /// `Consumable.emitParticlesAndSounds`: the wandering trader's drink sounds override the
@@ -1045,7 +1045,7 @@ fn inline_consumable_sound_keeps_its_range() {
 
 /// An inline food sound keeps its event's source and position under the registry rule:
 /// 26.3 plays it through the level (neutral, even for a silent user), 26.4 through the user
-/// (its own source, nothing when silent).
+/// (its own source; a player is heard even when silent).
 #[test]
 fn inline_food_sound_follows_the_registry_rule() {
     use crate::world::events::SoundSource;
@@ -1097,10 +1097,12 @@ fn inline_food_sound_follows_the_registry_rule() {
         direct(&run(GameVersion::V26_3, true)),
         Some((location.clone(), SoundSource::Neutral, Vec3::ZERO, true))
     );
-    // 26.4: the user plays it, nothing when silent.
-    assert_eq!(direct(&run(GameVersion::V26_4, true)), None);
-    assert_eq!(
-        direct(&run(GameVersion::V26_4, false)),
-        Some((location, SoundSource::Players, Vec3::ZERO, false))
-    );
+    // 26.4: the user plays it; a player's `playSound` does not read the silent flag.
+    for silent in [true, false] {
+        assert_eq!(
+            direct(&run(GameVersion::V26_4, silent)),
+            Some((location.clone(), SoundSource::Players, Vec3::ZERO, false)),
+            "silent {silent}"
+        );
+    }
 }

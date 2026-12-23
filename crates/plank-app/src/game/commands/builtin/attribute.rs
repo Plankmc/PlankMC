@@ -395,8 +395,8 @@ fn remove_modifier(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 fn modifier_value(context: &Context, exec: &mut Exec<'_>, scale: f64) -> CommandOutcome {
     let target = target(context, exec)?;
     let id = modifier_id(context)?;
+    // `AttributeMap.hasModifier` creates no instance.
     let amount = with_map(exec, &target, false, |map| {
-        map.touch(&target.attribute);
         map.modifier(&target.attribute, &id).map(|m| m.amount)
     })?
     .ok_or_else(|| no_modifier(&target, &id))?;

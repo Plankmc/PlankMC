@@ -10,7 +10,7 @@
 //!   completion (`emitParticlesAndSounds`);
 //! - at completion, the listeners in order (potion contents, suspicious stew effects, food):
 //!   food plays the consumable's sound at volume 1 to everyone (26.3: neutral through the
-//!   level; 26.4: through the user, silent users skipped), eats (Paper's hook: `set_health`
+//!   level; 26.4: through the user, silent mobs skipped), eats (Paper's hook: `set_health`
 //!   at once, [`crate::living::LivingEvent::HealthSync`]) and burps (player source, volume
 //!   0.5, to everyone); then `on_consume_effects`; the tick's own
 //!   `set_health` follows, so a golden apple's effects land between the two;
@@ -359,7 +359,8 @@ fn eat_food(
         let pitch = triangle(&mut ctx.world().context().entity_random, 1.0, 0.4);
         let pos = ctx.position();
         let source = ctx.sound_source();
-        let silent = ctx.is_silent();
+        // `Player.playSound` does not read the flag; a mob's does.
+        let silent = ctx.is_silent() && !ctx.is_player();
         match held_sound(holder) {
             HeldSound::Registry(sound) => {
                 if in_26_4 {
@@ -418,15 +419,13 @@ fn eat_food(
     let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
     if let Some(sound) = named_sound(BURP) {
         if in_26_4 {
-            if !ctx.is_silent() {
-                ctx.events().push(LivingEvent::Sound {
-                    sound,
-                    volume: 0.5,
-                    pitch,
-                    // `Player.playSound`: the eater is the excepted entity.
-                    exclude_self: true,
-                });
-            }
+            ctx.events().push(LivingEvent::Sound {
+                sound,
+                volume: 0.5,
+                pitch,
+                // `Player.playSound`: the eater is the excepted entity.
+                exclude_self: true,
+            });
         } else {
             let pos = ctx.position();
             ctx.events().push(LivingEvent::LevelSound {

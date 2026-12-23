@@ -69,6 +69,8 @@ pub struct LivingState {
     pub fire_ticks: i32,
     /// The air supply (`Air`, 300 at most for players).
     pub air: i32,
+    /// `getMaxAirSupply`: 300, or Paper's `Bukkit.MaxAirSupply` of the file.
+    pub max_air: i32,
     /// `ticksFrozen` (`TicksFrozen`).
     pub ticks_frozen: i32,
     /// `fallDistance` (`fall_distance`).
@@ -195,6 +197,7 @@ impl LivingState {
             invulnerable_time: 0,
             fire_ticks: -PLAYER_FIRE_IMMUNE_TICKS,
             air: MAX_AIR,
+            max_air: MAX_AIR,
             ticks_frozen: 0,
             fall_distance: 0.0,
             starting_to_fall_position: None,
@@ -272,6 +275,7 @@ impl LivingState {
             fall_distance: nbt.double("fall_distance").unwrap_or(0.0),
             fire_ticks: nbt.short("Fire").map_or(0, i32::from),
             air: nbt.short("Air").map_or(fresh.air, i32::from),
+            max_air: nbt.int("Bukkit.MaxAirSupply").unwrap_or(MAX_AIR),
             ticks_frozen: nbt.int("TicksFrozen").unwrap_or(0),
             invulnerable_time: nbt.int("invulnerable_time").unwrap_or(0),
             absorption: nbt.float("AbsorptionAmount").unwrap_or(0.0).max(0.0),
@@ -514,6 +518,7 @@ mod tests {
             invulnerable_time: 3,
             fire_ticks: 7,
             air: 7,
+            max_air: MAX_AIR,
             ticks_frozen: 3,
             fall_distance: 1.5,
             starting_to_fall_position: Some(position),

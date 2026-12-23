@@ -470,3 +470,22 @@ impl LivingCtx for TickCtx<'_> {
         self.events
     }
 }
+
+/// A silent attacker's smash: 26.3 plays it, 26.4 does not.
+#[test]
+fn a_silent_attackers_smash_sound_by_version() {
+    use plank_data::{GameVersion, game_data};
+
+    for (version, heard) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let mut attacker = PlayerFacts::standing(1, Vec3::new(0.5, Y, 0.5));
+            attacker.silent = true;
+            world.add_player(attacker);
+            let played = hurt_enemy(&world, &smash_of(3.0), true)
+                .iter()
+                .any(|effect| matches!(effect, AttackEffect::LevelSound { .. }));
+            assert_eq!(played, heard, "{version:?}");
+        });
+    }
+}
