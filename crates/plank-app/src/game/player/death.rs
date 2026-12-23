@@ -285,6 +285,11 @@ impl ServerState {
         };
         player.living.fire_ticks = 0;
         player.living.ticks_frozen = 0;
+        // Paper's next tick of the dead player removes the slowdown of the frozen ticks.
+        player.living.attributes.remove_modifier(
+            names::MOVEMENT_SPEED,
+            plank_game::living::tick::POWDER_SNOW_MODIFIER_ID,
+        );
         let entity_id = player.entity_id();
         if let Some(bytes) = encode(&EntityEvent {
             entity_id,
