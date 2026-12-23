@@ -2257,6 +2257,8 @@ mod tests {
     fn run_server_command(mut config: LaunchConfig, command: &str) {
         let dir = config.admin_dir.clone().unwrap();
         std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        // `launch` takes the game version from `plank.toml`'s settings.
+        config.plank.world.game_version = config.settings.game_version;
         config.rcon = Some(RconSettings {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             password: "pw".to_owned(),
