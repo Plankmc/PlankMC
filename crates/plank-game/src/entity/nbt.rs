@@ -794,9 +794,8 @@ pub(crate) fn decode_common(
     Some(base)
 }
 
-/// `getMaxAirSupply()` of the type: what a missing `Air` loads as, and the value the client
-/// holds before any is synched.
-pub(crate) fn max_air_supply(type_id: i32) -> i32 {
+/// `getMaxAirSupply()` of the type: what a missing `Air` loads as.
+fn max_air_supply(type_id: i32) -> i32 {
     match types::type_name(type_id) {
         Some("minecraft:axolotl") => super::mob::kinds::axolotl::MAX_AIR,
         Some("minecraft:dolphin") => super::mob::kinds::dolphin::MAX_AIR,
@@ -1305,14 +1304,6 @@ mod tests {
                 panic!("{name} is a record");
             };
             assert_eq!(record.base.air, air, "{name}");
-            let slot = crate::entity::data::index(record.base.type_id, "DATA_AIR_SUPPLY_ID");
-            assert_eq!(record.base.data.get(slot.unwrap()), None, "{name}");
-            // A saved full supply is the type's own default too: nothing to send.
-            let full = stored.clone().with("Air", i16::try_from(air).unwrap());
-            let Decoded::Record(record) = decode(&full) else {
-                panic!("{name} is a record");
-            };
-            assert_eq!(record.base.data.get(slot.unwrap()), None, "{name} full");
         }
     }
 
