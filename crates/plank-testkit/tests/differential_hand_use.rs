@@ -30,7 +30,7 @@ use plank_testkit::interaction::face_centre;
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup, without_data_entry,
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, setup, without_data_entry,
 };
 
 /// `Direction` ids of the wire.
@@ -41,30 +41,36 @@ const NORTH: u8 = 2;
 /// degrees down).
 const GROUND: BlockPos = BlockPos::new(10, -61, 8);
 
-/// A line of the trace: sounds lose their drawn pitch, spawns their drawn position; motion
-/// is left out, and what a random decides of a fish from a bucket (its splash, and the
-/// left hand of its mob flags).
+/// A line of the trace. A sound loses its pitch, which every item draws; where sounds play
+/// and where boats, carts and mobs appear is compared. Motion is left out.
 fn line(l: &str) -> Option<String> {
-    if is_pickup(l) || l.starts_with("sound entity.generic.splash ambient ") {
+    if is_pickup(l) {
         return None;
-    }
-    if l.starts_with("entity_data ") {
-        return Some(without_data_entry(l, "15"));
-    }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
     }
     if l.starts_with("motion ") || l.starts_with("sync ") || l.starts_with("move ") {
         return None;
     }
-    if l.starts_with("add_entity ") {
-        return Some(mask(l, " at (", ") data"));
+    if l.starts_with("sound ") {
+        return Some(
+            l.split_once(" pitch ")
+                .map_or(l, |(head, _)| head)
+                .to_owned(),
+        );
     }
     Some(l.to_owned())
+}
+
+/// [`line`] for a fish poured from its bucket: its AI draws its first swim at once, so the
+/// splash it makes has a drawn volume, and `finalizeSpawn` draws its left hand (entry 15,
+/// the mob flags).
+fn fish_line(l: &str) -> Option<String> {
+    if l.starts_with("sound entity.generic.splash ambient ") {
+        return None;
+    }
+    if l.starts_with("entity_data ") {
+        return line(&without_data_entry(l, "15"));
+    }
+    line(l)
 }
 
 /// Puts `item` in the held slot.
@@ -117,7 +123,16 @@ async fn answer(lab: &mut Lab<'_>, command: &str) -> Result<()> {
 
 /// Ends a part: compares its packets and removes what it put down.
 async fn part(lab: &mut Lab<'_>, title: &str, from: usize) -> Result<usize> {
-    lab.section(title, from, Style::QUIET, &line);
+    part_with(lab, title, from, &line).await
+}
+
+async fn part_with(
+    lab: &mut Lab<'_>,
+    title: &str,
+    from: usize,
+    map: &dyn Fn(&str) -> Option<String>,
+) -> Result<usize> {
+    lab.section(title, from, Style::QUIET, map);
     lab.cmd("kill @e[type=!minecraft:player]").await?;
     lab.steps("clear", 25).await?;
     Ok(lab.s.records().len())
@@ -236,7 +251,7 @@ async fn items(lab: &mut Lab<'_>) -> Result<()> {
         hold(lab, "bucket").await?;
         use_air(lab, "take back", 35.0).await?;
         lab.cmd("setblock 10 -61 8 minecraft:air").await?;
-        from = part(lab, bucket, from).await?;
+        from = part_with(lab, bucket, from, &fish_line).await?;
     }
     answer(lab, "scoreboard players get Alpha buckets").await?;
     hold(lab, "powder_snow_bucket").await?;
