@@ -74,7 +74,11 @@ fn without_ack_order(lines: &mut [String], attribute: &str) {
 }
 
 /// The tools whose use sends both, and the attribute line each sends.
-const TOOL_ATTRIBUTES: [(&str, &str); 2] = [
+const TOOL_ATTRIBUTES: [(&str, &str); 3] = [
+    (
+        "iron_axe",
+        "attributes @Alpha [attack_speed=4 [minecraft:base_attack_speed:-3.0999999046325684:0]]",
+    ),
     (
         "iron_hoe",
         "attributes @Alpha [attack_speed=4 [minecraft:base_attack_speed:-1:0]]",
