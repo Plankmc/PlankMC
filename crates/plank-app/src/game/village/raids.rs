@@ -9,7 +9,7 @@ use plank_game::living::effects;
 use plank_game::village::raid_live::RaidOutput;
 use plank_game::village::raid_rewards::hero_effect;
 use plank_game::village::raid_store::{RaidLevel, RaidsStore};
-use plank_game::world::events::SoundSource;
+use plank_game::world::events::{SoundSource, WorldEvent};
 use plank_nbt::Compound;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
@@ -104,6 +104,22 @@ pub(in crate::game) fn send_bar(
         if viewers.contains(&player.uuid().as_u128()) {
             player.send(&packet);
         }
+    }
+}
+
+/// [`WorldEvent::RaidBarProgress`]: the new progress of a raid's bar to those who see it.
+pub(in crate::game) fn send_bar_progress(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    event: &WorldEvent,
+) {
+    if let WorldEvent::RaidBarProgress {
+        bar,
+        players: viewers,
+        progress,
+    } = event
+    {
+        let operation = BossEventOperation::UpdateProgress(*progress);
+        send_bar(players, viewers, *bar, operation);
     }
 }
 

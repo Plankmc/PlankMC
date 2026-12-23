@@ -25,9 +25,9 @@ use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::particles::particle_randomization;
 use plank_protocol::packets::play::{
-    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate,
-    BossEventOperation, LevelEvent, LevelParticles, ParticleOptions, SectionBlockChange,
-    SectionBlocksUpdate, Sound, SoundEventRef, TrailParticle, VibrationParticle,
+    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, LevelEvent,
+    LevelParticles, ParticleOptions, SectionBlockChange, SectionBlocksUpdate, Sound, SoundEventRef,
+    TrailParticle, VibrationParticle,
 };
 use plank_protocol::types::{Nbt, VarInt};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -682,16 +682,9 @@ pub(crate) fn dispatch_events(
                     );
                 }
             }
-            WorldEvent::RaidBarProgress {
-                bar,
-                players: viewers,
-                progress,
-            } => super::village::raids::send_bar(
-                players,
-                &viewers,
-                bar,
-                BossEventOperation::UpdateProgress(progress),
-            ),
+            WorldEvent::RaidBarProgress { .. } => {
+                super::village::raids::send_bar_progress(players, &event);
+            }
             // D30: the neighbour updater's debug listener.
             WorldEvent::NeighborUpdate { pos } => changes.debug_audience.send(players, pos),
             WorldEvent::ChainedUpdatesCapped { pos } => {
