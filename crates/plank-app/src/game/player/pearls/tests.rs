@@ -16,14 +16,16 @@ use plank_game::entity::{Entity, EntityBase, EntityKind, types};
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::MemoryStorage;
 use plank_ports::{
-    JoinRequest, Outbound, PlayerData, PlayerLoadResult, SpawnPoint, StoredPlayer, WorldInfo,
+    ChunkKey, JoinRequest, LevelId, Outbound, PlayerData, PlayerLoadResult, SpawnPoint,
+    StoredPlayer, WorldInfo,
 };
 use plank_protocol::Decode;
 use plank_protocol::packets::play::RemoveEntities;
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, Vec3};
 
-use super::super::super::tests::{Channel, Recorder, pump, state_with};
+use super::super::super::tests::levels::{NETHER_UUID, saved_in, state_with_levels, three_levels};
+use super::super::super::tests::{Channel, Recorder, pump, restarted, state_with};
 use super::*;
 use crate::Inbound;
 
@@ -387,4 +389,74 @@ fn pearl_ticket_needs_online_owner() {
     assert_eq!(state.world.chunks.pearl_ticket_left(chunk), None);
     state.pearl_ticket(uuid("Alpha"), chunk);
     assert!(state.world.chunks.pearl_ticket_left(chunk).is_some());
+}
+
+/// The pearls of the overworld in the entity store.
+fn overworld_pearls(state: &mut ServerState) -> usize {
+    state
+        .in_level(LevelId::OVERWORLD, false, |state| {
+            pearls_in_store(state).len()
+        })
+        .unwrap()
+}
+
+/// A player saved in the nether with a pearl left in the overworld: the join puts it back in
+/// the overworld, the quit stores it with the player again and takes it out, and after a
+/// kill the player file and the entity file together still give one pearl.
+#[test]
+fn a_pearl_of_another_level_travels_with_its_owner() {
+    let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let mut record = pearl(Some(uuid("Alex")), Vec3::new(0.5, -60.0, 0.5), Vec3::ZERO);
+    record.base.uuid = 0x0123_4567_89ab_cdef_0011_2233_4455_6677;
+    record.base.no_gravity = true;
+    let mut compound = entity_nbt::encode(&record).unwrap();
+    compound.insert(ENDER_PEARL_DIMENSION_KEY, "minecraft:overworld");
+    let PlayerLoadResult::Loaded(mut data) = saved_in(NETHER_UUID) else {
+        panic!("stored data");
+    };
+    data.raw =
+        Arc::new(Compound::new().with(ENDER_PEARLS_KEY, Tag::List(vec![Tag::Compound(compound)])));
+    storage.script_player(
+        GameProfile::offline("Alex").id,
+        PlayerLoadResult::Loaded(data),
+    );
+
+    let stored = |storage: &MemoryStorage| -> Vec<String> {
+        storage
+            .player(GameProfile::offline("Alex").id)
+            .and_then(|save| save.raw)
+            .and_then(|raw| raw.list(ENDER_PEARLS_KEY).map(<[Tag]>::to_vec))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .filter_map(|pearl| pearl.string(ENDER_PEARL_DIMENSION_KEY))
+            .map(str::to_owned)
+            .collect()
+    };
+    join(&mut state, &storage, &channel, 1, "Alex");
+    assert_eq!(overworld_pearls(&mut state), 1);
+    run(&mut state, &storage, &channel, 5);
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    pump(&mut state, &storage, &channel);
+    assert_eq!(stored(&storage), ["minecraft:overworld"]);
+    assert_eq!(overworld_pearls(&mut state), 0);
+
+    // A kill after `/save-all`: the pearl is in the player file and in the entity file.
+    join(&mut state, &storage, &channel, 2, "Alex");
+    run(&mut state, &storage, &channel, 5);
+    state.handle(
+        Inbound::Console {
+            line: "save-all".to_owned(),
+        },
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &channel);
+    assert_eq!(stored(&storage), ["minecraft:overworld"]);
+    let home = ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0));
+    assert_eq!(storage.entities(home).unwrap().entities.len(), 1);
+    drop(state);
+    let mut state = restarted(&storage, three_levels(), &[LevelId::NETHER]);
+    join(&mut state, &storage, &channel, 1, "Alex");
+    run(&mut state, &storage, &channel, 5);
+    assert_eq!(overworld_pearls(&mut state), 1);
 }

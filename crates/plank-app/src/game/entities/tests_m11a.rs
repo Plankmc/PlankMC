@@ -215,7 +215,16 @@ fn spawn_egg_spawns_on_the_ground() {
         world.set_block_default(ground, 0, UpdateFlags::CLIENTS);
     }
     let id = state
-        .spawn_from_egg(type_of("minecraft:cow"), ground, true, true)
+        .spawn_from_egg_with_stack(
+            type_of("minecraft:cow"),
+            ground,
+            true,
+            true,
+            plank_game::entity::mob::egg_config::Egg {
+                stack: &plank_items::ItemStack::EMPTY,
+                may_place_nbt: false,
+            },
+        )
         .expect("a cow");
     let entity = state.block_changes.context.entities.get(id).unwrap();
     assert!(
@@ -1131,6 +1140,112 @@ fn m11e_a_loaded_raider_rejoins_its_saved_raid() {
     );
 }
 
+/// `Raider.readAdditionalSaveData` runs for every raider loaded, a rider too: a ravager and
+/// the pillager on it both rejoin, the bar takes their health, and a patrol leader gets its
+/// banner back.
+#[test]
+fn raiders_loaded_riding_rejoin_their_raid() {
+    use plank_game::village::raid::RaidData;
+    use plank_game::village::raid_store::RaidLevel;
+    use plank_items::components::equippable::EquipmentSlot as Slot;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    let mut raid = RaidData::create(2, BlockPos::new(0, -60, 0), 2);
+    raid.total_health = 248.0;
+    RaidLevel::raids_mut(&mut state.world.raids)
+        .unwrap()
+        .put(raid);
+    let pos = || {
+        plank_nbt::Tag::List(vec![
+            plank_nbt::Tag::Double(0.5),
+            plank_nbt::Tag::Double(-60.0),
+            plank_nbt::Tag::Double(0.5),
+        ])
+    };
+    let raider = |id: &str, uuid: i32, health: f32| {
+        plank_nbt::Compound::new()
+            .with("id", id)
+            .with("Pos", pos())
+            .with("UUID", plank_nbt::Tag::IntArray(vec![0, 0, 0, uuid]))
+            .with("Health", health)
+            .with("RaidId", 2_i32)
+            .with("Wave", 5_i32)
+            .with("CanJoinRaid", true)
+    };
+    let rider = raider("minecraft:pillager", 8, 24.0).with("PatrolLeader", true);
+    let stored = raider("minecraft:ravager", 7, 100.0).with(
+        "Passengers",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(rider)]),
+    );
+    let Decoded::Record(record) = nbt::decode(&stored) else {
+        panic!("the ravager decodes into a record");
+    };
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.entity_lifecycle();
+    let runtime = state
+        .block_changes
+        .context
+        .raids
+        .get(2)
+        .expect("the raid's runtime");
+    assert_eq!(runtime.membership().len(), 2, "the rider rejoined too");
+    let progress = runtime.boss_bar().progress();
+    assert!((progress - 0.5).abs() < 1e-6, "124 of 248: {progress}");
+    let entities = &state.block_changes.context.entities;
+    let leader = entities
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, EntityKind::Mob(mob) if mob.species.raider().is_some_and(|r| r.patrol_leader))
+        })
+        .expect("the leader");
+    let EntityKind::Mob(mob) = &leader.kind else {
+        panic!("a mob");
+    };
+    assert_eq!(
+        mob.mob.equipment.get(Slot::Head).item().name(),
+        "minecraft:white_banner"
+    );
+}
+
+/// A raider loaded with the `RaidId` of a raid that is gone has no raid (`raids.get` gives
+/// none), so it may join another.
+#[test]
+fn a_loaded_raider_forgets_a_raid_that_is_gone() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:pillager")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(0.5),
+                plank_nbt::Tag::Double(-60.0),
+                plank_nbt::Tag::Double(0.5),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![0, 0, 0, 7]))
+        .with("Health", 24.0_f32)
+        .with("RaidId", 9_i32)
+        .with("CanJoinRaid", true);
+    let Decoded::Record(record) = nbt::decode(&stored) else {
+        panic!("the raider decodes into a record");
+    };
+    let uuid = record.base.uuid;
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.entity_lifecycle();
+    let entities = &state.block_changes.context.entities;
+    let entity = entities
+        .id_of_uuid(uuid)
+        .and_then(|id| entities.get(id))
+        .expect("the raider");
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("a mob");
+    };
+    assert_eq!(mob.species.raider().and_then(|raider| raider.raid), None);
+    assert!(state.block_changes.context.raids.get(9).is_none());
+}
+
 /// A raid on a village spawns its first wave of live raiders (M11e): the raid's cooldown runs
 /// out, the horn sounds and the raiders stand in the level.
 #[test]
@@ -1190,4 +1305,103 @@ fn m11e_a_raid_spawns_its_first_wave_of_live_raiders() {
         })
         .count();
     assert!(raiders > 0, "no raiders; the raid is {raid:?}");
+}
+
+/// At night an idle zombie walks into a village, to an occupied point of interest
+/// (`MoveThroughVillageGoal`).
+#[test]
+fn an_idle_zombie_walks_to_a_village_at_night() {
+    use plank_game::village::poi::PoiKind;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Spectator);
+    state.console_command("time set midnight");
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    {
+        let mut world = state.level_blocks();
+        for x in -20..=20 {
+            for z in -8..=8 {
+                world.set_block_default(BlockPos::new(x, -61, z), stone, UpdateFlags::ALL);
+            }
+        }
+    }
+    let poi = BlockPos::new(12, -60, 0);
+    let manager = state.world.chunks.poi.manager_mut();
+    manager.add(poi, PoiKind::Home);
+    manager.take(|_| true, |_, _| true, poi, 1, 0);
+    // 16 blocks west: further than one stroll (10) reaches from the point of interest, near
+    // enough that the goal's ten random land positions (15 around) hold one within 10 of it.
+    let id = summon(&mut state, "minecraft:zombie", Vec3::new(-3.5, -60.0, 0.5));
+    let mut closest = f64::MAX;
+    for _ in 0..600 {
+        state.tick(Instant::now());
+        let pos = state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .pos;
+        closest = closest.min((pos.x - 12.5).hypot(pos.z - 0.5));
+    }
+    assert!(closest < 6.0, "the zombie came no closer than {closest}");
+}
+
+/// A level looks for a fed dolphin's treasure with the generator: the nearest structure of
+/// `#minecraft:dolphin_located` within 50 chunks, without claiming it.
+#[test]
+fn the_dolphin_treasure_is_the_nearest_dolphin_located_structure() {
+    struct Treasure;
+
+    impl plank_ports::ChunkGenerator for Treasure {
+        fn generate(
+            &self,
+            _pos: plank_types::ChunkPos,
+            _dimension: &'static plank_data::dimension::DimensionType,
+        ) -> plank_world::Chunk {
+            panic!("the search generates no chunks")
+        }
+
+        fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
+            64
+        }
+
+        fn sea_level(&self) -> i32 {
+            63
+        }
+
+        fn locate_map_structure(
+            &self,
+            structures: &[plank_types::Identifier],
+            origin: BlockPos,
+            radius: i32,
+            create_reference: bool,
+        ) -> Option<BlockPos> {
+            let names: Vec<String> = structures.iter().map(ToString::to_string).collect();
+            assert!(
+                names.iter().any(|name| name == "minecraft:shipwreck"),
+                "{names:?}"
+            );
+            assert!(
+                names
+                    .iter()
+                    .all(|name| name.contains("shipwreck") || name.contains("ocean_ruin")),
+                "{names:?}"
+            );
+            assert_eq!((radius, create_reference), (50, false));
+            Some(BlockPos::new(origin.x + 400, 0, origin.z))
+        }
+    }
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.generator = std::sync::Arc::new(Treasure);
+    let found = state
+        .level_blocks()
+        .find_nearest_dolphin_structure(BlockPos::new(1, 2, 3));
+    assert_eq!(found, Some(BlockPos::new(401, 0, 3)));
 }

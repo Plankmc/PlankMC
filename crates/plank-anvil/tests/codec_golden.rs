@@ -965,6 +965,57 @@ fn light_and_spawn_chunks_load_complete() {
     assert!(!chunk.creature_pass_pending());
 }
 
+/// A `DUMMY` block entity of a chunk stored before it was full waits for the chunk to load,
+/// and stays waiting through a save: a full chunk keeps it packed. In a full chunk an unpacked
+/// one is an unknown type.
+#[test]
+fn a_dummy_block_entity_of_an_unfinished_chunk_is_kept_through_a_save() {
+    let dummy = Compound::new()
+        .with("id", "DUMMY")
+        .with("x", 3_i32)
+        .with("y", -60_i32)
+        .with("z", 3_i32);
+    let decode = |status: &str| {
+        let list = Tag::List(vec![Tag::Compound(dummy.clone())]);
+        let root = flat_root()
+            .with("Status", status)
+            .with("block_entities", list);
+        loaded(decode_flat(root))
+    };
+    let packed = dummy.clone().with("keepPacked", true);
+    for (status, written_status, written) in [
+        ("minecraft:light", "minecraft:light", &dummy),
+        ("minecraft:spawn", "minecraft:full", &packed),
+    ] {
+        let chunk = decode(status);
+        assert!(chunk.block_entities().live().is_empty(), "{status}");
+        assert_eq!(
+            chunk.block_entities().pending(),
+            std::slice::from_ref(&dummy),
+            "{status}"
+        );
+        let encoded = encode(&chunk, 0, overworld());
+        assert_eq!(encoded.string("Status"), Some(written_status));
+        assert_eq!(
+            encoded.list("block_entities"),
+            Some(&[Tag::Compound(written.clone())][..]),
+            "{status}"
+        );
+        let back = loaded(decode_flat(encoded));
+        assert_eq!(
+            back.block_entities().pending(),
+            std::slice::from_ref(written),
+            "{status}"
+        );
+    }
+    assert!(
+        decode("minecraft:full")
+            .block_entities()
+            .pending()
+            .is_empty()
+    );
+}
+
 /// Vanilla skips the creature pass of a chunk that is still upgrading from 1.17. The chunk stops
 /// upgrading when it reaches the target status, and a record vanilla cannot read does not count.
 #[test]

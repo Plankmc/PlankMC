@@ -28,7 +28,7 @@
 //! **Dyeing** ([`dye`]): a dye of another colour on a live, unsheared sheep plays
 //! `item.dye.use` at the sheep for everyone but the player, then asks Paper's
 //! `entity.sheep_dye_wool` hook (a cancel passes; a change picks the colour), and the colour
-//! changes. The answer is a client swing; the caller uses up one dye. In 26.3 the `DyeItem`
+//! changes. The answer is a client swing; one dye is used up. In 26.3 the `DyeItem`
 //! hook runs it after the mob's own interaction (the breeding core) passed; in 26.4 it is
 //! `Sheep.mobInteract`'s branch before `super.mobInteract`, it reads `#sheep_wool_dyes`, and
 //! it answers CONSUME for a sheep that already has the colour.
@@ -210,6 +210,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         position,
         &GameEventContext::of(EntityRef::Player(player)),
     );
+    cx.wear_held(1);
     InteractionResult::Success(SwingSource::Server)
 }
 
@@ -396,6 +397,7 @@ pub fn dye(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
         Decision::Modify(other) => other & 15,
     };
     update(cx, |sheep| sheep.color = color);
+    cx.shrink_held();
     InteractionResult::Success(SwingSource::Client)
 }
 

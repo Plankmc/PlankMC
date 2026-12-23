@@ -713,6 +713,7 @@ fn apply_tail(
                         pickup_delay: plank_game::entity::item::DEFAULT_PICKUP_DELAY,
                         thrower: None,
                         owner: None,
+                        motion_drawn: false,
                     });
                 tracker.track(drop);
             }

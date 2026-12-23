@@ -58,6 +58,7 @@ fn kinds_by_class() {
         ("minecraft:armor_stand", StaticKind::ArmorStand),
         ("minecraft:end_crystal", StaticKind::EndCrystal),
         ("minecraft:leash_knot", StaticKind::LeashKnot),
+        ("minecraft:cushion", StaticKind::Cushion),
     ] {
         assert_eq!(StaticKind::of_name(name), Some(kind), "{name}");
         assert_eq!(StaticKind::of_type(type_of(name)), Some(kind), "{name}");
@@ -336,25 +337,13 @@ fn leash_knot_pair() {
     );
 }
 
-/// D41: display, marker and interaction entities (and every other type) stay opaque.
+/// D41: a type that is neither static nor simulated stays opaque.
 #[test]
-fn displays_markers_still_unsent() {
-    for name in [
-        "minecraft:block_display",
-        "minecraft:item_display",
-        "minecraft:text_display",
-        "minecraft:marker",
-        "minecraft:interaction",
-        // A living entity that is no mob: every mob type has a species now.
-        "minecraft:mannequin",
-    ] {
-        let compound = stored(name);
-        assert!(decode(&compound).is_none(), "{name}");
-        assert!(
-            matches!(decode_entity(&compound), Decoded::Opaque(_)),
-            "{name}"
-        );
-    }
+fn other_types_stay_opaque() {
+    // A living entity that is no mob: every mob type has a species now.
+    let compound = stored("minecraft:mannequin");
+    assert!(decode(&compound).is_none());
+    assert!(matches!(decode_entity(&compound), Decoded::Opaque(_)));
 }
 
 /// D41, D9: a static record is saved with the live common keys (`Entity.save`) over its

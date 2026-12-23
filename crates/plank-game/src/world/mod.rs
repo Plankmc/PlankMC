@@ -251,6 +251,9 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The hand of the player using an item on a mob: lent by the application for one
+    /// interaction, `None` otherwise.
+    pub held_use: Option<crate::entity::mob::held::HeldUse>,
     /// The plain-text name of the player placing a block in progress, as a structure block
     /// reads it for its `author` (`StructureBlock.setPlacedBy`'s `createdBy`): lent by the
     /// application for one use, `None` otherwise.
@@ -483,6 +486,7 @@ impl WorldContext {
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            held_use: None,
             placer_name: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
             optional_success: OptionalSuccessFlags::default(),
@@ -1060,6 +1064,11 @@ pub trait BlockWorld {
     fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
         None
     }
+    /// `ServerLevel.findNearestMapStructure(#minecraft:dolphin_located, pos, 50, false)`:
+    /// the treasure a fed dolphin leads to, when this level can locate structures.
+    fn find_nearest_dolphin_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        None
+    }
     /// The per-block behaviour (normally [`blocks::vanilla`]).
     fn behaviour(&self) -> &'static dyn BlockBehaviour;
     /// The loaded chunk at `pos` (the random-tick lists of its sections).
@@ -1459,6 +1468,11 @@ fn place_in_chunk(
         if !flags.contains(UpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
             && let Some(entity) = world.block_entity(pos).cloned()
         {
+            // The drops would leave out a locked stack: the block stays.
+            if crate::loot::drops::holds_locked_stack(&entity) {
+                world.write_state(pos, old);
+                return false;
+            }
             behaviour.pre_remove_side_effects(world, pos, old, &entity);
         }
         if let Some(removed) = world.take_block_entity(pos) {
@@ -1586,7 +1600,9 @@ pub fn destroy_block(
     limit: i32,
 ) -> bool {
     let state = world.state(pos);
-    if plank_data::blocks::is_air(state) {
+    if plank_data::blocks::is_air(state)
+        || crate::loot::drops::keeps_locked_stack(world.as_dyn(), pos)
+    {
         return false;
     }
     if crate::fire::place::spawns_destroy_particles(state) {

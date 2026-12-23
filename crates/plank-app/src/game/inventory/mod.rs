@@ -197,6 +197,7 @@ pub(crate) fn drop_event(player: &mut Player, drop: ItemDrop) -> WorldEvent {
         pickup_delay: spawn.pickup_delay,
         thrower: spawn.thrower,
         owner: None,
+        motion_drawn: true,
     }
 }
 
@@ -321,23 +322,32 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                     );
                 }
             }
-            Effect::Drop(drop) => {
-                // `LivingEntity.drop`: the swing, then the item (to self unless predicted).
-                let send_to_self = !drop.predicted;
-                state
-                    .tracking
-                    .swing_drop(connection, send_to_self, &mut state.players);
-                let Some(player) = state.players.get_mut(&connection) else {
-                    return;
-                };
-                let event = drop_event(player, drop);
-                state.spawn_from_events(vec![event]);
-            }
+            Effect::Drop(drop) => menu_drop(state, connection, drop),
             Effect::Award(award) => deliver_award(state, connection, award),
         }
     }
     if let Some(player) = state.players.get_mut(&connection) {
         send_packets(player, packets.collect());
+    }
+}
+
+/// One drop of a packet handler's menu operation (`LivingEntity.drop`): the swing (to self
+/// too unless predicted), the item at once, then the statistics of a throw from the hand.
+fn menu_drop(state: &mut ServerState, connection: ConnectionId, drop: ItemDrop) {
+    let send_to_self = !drop.predicted;
+    state
+        .tracking
+        .swing_drop(connection, send_to_self, &mut state.players);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let thrown = drop
+        .thrown_from_hand
+        .then(|| (drop.stack.item().name(), drop.stack.count()));
+    let event = drop_event(player, drop);
+    state.spawn_from_events(vec![event]);
+    if let Some((item, count)) = thrown {
+        state.award_drop(connection, item, count);
     }
 }
 
@@ -617,6 +627,32 @@ pub(crate) fn before_quit_save(events: &mut WorldEvents, player: &mut Player) {
     // The connection is gone: only the drops matter.
     out.packets.clear();
     deliver_to(player, events, out);
+}
+
+/// The open menu closes and window 0 is emptied into the inventory as for a player that is
+/// still there, however it is leaving (a kick or a closed connection marks it disconnected
+/// first): the stacks on the cursor and in the 2x2 grid stay with it.
+pub(in crate::game) fn return_held_stacks(state: &mut ServerState, connection: ConnectionId) {
+    let Some(leaving) = state
+        .players
+        .get_mut(&connection)
+        .map(|player| player.swap_disconnected(false))
+    else {
+        return;
+    };
+    let mut out = MenuOutput::default();
+    super::containers::close_previous_menu(state, connection, &mut out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        let menu_state = player_state(player);
+        let inv = player.inventory_mut();
+        inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
+    }
+    deliver_now(state, connection, out);
+    if let Some(player) = state.players.get_mut(&connection)
+        && leaving
+    {
+        player.swap_disconnected(true);
+    }
 }
 
 /// After the quit save, vanilla's `Player.remove` closes window 0: the 2x2 grid's items are

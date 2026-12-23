@@ -25,6 +25,9 @@
 //!
 //! A player using the main hand while holding a shield (anything with `blocks_attacks`) in the
 //! off hand, without sneaking, means to block: nothing is transformed.
+//!
+//! Two item uses swap a state without the data: a honeycomb waxes a copper block
+//! ([`wax_block`]) and shears stop a growing plant head ([`stop_plant_head`]).
 
 use plank_data::game_data::PerVersion;
 use std::collections::HashMap;
@@ -58,6 +61,9 @@ const ITEM_HALF_SIZE: f64 = 0.125;
 
 /// Vanilla's default pickup delay of a popped item.
 const POP_PICKUP_DELAY: i32 = 10;
+
+/// The last `age` of a growing plant head, at which it stops growing.
+const PLANT_HEAD_MAX_AGE: i32 = 25;
 
 /// A block predicate of the transform rules (`BlockPredicate`).
 #[derive(Debug, Clone, PartialEq)]
@@ -510,6 +516,7 @@ fn pop_from_face(
         pickup_delay: POP_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        motion_drawn: true,
     });
 }
 
@@ -645,6 +652,125 @@ pub fn transform_block_named(
         result: InteractionResult::Success(SwingSource::Client),
         replies,
     })
+}
+
+/// `HoneycombItem.getWaxed`: the waxed twin of a copper block with the state's properties.
+pub fn waxed_state(state: u16) -> Option<u16> {
+    let path = state::name(state).strip_prefix("minecraft:")?;
+    let waxed = state::default_of(&format!("minecraft:waxed_{path}"))?;
+    Some(with_properties_of(waxed, state))
+}
+
+/// `HoneycombItem.useOn` of the block at `pos`: a copper block with a waxed counterpart takes
+/// the wax, keeping its properties; one comb is used, with the wax particle, the sound and
+/// `block_change` (for both halves of a double chest). `None` for every other block.
+pub fn wax_block(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    hand: Hand,
+    stack: &mut ItemStack,
+    pos: BlockPos,
+) -> Option<UseOutcome> {
+    let old = world.state(pos);
+    let waxed = waxed_state(old)?;
+    // Paper's `EntityChangeBlockEvent`: a cancel passes and resends a survival player's held
+    // slot.
+    let event = crate::hooks::EntityChangeBlock {
+        entity: placer.entity_id,
+        pos,
+        to: waxed,
+        cancelled: false,
+    };
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    match context
+        .hooks
+        .ask(|hooks| hooks.entity_change_block(scope, &event))
+    {
+        crate::hooks::Decision::Allow | crate::hooks::Decision::Modify(true) => {}
+        crate::hooks::Decision::Cancel | crate::hooks::Decision::Modify(false) => {
+            let mut outcome = UseOutcome::of(InteractionResult::Pass);
+            if !placer.infinite_materials() {
+                outcome
+                    .replies
+                    .push(UseReply::ResyncHeldSlot { hand, all: false });
+            }
+            return Some(outcome);
+        }
+    }
+    stack.shrink(1);
+    let mut capture = Capture::new();
+    capture.set_block(world, pos, waxed, UpdateFlags::ALL_IMMEDIATE);
+    capture.replay(world);
+    let player = crate::entity::EntityRef::Player(placer.entity_id);
+    let waxed_at = |world: &mut dyn BlockWorld, at: BlockPos| {
+        let state = world.state(at);
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(at),
+            &GameEventContext::of_entity_and_state(player, state),
+        );
+        level_event(world, 3003, at, Some(placer.entity_id));
+        play_sound_except(
+            world,
+            pos,
+            "minecraft:item.honeycomb.wax_on",
+            placer.entity_id,
+        );
+    };
+    waxed_at(world, pos);
+    if is_copper_chest(old)
+        && state::get(old, "type").is_some_and(|t| t != "single")
+        && let Some(connected) = super::facing::chest_connected_direction(old)
+    {
+        waxed_at(world, relative(pos, connected));
+    }
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
+}
+
+/// `ShearsItem.useOn`: a kelp or vine head that may still grow goes to its last age, with
+/// the crop sound for everyone but the user, `block_change` and one damage on the shears.
+/// `None` for anything else.
+pub fn stop_plant_head(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    random: &mut dyn RandomSource,
+    hand: Hand,
+    stack: &mut ItemStack,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    let pos = hit.pos;
+    let old = world.state(pos);
+    if !matches!(
+        state::name(old),
+        "minecraft:kelp"
+            | "minecraft:weeping_vines"
+            | "minecraft:twisting_vines"
+            | "minecraft:cave_vines"
+    ) || state::get_int(old, "age").is_none_or(|age| age >= PLANT_HEAD_MAX_AGE)
+    {
+        return None;
+    }
+    play_sound_except(
+        world,
+        pos,
+        "minecraft:block.growing_plant.crop",
+        placer.entity_id,
+    );
+    let stopped = state::with_int(old, "age", PLANT_HEAD_MAX_AGE);
+    let mut capture = Capture::new();
+    capture.set_block(world, pos, stopped, UpdateFlags::ALL);
+    capture.replay(world);
+    let context = GameEventContext::of_entity_and_state(
+        crate::entity::EntityRef::Player(placer.entity_id),
+        stopped,
+    );
+    world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
+    let mut outcome = UseOutcome::of(InteractionResult::Success(SwingSource::Client));
+    hurt_held_item(stack, 1, placer, hand, random, &mut outcome.replies);
+    Some(outcome)
 }
 
 /// Whether `state` is a copper chest (`CopperChestBlock.chestCanConnectTo`).

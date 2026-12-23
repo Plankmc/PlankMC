@@ -34,6 +34,7 @@ use plank_game::entity::EntityRef;
 use plank_game::entity::physics::fluid;
 use plank_game::entity::physics::shapes::CollisionContext;
 use plank_game::fluids::state::fluid_state;
+use plank_game::interaction::shoot;
 use plank_game::world::{BlockWorld, PlayerFacts};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
@@ -143,6 +144,8 @@ pub(super) struct Movement {
     /// `verticalCollisionBelow` (M10 D42): the last move with a vertical part (the client's or
     /// the server-side travel's) was stopped from below; "stands on something".
     vertical_collision_below: bool,
+    /// `horizontalCollision` after the last server-side travel (a wall ends a Riptide spin).
+    horizontal_collision: bool,
     /// `lastSupportedBlocksSend`: the listener tick of the last support-block resend.
     last_supported_blocks_send: i32,
     /// The ground state the server-side travel left (`onGround` between packets); `None`
@@ -269,6 +272,7 @@ impl Movement {
             vitals: super::living::Vitals::default(),
             runs_normally: true,
             vertical_collision_below: false,
+            horizontal_collision: false,
             last_supported_blocks_send: 0,
             travel_on_ground: None,
             travel_due: 0,
@@ -305,6 +309,12 @@ impl Movement {
             self.last_sprint_jump = Some(now);
         }
         allowed
+    }
+
+    /// The player is not judged floating until its next accepted move.
+    pub(super) fn stop_floating(&mut self) {
+        self.client_is_floating = false;
+        self.above_ground_ticks = 0;
     }
 
     /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed, and the player is not
@@ -384,8 +394,9 @@ impl Player {
             }
             self.movement.received_position_this_tick = true;
         }
-        // M12 Q3: a player watching the end credits does not move.
-        if self.won_game {
+        // M12 Q3: a player watching the end credits does not move, nor does one whose exit
+        // from the end waits for chunks.
+        if self.won_game || self.awaiting_exit() {
             return;
         }
         // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are
@@ -1116,6 +1127,7 @@ impl Player {
         body.stuck_speed = state.stuck;
         self.movement.travel_on_ground = Some(state.on_ground);
         self.movement.vertical_collision_below = state.below;
+        self.movement.horizontal_collision = state.horizontal;
         moved_to
     }
 
@@ -1126,8 +1138,8 @@ impl Player {
     /// of walking later. In water, a step past the next one plays `entity.player.swim` (also
     /// when it made a block step) and posts `swim` only when it made none (M10b FX4). No
     /// emission at all while flying or sneaking on the ground (`Player.getMovementEmission`),
-    /// and a swimming player makes no step. `swim_motion` is the motion after a travel's
-    /// move in water.
+    /// and a swimming player makes no step. A step on a crystal sound block also chimes.
+    /// `swim_motion` is the motion after a travel's move in water.
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's emission method, step by step"
@@ -1180,7 +1192,8 @@ impl Player {
         if self.movement.move_dist <= self.movement.next_step || blocks::is_air(supporting_state) {
             return;
         }
-        let crouching_still = self.crouching() && moved.y == 0.0;
+        // `isCrouching`: the pose, not the key.
+        let crouching_still = self.movement.pose == physics::Pose::Crouching && moved.y == 0.0;
         let swimming = self.movement.swimming;
         let steps_on = |state: u16| {
             !blocks::is_air(state)
@@ -1320,8 +1333,8 @@ impl Player {
         if tick < last + 20 {
             return;
         }
-        #[allow(clippy::cast_precision_loss, reason = "a tick difference")]
-        let decay = 0.997_f32.powf((tick - last) as f32);
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let decay = 0.997_f64.powf(f64::from(tick - last)) as f32;
         let intensity = (self.movement.crystal_sound_intensity * decay + 0.07).min(1.0);
         self.movement.crystal_sound_intensity = intensity;
         self.movement.last_crystal_sound_play_tick = tick;
@@ -1768,7 +1781,6 @@ impl Player {
 
     /// The player as the fluid scan sees it.
     fn movement_facts(&self, pos: Vec3) -> PlayerFacts {
-        let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
             known_movement: self.movement.vitals.known_movement,
@@ -1795,7 +1807,8 @@ impl Player {
             game_mode: self.game_mode,
             alive: !self.living.is_dead_or_dying(),
             invulnerable_time: self.living.invulnerable_time,
-            sneaking: crouching,
+            // `isShiftKeyDown`, whatever the pose or flight.
+            sneaking: self.movement.shift_key_down,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.facts_on_ground(),
@@ -1883,7 +1896,7 @@ impl Player {
 
     /// Moves the client's chunk cache center when the player entered another chunk
     /// (`getChunkSource().move`).
-    fn update_chunk_center(&mut self, settings: &ServerSettings) {
+    pub(super) fn update_chunk_center(&mut self, settings: &ServerSettings) {
         let center = chunk_of(self.pos);
         if center != self.chunks.view().center {
             let view = self.view_for(settings, center);
@@ -2171,6 +2184,18 @@ fn snap_vehicle(world: &mut dyn BlockWorld, root: i32, pos: Vec3, yaw: f32, pitc
     world.context().entities.moved(root);
 }
 
+/// `AABB.minmax`: the smallest box holding both.
+fn swept_box(from: &Aabb, to: &Aabb) -> Aabb {
+    [
+        from[0].min(to[0]),
+        from[1].min(to[1]),
+        from[2].min(to[2]),
+        from[3].max(to[3]),
+        from[4].max(to[4]),
+        from[5].max(to[5]),
+    ]
+}
+
 /// Whether `state` is powder snow (`isStateClimbable` counts it).
 fn is_powder_snow(state: u16) -> bool {
     blocks::block_of_state(state).is_some_and(|block| block.name == "minecraft:powder_snow")
@@ -2188,18 +2213,24 @@ impl ServerState {
         connections.sort_unstable();
         let mut pushed_mobs = false;
         for &connection in &connections {
-            let crouching = self.tracking.is_crouching(connection);
+            let shift_key_down = self.tracking.is_holding_shift(connection);
             let sprinting = self.tracking.is_sprinting(connection);
             let Some(player) = self.players.get_mut(&connection) else {
                 continue;
             };
-            if player.disconnected {
+            if player.disconnected || player.awaiting_exit() {
                 continue;
             }
-            player.set_movement_pose(crouching, sprinting);
+            player.set_movement_pose(shift_key_down, sprinting);
+            let before = player.pose_box(player.pos());
             let moved_to = player.server_travel(&self.world.chunks);
+            // `aiStep`'s Riptide check, between the travel and `pushEntities`.
+            self.spin_attack(connection, &facts, &before, moved_to);
             // M10b FX2: `aiStep`'s `pushEntities` after the travel, from where the travel's
             // move left the player (D24 pushes between players, now at the moved box).
+            let Some(player) = self.players.get_mut(&connection) else {
+                continue;
+            };
             if player.is_spectator() || player.body_removed() {
                 continue;
             }
@@ -2247,21 +2278,7 @@ impl ServerState {
         // entity phase marked, as Paper's next tracker pass sends it.
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
-        for &connection in &connections {
-            let sounds = match self.players.get_mut(&connection) {
-                Some(player) => player.take_step_sounds(),
-                None => continue,
-            };
-            for step in sounds {
-                self.send_sound_near(
-                    Some(connection),
-                    step.sound,
-                    step.pos,
-                    step.volume,
-                    step.pitch,
-                );
-            }
-        }
+        self.send_travel_step_sounds(&connections);
         // The travels' movement game events (the level's listeners are outside the travel's
         // read-only blocks view, so the moves queue them).
         for &connection in &connections {
@@ -2288,6 +2305,65 @@ impl ServerState {
         for (id, damage) in walls {
             self.apply_wall_damage(id, damage);
         }
+    }
+
+    /// The step sounds of the travels, to the other players.
+    fn send_travel_step_sounds(&mut self, connections: &[ConnectionId]) {
+        for &connection in connections {
+            let sounds = match self.players.get_mut(&connection) {
+                Some(player) => player.take_step_sounds(),
+                None => continue,
+            };
+            for step in sounds {
+                self.send_sound_near(
+                    Some(connection),
+                    step.sound,
+                    step.pos,
+                    step.volume,
+                    step.pitch,
+                );
+            }
+        }
+    }
+
+    /// One tick of `connection`'s Riptide spin over the box its travel from `before` to
+    /// `moved_to` swept: a living entity there is attacked, and the server-side motion turns
+    /// back.
+    fn spin_attack(
+        &mut self,
+        connection: ConnectionId,
+        facts: &[PlayerFacts],
+        before: &Aabb,
+        moved_to: Vec3,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.body_removed() || player.living.spin_attack_ticks <= 0 {
+            return;
+        }
+        let swept = swept_box(before, &player.pose_box(moved_to));
+        let collided = player.movement.horizontal_collision;
+        let Some((victim, events)) = self.with_player_living(connection, facts, |state, _, ctx| {
+            shoot::spin_attack_tick(state, ctx, &swept, collided)
+        }) else {
+            return;
+        };
+        self.apply_living_events(connection, events);
+        if let Some(victim) = victim {
+            self.spin_attack_touch(connection, victim);
+            if let Some(player) = self.players.get_mut(&connection) {
+                let body = &mut player.movement.vitals.body;
+                body.motion = Vec3::new(
+                    body.motion.x * -0.2,
+                    body.motion.y * -0.2,
+                    body.motion.z * -0.2,
+                );
+                shoot::finish_spin(&mut player.living);
+            }
+            self.detect_equipment_updates(connection);
+        }
+        self.sync_use_flags(connection);
     }
 
     /// `Entity.push(Entity)` between players (M10 D24, D42): each pushed player (entity id,

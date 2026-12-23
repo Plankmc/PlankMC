@@ -8,7 +8,7 @@ use super::super::ai::brain::memory::{MemoryId, MemoryValue};
 use super::super::mob::Mob;
 use super::super::mob::species::Species;
 use super::super::players::NoPlayers;
-use super::super::{Entity, EntityKind, add_fresh_entity, tick_entities};
+use super::super::{Entity, EntityKind, add_fresh_entity, tick_entities, tick_ridden_entities};
 use super::DEFAULT_SIMULATION_DISTANCE;
 use crate::world::memory::MemoryWorld;
 use crate::world::{BlockWorld, Environment, PlayerFacts};
@@ -134,6 +134,23 @@ fn job_site(world: &mut MemoryWorld, id: i32, pos: BlockPos) {
         MemoryValue::GlobalPos { dimension, pos },
         i64::MAX,
     );
+}
+
+/// Paper marks the active entities and refills the wake-up budgets on every server tick, a
+/// frozen one too.
+#[test]
+fn a_frozen_game_still_refreshes_the_activation_boxes() {
+    let mut world = level_with_player(8.5);
+    let id = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    world
+        .context()
+        .entities
+        .activation
+        .set_server_tick(LEFT + 7);
+    tick_ridden_entities(&mut world, &mut NoPlayers, &[]);
+    let activation = &world.context_ref().entities.activation;
+    assert_eq!(activation.entity(id).activated_tick, LEFT + 7);
+    assert_eq!(activation.wakeups(), [1; 4]);
 }
 
 #[test]
@@ -723,4 +740,43 @@ fn a_rider_of_an_inactive_vehicle_runs_its_inactive_tick() {
     assert!(world.context_ref().entities.get(rocket).is_some());
     run(&mut world, 1);
     assert!(world.context_ref().entities.get(rocket).is_none());
+}
+
+/// Displays, interactions and cushions are misc entities of the activation range: outside it
+/// one that rests on the ground runs one tick in 20, and so does what rides it. One that does
+/// not stand on the ground is immune for 100 ticks from its next check.
+#[test]
+fn a_rider_of_a_resting_display_interaction_or_cushion_waits_outside_the_range() {
+    for vehicle in [
+        "minecraft:block_display",
+        "minecraft:item_display",
+        "minecraft:text_display",
+        "minecraft:interaction",
+        "minecraft:cushion",
+    ] {
+        // 40 server ticks with checks at the 16th and 36th: two ticks, or the last 25.
+        for (on_ground, ticked) in [(true, 2), (false, 25)] {
+            let mut world = level();
+            let pos = Vec3::new(0.5, 64.0, 0.5);
+            let vehicle_id = add(&mut world, vehicle, pos);
+            let tnt = add_record(
+                &mut world,
+                Compound::new()
+                    .with("id", "minecraft:tnt")
+                    .with("fuse", 80_i16),
+                pos,
+            );
+            assert!(crate::entity::mount::mount_force(
+                &mut world, tnt, vehicle_id
+            ));
+            outside(&mut world, vehicle_id);
+            entity(&mut world, vehicle_id).base.on_ground = on_ground;
+            between_checks(&mut world);
+            run(&mut world, 40);
+            let EntityKind::PrimedTnt(state) = &entity(&mut world, tnt).kind else {
+                panic!("tnt");
+            };
+            assert_eq!(state.fuse, 80 - ticked, "{vehicle} on_ground {on_ground}");
+        }
+    }
 }

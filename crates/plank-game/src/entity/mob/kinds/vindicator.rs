@@ -189,7 +189,7 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
 
 /// The species part of `aiStep` before `LivingEntity.aiStep`: `Raider.updateNoActionTime`.
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
-    super::illager::raider_no_action_time(cx);
+    super::illager::raider_ai_step(cx);
 }
 
 /// The species part of `aiStep`.

@@ -203,7 +203,8 @@ pub struct PathNavigation {
     required_path_length: f32,
     /// `WaterBoundPathNavigation.allowBreaching` (dolphins).
     allow_breaching: bool,
-    /// Paper's `lastFailure` (game time).
+    /// Paper's `lastFailure`: a server tick (`MinecraftServer.currentTick`, frozen ticks
+    /// counted), not a game time.
     last_failure: i64,
     /// Paper's `pathfindFailures`.
     pathfind_failures: i32,
@@ -1186,8 +1187,8 @@ impl Navigator for PathNavigation {
         speed: f64,
     ) -> bool {
         self.ensure_for(mob);
-        // Paper's failure throttle.
-        let now = mob.game_time();
+        // Paper's failure throttle, by the server tick.
+        let now = mob.world.context_ref().entities.activation.server_tick();
         if self.pathfind_failures > MAX_FAILURES
             && self.path.is_none()
             && now < self.last_failure + FAILURE_COOLDOWN
@@ -1277,6 +1278,10 @@ impl Navigator for PathNavigation {
     fn set_can_open_doors(&mut self, value: bool) {
         self.explicit |= set::DOORS;
         self.evaluator.flags_mut().can_open_doors = value;
+    }
+
+    fn set_can_path_below_surface(&mut self, value: bool) {
+        PathNavigation::set_can_path_below_surface(self, value);
     }
 
     fn set_avoid_sun(&mut self, value: bool) {

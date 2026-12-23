@@ -435,7 +435,7 @@ fn m11d_al_duplicates_with_an_amethyst_shard_while_dancing() {
         ItemId::from_name("minecraft:amethyst_shard").unwrap(),
     ));
     let result = h.mob(|cx| interact(cx, player, Hand::Main));
-    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     let allays: Vec<AllayData> = h
         .world
         .context_ref()
@@ -491,7 +491,7 @@ fn m11d_al_does_not_duplicate_without_dancing_or_cooldown() {
     ));
     // Not dancing: the shard is taken as a hand item instead.
     let result = h.mob(|cx| interact(cx, player, Hand::Main));
-    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert_eq!(count_allays(&h), 1);
     // Dancing but on cooldown.
     let id = h.id;
@@ -518,7 +518,7 @@ fn m11d_al_gives_and_takes_an_item() {
     h.world
         .add_player(player_facts(player, Vec3::new(2.5, 64.0, 0.5), stone));
     let result = h.mob(|cx| interact(cx, player, Hand::Main));
-    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert_eq!(main_hand(&h.world, h.id), stack("minecraft:stone", 1));
     let uuid = h.world.players()[0].uuid;
     assert!(inbox(&h.world, h.id).iter().any(|note| matches!(
@@ -530,7 +530,7 @@ fn m11d_al_gives_and_takes_an_item() {
     h.world
         .add_player(player_facts(player, Vec3::new(2.5, 64.0, 0.5), ItemId::AIR));
     let result = h.mob(|cx| interact(cx, player, Hand::Main));
-    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert_eq!(main_hand(&h.world, h.id), ItemStack::EMPTY);
     assert!(
         inbox(&h.world, h.id)

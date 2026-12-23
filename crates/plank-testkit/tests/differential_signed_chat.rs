@@ -33,8 +33,9 @@ use plank_protocol::State;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::ClientInformation;
 use plank_protocol::packets::play::{
-    Chat, ClientInformationPacket, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat,
-    PlayerInfoUpdate, SystemChat, player_info_action,
+    ArgumentSignature, ArgumentSignatures, Chat, ChatCommandSigned, ClientInformationPacket,
+    DisguisedChat, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat, PlayerInfoUpdate,
+    SystemChat, player_info_action,
 };
 use plank_protocol::types::{BoundedString, VarInt};
 use plank_testkit::auth_server::{FakeMode, FakeServices};
@@ -104,6 +105,10 @@ struct Report {
     first: Option<ChatView>,
     /// Bravo's reply, which acknowledges the first message, as Alpha received it.
     reply: Option<ChatView>,
+    /// Alpha's signed `/msg Bravo` and `/me`: Bravo's copy, then Alpha's, of each.
+    commands: Vec<Option<ChatView>>,
+    /// The disguised chats Bravo got after Alpha's unsigned `/me`.
+    unsigned_command: Vec<TextComponent>,
     /// The system messages Alpha got after its tampered message.
     tampered_feedback: Vec<TextComponent>,
     /// Whether Bravo received the tampered message.
@@ -300,11 +305,54 @@ async fn script(addr: SocketAddr, paper: bool) -> Result<Report> {
         .get(1)
         .map(|c| view(c, &reply_signature));
 
+    // Signed command arguments take the next links of Alpha's chain; an unsigned command
+    // with a message argument (not enforced here) is a system message.
+    for (index, command, argument, content) in [
+        (1, "msg Bravo signed whisper", "message", "signed whisper"),
+        (2, "me signed wave", "action", "signed wave"),
+    ] {
+        let sent = signer.signed_chat(alpha_id, alpha_session, index, content, now_ms(), 0x2345)?;
+        let signature = sent.signature.clone().unwrap();
+        let wanted = usize::try_from(index)? + 2;
+        alpha
+            .send(&ChatCommandSigned {
+                command: BoundedString(command.to_owned()),
+                timestamp: sent.timestamp,
+                salt: sent.salt,
+                argument_signatures: ArgumentSignatures(vec![ArgumentSignature {
+                    name: BoundedString(argument.to_owned()),
+                    signature: signature.clone(),
+                }]),
+                last_seen: LastSeenUpdate::default(),
+            })
+            .await?;
+        for receiver in [&mut bravo, &mut alpha] {
+            receiver
+                .pump_until(WAIT, &mut |t| count(t, cb::PLAYER_CHAT) >= wanted)
+                .await?;
+            report.commands.push(
+                player_chats(receiver.trace())
+                    .last()
+                    .map(|c| view(c, &signature)),
+            );
+        }
+    }
+    alpha.send_command("me unsigned wave").await?;
+    bravo
+        .pump_until(WAIT, &mut |t| count(t, cb::DISGUISED_CHAT) >= 1)
+        .await?;
+    report.unsigned_command = bravo
+        .trace()
+        .in_state(State::Play)
+        .filter(|p| p.id == cb::DISGUISED_CHAT)
+        .map(|p| decode::<DisguisedChat>(p).unwrap().message)
+        .collect();
+
     // A tampered signature: a red system message for the sender, no relay, no kick.
     let mut tampered = signer.signed_chat(
         alpha_id,
         alpha_session,
-        1,
+        3,
         "tampered message",
         now_ms(),
         0x9abc,
@@ -451,6 +499,13 @@ fn signed_chat_matches_paper() {
     assert!(reply.signature_is_the_senders);
     // Alpha has the first signature cached, so the reply's last-seen entry is packed.
     assert_eq!(reply.last_seen, [PackedSignature::Id(0)]);
+    assert_eq!(paper.commands.len(), 4);
+    for (chat, index) in paper.commands.iter().zip([1, 1, 2, 2]) {
+        let chat = chat.as_ref().expect("the command's message was relayed");
+        assert_eq!((chat.sender, chat.index), (alpha_id, index));
+        assert!(chat.signature_is_the_senders, "relayed with the signature");
+    }
+    assert_eq!(paper.unsigned_command.len(), 1);
     assert!(!paper.tampered_relayed);
     assert_eq!(paper.tampered_kick, None);
     assert_eq!(

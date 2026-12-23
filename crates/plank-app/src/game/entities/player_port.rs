@@ -76,9 +76,9 @@ use super::{Entities, LEVEL_EVENT_RANGE, encode, projectile_view, tracked};
 /// Half the width of a player's box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// A standing player's height and eye height.
-const STANDING: (f64, f64) = (1.8, 1.62);
+const STANDING: (f64, f64) = (1.8, 1.62_f32 as f64);
 /// A crouching player's height and eye height.
-const CROUCHING: (f64, f64) = (1.5, 1.27);
+const CROUCHING: (f64, f64) = (1.5, 1.27_f32 as f64);
 /// The living flags' index (`LivingEntity.DATA_LIVING_ENTITY_FLAGS`).
 const LIVING_FLAGS: u8 = 8;
 
@@ -212,6 +212,23 @@ impl PlayerPort for GamePlayers<'_> {
             .find(|p| p.entity_id() == player && !p.is_disconnected())
         {
             p.set_ride_input(input);
+        }
+    }
+
+    fn shift_key_down(&self, player: i32) -> bool {
+        self.players
+            .iter()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+            .is_some_and(|(connection, _)| self.tracking.is_holding_shift(*connection))
+    }
+
+    fn release_sneak(&mut self, player: i32) {
+        if let Some((connection, _)) = self
+            .players
+            .iter()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        {
+            self.tracking.set_shift_key(*connection, false);
         }
     }
 
@@ -439,7 +456,9 @@ impl PlayerPort for GamePlayers<'_> {
             .chain(self.away.values())
             .find(|p| p.uuid().as_u128() == uuid && !p.is_disconnected())?;
         Some(PlayerElsewhere {
-            alive: !p.is_dead() && !p.body_removed(),
+            // A player waiting for its exit from the end lives and is changing level.
+            alive: !p.is_dead() && (!p.body_removed() || p.awaiting_exit()),
+            changing_level: p.awaiting_exit(),
             won_game: p.won_game(),
             seen_credits: p.seen_credits(),
         })
@@ -501,6 +520,24 @@ impl PlayerPort for GamePlayers<'_> {
         };
         self.hurt_now(world, player, &hit.source, hit.amount, knockback)
             .unwrap_or_default()
+    }
+
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        self.drain(world);
+        let Some(connection) = self.connection_of(player) else {
+            return 0.0;
+        };
+        self.run_living(world, connection, Knockback::Default, |state, ctx| {
+            plank_game::combat::shield::apply_item_blocking(state, ctx, source, amount)
+        })
+        .flatten()
+        .unwrap_or(0.0)
     }
 
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
@@ -572,6 +609,14 @@ impl PlayerPort for GamePlayers<'_> {
                     self.tracking.sync_arrow_count(connection, count);
                 }
             }
+            PlayerChange::AddStinger => {
+                if let Some(p) = self.players.get_mut(&connection) {
+                    let living = p.living_mut();
+                    living.stinger_count += 1;
+                    let count = living.stinger_count;
+                    self.tracking.sync_stinger_count(connection, count);
+                }
+            }
             PlayerChange::DamageEquipment { slot, amount } => {
                 self.damage_equipment(world, connection, slot, amount);
             }
@@ -587,14 +632,18 @@ impl PlayerPort for GamePlayers<'_> {
 /// The changes that touch only the player's own state.
 fn apply_simple(p: &mut Player, change: &PlayerChange) {
     match *change {
-        PlayerChange::SetFireTicks(ticks) => p.living_mut().fire_ticks = ticks,
+        PlayerChange::SetFireTicks(ticks) => {
+            let invulnerable = p.is_invulnerable();
+            tick::set_fire_ticks(p.living_mut(), ticks, invulnerable);
+        }
         PlayerChange::Ignite { seconds } => {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "`Mth.floor(seconds × 20)` of a few seconds"
             )]
             let ticks = (f64::from(seconds) * 20.0).floor() as i32;
-            tick::ignite_for_ticks(p.living_mut(), ticks);
+            let invulnerable = p.is_invulnerable();
+            tick::ignite_for_ticks(p.living_mut(), ticks, invulnerable);
         }
         PlayerChange::Push(motion) => {
             let body = &mut p.vitals_mut().body;
@@ -627,6 +676,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
                 .set(impact, plank_game::living::impulse::IMPACT_GRACE);
         }
         PlayerChange::AddArrow
+        | PlayerChange::AddStinger
         | PlayerChange::AddEffect { .. }
         | PlayerChange::RemoveEffect { .. }
         | PlayerChange::InstantEffect { .. }
@@ -732,20 +782,9 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
+        self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })?;
-        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
-        // `hurtServer`); the level tick respawns them.
-        if outcome.hurt
-            && let Some(shoulders) =
-                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(self, world, target)
-            && let Some(player) = self.players.get_mut(&connection)
-        {
-            player.push_pending_shoulder(shoulders.left);
-            player.push_pending_shoulder(shoulders.right);
-        }
-        Some(outcome)
+        })
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance
@@ -771,13 +810,10 @@ impl GamePlayers<'_> {
             motion, on_ground, strength, x, z, resistance, random,
         );
         let body = &mut p.vitals_mut().body;
-        // Paper 26.3 syncs even at zero scaled strength (its guard is always entered).
-        let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
-        if pushed != motion || paper {
-            body.sync_motion = true;
-            // `LivingEntity.knockback`: `needsSync`.
-            body.needs_sync = true;
-        }
+        // Paper syncs even at zero scaled strength (its guard is always entered).
+        body.sync_motion = true;
+        // `LivingEntity.knockback`: `needsSync`.
+        body.needs_sync = true;
         body.motion = pushed;
     }
 
@@ -975,6 +1011,18 @@ impl GamePlayers<'_> {
                 // (`ServerState::apply_living_events`); this port runs hurt and change
                 // events only.
                 LivingEvent::DropItem { .. } => {}
+                // M11d PR: the level tick respawns what came off.
+                LivingEvent::ReleaseShoulders => {
+                    if let Some(shoulders) =
+                        plank_game::entity::mob::shoulder::remove_entities_on_shoulder(
+                            self, world, entity_id,
+                        )
+                        && let Some(player) = self.players.get_mut(&connection)
+                    {
+                        player.push_pending_shoulder(shoulders.left);
+                        player.push_pending_shoulder(shoulders.right);
+                    }
+                }
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),
@@ -1424,7 +1472,8 @@ impl GamePlayers<'_> {
                 if let Some(connection) = self.connection_of(target)
                     && let Some(p) = self.players.get_mut(&connection)
                 {
-                    tick::ignite_for_ticks(p.living_mut(), ticks);
+                    let invulnerable = p.is_invulnerable();
+                    tick::ignite_for_ticks(p.living_mut(), ticks, invulnerable);
                 }
             }
             EntityEvent::PlayerEffect { target, effect } => {
@@ -1465,7 +1514,9 @@ impl GamePlayers<'_> {
             | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
+            | EntityEvent::PetDied { .. }
             | EntityEvent::PlayerFall { .. }
+            | EntityEvent::PlayerGeyser { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::StructureBlockTrigger { .. }
@@ -1526,6 +1577,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::SoundEntity { .. } => true,
         EntityEvent::AddTransientBlock { .. }
         | EntityEvent::Explode(_)
+        | EntityEvent::PlayerGeyser { .. }
         | EntityEvent::PlayerMove { .. }
         | EntityEvent::PlayerTeleportRelative { .. }
         | EntityEvent::ReleasePoi { .. }
@@ -1536,6 +1588,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerInsideBlock { .. }
         | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
+        // The main drain finds the owner, whatever its level.
+        | EntityEvent::PetDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }
         | EntityEvent::PlayerFall { .. }
         // The main drain runs the command (it needs the dispatcher) and refreshes the

@@ -395,7 +395,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             return InteractionResult::Pass;
         }
         if let Some(item) = item.filter(|item| *item != ItemId::AIR) {
-            if abstract_horse::is_food(item) {
+            if super::is_food_for_mob(cx.mob(), cx.type_id(), item) {
                 return fed_food(cx, player, item);
             }
             if !tamed {
@@ -417,7 +417,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Success(SwingSource::Server);
     }
     if let Some(item) = item.filter(|item| *item != ItemId::AIR) {
-        if abstract_horse::is_food(item) {
+        if super::is_food_for_mob(cx.mob(), cx.type_id(), item) {
             return fed_food(cx, player, item);
         }
         if !tamed {
@@ -445,16 +445,20 @@ pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
     if tamed && sneaking {
         return InteractionResult::Success(SwingSource::Server);
     }
-    if let Some(item) = super::cow::hand_item(cx, player, hand).filter(|item| *item != ItemId::AIR)
+    if super::super::saddle::try_equip_from_use(cx, player, hand) {
+        return InteractionResult::Success(SwingSource::Client);
+    }
+    if cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
+        && crate::menu::slot::is_equippable_on(
+            &cx.held_stack(player, hand),
+            EquipmentSlot::Body,
+            cx.type_id(),
+        )
     {
-        if item.name() == "minecraft:saddle" && super::super::saddle::equip_saddle(cx) {
-            return InteractionResult::Success(SwingSource::Client);
-        }
-        if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
-            let armor = ItemStack::of(item, 1);
-            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
-            return InteractionResult::Success(SwingSource::Client);
-        }
+        let armor = cx.take_held(player, hand);
+        set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
+        cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
+        return InteractionResult::Success(SwingSource::Client);
     }
     do_player_ride(cx, player);
     InteractionResult::Success(SwingSource::Client)
@@ -479,20 +483,21 @@ fn make_mad(cx: &mut MobCtx<'_>) {
         return;
     }
     stand_if_possible(cx);
-    if let Some(sound) = super::super::sounds::sound_id(angry_sound(cx.mob())) {
+    if let Some(sound) = angry_sound(cx.mob()).and_then(super::super::sounds::sound_id) {
         let volume = super::super::living::sound_volume(cx.type_id());
         let pitch = super::super::sounds::voice_pitch(cx);
         cx.sound(sound, volume, pitch);
     }
 }
 
-/// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// `fedFood`: eats the item.
 /// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
 /// official chain returns `fedFood`'s result directly, so the shared `Animal` path
 /// never runs (wheat does not breed the horse), but the caller still sees a plain
 /// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
+        cx.consume_held();
         InteractionResult::Success(SwingSource::Server)
     } else {
         InteractionResult::PassNoSuper
@@ -671,6 +676,16 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     }
 }
 
+/// `Horse.playGallopSound`: the breath a gallop beat of the plain horse sometimes adds (a
+/// silent one draws too).
+fn gallop_breath(world: &mut dyn BlockWorld, baby: bool) -> Option<&'static str> {
+    (world.context().entity_random.next_int(10) == 0).then_some(if baby {
+        "minecraft:entity.baby_horse.breathe"
+    } else {
+        "minecraft:entity.horse.breathe"
+    })
+}
+
 /// `AbstractHorse.playStepSound` (and `Llama`'s override): the step sound of the stored
 /// horse-family entity `id` stepping on `block_state` at `block_pos`, at the entity's
 /// position. A ridden horse that can gallop counts its gallop steps (wood steps while the
@@ -686,7 +701,7 @@ pub fn play_step_sound(
     use crate::entity::EntityKind;
     use crate::entity::events::EntityEvent;
 
-    let (pos, silent, source, baby, vehicle, can_gallop, is_llama) = {
+    let (pos, silent, source, baby, vehicle, can_gallop, is_llama, breathes) = {
         let Some(entity) = world.context_ref().entities.get(id) else {
             return;
         };
@@ -706,6 +721,7 @@ pub fn play_step_sound(
             !entity.base.passenger_ids.is_empty(),
             can_gallop,
             is_llama,
+            matches!(mob.species, Species::Horse(_)),
         )
     };
     let push = |world: &mut dyn BlockWorld, name: &str, volume: f32, pitch: f32| {
@@ -767,6 +783,9 @@ pub fn play_step_sound(
         }
         if gallop {
             push(world, "minecraft:entity.horse.gallop", volume, pitch);
+            if breathes && let Some(breath) = gallop_breath(world, baby) {
+                push(world, breath, step.volume * 0.6, pitch);
+            }
         } else if warm_up {
             push(world, "minecraft:entity.horse.step_wood", volume, pitch);
         }
@@ -1073,11 +1092,14 @@ pub fn sounds(mob: &Mob) -> super::super::sounds::MobSoundSet {
 }
 
 /// `getAngrySound` of the horse.
-fn angry_sound(mob: &Mob) -> &'static str {
-    if mob.is_baby() {
-        "minecraft:entity.baby_horse.angry"
-    } else {
-        "minecraft:entity.horse.angry"
+fn angry_sound(mob: &Mob) -> Option<&'static str> {
+    match &mob.species {
+        Species::Horse(_) if mob.is_baby() => Some("minecraft:entity.baby_horse.angry"),
+        Species::Horse(_) => Some("minecraft:entity.horse.angry"),
+        Species::Donkey(_) => Some("minecraft:entity.donkey.angry"),
+        Species::Mule(_) => Some("minecraft:entity.mule.angry"),
+        Species::ZombieHorse(_) => Some("minecraft:entity.zombie_horse.angry"),
+        _ => None,
     }
 }
 
@@ -1096,8 +1118,13 @@ fn eat_sound(mob: &Mob) -> Option<&'static str> {
 
 /// The mount screen's menu for any mount: the saddle and body armour slots over `columns`
 /// chest columns (the caller lends the mount's inventory for those).
-pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> crate::menu::Menu {
-    let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns);
+pub fn mount_menu(
+    mob: &Mob,
+    type_id: i32,
+    container_id: i32,
+    inventory_columns: usize,
+) -> crate::menu::Menu {
+    let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns, type_id);
     let equipment = &mob.mob.equipment;
     menu.local[crate::menu::horse::SLOT_SADDLE] =
         plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
@@ -1106,13 +1133,18 @@ pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> cra
     menu
 }
 
-/// The horse screen's menu: the saddle and body armour of the mob in the menu's local slots
-/// (the app writes them back after each operation) over the chest columns of a chested horse
+/// The horse screen's menu: the saddle and body armour of the mob (shown in the menu's local
+/// slots, see [`crate::menu::horse`]) over the chest columns of a chested horse
 /// (0 for the plain horse, whose inventory is empty). The caller lends the mob's inventory as
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
     horse_of(cx.mob())?;
-    Some(mount_menu(cx.mob(), container_id, mount_columns(cx.mob())))
+    Some(mount_menu(
+        cx.mob(),
+        cx.type_id(),
+        container_id,
+        mount_columns(cx.mob()),
+    ))
 }
 
 /// The mount screen's chest columns (`getInventoryColumns`): a chested donkey's or mule's
@@ -1183,11 +1215,6 @@ pub fn opens_mount_screen(mob: &Mob) -> bool {
             .is_some_and(super::abstract_nautilus::NautilusBase::is_tame),
         _ => abstract_horse::with_horse(mob, HorseData::is_tamed).unwrap_or(false),
     }
-}
-
-/// Whether `item` equips in the body slot of a horse-family mount.
-fn equippable_in_body(item: ItemId) -> bool {
-    crate::menu::slot::is_equippable_in_mount(&ItemStack::of(item, 1), EquipmentSlot::Body)
 }
 
 #[cfg(test)]

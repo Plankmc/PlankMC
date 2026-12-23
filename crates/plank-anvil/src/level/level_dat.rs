@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use plank_nbt::{Compound, Tag};
-use plank_ports::LevelSave;
+use plank_ports::{LevelSave, SpawnPoint};
 use tracing::warn;
 
 use crate::NewWorldOptions;
@@ -211,7 +211,7 @@ fn rename_with_retries(from: &Path, to: &Path) -> io::Result<()> {
 /// `Time`, `LastPlayed` (ms), `LevelName`, `GameType` (the server's default game mode, as
 /// vanilla's dedicated server forces it), the version keys, `WasModded`; `"Plank"` is appended
 /// to `ServerBrands` and 5023 to `version_history` when missing, and `paperSpawnDimension` is
-/// added only when absent.
+/// added only when absent, as the dimension of the stored `spawn` (else the overworld).
 pub(super) fn apply_save(root: &mut Compound, save: &LevelSave, level_name: &str, now_ms: i64) {
     let data = root.compound_entry("Data");
     data.insert("Time", save.game_time);
@@ -225,18 +225,41 @@ pub(super) fn apply_save(root: &mut Compound, save: &LevelSave, level_name: &str
     let history = history_with_current(data.list("version_history"));
     data.insert("version_history", history);
     if !data.contains_key(PAPER_SPAWN_DIMENSION) {
-        data.insert(PAPER_SPAWN_DIMENSION, OVERWORLD);
+        let dimension = data.compound("spawn").and_then(spawn_dimension);
+        data.insert(
+            PAPER_SPAWN_DIMENSION,
+            dimension.unwrap_or_else(|| OVERWORLD.to_owned()),
+        );
     }
 }
 
-/// Sets Paper's respawn dimension, `paperSpawnDimension`, in `level.dat`'s `Data`.
-pub(super) fn set_spawn_dimension(data: &mut Compound, name: &str) {
-    data.insert(PAPER_SPAWN_DIMENSION, name);
+/// Writes the world spawn into `level.dat`'s `Data` as Paper keeps it: `spawn` with the
+/// spawn's own dimension, and, when the spawn `changed`, `paperSpawnDimension`. An unchanged
+/// spawn leaves a `spawn` of another dimension alone unless Paper's key names this one: that
+/// is a dimension this server does not use.
+pub(super) fn apply_spawn(data: &mut Compound, spawn: SpawnPoint, changed: bool) {
+    let Some(name) = spawn.level.name() else {
+        return;
+    };
+    let stored = data.compound("spawn").and_then(spawn_dimension);
+    if changed
+        || stored.is_none_or(|d| d == name)
+        || data.string(PAPER_SPAWN_DIMENSION) == Some(name)
+    {
+        // Vanilla's `RespawnData` field order: dimension first.
+        let mut compound = Compound::new().with("dimension", name);
+        for (key, value) in spawn_compound(spawn).iter() {
+            compound.insert(key, value.clone());
+        }
+        data.insert("spawn", compound);
+    }
+    if changed {
+        data.insert(PAPER_SPAWN_DIMENSION, name);
+    }
 }
 
 /// Writes the world values a save carries into `level.dat`'s `Data` (Paper keeps the
-/// overworld's root data in sync): the difficulty settings (hardcore as `stored`) and the
-/// spawn, the latter only while the stored spawn is in the overworld or does not decode.
+/// overworld's root data in sync): the difficulty settings (hardcore as `stored`).
 pub(super) fn apply_world_values(
     data: &mut Compound,
     save: &LevelSave,
@@ -249,17 +272,6 @@ pub(super) fn apply_world_values(
             ..stored
         };
         data.insert("difficulty_settings", settings.to_compound());
-    }
-    if let Some(spawn) = save.spawn {
-        let dimension = data.compound("spawn").and_then(spawn_dimension);
-        if dimension.is_none_or(|d| d == OVERWORLD) {
-            // Vanilla's `RespawnData` field order: dimension first.
-            let mut compound = Compound::new().with("dimension", OVERWORLD);
-            for (key, value) in spawn_compound(spawn).iter() {
-                compound.insert(key, value.clone());
-            }
-            data.insert("spawn", compound);
-        }
     }
 }
 
@@ -341,7 +353,7 @@ pub(super) fn new_world(level_name: &str, options: &NewWorldOptions, now_ms: i64
     );
     data.insert("difficulty_settings", difficulty.to_compound());
     data.insert("allowCommands", false);
-    data.insert("initialized", true);
+    data.insert("initialized", false);
     data.insert(
         "spawn",
         Compound::new()

@@ -35,9 +35,9 @@ use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
-    ChangeDifficulty, GameEvent, InitializeBorder, PostEffects, Respawn, SetChunkCacheCenter,
-    SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance, UpdateAttributes,
-    game_event,
+    ChangeDifficulty, GameEvent, InitializeBorder, PostEffects, RemoveEntities, Respawn,
+    SetChunkCacheCenter, SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance,
+    UpdateAttributes, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, Vec3};
@@ -205,9 +205,32 @@ pub(crate) enum QueuedLevelWork {
     Respawn(ConnectionId),
     /// A [`ServerState::award_player_kill`] for a killer in another level.
     PlayerKill(Box<super::death::PlayerKill>),
+    /// A [`ServerState::teleport_spectators`] of a level's watchers.
+    Spectators(LevelId, i32, LevelTransition),
 }
 
 impl ServerState {
+    /// A player whose exit from the end waits for chunks has, officially, already arrived:
+    /// a change to `level` replaces the arrival (`player::respawn_hold`). Returns the
+    /// entities its client is still to be told to remove.
+    fn replace_exit_wait(&mut self, connection: ConnectionId, level: LevelId) -> Vec<i32> {
+        if !self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+        {
+            return Vec::new();
+        }
+        if self.player_level(connection) == Some(level) {
+            self.cancel_exit_wait(connection);
+            return Vec::new();
+        }
+        self.drop_exit_journey(connection);
+        self.players
+            .get_mut(&connection)
+            .map_or_else(Vec::new, Player::end_exit_wait)
+    }
+
     /// `ServerPlayer.teleport(transition)` for the player on `connection`; see the module
     /// documentation.
     pub(crate) fn change_level(
@@ -222,6 +245,7 @@ impl ServerState {
             self.queue_level_work(QueuedLevelWork::Change(connection, transition));
             return LevelChange::Queued;
         }
+        let kept = self.replace_exit_wait(connection, transition.level);
         // M11d SK-R3: a player changing level leaves its vehicle first, unless it travels
         // as the vehicle's passenger (`asPassenger` keeps the vehicle).
         if !transition.as_passenger {
@@ -282,6 +306,11 @@ impl ServerState {
                 player.send_permission_level(op_level, &tree);
             }
             state.leave_level(connection);
+            if let Some(player) = state.players.get_mut(&connection) {
+                for id in kept {
+                    player.send(&RemoveEntities::single(id));
+                }
+            }
         });
         // `ServerPlayer.changeDimension`: entering the nether from the overworld
         // records where it was entered (in overworld coordinates).
@@ -307,6 +336,9 @@ impl ServerState {
                 },
             );
             self.nether_travel_triggers(connection, from, to);
+        }
+        if let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) {
+            self.teleport_spectators(old_level, entity_id, transition);
         }
         LevelChange::Moved
     }
@@ -363,6 +395,23 @@ impl ServerState {
         }
     }
 
+    /// [`ServerState::leave_level`] for a player whose exit waits: its own client is told
+    /// nothing yet. Returns the entities it shows.
+    pub(in crate::game) fn leave_level_keeping_view(
+        &mut self,
+        connection: ConnectionId,
+    ) -> Vec<i32> {
+        let seen = self.tracking.unpair_viewer(connection, &mut self.players);
+        self.world.chunks.remove_player(connection, self.tick_count);
+        if let Some(player) = self.players.get(&connection) {
+            self.block_changes
+                .context
+                .entities
+                .remove_player(player.entity_id());
+        }
+        seen
+    }
+
     /// Step 4 of the module documentation, once the game works on the new level.
     fn arrive_in_level(&mut self, connection: ConnectionId, transition: &LevelTransition) {
         let Some(player) = self.players.remove(&connection) else {
@@ -395,7 +444,12 @@ impl ServerState {
                 player.send_abilities();
                 player.send_level_info(&s.settings, &s.world);
                 player.send_all_player_info_after_teleport(&s.world);
+                // The entity is the same in the new level: its shift flag goes with it.
+                let shift = s.tracking.is_holding_shift(connection);
                 s.tracking.add_player(player, &s.players);
+                if shift {
+                    s.tracking.set_shift_key(connection, true);
+                }
                 player.take_moved_chunk();
                 player.ticket_chunk()
             },
@@ -505,6 +559,9 @@ impl ServerState {
                         self.change_level(connection, transition);
                     }
                     QueuedLevelWork::Respawn(connection) => self.respawn_player(connection),
+                    QueuedLevelWork::Spectators(old_level, target, transition) => {
+                        self.teleport_spectators(old_level, target, transition);
+                    }
                     QueuedLevelWork::PlayerKill(kill) => {
                         if let Some(level) = self.player_level(kill.killer) {
                             self.in_level(level, false, |state| state.award_player_kill(*kill));

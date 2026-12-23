@@ -39,6 +39,7 @@ mod levels;
 pub mod light;
 mod lockstep;
 mod map;
+mod paused;
 mod player;
 mod player_data;
 mod player_packets;
@@ -88,7 +89,7 @@ use uuid::Uuid;
 
 use crate::admin::AdminState;
 use crate::{AppPorts, ServerSettings, SharedState, WorldSetup};
-use chunks::ChunkCtx;
+use chunks::{ChunkCtx, LifecycleStep};
 use player::Player;
 use player_data::{PlayerSaveSchedule, SpawnContext, SpawnRejection, resolve_spawn};
 use tick_rate::{TickRateManager, TickSamples};
@@ -279,6 +280,7 @@ impl GameLoop {
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
+        let _unwind = FailOnUnwind::of(&self.state);
         // The watchdog (vanilla's `ServerWatchdog`): it watches the next scheduled tick
         // published below and halts the process when a tick hangs past `max-tick-time`.
         let watchdog = watchdog::Watchdog::new(origin);
@@ -388,6 +390,31 @@ impl GameLoop {
     }
 }
 
+/// Ends the process when a panic outside the guarded paths unwinds the game thread: what was
+/// queued is written first, then the stop is asked for with a failure.
+struct FailOnUnwind {
+    shared: Arc<SharedState>,
+    storage: Arc<dyn WorldStorage>,
+}
+
+impl FailOnUnwind {
+    fn of(state: &ServerState) -> Self {
+        Self {
+            shared: Arc::clone(&state.shared),
+            storage: Arc::clone(&state.storage),
+        }
+    }
+}
+
+impl Drop for FailOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.storage.shutdown();
+            self.shared.fail();
+        }
+    }
+}
+
 /// A join waiting for the player's stored data, then (when it came from the configuration
 /// phase) for its spawn area.
 struct PendingJoin {
@@ -488,6 +515,13 @@ pub(crate) struct ServerState {
     world: World,
     /// The other loaded levels, and the players set aside while the game works on one level.
     levels: levels::Levels,
+    /// Set while a level ticks with the other levels' players set aside.
+    in_level_tick: bool,
+    /// Set while a command's view has every player back (`commands::level_change`).
+    command_view: bool,
+    /// How many command views were opened (tests).
+    #[cfg(test)]
+    command_views: u32,
     storage: Arc<dyn WorldStorage>,
     /// The auth adapters (profile-key set and name cache) and the plugin host's hooks.
     ports: AppPorts,
@@ -520,6 +554,8 @@ pub(crate) struct ServerState {
     tick_count: u64,
     /// Consecutive ticks with no player, for `pause-when-empty-seconds`.
     empty_ticks: u64,
+    /// The ticks spent paused, which `tick_count` leaves out.
+    paused_ticks: u64,
     started: Instant,
     tick_times: TickTimes,
     /// The command registry and its encoded trees (M6 W1-A), shared with running commands.
@@ -657,6 +693,10 @@ impl ServerState {
         let mut state = Self {
             world,
             levels: levels::Levels::default(),
+            in_level_tick: false,
+            command_view: false,
+            #[cfg(test)]
+            command_views: 0,
             player_saves: PlayerSaveSchedule::new(
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,
@@ -678,6 +718,7 @@ impl ServerState {
             tracking: tracking::Tracking::default(),
             tick_count: 0,
             empty_ticks: 0,
+            paused_ticks: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
             commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
@@ -900,6 +941,20 @@ impl ServerState {
             .get(&connection)
             .is_some_and(Player::is_disconnected)
         {
+            return;
+        }
+        // A player whose exit from the end waits for chunks has left the end: nothing it
+        // sends acts on the world until it arrives (`player::respawn_hold`).
+        if self
+            .players
+            .get(&connection)
+            .is_some_and(Player::awaiting_exit)
+            && !passes_while_waiting(&packet)
+        {
+            // The client predicted its block changes: the acknowledgement takes them back.
+            if let Some(sequence) = predicted_sequence(&packet) {
+                self.block_changes.ack(connection, sequence);
+            }
             return;
         }
         // Paper's all-packets limiter runs on the network readers (play and
@@ -1521,7 +1576,7 @@ impl ServerState {
             PendingJoin {
                 joiner,
                 previous_name,
-                since_tick: self.tick_count,
+                since_tick: self.loop_ticks(),
                 skip,
                 spawn: None,
                 refusal: None,
@@ -1719,6 +1774,7 @@ impl ServerState {
             &mut self.players,
             connection,
             previous_name,
+            &self.scoreboard.board,
             self.ports.hooks.as_ref(),
             scope,
         );
@@ -1787,6 +1843,7 @@ impl ServerState {
             }
             return;
         }
+        self.end_exit_wait_for_save(connection);
         // M12: the quit runs in the player's level (their chunk tickets and pearls are there).
         let Some(level) = self.player_level(connection) else {
             return;
@@ -1821,6 +1878,8 @@ impl ServerState {
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
+        // The mobs it held drop their leads; a saved mob keeps the UUID and relinks.
+        self.leash_holder_gone(player.uuid());
         // `onTrackingEnd`: the level's sleeping player list loses the player.
         self.update_sleeping_player_list();
         info!("{} lost connection: {reason}", player.name());
@@ -1840,6 +1899,7 @@ impl ServerState {
         self.command_players.remove(&connection);
         self.debug.player_left(connection);
         self.channels.player_left(connection);
+        self.forget_raid_viewer(player.uuid().as_u128());
         self.entities.remove_player(connection);
         // Paper closes the open menu and drops the carried stack before the save (M7 D21).
         containers::player_left(self, connection, &mut player);
@@ -1856,7 +1916,14 @@ impl ServerState {
         // then the left message.
         self.tracking.remove_player(connection, &mut self.players);
         let scope = self.hook_scope();
-        chat::announce_quit(&mut self.players, &player, self.ports.hooks.as_ref(), scope);
+        let board = &self.scoreboard.board;
+        chat::announce_quit(
+            &mut self.players,
+            &player,
+            board,
+            self.ports.hooks.as_ref(),
+            scope,
+        );
         let who = plank_game::hooks::PlayerRef {
             entity_id: player.entity_id(),
             uuid: player.uuid().as_u128(),
@@ -1895,8 +1962,8 @@ impl ServerState {
     /// players of the other levels set aside (`levels`); a level other than the overworld with
     /// no loaded chunk and no player is skipped, since nothing can happen in it.
     /// `pause-when-empty-seconds`: with the threshold reached and no player online (and
-    /// no sprint running), the world pauses: the counter freezes, connections still tick
-    /// (vanilla's `tickConnection`), and entering the pause autosaves once.
+    /// no sprint running), the world pauses (`paused` says what still runs), and entering
+    /// the pause autosaves once: players, level data and the chunks of levels with saving on.
     fn paused_for_empty(&mut self) -> bool {
         let threshold = self.settings.pause_when_empty_seconds;
         if threshold <= 0 {
@@ -1912,7 +1979,7 @@ impl ServerState {
         if self.empty_ticks >= limit {
             if self.empty_ticks == limit {
                 info!("Server empty for {threshold} seconds, pausing");
-                self.save_level();
+                commands::builtin::save_as_autosave(self);
             }
             return true;
         }
@@ -1927,7 +1994,7 @@ impl ServerState {
 
     fn tick(&mut self, now: Instant) {
         if self.paused_for_empty() {
-            self.tick_connections(now);
+            self.tick_paused(now);
             return;
         }
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
@@ -1981,6 +2048,10 @@ impl ServerState {
 
         // 4b–6d. Every level's phases.
         for level in self.level_ids() {
+            // Records that moved or spawned where nothing loads, in an idle level too.
+            if self.has_strays(level) {
+                self.in_level(level, true, Self::settle_strays);
+            }
             let idle = level != LevelId::OVERWORLD
                 && self
                     .level_world(level)
@@ -1988,7 +2059,11 @@ impl ServerState {
             if idle {
                 continue;
             }
-            self.in_level(level, true, |state| state.tick_level(now));
+            self.in_level(level, true, |state| {
+                state.in_level_tick = true;
+                state.tick_level(now);
+                state.in_level_tick = false;
+            });
             // Level changes the level's tick asked for (portals), before the next level.
             self.run_queued_level_work();
         }
@@ -2031,15 +2106,7 @@ impl ServerState {
 
         // 7. Rolling player saves (R66), each stamped with its level's world UUID.
         for connection in self.player_saves.due(self.tick_count) {
-            let Some(level) = self.player_level(connection) else {
-                continue;
-            };
-            // M10b (B22): the pearls are saved with the player.
-            self.in_level(level, false, |state| state.save_pearls(connection));
-            let world_uuid = self.world_uuid_of(level);
-            if let Some(player) = self.players.get(&connection) {
-                save_player(self.storage.as_ref(), world_uuid, player);
-            }
+            self.save_in_place(connection);
         }
 
         // 8. Level autosave (R76).
@@ -2055,6 +2122,19 @@ impl ServerState {
         for player in self.players.values_mut() {
             player.flush();
         }
+    }
+
+    /// Saves a player who stays in the game: their pearls (M10b B22) and the stack they ride
+    /// go with their data.
+    pub(crate) fn save_in_place(&mut self, connection: ConnectionId) {
+        let Some(level) = self.player_level(connection) else {
+            return;
+        };
+        let world_uuid = self.world_uuid_of(level);
+        self.in_level(level, false, |state| {
+            state.save_pearls(connection);
+            riding::save_player_riding(state, connection, world_uuid);
+        });
     }
 
     /// The players' tracker tick (step 6b's tracking half): team colours first, then
@@ -2101,25 +2181,13 @@ impl ServerState {
         // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
         self.file_player_proxies();
 
-        // 5. Unloads, loads, generation and autosave. Generation reads this tick's level facts
-        // (M11b D8: structure mobs' difficulty, clocks and moon).
-        let environment = self.block_changes.context.environment;
-        self.world
-            .generator
-            .set_generation_facts(plank_ports::GenerationFacts {
-                difficulty: environment.difficulty,
-                day_time: environment.day_time,
-                game_time: self.game_time(),
-                moon_brightness: environment.moon_brightness,
-            });
+        // 5. Unloads, loads, generation and autosave.
         self.lockstep_tick_start();
-        let ctx = ChunkCtx {
-            storage: self.storage.as_ref(),
-            generator: self.world.generator.as_ref(),
-            game_time: self.game_time(),
-            entities: Some(&self.block_changes.context.entities),
-        };
-        self.world.chunks.tick(self.tick_count, &ctx);
+        self.step_chunks(if self.tick_rate.runs_normally() {
+            LifecycleStep::Running
+        } else {
+            LifecycleStep::Frozen
+        });
 
         // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
         // ticking-level update always, then random ticks.
@@ -2285,7 +2353,7 @@ impl ServerState {
             .filter(|(_, p)| {
                 p.spawn.is_none()
                     && p.refusal.is_none()
-                    && self.tick_count.saturating_sub(p.since_tick) >= timeout
+                    && self.loop_ticks().saturating_sub(p.since_tick) >= timeout
             })
             .map(|(uuid, p)| (p.joiner.connection, *uuid))
             .collect();
@@ -2405,6 +2473,7 @@ impl ServerState {
                 continue;
             };
             let world_uuid = self.world_uuid_of(level);
+            self.end_exit_wait_for_save(*connection);
             let saved = self.in_level(level, false, |state| {
                 state.save_pearls(*connection);
                 // M10b (B22): the pearls leave the level with their owner (vanilla's
@@ -2502,6 +2571,14 @@ impl ServerState {
         );
     }
 
+    /// The level and player state a panic may have left half way: every player back, the
+    /// overworld worked on, no level tick or command view open.
+    fn restore_after_panic(&mut self) {
+        self.in_level_tick = false;
+        self.command_view = false;
+        self.restore_levels_after_panic();
+    }
+
     /// Recovers after a panic while handling one inbound message: the player behind it is
     /// disconnected (their quit path saves them) and everything is saved, so the loop can
     /// continue. The full save runs at most once per [`PANIC_SAVE_INTERVAL`]; a panic
@@ -2517,7 +2594,7 @@ impl ServerState {
             panic_text(payload)
         );
         let recovered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.restore_levels_after_panic();
+            self.restore_after_panic();
             if let Some(connection) = suspect {
                 if let Some(player) = self.players.get_mut(&connection) {
                     warn!("Disconnecting {} after the panic", player.name());
@@ -2538,7 +2615,7 @@ impl ServerState {
         }));
         if recovered.is_err() {
             // The recovery itself may have panicked inside a level (the quit path).
-            self.restore_levels_after_panic();
+            self.restore_after_panic();
             error!(
                 "The recovery after the panic failed as well; the shutdown sequence will save \
                  what it can"
@@ -2555,12 +2632,16 @@ impl ServerState {
             panic_text(payload)
         );
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.restore_levels_after_panic();
+            self.restore_after_panic();
             self.shutdown();
         }));
         if stopped.is_err() {
             error!("The shutdown after the panic failed as well; storage reports what was lost");
+            // What was queued before that reaches the disk before the process ends.
+            let _ = self.storage.shutdown();
         }
+        // Nothing ticks any more: the process ends, so a supervisor can restart it.
+        self.shared.fail();
     }
 }
 
@@ -2586,6 +2667,57 @@ pub(crate) fn monotonic_ms() -> i64 {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let start = EPOCH.get_or_init(Instant::now);
     i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Whether `packet` is handled for a player whose exit from the end waits: the connection,
+/// the confirmations, the client's own settings, chat and commands, and closing a menu. Moves
+/// are handled and ignored.
+fn passes_while_waiting(packet: &play::Serverbound) -> bool {
+    use play::Serverbound as S;
+    matches!(
+        packet,
+        S::KeepAlive(_)
+            | S::PingRequest(_)
+            | S::AcceptTeleportation(_)
+            | S::ChunkBatchReceived(_)
+            | S::PlayerLoaded(_)
+            | S::ClientTickEnd(_)
+            | S::ClientInformation(_)
+            | S::ClientCommand(_)
+            | S::ConfigurationAcknowledged(_)
+            | S::CookieResponse(_)
+            | S::CustomPayload(_)
+            | S::CustomClickAction(_)
+            | S::ResourcePack(_)
+            | S::SeenAdvancements(_)
+            | S::RecipeBookChangeSettings(_)
+            | S::RecipeBookSeenRecipe(_)
+            | S::Chat(_)
+            | S::ChatAck(_)
+            | S::ChatSessionUpdate(_)
+            | S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CommandSuggestion(_)
+            | S::MovePlayerPos(_)
+            | S::MovePlayerPosRot(_)
+            | S::MovePlayerRot(_)
+            | S::MovePlayerStatusOnly(_)
+            | S::PlayerInput(_)
+            | S::SetCarriedItem(_)
+            | S::ContainerClose(_)
+    )
+}
+
+/// The block prediction sequence of `packet`.
+fn predicted_sequence(packet: &play::Serverbound) -> Option<i32> {
+    use play::Serverbound as S;
+    let sequence = match packet {
+        S::PlayerAction(action) => action.sequence.0,
+        S::UseItem(used) => used.sequence.0,
+        S::UseItemOn(used) => used.sequence.0,
+        _ => return None,
+    };
+    (sequence >= 0).then_some(sequence)
 }
 
 /// Whether `packet` is `player_command` `START_FALL_FLYING` (M10b B31: it runs after the

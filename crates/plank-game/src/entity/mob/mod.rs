@@ -26,8 +26,10 @@ pub mod crossbow;
 pub mod death;
 pub mod despawn;
 pub mod drops;
+pub mod egg_config;
 pub mod equipment;
 pub mod equipment_shear;
+pub mod held;
 pub mod inventory;
 pub mod kinds;
 pub mod leash;
@@ -48,6 +50,7 @@ pub mod species;
 pub mod stab;
 pub mod state;
 pub mod steer;
+pub mod step_sounds;
 pub mod tame;
 #[cfg(test)]
 mod tests;
@@ -111,6 +114,19 @@ impl Mob {
             Species::CamelHusk(data) => data.camel.owner(),
             Species::Vex(data) => data.owner,
             _ => kinds::abstract_horse::with_horse(self, |horse| horse.tame.owner).flatten(),
+        }
+    }
+
+    /// The owner of a tamable animal (`TamableAnimal`: the wolf, the cat, the parrot and the
+    /// two nautiluses; the horse family is ownable but no tamable animal).
+    pub fn tamable_owner(&self) -> Option<u128> {
+        match &self.species {
+            Species::Wolf(data) => data.tame.owner,
+            Species::Cat(data) => data.tame.owner,
+            Species::Parrot(data) => data.tame.owner,
+            Species::Nautilus(data) => data.base.tame.owner,
+            Species::ZombieNautilus(data) => data.base.tame.owner,
+            _ => None,
         }
     }
 
@@ -390,6 +406,7 @@ pub fn eye_height_of(entity: &crate::entity::Entity) -> f32 {
         {
             crate::entity::static_entity::armor_stand::eye_height(stored, entity.base.type_id)
         }
+        crate::entity::EntityKind::Interaction(interaction) => interaction.eye_height(),
         _ => crate::entity::types::info(entity.base.type_id).map_or(0.0, |info| info.eye_height),
     }
 }

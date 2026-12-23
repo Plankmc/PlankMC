@@ -687,7 +687,7 @@ fn setworldspawn_sends_six_arguments_and_moves_the_spawn() {
     assert_eq!(sent::<SetDefaultSpawnPosition>(&bravo).len(), 2);
     assert_eq!(
         lines(&bravo)[0],
-        "[Alpha: Set the world spawn point to 1, 64, 2 [0.0]]"
+        "[Alpha: Set the world spawn point to 1, 64, 2 [0.0, 0.0] in minecraft:overworld]"
     );
     // Without arguments: the block containing the source, rotation 0 0.
     let pos = state.players[&1].pos();

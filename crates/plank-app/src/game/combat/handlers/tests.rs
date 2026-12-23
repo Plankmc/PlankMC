@@ -1095,17 +1095,24 @@ fn spectator_camera() {
     scene.clear();
     watch(&mut scene, Some(bravo));
     watch(&mut scene, Some(999_999));
+    // `handleSpectatorAction` acts only when the packet names an entity, and `setCamera`
+    // only when the camera changes.
     watch(&mut scene, None);
+    watch(&mut scene, Some(bravo));
     assert_eq!(
         decoded::<SetCamera>(&scene.alpha),
-        [
-            SetCamera {
-                camera_id: VarInt(bravo)
-            },
-            SetCamera {
-                camera_id: VarInt(alpha)
-            }
-        ]
+        [SetCamera {
+            camera_id: VarInt(bravo)
+        }]
+    );
+    // Its own id returns the view.
+    scene.clear();
+    watch(&mut scene, Some(alpha));
+    assert_eq!(
+        decoded::<SetCamera>(&scene.alpha),
+        [SetCamera {
+            camera_id: VarInt(alpha)
+        }]
     );
 }
 
@@ -1178,4 +1185,422 @@ fn damage_dealt_reaches_its_objective() {
             "minecraft:iron_sword",
         ));
     assert_eq!(used, 1, "the weapon's use");
+}
+
+/// A scene where Alpha stands in water, facing east, ready to release a Riptide I trident
+/// held in `slot`.
+fn riptide_scene(slot: &str) -> Scene {
+    let mut scene = Scene::new(30.5);
+    scene.console("setblock 0 -60 0 minecraft:water");
+    scene.console(&format!(
+        "item replace entity Alpha {slot} with \
+         minecraft:trident[minecraft:enchantments={{\"minecraft:riptide\":1}}]"
+    ));
+    scene.charge(30);
+    scene
+}
+
+/// Uses the trident for twelve ticks, releases it and runs the release's tick.
+fn riptide(scene: &mut Scene, hand: play::InteractionHand) {
+    scene.send(
+        1,
+        play::Serverbound::UseItem(play::UseItem {
+            hand,
+            sequence: VarInt(1),
+            yaw: -90.0,
+            pitch: 0.0,
+        }),
+    );
+    scene.ticks(12);
+    scene.send(
+        1,
+        play::Serverbound::PlayerAction(play::PlayerAction {
+            action: play::PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(2),
+        }),
+    );
+    assert_eq!(
+        scene.state.players[&1].living().spin_attack_ticks,
+        20,
+        "the spin started"
+    );
+    scene.ticks(1);
+}
+
+fn summon_husk(scene: &mut Scene, x: f64) -> i32 {
+    summon_husk_at(scene, x, -60.0)
+}
+
+fn summon_husk_at(scene: &mut Scene, x: f64, y: f64) -> i32 {
+    scene.console(&format!(
+        "summon minecraft:husk {x} {y} 0.5 {{NoAI:1b,NoGravity:1b,Silent:1b}}"
+    ));
+    let husk = i32::from(entity_type_id("minecraft:husk").unwrap());
+    scene
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == husk)
+        .unwrap()
+        .base
+        .id
+}
+
+/// `LivingEntity.checkAutoSpinAttack` with `Player.attack`: the spin hits a mob for 8 (less
+/// the husk's armour), ends, turns the motion back and wears the trident.
+#[test]
+fn a_riptide_spin_attacks_a_mob() {
+    for (slot, hand) in [
+        ("weapon.mainhand", play::InteractionHand::MainHand),
+        ("weapon.offhand", play::InteractionHand::OffHand),
+    ] {
+        let mut scene = riptide_scene(slot);
+        if hand == play::InteractionHand::OffHand {
+            scene.hold(1, stack("minecraft:iron_sword"));
+            scene.charge(30);
+        }
+        let husk = summon_husk(&mut scene, 2.0);
+        riptide(&mut scene, hand);
+        let health = scene.state.mob_health(husk).unwrap();
+        assert!(health > 12.0 && health < 12.3, "{slot}: {health}");
+        let player = &scene.state.players[&1];
+        assert_eq!(player.living().spin_attack_ticks, 0, "{slot}");
+        assert!(!player.is_auto_spin_attack(), "{slot}");
+        assert!(player.vitals().body.motion.x < 0.0, "{slot}");
+        let trident = if hand == play::InteractionHand::OffHand {
+            assert_eq!(player.main_hand_stack().damage(), 0, "the sword is unused");
+            player.off_hand_stack()
+        } else {
+            player.main_hand_stack()
+        };
+        // One point for the release, one for the hit.
+        assert_eq!(trident.damage(), 2, "{slot}");
+    }
+}
+
+/// Out of the travel's box a mob is not touched and the spin goes on; a wall ends it.
+#[test]
+fn a_riptide_spin_misses_a_far_mob_and_stops_on_a_wall() {
+    let mut scene = riptide_scene("weapon.mainhand");
+    let husk = summon_husk(&mut scene, 9.0);
+    riptide(&mut scene, play::InteractionHand::MainHand);
+    assert_eq!(scene.state.mob_health(husk), Some(20.0));
+    assert_eq!(scene.state.players[&1].living().spin_attack_ticks, 19);
+
+    let mut scene = riptide_scene("weapon.mainhand");
+    scene.console("fill 1 -60 0 1 -59 0 minecraft:stone");
+    riptide(&mut scene, play::InteractionHand::MainHand);
+    let player = &scene.state.players[&1];
+    assert_eq!(player.living().spin_attack_ticks, 0);
+    assert!(!player.is_auto_spin_attack());
+}
+
+/// The same attack on a player.
+#[test]
+fn a_riptide_spin_attacks_a_player() {
+    let mut scene = riptide_scene("weapon.mainhand");
+    scene.console("tp Bravo 2.0 -60 0.5");
+    riptide(&mut scene, play::InteractionHand::MainHand);
+    let health = scene.state.players[&2].living().health;
+    assert!(health > 11.9 && health < 12.1, "{health}");
+    assert_eq!(scene.state.players[&1].living().spin_attack_ticks, 0);
+}
+
+/// A husk ahead of Alpha at its own height (a release on the ground lifts the player).
+fn husk_ahead(scene: &mut Scene) -> i32 {
+    let y = scene.state.players[&1].pos().y;
+    summon_husk_at(scene, 3.5, y)
+}
+
+/// Switches Alpha to a `spear` in the second hotbar slot.
+fn switch_to_spear(scene: &mut Scene, spear: &str) {
+    scene.console(&format!(
+        "item replace entity Alpha hotbar.1 with minecraft:{spear}"
+    ));
+    scene.send(
+        1,
+        play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 1 }),
+    );
+}
+
+fn on_fire(scene: &Scene, id: i32) -> bool {
+    let entities = &scene.state.block_changes.context.entities;
+    entities.get(id).unwrap().base.remaining_fire_ticks > 0
+}
+
+/// `PiercingWeapon.attack` and `Player.stabAttack` during a Riptide spin: the spear jabs for
+/// the `attack_damage` attribute and runs its own post-attack effects; the damage
+/// enchantments are those of `getWeaponItem`, the trident.
+#[test]
+fn a_jab_during_a_riptide_spin_uses_the_spear() {
+    for spinning in [false, true] {
+        let mut scene = riptide_scene("weapon.mainhand");
+        if spinning {
+            riptide(&mut scene, play::InteractionHand::MainHand);
+        }
+        switch_to_spear(
+            &mut scene,
+            "wooden_spear[minecraft:enchantments=\
+             {\"minecraft:fire_aspect\":1,\"minecraft:sharpness\":5}]",
+        );
+        scene.ticks(14);
+        let husk = husk_ahead(&mut scene);
+        assert_eq!(scene.state.players[&1].is_auto_spin_attack(), spinning);
+        scene.send(
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action: play::PlayerActionKind::Stab,
+                pos: BlockPos::new(0, 0, 0),
+                face: 0,
+                sequence: VarInt(3),
+            }),
+        );
+        let health = scene.state.mob_health(husk).unwrap();
+        // 1 damage, and 3 more from the spear's Sharpness without the spin.
+        let expected = if spinning { 19.06 } else { 16.064 };
+        assert!((health - expected).abs() < 0.01, "{spinning}: {health}");
+        assert!(on_fire(&scene, husk), "{spinning}");
+        assert_eq!(scene.state.players[&1].main_hand_stack().damage(), 1);
+    }
+}
+
+/// Uses the item in `hand` and runs a due kinetic charge, riding east at 16 blocks a second,
+/// into a husk; the husk.
+fn charge_into_a_husk(scene: &mut Scene, hand: play::InteractionHand) -> i32 {
+    scene.send(
+        1,
+        play::Serverbound::UseItem(play::UseItem {
+            hand,
+            sequence: VarInt(4),
+            yaw: -90.0,
+            pitch: 0.0,
+        }),
+    );
+    let husk = husk_ahead(scene);
+    let player = scene.state.players.get_mut(&1).unwrap();
+    assert!(player.living().use_state.is_using(), "the spear is in use");
+    player.vitals_mut().known_movement = Vec3::new(0.8, 0.0, 0.0);
+    player.living_mut().weapons.kinetic_due = Some(20);
+    scene.state.kinetic_charge(1);
+    husk
+}
+
+/// A charge started during a spin stabs with the spear, its Fire Aspect included, and the
+/// use leaves the spin running (`startUsingItem` sets the using and hand bits only).
+#[test]
+fn a_kinetic_charge_during_a_riptide_spin_uses_the_spear() {
+    let spear = "wooden_spear[minecraft:enchantments={\"minecraft:fire_aspect\":1}]";
+    for (hand, spinning) in [
+        (play::InteractionHand::MainHand, false),
+        (play::InteractionHand::MainHand, true),
+        (play::InteractionHand::OffHand, true),
+    ] {
+        let mut scene = riptide_scene("weapon.mainhand");
+        if spinning {
+            riptide(&mut scene, play::InteractionHand::MainHand);
+        }
+        if hand == play::InteractionHand::OffHand {
+            scene.console(&format!(
+                "item replace entity Alpha weapon.offhand with minecraft:{spear}"
+            ));
+        } else {
+            switch_to_spear(&mut scene, spear);
+        }
+        scene.ticks(1);
+        let husk = charge_into_a_husk(&mut scene, hand);
+        let case = format!("{hand:?} {spinning}");
+        assert_eq!(
+            scene.state.players[&1].is_auto_spin_attack(),
+            spinning,
+            "{case}"
+        );
+        assert!(scene.state.mob_health(husk).unwrap() < 20.0, "{case}");
+        assert!(on_fire(&scene, husk), "{case}");
+    }
+}
+
+/// `ServerPlayer.getEnchantedDamage` reads `getWeaponItem`, the main hand: a charge from the
+/// off hand takes the main hand's damage enchantments.
+#[test]
+fn an_off_hand_charge_reads_the_main_hands_damage_enchantments() {
+    let health = |main_hand: &str| {
+        let mut scene = riptide_scene("weapon.mainhand");
+        scene.hold(1, stack("minecraft:stick"));
+        scene.console(&format!(
+            "item replace entity Alpha weapon.mainhand with minecraft:{main_hand}"
+        ));
+        scene.console("item replace entity Alpha weapon.offhand with minecraft:wooden_spear");
+        scene.ticks(1);
+        let husk = charge_into_a_husk(&mut scene, play::InteractionHand::OffHand);
+        scene.state.mob_health(husk).unwrap()
+    };
+    let plain = health("stick");
+    let sharp = health("stick[minecraft:enchantments={\"minecraft:sharpness\":5}]");
+    assert!(plain < 20.0, "{plain}");
+    assert!(plain - sharp > 2.5, "{plain} {sharp}");
+}
+
+/// The id of the entity `command` summons.
+fn summoned(scene: &mut Scene, command: &str) -> i32 {
+    scene.console(command);
+    scene
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .map(Entity::id)
+        .max()
+        .unwrap()
+}
+
+fn interaction_of(scene: &Scene, id: i32) -> plank_game::entity::interaction::Interaction {
+    let entity = scene.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Interaction(interaction) = &entity.kind else {
+        panic!("an interaction");
+    };
+    interaction.clone()
+}
+
+/// The sounds in `recorder`.
+fn sounds_heard(recorder: &Recorder) -> Vec<play::SoundEventRef> {
+    decoded::<play::Sound>(recorder)
+        .into_iter()
+        .map(|sound| sound.sound)
+        .collect()
+}
+
+fn sound_named(name: &str) -> play::SoundEventRef {
+    play::SoundEventRef::registry(sound_id(name).unwrap()).unwrap()
+}
+
+/// A click on an interaction is recorded with the player and the game time. Without a
+/// response nothing else happens; with one the attack goes on against a target that takes
+/// no harm: the cooldown restarts and everyone hears the harmless hit.
+#[test]
+fn an_interaction_records_clicks_and_answers_by_its_response() {
+    let mut scene = Scene::new(8.5);
+    let id = summoned(&mut scene, "summon minecraft:interaction 2.5 -60 0.5");
+    let alpha = GameProfile::offline("Alpha").id.as_u128();
+    scene.charge(30);
+    scene.clear();
+    let charged = scene.ticker();
+    scene.attack(id);
+    assert_eq!(scene.ticker(), charged);
+    assert!(sounds_heard(&scene.alpha).is_empty());
+    let attack = interaction_of(&scene, id).attack.expect("the attack");
+    assert_eq!(attack.player, alpha);
+    assert_eq!(attack.timestamp, scene.state.game_time());
+    assert_eq!(interaction_of(&scene, id).interaction, None);
+
+    scene.interact(1, id, false);
+    let used = interaction_of(&scene, id).interaction.expect("the use");
+    assert_eq!(used.player, alpha);
+    assert!(decoded::<SwingAnimation>(&scene.alpha).is_empty());
+    assert!(decoded::<SwingAnimation>(&scene.bravo).is_empty());
+
+    scene.console("data merge entity @e[type=interaction,limit=1] {response:1b}");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(id);
+    assert_eq!(scene.ticker(), 0);
+    let harmless = sound_named("minecraft:entity.player.attack.nodamage");
+    assert_eq!(sounds_heard(&scene.alpha), std::slice::from_ref(&harmless));
+    assert_eq!(sounds_heard(&scene.bravo), [harmless]);
+}
+
+/// A display takes no click a client can make: an attack sent for it only makes the
+/// harmless hit, and a spectator cannot watch from it, as it can from an interaction.
+#[test]
+fn a_display_is_not_picked_and_an_attack_on_it_is_harmless() {
+    let mut scene = Scene::new(8.5);
+    let display = summoned(&mut scene, "summon minecraft:block_display 2.5 -60 0.5");
+    let interaction = summoned(&mut scene, "summon minecraft:interaction 2.5 -60 1.5");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(display);
+    assert!(!closed(&scene.alpha));
+    assert_eq!(scene.ticker(), 0);
+    assert_eq!(
+        sounds_heard(&scene.bravo),
+        [sound_named("minecraft:entity.player.attack.nodamage")]
+    );
+
+    scene.console("gamemode spectator Alpha");
+    scene.ticks(1);
+    scene.clear();
+    for target in [display, interaction] {
+        scene.send(
+            1,
+            play::Serverbound::SpectatorAction(play::SpectatorAction {
+                target: OptionalVarInt(Some(target)),
+            }),
+        );
+    }
+    assert_eq!(
+        decoded::<SetCamera>(&scene.alpha),
+        [SetCamera {
+            camera_id: VarInt(interaction)
+        }]
+    );
+}
+
+/// `Cushion.hurtServer` refuses a player who may not build, so `Player.attack` goes on: the
+/// cooldown restarts and everyone hears the harmless hit.
+#[test]
+fn an_adventure_player_hitting_a_cushion_only_makes_the_harmless_hit() {
+    let mut scene = Scene::new(8.5);
+    scene.console("gamemode adventure Alpha");
+    let id = summoned(&mut scene, "summon minecraft:cushion 2.5 -60 0.5");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(id);
+    assert!(scene.state.block_changes.context.entities.get(id).is_some());
+    assert_eq!(scene.ticker(), 0);
+    let harmless = sound_named("minecraft:entity.player.attack.nodamage");
+    assert_eq!(sounds_heard(&scene.alpha), std::slice::from_ref(&harmless));
+    assert_eq!(sounds_heard(&scene.bravo), [harmless]);
+}
+
+/// `Wolf.mobInteract` equips a copy of one held armour: its components go with it.
+#[test]
+fn wolf_armor_keeps_the_components_of_the_held_stack() {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::components::text::Text;
+
+    let mut scene = Scene::new(8.5);
+    let uuid = GameProfile::offline("Alpha").id.as_u128();
+    let ints: Vec<String> = (0..4)
+        .rev()
+        .map(|word| {
+            #[allow(clippy::cast_possible_truncation, reason = "one word of the uuid")]
+            let word = (uuid >> (32 * word)) as u32;
+            word.cast_signed().to_string()
+        })
+        .collect();
+    let id = summoned(
+        &mut scene,
+        &format!(
+            "summon minecraft:wolf 2.5 -60 0.5 {{NoAI:1b,NoGravity:1b,Owner:[I;{}]}}",
+            ints.join(",")
+        ),
+    );
+    let mut armor = stack("minecraft:wolf_armor");
+    armor.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::literal("Plate"))),
+    );
+    scene.hold(1, armor.clone());
+    scene.interact(1, id, false);
+    let entity = scene.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("a wolf");
+    };
+    let body = mob.mob.equipment.get(EquipmentSlot::Body);
+    assert_eq!(*body, armor);
+    assert!(scene.state.players[&1].main_hand_stack().is_empty());
 }

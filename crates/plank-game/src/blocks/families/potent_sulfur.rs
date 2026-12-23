@@ -7,21 +7,17 @@
 //! * the block below is in `#minecraft:causes_continuous_geyser_eruptions` (and its fluid is
 //!   empty or a source): `continuous`;
 //! * the block below is in `#minecraft:causes_periodic_geyser_eruptions` (same fluid rule):
-//!   `erupting` stays, anything else becomes `dormant` (vanilla also resets the block entity's
-//!   countdown here; the block entity is not modelled);
+//!   `erupting` stays, anything else becomes `dormant`; a shape update that turns it dormant
+//!   from another state forgets the countdown ([`update_shape`]);
 //! * otherwise `wet`.
 //!
-//! A change to `erupting` or `continuous` starts the geyser ([`on_place`]).
-//!
-//! The geyser itself (the block entity's plume, launches and nausea) is not modelled yet.
+//! The geyser itself (countdown, launches, nausea and the start of an eruption) is
+//! [`crate::block_entity::potent_sulfur`].
 
 use plank_types::BlockPos;
 
 use super::state::{self, get, in_tag, is_water_source, with};
-use crate::blocks::sign::play_block_sound;
 use crate::world::BlockWorld;
-use crate::world::block_events::block_event;
-use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The state property.
 const PROPERTY: &str = "potent_sulfur_state";
@@ -33,24 +29,6 @@ pub const CAUSES_PERIODIC_GEYSER_ERUPTIONS: &str = "minecraft:causes_periodic_ge
 /// The state value.
 fn value(state: u16) -> Option<&'static str> {
     get(state, PROPERTY)
-}
-
-/// `PotentSulfurBlock.onPlace`, on every state change: a state that becomes an erupting or
-/// continuous geyser queues its block event, plays the start sound and posts
-/// `block_activate`.
-pub fn on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let sound = match value(state) {
-        Some("erupting") => "minecraft:block.potent_sulfur.geyser_eruption",
-        Some("continuous") => "minecraft:block.potent_sulfur.geyser_continuous_eruption",
-        _ => return,
-    };
-    block_event(world, pos, state, 0, 0);
-    play_block_sound(world, pos, sound);
-    world.post_game_event(
-        GameEvent::BLOCK_ACTIVATE,
-        block_center(pos),
-        &GameEventContext::of_state(state),
-    );
 }
 
 /// `PotentSulfurBlock.validBlockState`; see the module documentation.
@@ -73,6 +51,16 @@ pub fn valid_block_state(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u
         };
     }
     with(state, PROPERTY, "wet")
+}
+
+/// `updateShape`: [`valid_block_state`]; a geyser that turns dormant draws its next countdown
+/// afresh.
+pub fn update_shape(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    let next = valid_block_state(world.as_dyn(), state, pos);
+    if value(next) == Some("dormant") && !matches!(value(state), Some("dormant" | "erupting")) {
+        crate::block_entity::potent_sulfur::reset_countdown(world, pos);
+    }
+    next
 }
 
 #[cfg(test)]

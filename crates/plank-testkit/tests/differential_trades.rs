@@ -8,6 +8,8 @@
 //! * [`trade_take`]: `select_trade` moves the payment out of the inventory, taking the result
 //!   awards xp and counts the use; the packets, the saved villager (xp, offers) and the
 //!   offers packets are compared. The random xp orb and the throttled yes/no sound are masked.
+//! * [`trade_statistics`]: a left click, a number key and Ctrl+Q on the result: the payment
+//!   left, the villager's uses, the thrown results and the `crafted` statistic.
 //! * [`special_prices`]: gossip reputation and hero of the village discount the offers by
 //!   the source's integer/float formula, compared in the offers packet.
 //! * [`restock_demand_day`]: a brain villager trades out, restocks at its job site with
@@ -33,8 +35,11 @@
 
 use anyhow::Result;
 use plank_protocol::ids_26_3::play::clientbound as cb;
-use plank_protocol::packets::play::{MerchantOffers as OffersPacket, OpenScreen, SelectTrade};
-use plank_protocol::types::VarInt;
+use plank_protocol::packets::play::{
+    ClickType, ContainerClick, MerchantOffers as OffersPacket, OpenScreen, SelectTrade,
+    ServerboundContainerClose,
+};
+use plank_protocol::types::{HashedStack, VarInt};
 use plank_protocol::{Decode, decode_exact};
 
 use plank_nbt::Compound;
@@ -336,6 +341,93 @@ fn offer_int(entity: &Compound, key: &str) -> Option<i32> {
         .first()?
         .as_compound()?
         .int(key)
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn trade_statistics() {
+    differential("trades_statistics", |lab| {
+        Box::pin(trade_statistics_body(lab))
+    });
+}
+
+/// One click of Alpha on slot `slot` of the open merchant screen.
+async fn click_trade_slot(
+    lab: &mut Lab<'_>,
+    label: &str,
+    slot: i16,
+    button: i8,
+    input: ClickType,
+) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&ContainerClick {
+            container_id: VarInt(1),
+            state_id: VarInt(0),
+            slot,
+            button,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    lab.steps("after the click", 3).await?;
+    Ok(())
+}
+
+async fn trade_statistics_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "clear Alpha",
+        "scoreboard objectives add bread minecraft.crafted:minecraft.bread",
+    ])
+    .await?;
+    let farmer = lab
+        .summon("farmer", "villager", [2.5, -60.0, 0.5], &farmer_nbt(""))
+        .await?;
+    lab.cmd("give Alpha minecraft:emerald 8").await?;
+    lab.steps("settle", 3).await?;
+    lab.interact("open", &farmer).await?;
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&SelectTrade { item: VarInt(0) })
+        .await?;
+    lab.s.end("select", &marks).await?;
+    for (label, button, input) in [
+        ("left click", 0, ClickType::Pickup),
+        ("number key", 8, ClickType::Swap),
+        ("ctrl q", 1, ClickType::Throw),
+    ] {
+        click_trade_slot(lab, label, 2, button, input).await?;
+        // What the left click left on the cursor goes into the inventory (menu slot 10).
+        if input == ClickType::Pickup {
+            click_trade_slot(lab, "put down", 10, 0, ClickType::Pickup).await?;
+        }
+        let answer = lab.cmd("scoreboard players get Alpha bread").await?;
+        lab.out.push(format!("{label}: {answer}"));
+    }
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&ServerboundContainerClose {
+            container_id: VarInt(1),
+        })
+        .await?;
+    lab.s.end("close", &marks).await?;
+    for command in [
+        "data get entity @e[tag=m,limit=1] Offers.Recipes[0].uses",
+        "clear Alpha minecraft:emerald 0",
+        "clear Alpha minecraft:bread 0",
+        "execute if entity @e[type=item]",
+    ] {
+        let answer = lab.cmd(command).await?;
+        lab.out.push(format!("{command} -> {answer}"));
+    }
+    Ok(())
 }
 
 /// The saved tagged villager, failing the script when there is none.

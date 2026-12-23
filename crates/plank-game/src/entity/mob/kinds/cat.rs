@@ -226,11 +226,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                         },
                     );
                 }
+                cx.consume_held();
                 update(cx, |data| data.collar_color = color);
                 cx.mob_mut().mob.persistence_required = true;
                 return InteractionResult::Success(SwingSource::Client);
             }
         } else if is_food(item) && cx.mob().living.health < cx.mob().living.max_health() {
+            cx.use_player_item();
             heal_with_food(cx, item);
             return InteractionResult::Success(SwingSource::Client);
         }
@@ -243,14 +245,15 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 data.tame.sitting = !sitting;
                 data.in_sitting_pose = !sitting;
             });
-            // The toggle path uses no item officially, whatever the hand holds.
-            return InteractionResult::SuccessWithoutItem(SwingSource::Server);
+            // The toggle uses no item up.
+            return InteractionResult::Success(SwingSource::Client);
         }
         return parent;
     }
     if !tame && is_food(item) {
         // `usePlayerItem`, `tryToTame`, `setPersistenceRequired`, the eat sound, all on the
-        // server; the caller uses up the item.
+        // server.
+        cx.use_player_item();
         let success = cx.e().next_int(3) == 0;
         if success {
             update(cx, |data| {

@@ -50,6 +50,34 @@ pub enum OpenError {
         /// The stored `DataVersion`.
         found: i32,
     },
+    /// A saved-data file in an older form that Plank would have to convert.
+    #[error(
+        "Refusing to start: {} was saved at DataVersion {found} and needs a conversion that \
+         Plank does not have. Open the world once in Paper {version} and change nothing else, \
+         then stop it cleanly. Paper rewrites a saved data file only when its contents change: \
+         if the file keeps this version, change what it holds in Paper and change it back.",
+        file.display(),
+        version = plank_data::game_data::current().name()
+    )]
+    SavedDataNeedsConversion {
+        /// The refused file.
+        file: PathBuf,
+        /// The stored `DataVersion`.
+        found: i32,
+    },
+    /// A saved-data file saved by a newer version than Plank's.
+    #[error(
+        "Refusing to start: {} was saved by a newer Minecraft version (DataVersion {found}); \
+         Plank supports up to {max} and never downgrades.",
+        file.display(),
+        max = gate::current_data_version()
+    )]
+    SavedDataTooNew {
+        /// The refused file.
+        file: PathBuf,
+        /// The stored `DataVersion`.
+        found: i32,
+    },
     /// `level.dat` has an unknown storage `version`. Vanilla's message; vanilla prints the
     /// version in hexadecimal.
     #[error("Unknown data version: {0}")]

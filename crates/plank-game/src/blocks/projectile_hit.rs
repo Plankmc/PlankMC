@@ -17,7 +17,7 @@
 //! own reaction.
 //!
 //! The target block awards its `target_hit` statistic and trigger here; the bell's ring
-//! statistic remains a no-op hook; game events have no listener in Plank.
+//! statistic remains a no-op hook.
 
 use plank_items::ItemStack;
 use plank_types::{BlockPos, GameMode, Vec3};

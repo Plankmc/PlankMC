@@ -136,7 +136,15 @@ impl SculkLive {
         let kind = match kind_name {
             "minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor" => {
                 let calibrated = kind_name == "minecraft:calibrated_sculk_sensor";
-                let mut listener = VibrationListener::new(SensorUser { pos, calibrated });
+                // Paper's `Paper.ListenerRange` replaces the sensor's radius.
+                let radius =
+                    nbt.int("Paper.ListenerRange")
+                        .unwrap_or(if calibrated { 16 } else { 8 });
+                let mut listener = VibrationListener::new(SensorUser {
+                    pos,
+                    calibrated,
+                    radius,
+                });
                 if let Some(data) = nbt.compound("listener") {
                     *listener.data_mut() = VibrationData::decode(data);
                 }
@@ -180,13 +188,7 @@ impl SculkLive {
     /// The listener radius of the registry entry.
     pub fn listener_range(&self) -> i32 {
         match &self.kind {
-            SculkKind::Sensor(sensor) => {
-                if sensor.calibrated {
-                    16
-                } else {
-                    8
-                }
-            }
+            SculkKind::Sensor(sensor) => sensor.listener.user().radius,
             SculkKind::Shrieker(_) | SculkKind::Catalyst(_) => 8,
         }
     }
@@ -232,13 +234,15 @@ impl SculkLive {
 pub struct SensorUser {
     /// The sensor's position.
     pub pos: BlockPos,
-    /// Whether it is the calibrated sensor (radius 16 instead of 8).
+    /// Whether it is the calibrated sensor.
     pub calibrated: bool,
+    /// The listener radius: 8, or 16 when calibrated, unless the sensor saves its own.
+    pub radius: i32,
 }
 
 impl VibrationUser for SensorUser {
     fn listener_radius(&self) -> i32 {
-        if self.calibrated { 16 } else { 8 }
+        self.radius
     }
 
     fn position_source(&self) -> PositionSource {
@@ -790,5 +794,35 @@ mod tests {
             facts.entity.as_ref().unwrap().entity_type,
             "minecraft:zombie"
         );
+    }
+
+    /// Paper's `Paper.ListenerRange` replaces a sensor's radius.
+    #[test]
+    fn a_sensor_listens_at_its_saved_range() {
+        let phase_after_a_step = |range: Option<i32>| {
+            let mut world = MemoryWorld::new();
+            let pos = BlockPos::new(0, 0, 0);
+            with_block_entity(&mut world, pos, "sculk_sensor", "sculk_sensor");
+            if let Some(range) = range {
+                let entity = world.block_entity_mut(pos).unwrap();
+                entity.nbt.insert("Paper.ListenerRange", range);
+            }
+            assert!(crate::block_entity::ensure(&mut world, pos).is_some());
+            world.set_game_time(0);
+            world.post_game_event(
+                GameEvent::STEP,
+                Vec3::new(12.5, 0.5, 0.5),
+                &GameEventContext::default(),
+            );
+            for _ in 0..20 {
+                let now = world.game_time() + 1;
+                world.set_game_time(now);
+                ticker(&mut world, pos);
+            }
+            crate::blocks::families::state::get_int(world.state(pos), "power")
+        };
+        assert_eq!(phase_after_a_step(None), Some(0));
+        // Distance 12 at radius 16: 15 - floor(15 / 16 * 12) = 4.
+        assert_eq!(phase_after_a_step(Some(16)), Some(4));
     }
 }

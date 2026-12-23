@@ -29,6 +29,9 @@ pub struct WorldInfo {
     pub levels: Vec<LevelData>,
     /// The world spawn.
     pub spawn: SpawnPoint,
+    /// Whether the overworld is initialised: its spawn search has stored a result. `true`
+    /// for a world that does not say (vanilla's default).
+    pub initialized: bool,
     /// The game time in ticks.
     pub game_time: i64,
     /// The world clocks, in `minecraft:world_clock` registry order.
@@ -143,6 +146,7 @@ impl WorldInfo {
             random_sequences: None,
             written_by_plank: false,
             poi_ticket_repair_done: false,
+            initialized: true,
         }
     }
 }
@@ -693,6 +697,10 @@ pub struct LevelSave {
     /// records it in `level.dat` (under a key the official server does not read) so the
     /// repair never runs twice on one world; `None` leaves the record untouched.
     pub poi_ticket_repair_done: Option<bool>,
+    /// The overworld's `initialized` flag (`level.dat` and `paper/level_overrides`):
+    /// `Some(true)` only in the save that stores the spawn search's result; `None` leaves
+    /// the stored flag untouched.
+    pub initialized: Option<bool>,
 }
 
 /// Maps to save: the server-wide map documents that changed (`maps/<id>` saved-data files,
@@ -729,6 +737,7 @@ impl LevelSave {
             stopwatches: None,
             random_sequences: None,
             poi_ticket_repair_done: None,
+            initialized: None,
         }
     }
 }

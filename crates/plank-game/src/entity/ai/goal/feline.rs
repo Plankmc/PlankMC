@@ -5,9 +5,11 @@
 //! `OcelotAttackGoal` and `CatRelaxOnOwnerGoal` (with the morning gift). The pets' shared
 //! `SitWhenOrderedToGoal` and `FollowOwnerGoal` are in [`super::tame`].
 //!
-//! Not here yet (known differences): the non-tame random target goals (the target library
-//! has no tame gate) and the cat's scare of creepers (the creeper's own avoid goals already
-//! cover it).
+//! The registrations also add the hunting targets: an untamed cat goes for rabbits and baby
+//! turtles on land, an ocelot for chickens and baby turtles on land.
+//!
+//! Not here yet (known differences): the cat's scare of creepers (the creeper's own avoid
+//! goals already cover it).
 
 use plank_types::BlockPos;
 
@@ -147,7 +149,7 @@ pub fn register_cat_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
     use super::animal::{BreedGoal, PanicGoal};
     use super::look::LookAtPlayerGoal;
     use super::movement::{FloatGoal, RandomStrollGoal};
-    use super::target::EntityClass;
+    use super::target::{EntityClass, TargetSelector};
 
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
@@ -196,20 +198,39 @@ pub fn register_cat_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
         4,
         GoalKind::Feline(FelineGoal::AvoidPlayers(AvoidPlayers::cat())),
     );
+
+    let rabbit = crate::entity::types::type_id("minecraft:rabbit").unwrap_or(-1);
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::NonTameRandomTarget(super::tame::NonTameRandomTargetGoal::new(
+            EntityClass::Exact(rabbit),
+            false,
+            TargetSelector::None,
+        )),
+    );
+    targets.add(
+        1,
+        GoalKind::NonTameRandomTarget(super::tame::NonTameRandomTargetGoal::new(
+            EntityClass::Turtle,
+            false,
+            TargetSelector::TurtleBabyOnLand,
+        )),
+    );
 }
 
 /// `registerGoals` of `Ocelot`.
-pub fn register_ocelot_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
+pub fn register_ocelot_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
     use super::GoalKind;
     use super::animal::BreedGoal;
     use super::look::LookAtPlayerGoal;
     use super::movement::{FloatGoal, RandomStrollGoal};
-    use super::target::EntityClass;
+    use super::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(1, GoalKind::Float(float));
-    goals.add(3, GoalKind::Tempt(TemptGoal::new(0.6, type_id, true)));
+    goals.add(3, GoalKind::Feline(FelineGoal::Tempt(Tempt::ocelot(0.6))));
     goals.add(
         7,
         GoalKind::LeapAtTarget(super::combat::LeapAtTargetGoal::new(0.3)),
@@ -230,6 +251,26 @@ pub fn register_ocelot_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
     goals.add(
         4,
         GoalKind::Feline(FelineGoal::AvoidPlayers(AvoidPlayers::ocelot())),
+    );
+
+    let chicken = crate::entity::types::type_id("minecraft:chicken").unwrap_or(-1);
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
+            EntityClass::Exact(chicken),
+            false,
+        )),
+    );
+    targets.add(
+        1,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
+            EntityClass::Turtle,
+            10,
+            false,
+            false,
+            TargetSelector::TurtleBabyOnLand,
+        )),
     );
 }
 
@@ -502,6 +543,16 @@ impl Tempt {
         }
     }
 
+    /// `new OcelotTemptGoal(ocelot, 0.6, #ocelot_food, true)`.
+    pub fn ocelot(speed: f64) -> Self {
+        let type_id = crate::entity::types::type_id("minecraft:ocelot").unwrap_or(0);
+        Self {
+            tempt: TemptGoal::new(speed, type_id, true),
+            gate: TemptGate::Ocelot,
+            selected_player: None,
+        }
+    }
+
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
         self.tempt.flags()
@@ -515,10 +566,21 @@ impl Tempt {
         }
     }
 
-    /// Whether the kind gate allows the goal.
+    /// Whether the kind gate allows the goal: `CatTemptGoal` only for an untamed cat.
     fn gate_open(&self, cx: &AiCx<'_, '_>) -> bool {
         match self.gate {
             TemptGate::Cat => cat::data(&cx.mob.mob().species).is_some_and(|data| !data.tame.tame),
+            TemptGate::Ocelot => true,
+        }
+    }
+
+    /// `canScare` beside the goal's flag: a cat not for its selected player, an ocelot only
+    /// while it does not trust players.
+    fn can_scare(&self, cx: &AiCx<'_, '_>) -> bool {
+        match self.gate {
+            TemptGate::Cat => self
+                .selected_player
+                .is_none_or(|selected| Some(selected) != self.tempt.player),
             TemptGate::Ocelot => {
                 ocelot::data(&cx.mob.mob().species).is_some_and(|data| !data.trusting)
             }
@@ -530,14 +592,10 @@ impl Tempt {
         self.gate_open(cx) && self.tempt.can_use(cx)
     }
 
-    /// `canContinueToUse`: the kind gate, then the tempt goal with `canScare` off for the
-    /// selected player.
+    /// `canContinueToUse`: the kind gate, then the tempt goal with the kind's `canScare`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let scare = self.tempt.can_scare;
-        self.tempt.can_scare = scare
-            && self
-                .selected_player
-                .is_none_or(|selected| Some(selected) != self.tempt.player);
+        self.tempt.can_scare = scare && self.can_scare(cx);
         let keep = self.gate_open(cx) && self.tempt.can_continue(cx);
         self.tempt.can_scare = scare;
         keep
@@ -546,16 +604,28 @@ impl Tempt {
     /// `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         self.tempt.start(cx);
+        Self::mark_tempted(cx, true);
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         self.tempt.stop(cx);
+        Self::mark_tempted(cx, false);
     }
 
-    /// `tick`: the tempt goal, then the selected player by two chance draws.
+    /// Records on an ocelot whether its tempt goal runs, which its interaction asks.
+    fn mark_tempted(cx: &mut AiCx<'_, '_>, running: bool) {
+        if let Some(data) = ocelot::data_mut(&mut cx.mob.mob_mut().species) {
+            data.tempted = running;
+        }
+    }
+
+    /// `tick`: the tempt goal, then a cat's selected player by two chance draws.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         self.tempt.tick(cx);
+        if self.gate == TemptGate::Ocelot {
+            return;
+        }
         if self.selected_player.is_none() && cx.mob.e().next_int(reduced_tick_delay(600)) == 0 {
             self.selected_player = self.tempt.player;
         } else if cx.mob.e().next_int(reduced_tick_delay(500)) == 0 {

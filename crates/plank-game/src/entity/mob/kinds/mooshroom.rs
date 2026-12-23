@@ -258,12 +258,14 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
     // `itemStack.is(Items.BOWL) && !isBaby()`: stew, suspicious when effects are stored.
     if name == "minecraft:bowl" && !baby {
+        // The stew is read before the stored effects are cleared.
+        if let Some(stew) = cx.entity().and_then(stew_stack) {
+            cx.fill_held(stew, false);
+        }
         let suspicious = mooshroom(&cx.mob().species).and_then(|data| data.stew_effects.clone());
         if let Some(data) = mooshroom_mut(&mut cx.mob_mut().species) {
             data.stew_effects = None;
         }
-        // `ItemUtils.createFilledResult(itemStack, player, stew, false)` and the hand swap
-        // are the application's (the player port cannot change a hand).
         let sound = if suspicious.is_some() {
             "minecraft:entity.mooshroom.suspicious_milk"
         } else {
@@ -289,6 +291,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             return InteractionResult::Pass;
         }
         shear_with(cx, SoundSource::Players, &drops);
+        cx.wear_held(1);
         cx.world
             .post_game_event(GameEvent::SHEAR, position, &context);
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
@@ -303,13 +306,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         let stored = mooshroom(&cx.mob().species).is_some_and(|data| data.stew_effects.is_some());
         if stored {
             // The smoke particles are not sent; their draws are a documented gap.
-            return InteractionResult::SuccessWithoutItem(
-                crate::interaction::use_on::SwingSource::Client,
-            );
+            return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
         }
         if let Some(data) = mooshroom_mut(&mut cx.mob_mut().species) {
             data.stew_effects = Some(vec![effect]);
         }
+        cx.consume_held();
         play_at_self(cx, "minecraft:entity.mooshroom.eat", 2.0);
         // The effect particles are not sent; their draws are a documented gap.
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);

@@ -1147,7 +1147,7 @@ pub fn throw_item(cx: &mut MobCtx<'_>, stack: ItemStack, target: Vec3) {
 }
 
 /// `Piglin.mobInteract`: an adult not admiring, with admiring not disabled, takes one gold
-/// ingot from the player's hand (the application consumes it), holds it in its off hand,
+/// ingot from the player's hand, holds it in its off hand,
 /// admires it and stops walking.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(facts) = cx
@@ -1170,7 +1170,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         if mem.has(MemoryId::AdmiringDisabled) || mem.has(MemoryId::AdmiringItem) {
             return InteractionResult::Pass;
         }
-        hold_in_off_hand(cx, ItemStack::of(item, 1));
+        let taken = cx.take_held(player, hand);
+        hold_in_off_hand(cx, taken);
         admire(cx, mem);
         stop_walking(cx, mem);
         InteractionResult::Success(SwingSource::Client)

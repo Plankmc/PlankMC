@@ -16,8 +16,8 @@
 //!   0x08, `Marker` 0x10), poses (`Pose.{Head, Body, LeftArm, RightArm, LeftLeg, RightLeg}`),
 //!   health (`Health` clamped to the maximum, the maximum when missing), `Invisible` and
 //!   `FallFlying`; an end crystal's beam target (`beam_target`, or the older `BeamTarget`
-//!   compound) and bottom (`ShowBottom`, true when missing). A leash knot only has the common
-//!   keys.
+//!   compound) and bottom (`ShowBottom`, true when missing); a cushion's color (`color`). A
+//!   leash knot only has the common keys.
 //! * [`StaticEntity::equipment`]: an armor stand's equipment (`equipment.{mainhand, offhand,
 //!   feet, legs, chest, head, body, saddle}`, or the older `HandItems`/`ArmorItems` lists) in
 //!   slot order, empty slots left out (the pairing's `set_equipment`).
@@ -39,6 +39,7 @@ use plank_data::entities::{DataDefault, entity_type, entity_type_named};
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::scalar::DyeColor;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
@@ -51,6 +52,7 @@ use crate::world::events::SoundSource;
 use crate::world::game_event::{GameEvent, GameEventContext};
 
 pub mod armor_stand;
+pub mod cushion;
 pub mod end_crystal;
 pub mod hanging;
 pub mod place;
@@ -77,12 +79,14 @@ pub enum StaticKind {
     EndCrystal,
     /// `minecraft:leash_knot`.
     LeashKnot,
+    /// `minecraft:cushion`.
+    Cushion,
 }
 
 impl StaticKind {
     /// The kind of an entity class (the probe's class name without the package prefix);
-    /// `None` for every other class (displays, markers, interactions, cushions, mannequins,
-    /// mobs, ...).
+    /// `None` for every other class (displays, markers, interactions, mannequins, mobs,
+    /// ...).
     pub fn of_class(class: &str) -> Option<Self> {
         Some(match class {
             "decoration.ItemFrame" => Self::ItemFrame,
@@ -91,6 +95,7 @@ impl StaticKind {
             "decoration.ArmorStand" => Self::ArmorStand,
             "decoration.LeashFenceKnotEntity" => Self::LeashKnot,
             "boss.enderdragon.EndCrystal" => Self::EndCrystal,
+            "decoration.Cushion" => Self::Cushion,
             _ => return None,
         })
     }
@@ -105,11 +110,25 @@ impl StaticKind {
         Self::of_class(entity_type_named(name)?.class)
     }
 
-    /// Frames, paintings and leash knots hang on a block (`BlockAttachedEntity`).
+    /// Frames, paintings, leash knots and cushions belong to a block
+    /// (`BlockAttachedEntity`).
     pub const fn is_block_attached(self) -> bool {
         matches!(
             self,
-            Self::ItemFrame | Self::GlowItemFrame | Self::Painting | Self::LeashKnot
+            Self::ItemFrame
+                | Self::GlowItemFrame
+                | Self::Painting
+                | Self::LeashKnot
+                | Self::Cushion
+        )
+    }
+
+    /// Frames, paintings and cushions are blocks to an explosion: one hits them only when it
+    /// reaches block-like entities.
+    pub const fn is_blocklike(self) -> bool {
+        matches!(
+            self,
+            Self::ItemFrame | Self::GlowItemFrame | Self::Painting | Self::Cushion
         )
     }
 
@@ -170,6 +189,8 @@ pub enum StaticValue {
     Direction(i32),
     /// `painting_variant`: the variant's `minecraft:painting_variant` registry id.
     PaintingVariant(i32),
+    /// `dye_color`: the color's id (white 0 to black 15).
+    DyeColor(i32),
 }
 
 /// The armor stand's pose keys and their synched accessors, in index order.
@@ -244,6 +265,14 @@ fn painting_variant_id(name: &str) -> Option<i32> {
     i32::try_from(id).ok()
 }
 
+/// The id of the dye color named `name`.
+fn dye_color_id(name: &str) -> Option<i32> {
+    let index = DyeColor::ALL
+        .iter()
+        .position(|color| color.name() == name)?;
+    i32::try_from(index).ok()
+}
+
 /// Whether `value` equals the slot's definition value (`isSetToDefault`).
 fn is_default(value: &StaticValue, default: &DataDefault) -> bool {
     match (value, default) {
@@ -266,6 +295,7 @@ fn is_default(value: &StaticValue, default: &DataDefault) -> bool {
         (StaticValue::PaintingVariant(v), DataDefault::Name(d)) => {
             painting_variant_id(d) == Some(*v)
         }
+        (StaticValue::DyeColor(v), DataDefault::Name(d)) => dye_color_id(d) == Some(*v),
         (StaticValue::Component(Tag::String(text)), DataDefault::Text(d)) => text == d,
         _ => false,
     }
@@ -509,6 +539,10 @@ impl StaticEntity {
                     StaticValue::Boolean(raw.boolean("ShowBottom").unwrap_or(true)),
                 ));
             }
+            StaticKind::Cushion => {
+                let id = dye_color_id(cushion::color(self).name()).unwrap_or(0);
+                out.push(("DATA_COLOR", StaticValue::DyeColor(id)));
+            }
             StaticKind::LeashKnot => {}
         }
         out
@@ -564,13 +598,17 @@ impl StaticEntity {
 
     /// Where a teleport to `target` puts the record whose position is `current`: the target
     /// itself, or, for a block-attached entity, the block containing the target (a frame or
-    /// knot at its place on that block, a painting with its offset in its block kept).
+    /// knot at its place on that block, a painting with its offset in its block kept). A
+    /// cushion goes to the target itself and its block follows.
     /// Returns the position and the new block (block-attached entities only).
     pub fn teleport_target(&self, current: Vec3, target: Vec3) -> (Vec3, Option<BlockPos>) {
         let Some(old) = self.block_pos() else {
             return (target, None);
         };
         let new = containing(target);
+        if self.kind() == Some(StaticKind::Cushion) {
+            return (target, Some(new));
+        }
         let pos = self.hanging_pos(new).unwrap_or_else(|| {
             Vec3::new(
                 current.x + f64::from(new.x - old.x),
@@ -735,8 +773,9 @@ pub fn painting_variant_size(id: i32) -> (i32, i32) {
         .unwrap_or((1, 1))
 }
 
-/// The tick of a static entity: frames and paintings check their survival, armor stands burn
-/// and fall, an end crystal puts fire in its block in the end; the others never tick.
+/// The tick of a static entity: frames, paintings and cushions check their survival, armor
+/// stands burn and fall, an end crystal puts fire in its block in the end; the others never
+/// tick.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let kind = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(super::EntityKind::Static(stored)) => stored.kind(),
@@ -747,14 +786,15 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             hanging::tick(world, id);
         }
         Some(StaticKind::ArmorStand) => armor_stand::tick(world, id),
+        Some(StaticKind::Cushion) => cushion::tick(world, id),
         Some(StaticKind::EndCrystal) => end_crystal::tick(world, id),
         _ => {}
     }
 }
 
-/// `hurtServer` of a static entity: frames, paintings and armor stands apply their rules, an
-/// end crystal its own ([`end_crystal::hurt`], which also tells the end fight), any other kind
-/// refuses.
+/// `hurtServer` of a static entity: frames, paintings, armor stands and cushions apply their
+/// rules, an end crystal its own ([`end_crystal::hurt`], which also tells the end fight), any
+/// other kind refuses.
 pub fn hurt(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -769,6 +809,7 @@ pub fn hurt(
             hanging::hurt(world, id, source)
         }
         Some(StaticKind::ArmorStand) => armor_stand::hurt(world, id, source),
+        Some(StaticKind::Cushion) => cushion::hurt(world, id, source),
         Some(StaticKind::EndCrystal) => end_crystal::hurt(world, id, source),
         _ => false,
     }

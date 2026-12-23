@@ -51,7 +51,7 @@
 use std::collections::HashSet;
 
 use plank_data::shapes::Aabb;
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::collide::floor;
 use super::fluid::FluidHeights;
@@ -125,6 +125,15 @@ pub enum ContactAction {
     },
     /// `Entity.lavaHurt`: 4.0 `lava` unless fire immune, the burn sound on success.
     LavaHurt,
+    /// `addEffect` on a living entity unless it is invulnerable to the damage type.
+    EffectUnlessInvulnerable {
+        /// The `minecraft:mob_effect` key.
+        effect: &'static str,
+        /// The duration in ticks.
+        duration: i32,
+        /// The `minecraft:damage_type` key.
+        damage: &'static str,
+    },
     /// A burning entity lowers the layered cauldron at the position by one level (a powder
     /// snow cauldron becomes a water cauldron first).
     LowerCauldron(BlockPos),
@@ -173,6 +182,9 @@ pub struct ContactBody {
     pub landing: Option<Landing>,
     /// `remainingFireTicks`.
     pub remaining_fire_ticks: i32,
+    /// A player with the invulnerable ability: at most 1 fire tick is stored
+    /// ([`ContactBody::set_fire_ticks`]).
+    pub fire_capped: bool,
     /// `TicksFrozen`.
     pub ticks_frozen: i32,
     /// `isInPowderSnow`, set by the freeze effect for any touched block (the stored entity's
@@ -249,6 +261,7 @@ impl Default for ContactBody {
             fluid_heights: FluidHeights::default(),
             landing: None,
             remaining_fire_ticks: 0,
+            fire_capped: false,
             ticks_frozen: 0,
             in_powder_snow: false,
             stuck_speed_multiplier: Vec3::ZERO,
@@ -375,6 +388,7 @@ impl ContactBody {
             eye_height,
             on_ground: facts.on_ground,
             remaining_fire_ticks: -PLAYER_FIRE_IMMUNE_TICKS,
+            fire_capped: matches!(facts.game_mode, GameMode::Creative | GameMode::Spectator),
             alive: facts.alive,
             no_physics: facts.spectator,
             living: true,
@@ -435,8 +449,17 @@ impl ContactBody {
             ticks
         };
         if self.remaining_fire_ticks < ticks {
-            self.remaining_fire_ticks = ticks;
+            self.set_fire_ticks(ticks);
         }
+    }
+
+    /// `setRemainingFireTicks`: an invulnerable player keeps at most 1.
+    pub fn set_fire_ticks(&mut self, ticks: i32) {
+        self.remaining_fire_ticks = if self.fire_capped {
+            ticks.min(1)
+        } else {
+            ticks
+        };
     }
 
     /// `igniteForSeconds`: `floor(seconds × 20)` ticks.
@@ -546,6 +569,20 @@ impl InsideEffectCollector {
         self.direct.push(ContactAction::Hurt { kind, amount });
     }
 
+    /// An effect the block gives at once unless the entity is invulnerable to `damage`.
+    pub fn effect_unless_invulnerable(
+        &mut self,
+        effect: &'static str,
+        duration: i32,
+        damage: &'static str,
+    ) {
+        self.direct.push(ContactAction::EffectUnlessInvulnerable {
+            effect,
+            duration,
+            damage,
+        });
+    }
+
     /// The effects recorded in this step, in flush order, clearing them.
     pub fn take(&mut self) -> Vec<InsideEffect> {
         let mut effects = std::mem::take(&mut self.effects);
@@ -597,6 +634,8 @@ pub trait ContactHost {
     fn world(&mut self) -> &mut dyn BlockWorld;
     /// `hurtServer(source, amount)` on the body's entity: whether the hurt went through.
     fn hurt(&mut self, body: &mut ContactBody, source: &DamageSource, amount: f32) -> bool;
+    /// `isInvulnerableTo(source)` of the body's entity.
+    fn is_invulnerable_to(&mut self, body: &ContactBody, source: &DamageSource) -> bool;
 }
 
 /// The host over the world alone: stored entities take damage by their kind
@@ -631,6 +670,16 @@ impl ContactHost for WorldHost<'_> {
                     });
                 true
             }
+        }
+    }
+
+    fn is_invulnerable_to(&mut self, body: &ContactBody, source: &DamageSource) -> bool {
+        match body.entity {
+            EntityRef::Stored(id) => {
+                crate::entity::mob::living::is_invulnerable_to(&mut *self.0, id, source)
+            }
+            // A player's own pass runs on its tick host.
+            EntityRef::Player(_) => false,
         }
     }
 }
@@ -679,6 +728,13 @@ pub fn hurt_stored(
     if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
         return crate::entity::projectile::shulker_bullet::hurt_server(world, id);
     }
+    // Displays, interactions and markers refuse every hurt.
+    if matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker)
+    ) {
+        return false;
+    }
     // v1.0: frames, paintings and armor stands.
     if matches!(
         world.context_ref().entities.get(id).map(|e| &e.kind),
@@ -693,6 +749,7 @@ pub fn hurt_stored(
     ) {
         return crate::entity::mob::living::hurt_stored(world, id, source, amount).hurt;
     }
+    let creative = crate::entity::static_entity::is_creative_player(world.as_dyn(), source.causing);
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;
     };
@@ -705,7 +762,9 @@ pub fn hurt_stored(
         "minecraft:out_of_world" | "minecraft:generic_kill"
     );
     if !entity.base.is_alive()
-        || (entity.base.invulnerable && !bypasses)
+        || ((entity.base.invulnerable || entity.base.invulnerable_time > 0)
+            && !bypasses
+            && !creative)
         || (fire_immune && FIRE_DAMAGE.contains(&source.kind.as_str()))
     {
         return false;
@@ -964,6 +1023,17 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
             base.data.set(
                 index,
                 crate::entity::data::DataValue::Int(body.ticks_frozen),
+            );
+        }
+    }
+    // The effects the blocks gave (wither rose, open eyeblossom): `addEffect` on a mob, with
+    // its immunities.
+    for &(name, duration) in &body.added_effects {
+        if let Some(effect) = plank_data::effects::mob_effect_id(name) {
+            crate::entity::mob::living::give_effect(
+                world,
+                id,
+                crate::living::effects::MobEffectInstance::new(u32::from(effect), duration, 0),
             );
         }
     }
@@ -1286,6 +1356,15 @@ fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &Conta
             host.hurt(body, &DamageSource::of(kind), *amount);
         }
         ContactAction::LavaHurt => lava_hurt(host, body),
+        ContactAction::EffectUnlessInvulnerable {
+            effect,
+            duration,
+            damage,
+        } => {
+            if !host.is_invulnerable_to(body, &DamageSource::of(damage)) {
+                body.added_effects.push((*effect, *duration));
+            }
+        }
         ContactAction::LowerCauldron(pos) => {
             if body.is_on_fire() {
                 crate::blocks::contact::lower_cauldron_on_fire(host.world(), *pos);
@@ -1377,10 +1456,10 @@ pub fn fire_ignite(world: &mut dyn BlockWorld, body: &mut ContactBody) {
         return;
     }
     if body.remaining_fire_ticks < 0 {
-        body.remaining_fire_ticks += 1;
+        body.set_fire_ticks(body.remaining_fire_ticks + 1);
     } else if body.entity.is_player() {
         let extra = world.context().random.next_int_origin_bound(1, 3);
-        body.remaining_fire_ticks += extra;
+        body.set_fire_ticks(body.remaining_fire_ticks + extra);
     }
     if body.remaining_fire_ticks >= 0 {
         body.ignite_for_seconds(8.0);
@@ -1418,7 +1497,7 @@ pub fn burn_tick(host: &mut dyn ContactHost, body: &mut ContactBody, in_lava: bo
     if body.remaining_fire_ticks % 20 == 0 && !in_lava {
         host.hurt(body, &DamageSource::of("minecraft:on_fire"), 1.0);
     }
-    body.remaining_fire_ticks -= 1;
+    body.set_fire_ticks(body.remaining_fire_ticks - 1);
 }
 
 /// The part of `Entity.baseTick` after the fluid update for the non-living stored entity

@@ -708,9 +708,9 @@ impl NonTameRandomTargetGoal {
         tame_data(cx.mob.mob()).is_some_and(|data| !data.tame) && self.inner.can_use(cx)
     }
 
-    /// `canContinueToUse`.
+    /// `canContinueToUse`: the search's conditions again, not `TargetGoal`'s rules.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        self.inner.can_continue(cx)
+        self.inner.found_still_matches(cx)
     }
 
     /// `isInterruptable`.

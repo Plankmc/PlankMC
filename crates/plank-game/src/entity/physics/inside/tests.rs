@@ -97,6 +97,10 @@ impl ContactHost for Host {
             .push((source.kind.clone(), amount, body.remaining_fire_ticks));
         self.accept
     }
+
+    fn is_invulnerable_to(&mut self, _: &ContactBody, _: &DamageSource) -> bool {
+        false
+    }
 }
 
 /// The movement of an entity standing still at its position.

@@ -427,6 +427,7 @@ fn m11d_be_occupant_codec_round_trips() {
             exit_tick_counter: 12,
         }],
         saved_flower_pos: Some(BlockPos::new(3, 4, 5)),
+        ..BeehiveLive::default()
     };
     let mut out = Compound::new();
     live.encode(&mut out);
@@ -890,5 +891,124 @@ fn m11d_be_hive_digest_matches_the_oracle() {
             .unwrap_or_else(|| panic!("no digest for {}", case.label));
         let got = hash(&text);
         assert_eq!(&got, want, "{}", case.label);
+    }
+}
+
+/// Paper's `Bukkit.MaxEntities` is the hive's capacity (3 without it).
+#[test]
+fn a_hive_takes_bees_up_to_its_saved_capacity() {
+    let stored_after_one_more = |max: Option<i32>| {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        let state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+        world.set_block_default(pos, state, UpdateFlags::ALL);
+        let bee = Compound::new()
+            .with("entity_data", Compound::new().with("id", "minecraft:bee"))
+            .with("ticks_in_hive", 0)
+            .with("min_ticks_in_hive", 600);
+        let entity = world.block_entity_mut(pos).unwrap();
+        entity
+            .nbt
+            .insert(BEES, Tag::List(vec![Tag::Compound(bee); 3]));
+        if let Some(max) = max {
+            entity.nbt.insert("Bukkit.MaxEntities", max);
+        }
+        let id = world.add_mob("minecraft:bee", Vec3::new(0.5, 65.0, 0.5));
+        add_occupant(&mut world, pos, id);
+        hive(&mut world, pos).stored.len()
+    };
+    assert_eq!(stored_after_one_more(None), 3);
+    assert_eq!(stored_after_one_more(Some(2)), 3);
+    assert_eq!(stored_after_one_more(Some(5)), 4);
+}
+
+/// A bee nest at `pos` with two bees inside.
+fn filled_nest(world: &mut MemoryWorld, pos: BlockPos) {
+    let nest = plank_data::blocks::default_state("minecraft:bee_nest").unwrap();
+    world.set_block_default(pos, nest, UpdateFlags::ALL);
+    ensure(world, pos);
+    with_live(world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            panic!("not a beehive");
+        };
+        hive.stored = (0..2)
+            .map(|_| Occupant {
+                entity_data: Compound::new().with("id", "minecraft:bee"),
+                ticks_in_hive: 0,
+                min_ticks_in_hive: 600,
+                exit_tick_counter: 0,
+            })
+            .collect();
+    });
+    crate::block_entity::write_through(world, pos);
+}
+
+fn bee_count(world: &MemoryWorld) -> usize {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(&entity.kind, EntityKind::Mob(mob)
+                if crate::entity::mob::kinds::bee::is_bee(&mob.species))
+        })
+        .count()
+}
+
+/// Removing a hive does not let its bees out: of the block breaks, only a wither's (like the
+/// drops of TNT or a creeper) releases them.
+#[test]
+fn only_some_block_breaks_release_the_bees() {
+    use crate::loot::drops::{DropRandom, resolve_drop_resources};
+
+    let pos = BlockPos::new(2, 64, 2);
+    let far = Vec3::new(12.5, 64.0, 12.5);
+
+    let mut world = MemoryWorld::new();
+    filled_nest(&mut world, pos);
+    world.set_block_default(pos, 0, UpdateFlags::ALL);
+    assert_eq!(bee_count(&world), 0, "setblock");
+
+    for (breaker, bees) in [
+        (None, 0),
+        (Some("minecraft:ravager"), 0),
+        (Some("minecraft:wither"), 2),
+    ] {
+        let mut world = MemoryWorld::new();
+        filled_nest(&mut world, pos);
+        let id = breaker.map(|name| world.add_mob(name, far));
+        assert!(crate::world::destroy_block(
+            &mut world,
+            pos,
+            true,
+            id,
+            crate::world::flags::UPDATE_LIMIT,
+        ));
+        resolve_drop_resources(&mut world, &mut DropRandom::new(1), true);
+        assert_eq!(bee_count(&world), bees, "{breaker:?}");
+    }
+}
+
+/// `BeehiveBlock.updateShape` and `isFireNearby`: fire releases the bees, soul fire (no
+/// `FireBlock`) does not.
+#[test]
+fn fire_next_to_a_hive_releases_the_bees() {
+    let pos = BlockPos::new(2, 64, 2);
+    let beside = BlockPos::new(3, 64, 2);
+    let below = BlockPos::new(3, 63, 2);
+    let block = |name: &str| plank_data::blocks::default_state(name).unwrap();
+    for (ground, fire, bees) in [
+        ("minecraft:stone", "minecraft:fire", 2),
+        ("minecraft:soul_sand", "minecraft:soul_fire", 0),
+    ] {
+        let mut world = MemoryWorld::new();
+        filled_nest(&mut world, pos);
+        world.put(below, block(ground));
+        world.set_block_default(beside, block(fire), UpdateFlags::ALL);
+        assert_eq!(world.state(beside), block(fire));
+        assert_eq!(bee_count(&world), bees, "{fire}: the shape update");
+        // A `setChanged` next to the fire behaves the same.
+        set_changed(&mut world, pos);
+        assert_eq!(bee_count(&world), bees, "{fire}: set changed");
     }
 }

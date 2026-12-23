@@ -91,6 +91,7 @@ pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument
 pub use nbt_pretty::{to_component, to_pretty_component};
 pub use particle::ParticleArgument;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
+pub(in crate::game) use resource::is_readable_dialog;
 pub use resource::{
     ContextFloatProviderArgument, ContextIntProviderArgument, DialogArgument, DialogValue,
     DimensionArgument, DimensionId, FeatureArgument, IdentifierArgument, ProviderRef,

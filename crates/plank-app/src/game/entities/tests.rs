@@ -21,7 +21,7 @@ use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, TextComponent};
 
 use super::super::chunks::{ChunkCtx, EntitySlot};
-use super::super::tests::{Channel, Recorder, pump, state_with};
+use super::super::tests::{Channel, Recorder, pump, restarted, state_with};
 use super::super::{Inbound, ServerState};
 use super::drops::{CreativeDropThrottle, DropRate};
 use super::item::item_entity_type;
@@ -256,6 +256,7 @@ fn outbox_item_events_spawn_at_the_given_position() {
             pickup_delay: 0,
             thrower: Some(7),
             owner: Some(9),
+            motion_drawn: false,
         },
         // Resolved by the loot engine before the broadcast: never rolled here.
         WorldEvent::DropResources {
@@ -358,7 +359,7 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
         // A living entity that is no mob stays opaque (every mob type has a species now).
         opaque("minecraft:mannequin", 1.0),
         stored_item([2.5, -50.0, 2.5], [1, 2, 3, 4]),
-        opaque("minecraft:marker", 3.0),
+        opaque("minecraft:mannequin", 3.0),
     ];
     let (mut state, storage, _channel, _recorder) = ready(|storage| {
         storage.script_entities(
@@ -1879,4 +1880,829 @@ fn a_command_block_runs_at_gamemaster_level() {
         1,
         "level 2 runs"
     );
+}
+
+/// Live changes to a vehicle's common keys reach its saved compound: the tags of a command,
+/// on a vehicle loaded from disk and on a new one, and the name a minecart item gives.
+#[test]
+fn a_vehicle_saves_its_live_tags_and_name() {
+    use plank_items::ComponentType;
+    use plank_items::components::ComponentValue;
+    use plank_items::components::text::Text;
+
+    let home = ChunkPos::new(0, 0);
+    let stored = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with("Pos", doubles([2.5, -60.0, 2.5]))
+        .with("NoGravity", true)
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("CustomName", Tag::String("Kept".to_owned()))
+        .with("Tags", Tag::List(vec![Tag::String("old".to_owned())]));
+    let (mut state, storage, _channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            key(home),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: vec![stored.clone()],
+                raw: Arc::new(Compound::new()),
+            })),
+        );
+    });
+    state
+        .summon_entity(
+            "minecraft:oak_chest_boat",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:hopper_minecart").unwrap(), 1);
+    stack.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::literal("Sorter"))),
+    );
+    plank_game::entity::vehicle::minecart::spawn_from_stack(
+        &mut state.level_blocks(),
+        plank_game::entity::vehicle::record::MinecartKind::Hopper,
+        plank_types::Vec3::new(4.5, -60.0, 4.5),
+        plank_types::Vec3::ZERO,
+        &stack,
+    )
+    .unwrap();
+    for line in [
+        "tag @e[type=minecraft:oak_boat] remove old",
+        "tag @e[type=minecraft:oak_boat] add shop",
+        "tag @e[type=minecraft:oak_chest_boat] add shop",
+    ] {
+        state.handle(
+            Inbound::Console {
+                line: line.to_owned(),
+            },
+            Instant::now(),
+        );
+    }
+    state.refresh_store_records();
+    save_and_write(&mut state, &storage);
+    let saved = storage.entities(key(home)).unwrap().entities;
+    let by_id = |id: &str| {
+        saved
+            .iter()
+            .find(|e| e.string("id") == Some(id))
+            .unwrap_or_else(|| panic!("{id} in {saved:?}"))
+    };
+    let shop = Tag::List(vec![Tag::String("shop".to_owned())]);
+    assert_eq!(by_id("minecraft:oak_boat").get("Tags"), Some(&shop));
+    assert_eq!(
+        by_id("minecraft:oak_boat").get("CustomName"),
+        Some(&Tag::String("Kept".to_owned()))
+    );
+    assert_eq!(by_id("minecraft:oak_chest_boat").get("Tags"), Some(&shop));
+    assert_eq!(
+        by_id("minecraft:hopper_minecart").get("CustomName"),
+        Some(&Tag::String("Sorter".to_owned()))
+    );
+}
+
+/// Where the moved pig goes: chunk [6, -2], outside the player's view.
+const AWAY: &str = "100.5 70 -30.5";
+const STILL: &str = "{NoGravity:1b,NoAI:1b}";
+
+fn console(state: &mut ServerState, line: &str) {
+    state.handle(
+        Inbound::Console {
+            line: line.to_owned(),
+        },
+        Instant::now(),
+    );
+}
+
+fn settle(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
+    for _ in 0..4 {
+        state.tick(Instant::now());
+        pump(state, storage, channel);
+    }
+}
+
+/// The ids of what the chunk's stored entity slot holds.
+fn on_disk(storage: &MemoryStorage, key: ChunkKey) -> Vec<String> {
+    storage.entities(key).map_or_else(Vec::new, |save| {
+        save.entities
+            .iter()
+            .filter_map(|e| e.string("id").map(str::to_owned))
+            .collect()
+    })
+}
+
+fn home() -> ChunkKey {
+    key(ChunkPos::new(0, 0))
+}
+
+fn away() -> ChunkKey {
+    key(ChunkPos::new(6, -2))
+}
+
+/// A server whose chunk [0, 0] holds a saved, unmoving pig, and whose chunk [6, -2], not
+/// loaded, already holds another entity.
+fn pig_at_home() -> (ServerState, Arc<MemoryStorage>, Channel) {
+    let (mut state, storage, channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            away(),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: vec![opaque("minecraft:elsewhere", 100.5)],
+                raw: Arc::new(Compound::new()),
+            })),
+        );
+    });
+    console(
+        &mut state,
+        &format!("summon minecraft:pig 0.5 -60 0.5 {STILL}"),
+    );
+    console(&mut state, "save-all");
+    pump(&mut state, &storage, &channel);
+    assert_eq!(on_disk(&storage, home()), ["minecraft:pig"]);
+    storage.clear_requests();
+    (state, storage, channel)
+}
+
+/// `/tp` into a chunk nothing loads: the chunk's slot is read once and written with the pig
+/// beside what it held, and the chunk left behind is written without it. A kill before that
+/// leaves the pig where it was, a kill after it leaves it only where it went.
+#[test]
+fn an_entity_moved_into_an_unloaded_chunk_is_saved_there() {
+    let (mut state, storage, channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    // A kill now: still one pig on disk.
+    assert_eq!(on_disk(&storage, home()), ["minecraft:pig"]);
+    assert!(storage.entities(away()).is_none());
+
+    settle(&mut state, &storage, &channel);
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+    assert_eq!(state.block_changes.context.entities.iter().count(), 0);
+    assert_eq!(
+        count_loads(&storage, away()),
+        1,
+        "read once, not every tick"
+    );
+
+    // The reload: a player at the destination finds the one pig.
+    drop(state);
+    let mut state = restarted(&storage, info(), &[]);
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 7,
+            profile: GameProfile::offline("Bea"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &channel);
+    console(&mut state, &format!("tp Bea {AWAY}"));
+    settle(&mut state, &storage, &channel);
+    let pig_type = plank_game::entity::types::type_id("minecraft:pig").unwrap();
+    let pigs = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|e| e.base.type_id == pig_type)
+        .count();
+    assert_eq!(pigs, 1);
+}
+
+fn count_loads(storage: &MemoryStorage, wanted: ChunkKey) -> usize {
+    storage
+        .requests()
+        .iter()
+        .filter(|r| **r == Request::LoadChunk(wanted))
+        .count()
+}
+
+/// A stop before any tick writes the destination from the stop itself.
+#[test]
+fn a_stop_right_after_a_move_saves_the_entity_where_it_went() {
+    let (mut state, storage, _channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    state.shutdown();
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+}
+
+/// What `/save-all` reports saved is on disk: an entity moved just before into a chunk
+/// nothing loads is there once, also with no tick in between (a paused server).
+#[test]
+fn save_all_right_after_a_move_saves_the_entity_where_it_went() {
+    let (mut state, storage, channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    console(&mut state, "save-all flush");
+    pump(&mut state, &storage, &channel);
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+    assert_eq!(state.block_changes.context.entities.iter().count(), 0);
+}
+
+/// The same while the destination is on its way: being read for the pig, or wanted and not
+/// read, being read, or being generated. No state ends with a second pig or none.
+#[test]
+fn save_all_while_the_destination_loads_keeps_one_entity() {
+    // Whether the chunk is force loaded, whether its load was issued, and delivered.
+    for case @ (wanted, issued, delivered) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let (mut state, storage, channel) = pig_at_home();
+        let teleport = format!("tp @e[type=minecraft:pig] {AWAY}");
+        console(
+            &mut state,
+            if wanted {
+                "forceload add 100 -30"
+            } else {
+                &teleport
+            },
+        );
+        if issued {
+            state.tick(Instant::now());
+        }
+        if delivered {
+            pump(&mut state, &storage, &channel);
+        }
+        if wanted {
+            console(&mut state, &teleport);
+        }
+        console(&mut state, "save-all");
+        // Storage writes, and answers the load that was in flight.
+        pump(&mut state, &storage, &channel);
+        assert!(on_disk(&storage, home()).is_empty(), "{case:?}");
+        assert_eq!(
+            on_disk(&storage, away()),
+            ["minecraft:elsewhere", "minecraft:pig"],
+            "{case:?}"
+        );
+
+        settle(&mut state, &storage, &channel);
+        console(&mut state, "save-all");
+        pump(&mut state, &storage, &channel);
+        assert!(on_disk(&storage, home()).is_empty(), "{case:?}");
+        assert_eq!(
+            on_disk(&storage, away()),
+            ["minecraft:elsewhere", "minecraft:pig"],
+            "{case:?}"
+        );
+        assert_eq!(
+            state.block_changes.context.entities.iter().count(),
+            usize::from(wanted),
+            "{case:?}"
+        );
+    }
+}
+
+/// An entity summoned where nothing loads is saved there, also in a level with no player.
+#[test]
+fn an_entity_summoned_into_an_unloaded_chunk_is_saved() {
+    use super::super::tests::levels::{run, state_with_levels, three_levels};
+    let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    console(
+        &mut state,
+        &format!("execute in minecraft:the_nether run summon minecraft:pig 1000 64 1000 {STILL}"),
+    );
+    console(
+        &mut state,
+        &format!("summon minecraft:pig 1000 64 1000 {STILL}"),
+    );
+    run(&mut state, &storage, &channel, 4);
+    let at = ChunkPos::new(62, 62);
+    for level in [LevelId::OVERWORLD, LevelId::NETHER] {
+        assert_eq!(
+            on_disk(&storage, ChunkKey::new(level, at)),
+            ["minecraft:pig"],
+            "{level:?}"
+        );
+    }
+}
+
+/// Displays, interactions and markers through commands, packets and stored chunks.
+mod displays {
+    use plank_game::entity::{Entity, nbt};
+    use plank_protocol::packets::play::{InteractionHand, SetPassengers, UseItem};
+
+    use super::*;
+
+    fn run(state: &mut ServerState, command: &str) -> String {
+        let (reply, answer) = flume::unbounded();
+        state.rcon_command(1, command, reply);
+        answer.try_recv().unwrap_or_default()
+    }
+
+    /// The ids of the records of type `name`, in id order.
+    fn ids_of(state: &ServerState, name: &str) -> Vec<i32> {
+        let type_id = plank_game::entity::types::type_id(name).unwrap();
+        let mut ids: Vec<i32> = state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|e| e.base.type_id == type_id)
+            .map(Entity::id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn only(state: &ServerState, name: &str) -> i32 {
+        match ids_of(state, name).as_slice() {
+            [id] => *id,
+            ids => panic!("one {name}, found {ids:?}"),
+        }
+    }
+
+    fn entity(state: &ServerState, id: i32) -> &Entity {
+        state.block_changes.context.entities.get(id).unwrap()
+    }
+
+    fn saved(state: &ServerState, id: i32) -> Compound {
+        nbt::encode(entity(state, id)).unwrap()
+    }
+
+    fn clear(recorder: &Recorder) {
+        recorder.0.lock().unwrap().clear();
+    }
+
+    /// The indices of each `set_entity_data` of `id` since the last clear.
+    fn data_sent(recorder: &Recorder, id: i32) -> Vec<Vec<u8>> {
+        packets(recorder)
+            .into_iter()
+            .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+            .map(|(_, body)| decode::<SetEntityData>(&body))
+            .filter(|data| data.entity_id.0 == id)
+            .map(|data| data.items.iter().map(|item| item.index).collect())
+            .collect()
+    }
+
+    fn passengers_sent(recorder: &Recorder, vehicle: i32) -> Option<Vec<i32>> {
+        packets(recorder)
+            .into_iter()
+            .filter(|(kind, _)| *kind == cb::SET_PASSENGERS)
+            .map(|(_, body)| decode::<SetPassengers>(&body))
+            .filter(|packet| packet.vehicle.0 == vehicle)
+            .map(|packet| packet.passengers.iter().map(|id| id.0).collect())
+            .next_back()
+    }
+
+    #[test]
+    fn a_display_pairs_with_its_settings_and_sends_each_change_once() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:block_display 0.5 -59 0.5 \
+             {block_state:\"minecraft:stone\",view_range:2f,Rotation:[90f,0f]}",
+        );
+        let id = only(&state, "minecraft:block_display");
+        let sent = packets(&recorder);
+        let kinds: Vec<i32> = sent.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                cb::BUNDLE_DELIMITER,
+                cb::ADD_ENTITY,
+                cb::SET_ENTITY_DATA,
+                cb::BUNDLE_DELIMITER
+            ]
+        );
+        let add: AddEntity = decode(&sent[1].1);
+        assert_ne!(add.yaw, 0);
+        assert_eq!(add.head_yaw, 0, "a display has no head yaw");
+        assert_eq!(data_sent(&recorder, id), [vec![17, 23]]);
+
+        clear(&recorder);
+        state.tick(Instant::now());
+        assert_eq!(data_sent(&recorder, id), [vec![8, 17, 23]]);
+        clear(&recorder);
+        for _ in 0..70 {
+            state.tick(Instant::now());
+        }
+        assert!(data_sent(&recorder, id).is_empty());
+
+        // A value back at its default is still sent, with the interpolation start.
+        run(
+            &mut state,
+            "data merge entity @e[type=block_display,limit=1] {view_range:1f}",
+        );
+        clear(&recorder);
+        state.tick(Instant::now());
+        assert_eq!(data_sent(&recorder, id), [vec![8, 17]]);
+    }
+
+    #[test]
+    fn a_marker_is_never_sent() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:marker 0.5 -59 0.5 {data:{a:1}}",
+        );
+        let id = only(&state, "minecraft:marker");
+        state.tick(Instant::now());
+        run(
+            &mut state,
+            "data merge entity @e[type=marker,limit=1] {data:{b:2}}",
+        );
+        run(&mut state, "tp @e[type=marker] 2 -59 2");
+        state.tick(Instant::now());
+        let data = saved(&state, id);
+        assert_eq!(data.compound("data").and_then(|d| d.int("b")), Some(2));
+        assert_eq!(data.numbers("Pos").unwrap(), [2.5, -59.0, 2.5]);
+        run(&mut state, "kill @e[type=marker]");
+        state.tick(Instant::now());
+        assert!(ids_of(&state, "minecraft:marker").is_empty());
+        let about_entities: Vec<i32> = ids(&recorder)
+            .into_iter()
+            .filter(|kind| {
+                [
+                    cb::ADD_ENTITY,
+                    cb::REMOVE_ENTITIES,
+                    cb::ENTITY_POSITION_SYNC,
+                    cb::SET_ENTITY_MOTION,
+                ]
+                .contains(kind)
+            })
+            .collect();
+        assert!(about_entities.is_empty(), "{about_entities:?}");
+        assert!(data_sent(&recorder, id).is_empty());
+
+        // A display in the same place is sent.
+        run(&mut state, "summon minecraft:block_display 0.5 -59 0.5");
+        assert!(ids(&recorder).contains(&cb::ADD_ENTITY));
+    }
+
+    #[test]
+    fn a_text_display_resolves_its_text_on_load_and_keeps_it() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:text_display 0.5 -59 0.5 {text:{selector:\"@s\"}}",
+        );
+        let id = only(&state, "minecraft:text_display");
+        let text = |state: &ServerState| format!("{:?}", saved(state, id).get("text").unwrap());
+        let resolved = text(&state);
+        assert!(!resolved.contains("selector"), "{resolved}");
+        assert!(
+            resolved.contains("entity.minecraft.text_display"),
+            "{resolved}"
+        );
+
+        run(
+            &mut state,
+            "data remove entity @e[type=text_display,limit=1] text",
+        );
+        assert_eq!(text(&state), resolved, "a load without a text keeps it");
+
+        run(&mut state, "scoreboard objectives add pts dummy");
+        run(
+            &mut state,
+            "scoreboard players set @e[type=text_display] pts 4711",
+        );
+        run(
+            &mut state,
+            "data modify entity @e[type=text_display,limit=1] text set value \
+             {score:{name:\"*\",objective:\"pts\"}}",
+        );
+        let scored = text(&state);
+        assert!(scored.contains("4711"), "{scored}");
+        assert!(!scored.contains("objective"), "{scored}");
+
+        run(
+            &mut state,
+            "summon minecraft:marker 0 0 0 {CustomName:\"atorigin\"}",
+        );
+        run(
+            &mut state,
+            "summon minecraft:text_display 0.5 -59 3.5 \
+             {Tags:[\"near\"],text:{selector:\"@e[type=marker,distance=..1]\"}}",
+        );
+        let near = run(&mut state, "data get entity @e[tag=near,limit=1] text");
+        assert!(near.contains("atorigin"), "{near}");
+    }
+
+    #[test]
+    fn stored_entities_of_a_chunk_load_show_and_save_their_keys() {
+        let home = ChunkPos::new(0, 0);
+        let base = |id: &str, x: f64| {
+            Compound::new()
+                .with("id", id)
+                .with("Pos", doubles([x, -59.0, 1.5]))
+                .with("Paper.Origin", doubles([x, -59.0, 1.5]))
+                .with("Tags", Tag::List(vec![Tag::String("kept".to_owned())]))
+        };
+        let click = Compound::new()
+            .with("player", Tag::IntArray(vec![1, 2, 3, 4]))
+            .with("timestamp", 9_i64);
+        let stored = vec![
+            base("minecraft:block_display", 1.5)
+                .with("block_state", "minecraft:stone")
+                .with("teleport_duration", 90_i32),
+            base("minecraft:item_display", 2.5)
+                .with(
+                    "item",
+                    Compound::new()
+                        .with("id", "minecraft:apple")
+                        .with("count", 1_i32),
+                )
+                .with("item_display", "head"),
+            base("minecraft:text_display", 3.5)
+                .with("text", Compound::new().with("selector", "@s"))
+                .with("alignment", "left"),
+            base("minecraft:interaction", 4.5)
+                .with("width", 2.0_f32)
+                .with("attack", click.clone()),
+            base("minecraft:marker", 5.5).with("data", Compound::new().with("n", 5_i32)),
+        ];
+        let (mut state, storage, _channel, recorder) = ready(|storage| {
+            storage.script_entities(
+                key(home),
+                EntityLoadResult::Loaded(Box::new(StoredEntities {
+                    entities: stored.clone(),
+                    raw: Arc::new(Compound::new().with("DataVersion", 4790_i32)),
+                })),
+            );
+        });
+        clear(&recorder);
+        state.tick(Instant::now());
+        for name in [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+            "minecraft:interaction",
+        ] {
+            let id = only(&state, name);
+            assert_eq!(state.tracking.entity_viewers(id), [1], "{name}");
+        }
+        only(&state, "minecraft:marker");
+
+        state.refresh_store_records();
+        storage.clear_requests();
+        save_and_write(&mut state, &storage);
+        let written = storage.entities(key(home)).expect("entity save").entities;
+        assert_eq!(written.len(), stored.len());
+        for before in &stored {
+            let name = before.string("id").unwrap();
+            let after = written
+                .iter()
+                .find(|c| c.string("id") == Some(name))
+                .unwrap();
+            for (key, _) in before.iter() {
+                assert!(after.contains_key(key), "{name} lost {key}");
+            }
+        }
+        let of = |name: &str| {
+            written
+                .iter()
+                .find(|c| c.string("id") == Some(name))
+                .unwrap()
+        };
+        assert_eq!(
+            of("minecraft:block_display").int("teleport_duration"),
+            Some(59)
+        );
+        assert_eq!(
+            of("minecraft:item_display").string("item_display"),
+            Some("head")
+        );
+        assert_eq!(
+            of("minecraft:text_display").string("alignment"),
+            Some("left")
+        );
+        let text = format!("{:?}", of("minecraft:text_display").get("text"));
+        assert!(!text.contains("selector"), "{text}");
+        assert_eq!(of("minecraft:interaction").compound("attack"), Some(&click));
+        assert_eq!(
+            of("minecraft:marker")
+                .compound("data")
+                .and_then(|d| d.int("n")),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn displays_carry_and_ride_and_nothing_rides_a_marker() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:item_display 0.5 -59 0.5 \
+             {Passengers:[{id:\"minecraft:block_display\"},{id:\"minecraft:interaction\"}]}",
+        );
+        let vehicle = only(&state, "minecraft:item_display");
+        let riders = entity(&state, vehicle).base.passenger_ids.clone();
+        assert_eq!(riders.len(), 2);
+        state.tick(Instant::now());
+        state.tick(Instant::now());
+        assert_eq!(passengers_sent(&recorder, vehicle), Some(riders.clone()));
+        for rider in riders {
+            assert_eq!(entity(&state, rider).base.vehicle, Some(vehicle));
+            assert_eq!(
+                entity(&state, rider).base.pos,
+                entity(&state, vehicle).base.pos
+            );
+        }
+
+        run(
+            &mut state,
+            "summon minecraft:marker 2.5 -59 2.5 {Passengers:[{id:\"minecraft:text_display\"}]}",
+        );
+        let marker = only(&state, "minecraft:marker");
+        assert!(ids_of(&state, "minecraft:text_display").is_empty());
+        run(
+            &mut state,
+            "summon minecraft:pig 4.5 -59 4.5 {NoAI:1b,NoGravity:1b}",
+        );
+        let pig = only(&state, "minecraft:pig");
+        run(
+            &mut state,
+            "ride @e[type=pig,limit=1] mount @e[type=marker,limit=1]",
+        );
+        assert_eq!(entity(&state, pig).base.vehicle, None);
+        clear(&recorder);
+        run(
+            &mut state,
+            "ride @e[type=marker,limit=1] mount @e[type=pig,limit=1]",
+        );
+        assert_eq!(entity(&state, marker).base.vehicle, Some(pig));
+        state.tick(Instant::now());
+        assert_eq!(passengers_sent(&recorder, pig), Some(vec![marker]));
+    }
+
+    #[test]
+    fn an_item_command_changes_an_item_display_and_always_resends_the_stack() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(&mut state, "summon minecraft:item_display 0.5 -59 0.5");
+        let id = only(&state, "minecraft:item_display");
+        state.tick(Instant::now());
+        for _ in 0..2 {
+            run(
+                &mut state,
+                "item replace entity @e[type=item_display,limit=1] contents with minecraft:apple",
+            );
+            clear(&recorder);
+            state.tick(Instant::now());
+            assert_eq!(data_sent(&recorder, id), [vec![23]]);
+        }
+        let data = saved(&state, id);
+        let item = data.compound("item").expect("the item is saved");
+        assert_eq!(item.string("id"), Some("minecraft:apple"));
+    }
+
+    #[test]
+    fn selectors_take_the_box_of_an_interaction_from_its_size() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:interaction 10.5 -59 10.5 {width:4f,height:2f,Tags:[\"wide\"]}",
+        );
+        run(
+            &mut state,
+            "summon minecraft:interaction 4.5 -59 10.5 {Tags:[\"small\"]}",
+        );
+        let found = |state: &mut ServerState, tag: &str, x: i32| {
+            let target = BlockPos::new(x, -50, 0);
+            run(
+                state,
+                &format!(
+                    "execute positioned {x} -58 10 if entity @e[tag={tag},dx=0,dy=0,dz=0] \
+                     run setblock {x} -50 0 minecraft:stone"
+                ),
+            );
+            state_at(state, target) == stone_state()
+        };
+        // Past the one-block box an interaction has by default.
+        assert!(found(&mut state, "wide", 11));
+        assert!(!found(&mut state, "small", 6));
+    }
+
+    #[test]
+    fn an_interaction_over_the_eyes_keeps_a_boat_from_being_placed() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        let feet = state.players[&1].pos();
+        #[allow(clippy::cast_possible_truncation, reason = "a small block position")]
+        let (x, y, z) = (
+            feet.x.floor() as i32,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        run(
+            &mut state,
+            &format!(
+                "fill {} {} {} {} {} {} minecraft:stone",
+                x - 5,
+                y - 1,
+                z - 5,
+                x + 5,
+                y - 1,
+                z + 5
+            ),
+        );
+        run(
+            &mut state,
+            "item replace entity Alex weapon.mainhand with minecraft:oak_boat",
+        );
+        run(
+            &mut state,
+            &format!(
+                "summon minecraft:interaction {} {} {} {{width:2f,height:3f}}",
+                feet.x, feet.y, feet.z
+            ),
+        );
+        let place = |state: &mut ServerState| {
+            state.handle(
+                Inbound::Packet {
+                    connection: 1,
+                    packet: play::Serverbound::UseItem(UseItem {
+                        hand: InteractionHand::MainHand,
+                        sequence: VarInt(1),
+                        yaw: 0.0,
+                        pitch: 45.0,
+                    }),
+                },
+                Instant::now(),
+            );
+            state.tick(Instant::now());
+        };
+        place(&mut state);
+        assert!(ids_of(&state, "minecraft:oak_boat").is_empty());
+        run(&mut state, "kill @e[type=interaction]");
+        state.tick(Instant::now());
+        place(&mut state);
+        assert_eq!(ids_of(&state, "minecraft:oak_boat").len(), 1);
+    }
+}
+
+/// The default every synched slot goes back to is one the wire form accepts, and a 26.3
+/// session can be told it too.
+#[test]
+fn every_reset_slot_reaches_a_client_of_both_versions() {
+    use plank_data::GameVersion;
+    use plank_game::entity::data::{self, DataValue, SynchedData};
+    use plank_protocol::version::VersionAdapter;
+
+    crate::install_protocol_hooks();
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for session in [GameVersion::V26_3, GameVersion::V26_4] {
+        let adapter = VersionAdapter::new(session);
+        for type_id in 0..plank_data::entities::ENTITY_TYPES.len() {
+            let type_id = i32::try_from(type_id).unwrap();
+            // The session learns the type from `add_entity`, which picks its slot indices.
+            let add = plank_protocol::encode_packet(&AddEntity {
+                entity_id: VarInt(type_id),
+                uuid: uuid::Uuid::nil(),
+                entity_type: VarInt(type_id),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                velocity: plank_protocol::types::LpVec3::default(),
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: VarInt(0),
+            })
+            .unwrap();
+            if adapter
+                .clientbound(plank_protocol::State::Play, &add)
+                .is_err()
+            {
+                // A type this version does not have is never sent to it.
+                assert_eq!(session, GameVersion::V26_3, "type {type_id}");
+                continue;
+            }
+            for slot in data::layout(type_id).unwrap() {
+                // Nothing writes a mannequin's profile, and its wire form is not modelled.
+                if slot.serializer_name() == "resolvable_profile" {
+                    continue;
+                }
+                let what = format!("{session:?} type {type_id} {}", slot.name);
+                let mut synched = SynchedData::default();
+                synched.set(slot.index, DataValue::Encoded(vec![0x7f]));
+                synched.pack_dirty();
+                synched.reset(slot.index);
+                let items = super::wire_values(type_id, &synched.pack_dirty_typed(type_id));
+                assert_eq!(items.len(), 1, "{what}");
+                let packet = plank_protocol::encode_packet(&SetEntityData {
+                    entity_id: VarInt(type_id),
+                    items,
+                })
+                .unwrap();
+                adapter
+                    .clientbound(plank_protocol::State::Play, &packet)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+            }
+        }
+    }
 }

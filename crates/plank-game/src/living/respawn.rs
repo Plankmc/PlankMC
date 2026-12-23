@@ -972,7 +972,8 @@ pub fn world_spawn_unloaded_chunk(
             return None;
         }
     }
-    None
+    // No candidate: `fixupSpawnHeight` reads the spawn column.
+    (!world.is_loaded(BlockPos::new(spawn.x, world.min_y(), spawn.z))).then(|| spawn.chunk())
 }
 
 /// One candidate column of the spawn search (`getLevelRespawnPos` and

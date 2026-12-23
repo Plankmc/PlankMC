@@ -115,6 +115,15 @@ fn pos_of(answer: &str) -> Option<[f64; 3]> {
     Some([values.next()?, values.next()?, values.next()?])
 }
 
+/// The position of the entity tagged `tag` in the running server. A boat a player rides is
+/// saved with the player, not with its chunk.
+async fn live_pos(script: &mut TickScript<'_>, tag: &str) -> Result<[f64; 3]> {
+    let answer = script
+        .command(&format!("data get entity @e[tag={tag},limit=1] Pos"))
+        .await?;
+    pos_of(&answer).with_context(|| format!("the position of {tag}: {answer:?}"))
+}
+
 fn pos(e: &Compound) -> Result<[f64; 3]> {
     let p = e.numbers("Pos").context("no Pos")?;
     ensure!(p.len() == 3, "Pos {p:?}");
@@ -280,8 +289,7 @@ fn boat_paddled_by_input() {
             // A player-driven boat is client-authoritative: holding the forward key
             // alone does not move it on the server (measured against Paper: the
             // client steers and moves it, and reports each move with `move_vehicle`).
-            let saved = script.saved_entity_list(&chunks_around(0, 0, 1)).await?;
-            let mounted = pos(find(&saved, "m")?)?;
+            let mounted = live_pos(script, "m").await?;
             let alpha_answer = script.command("data get entity Alpha Pos").await?;
             let alpha_pos = pos_of(&alpha_answer)
                 .with_context(|| format!("Alpha's position: {alpha_answer:?}"))?;
@@ -296,8 +304,7 @@ fn boat_paddled_by_input() {
                 })
                 .await?;
             script.run_ticks("paddle", 40).await?;
-            let saved = script.saved_entity_list(&chunks_around(0, 0, 1)).await?;
-            let held = pos(find(&saved, "m")?)?;
+            let held = live_pos(script, "m").await?;
             ensure!(
                 (held[0] - mounted[0]).abs() < 1.0e-6
                     && (held[1] - mounted[1]).abs() < 1.0e-6
@@ -326,9 +333,7 @@ fn boat_paddled_by_input() {
                 .send(&PlayerInput { flags: 0 })
                 .await?;
             script.run_ticks("coast", 5).await?;
-            let saved = script.saved_entity_list(&chunks_around(0, 0, 1)).await?;
-            let boat = find(&saved, "m")?;
-            let p = pos(boat)?;
+            let p = live_pos(script, "m").await?;
             let distance = (p[0] - mounted[0]).hypot(p[2] - mounted[2]);
             let corrections = script
                 .players()

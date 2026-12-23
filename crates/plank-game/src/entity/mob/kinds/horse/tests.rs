@@ -2062,3 +2062,151 @@ fn feeding_a_horse_by_hand_posts_eat() {
         [GameEvent::ENTITY_INTERACT]
     );
 }
+
+/// `makeMad`: each mount rears with its own angry sound; the skeleton horse rears in
+/// silence and draws no pitch.
+#[test]
+fn each_mount_has_its_angry_sound() {
+    use crate::entity::events::EntityEvent;
+    use crate::interaction::place_context::Hand;
+
+    for (kind, baby, angry) in [
+        ("horse", false, Some("minecraft:entity.horse.angry")),
+        ("horse", true, Some("minecraft:entity.baby_horse.angry")),
+        ("donkey", false, Some("minecraft:entity.donkey.angry")),
+        ("donkey", true, Some("minecraft:entity.donkey.angry")),
+        ("mule", false, Some("minecraft:entity.mule.angry")),
+        (
+            "zombie_horse",
+            false,
+            Some("minecraft:entity.zombie_horse.angry"),
+        ),
+        ("skeleton_horse", false, None),
+    ] {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob(&format!("minecraft:{kind}"), AT);
+        if baby && let Some(entity) = world.context().entities.get_mut(id) {
+            crate::entity::mob::breeding::set_age_of(entity, -24_000);
+        }
+        world.context().events.entities.take();
+        let before = world.context().entity_random.clone();
+        let mut players = world.memory_players().clone();
+        make_mad(&mut MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        });
+        let heard: Vec<u32> = world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .filter_map(|event| match event {
+                EntityEvent::Sound { sound, .. } => Some(sound),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<u32> = angry
+            .into_iter()
+            .map(|name| crate::blocks::sign::sound_id(name).unwrap())
+            .collect();
+        assert_eq!(heard, expected, "{kind} baby {baby}");
+        if angry.is_none() {
+            assert_eq!(world.context().entity_random, before, "{kind}: no draws");
+        }
+    }
+
+    // The interaction that angers an untamed horse reaches it.
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:stick");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:horse", AT);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert!(kinds_interact(&mut cx, Hand::Main).consumes_action());
+    assert_eq!(horse_of(cx.world, id).stand_counter, 20);
+}
+
+/// `Horse.playGallopSound`: each gallop beat draws `nextInt(10)` and on 0 a plain horse
+/// breathes; a donkey draws nothing, a silent horse draws and stays quiet.
+#[test]
+fn a_galloping_horse_sometimes_breathes() {
+    use crate::entity::events::EntityEvent;
+    use crate::util::java_random::JavaRandom;
+
+    let sound = |name: &str| crate::blocks::sign::sound_id(name).unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let stone_type = plank_data::physics::state(stone).unwrap().sound_type();
+    let at = plank_types::BlockPos::new(8, 63, 8);
+    let gallop = |kind: &str, baby: bool, silent: bool, seed: i64| {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob(&format!("minecraft:{kind}"), AT);
+        let entity = world.context().entities.get_mut(id).unwrap();
+        if baby {
+            crate::entity::mob::breeding::set_age_of(entity, -24_000);
+        }
+        entity.base.silent = silent;
+        entity.base.passenger_ids.push(PLAYER);
+        if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+            abstract_horse::with_horse_mut(mob, |h| {
+                h.can_gallop = true;
+                h.gallop_sound_counter = 5;
+            });
+        }
+        world.context().events.entities.take();
+        world.context().entity_random = JavaRandom::new(seed);
+        play_step_sound(&mut world, id, at, stone);
+        let heard: Vec<(u32, f32, f32)> = world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .filter_map(|event| match event {
+                EntityEvent::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((sound, volume, pitch)),
+                _ => None,
+            })
+            .collect();
+        (heard, world.context().entity_random.clone())
+    };
+    let breathes = seed_for(10, 0);
+    let holds = seed_for(10, 1);
+    let after_one = |seed: i64| {
+        let mut random = JavaRandom::new(seed);
+        random.next_int(10);
+        random
+    };
+    let beat = (
+        sound("minecraft:entity.horse.gallop"),
+        stone_type.volume * 0.15,
+        stone_type.pitch,
+    );
+    for (baby, name) in [
+        (false, "minecraft:entity.horse.breathe"),
+        (true, "minecraft:entity.baby_horse.breathe"),
+    ] {
+        let (heard, random) = gallop("horse", baby, false, breathes);
+        let breath = (sound(name), stone_type.volume * 0.6, stone_type.pitch);
+        assert_eq!(heard, [beat, breath], "baby {baby}");
+        assert_eq!(random, after_one(breathes));
+    }
+    let (heard, random) = gallop("horse", false, false, holds);
+    assert_eq!(heard, [beat]);
+    assert_eq!(random, after_one(holds));
+    let (heard, random) = gallop("horse", false, true, breathes);
+    assert!(heard.is_empty());
+    assert_eq!(random, after_one(breathes));
+    let (_, random) = gallop("donkey", false, false, breathes);
+    assert_eq!(random, JavaRandom::new(breathes));
+}

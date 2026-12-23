@@ -9,19 +9,21 @@
 //! written with flags 2, then the plate and the block below get six-neighbour updates; the
 //! click-on sound plays when it got pressed, the click-off sound when it got released (volume
 //! 1, pitch 1, like the M9 buttons: the variation lives in the client's sound definitions);
-//! a pressed plate schedules its re-check. Game events have no listener in Plank (no sculk)
-//! and are not sent. Paper's interact events change nothing without plugins.
+//! a pressed plate schedules its re-check. A press and a release post their game events.
+//! Paper's interact events change nothing without plugins.
 //!
-//! Who ignores block triggers: spectators (never found); no stored entity does.
+//! Who ignores block triggers: spectators, and the stored entities of
+//! [`ignores_block_triggers`].
 
 use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{get_bool, get_int, name, with_bool, with_int};
 use crate::blocks::reactor::PlateKind;
-use crate::entity::EntityRef;
 use crate::entity::index::IndexEntry;
 use crate::entity::physics::inside::InsideEffectCollector;
+use crate::entity::static_entity::{StaticKind, armor_stand};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::redstone::interact::play_sound;
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::SoundSource;
@@ -80,15 +82,37 @@ fn set_signal_for_state(kind: PlateKind, state: u16, signal: i32) -> u16 {
 
 /// `!isIgnoringBlockTriggers` joined with `EntitySelector.NO_SPECTATORS`: whether the entry
 /// may trigger a block. Players are read from [`BlockWorld::players`] (spectators do not; a
-/// player without facts counts); stored entities always do.
+/// player without facts counts); stored entities do unless [`ignores_block_triggers`].
 pub fn triggers_blocks(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
     match entry {
-        IndexEntry::Entity(_) => true,
+        IndexEntry::Entity(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_none_or(|entity| !ignores_block_triggers(entity)),
         IndexEntry::Player(id) => world
             .players()
             .iter()
             .find(|facts| facts.entity_id == id)
             .is_none_or(|facts| !facts.spectator),
+    }
+}
+
+/// `Entity.isIgnoringBlockTriggers` of a record: displays, interactions, markers, ominous
+/// item spawners, marker armor stands and bats.
+fn ignores_block_triggers(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Display(_)
+        | EntityKind::Interaction(_)
+        | EntityKind::Marker
+        | EntityKind::OminousItemSpawner(_) => true,
+        EntityKind::Static(stored) => {
+            stored.kind() == Some(StaticKind::ArmorStand) && armor_stand::is_marker(&stored.raw)
+        }
+        EntityKind::Mob(_) => {
+            crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:bat")
+        }
+        _ => false,
     }
 }
 
@@ -317,8 +341,8 @@ pub(crate) mod tests {
     use plank_types::Vec3;
 
     use super::*;
+    use crate::entity::add_fresh_entity;
     use crate::entity::item::SpawnSpec;
-    use crate::entity::{Entity, add_fresh_entity};
     use crate::redstone::interact::testing::{clear_events, p, s, sound_names};
     use crate::world::PlayerFacts;
     use crate::world::memory::MemoryWorld;
@@ -535,5 +559,95 @@ pub(crate) mod tests {
                 "{name} at {delay}"
             );
         }
+    }
+
+    /// The record a stored `name` at `pos` with the keys of `extra` decodes into, added to
+    /// `world`.
+    pub(crate) fn stored_at(
+        world: &mut MemoryWorld,
+        name: &str,
+        pos: Vec3,
+        extra: &plank_nbt::Compound,
+    ) -> i32 {
+        use crate::entity::nbt::{Decoded, decode};
+        use plank_nbt::Tag;
+
+        let mut stored = plank_nbt::Compound::new().with("id", name).with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(pos.x),
+                Tag::Double(pos.y),
+                Tag::Double(pos.z),
+            ]),
+        );
+        for (key, value) in extra.iter() {
+            stored.insert(key, value.clone());
+        }
+        let Decoded::Record(mut record) = decode(&stored) else {
+            panic!("{name} decodes into a record");
+        };
+        record.base.id = world.context().entity_ids.next();
+        add_fresh_entity(world, *record)
+    }
+
+    /// Every stored entity that ignores block triggers, added at `pos`.
+    pub(crate) fn non_triggering(world: &mut MemoryWorld, pos: Vec3) -> Vec<i32> {
+        let none = plank_nbt::Compound::new();
+        let marker_stand = plank_nbt::Compound::new().with("Marker", true);
+        let mut ids: Vec<i32> = [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+            "minecraft:interaction",
+            "minecraft:marker",
+            "minecraft:ominous_item_spawner",
+        ]
+        .into_iter()
+        .map(|name| stored_at(world, name, pos, &none))
+        .collect();
+        ids.push(stored_at(
+            world,
+            "minecraft:armor_stand",
+            pos,
+            &marker_stand,
+        ));
+        ids.push(world.add_mob("minecraft:bat", pos));
+        ids
+    }
+
+    /// Displays, interactions, markers, marker stands, bats and ominous item spawners never
+    /// press a plate and are not counted by a weighted one.
+    #[test]
+    fn plates_ignore_entities_that_ignore_block_triggers() {
+        for name in [
+            "oak_pressure_plate",
+            "stone_pressure_plate",
+            "light_weighted_pressure_plate",
+        ] {
+            let (mut world, pos, kind) = plate_world(name);
+            let ids = non_triggering(&mut world, Vec3::new(0.5, 64.0, 0.5));
+            for id in ids {
+                let state = world.state(pos);
+                let mut collector = InsideEffectCollector::new();
+                entity_inside(
+                    &mut world,
+                    kind,
+                    state,
+                    pos,
+                    EntityRef::Stored(id),
+                    &mut collector,
+                );
+            }
+            assert_eq!(signal_for_state(kind, world.state(pos)), 0, "{name}");
+        }
+        let (mut world, pos, kind) = plate_world("light_weighted_pressure_plate");
+        non_triggering(&mut world, Vec3::new(0.5, 64.0, 0.5));
+        item_at(&mut world, Vec3::new(0.5, 64.0, 0.5));
+        press(&mut world, kind, pos);
+        assert_eq!(
+            signal_for_state(kind, world.state(pos)),
+            1,
+            "the item alone"
+        );
     }
 }

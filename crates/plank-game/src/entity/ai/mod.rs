@@ -254,6 +254,10 @@ pub trait Navigator {
     fn set_can_open_doors(&mut self, value: bool);
     /// `setAvoidSun` (ground navigation).
     fn set_avoid_sun(&mut self, value: bool);
+    /// `setCanPathToTargetsBelowSurface` (ground navigation). Does nothing by default.
+    fn set_can_path_below_surface(&mut self, value: bool) {
+        let _ = value;
+    }
     /// Whether this is a ground navigation (`RestrictSun`, `BreakDoor`, `setCanBreakDoors`).
     fn is_ground(&self) -> bool;
     /// `isStableDestination(pos)`.
@@ -739,6 +743,10 @@ impl Navigator for VehicleNavigator<'_> {
 
     fn set_can_open_doors(&mut self, value: bool) {
         Navigator::set_can_open_doors(self.nav, value);
+    }
+
+    fn set_can_path_below_surface(&mut self, value: bool) {
+        self.nav.set_can_path_below_surface(value);
     }
 
     fn set_avoid_sun(&mut self, value: bool) {

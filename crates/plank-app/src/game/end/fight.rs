@@ -263,6 +263,7 @@ impl ServerState {
                 let (dx, dy, dz) = (pos.x, pos.y - 128.0, pos.z);
                 player.level() == LevelId::END
                     && !player.is_dead()
+                    && !player.awaiting_exit()
                     && dx * dx + dy * dy + dz * dz <= super::PLAYER_RANGE * super::PLAYER_RANGE
             })
             .map(Player::entity_id)

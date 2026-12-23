@@ -12,7 +12,10 @@
 
 use std::collections::HashMap;
 
+use plank_items::components::text::decode_component;
+use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
+use plank_types::text::ClickEvent;
 use plank_types::{BlockPos, Vec3};
 
 use super::families::attach::sign_y_rotation;
@@ -22,6 +25,8 @@ use crate::world::events::{SoundSource, WorldEvent};
 
 /// Level event of honeycomb waxing (`LevelEvent.PARTICLES_AND_SOUND_WAX_ON`).
 pub const LEVEL_EVENT_WAX_ON: i32 = 3003;
+/// The sound of honeycomb waxing.
+pub const WAX_ON_SOUND: &str = "minecraft:item.honeycomb.wax_on";
 
 /// The 16 dye colours, in `DyeColor` order.
 pub const DYE_COLORS: [&str; 16] = [
@@ -93,6 +98,21 @@ pub fn text(sign: &Compound, front: bool) -> Compound {
 /// `isWaxed`.
 pub fn is_waxed(sign: &Compound) -> bool {
     sign.byte("is_waxed").is_some_and(|b| b != 0)
+}
+
+/// `allow_op_features`: whether the sign's click actions may run.
+pub fn allows_op_features(sign: &Compound) -> bool {
+    sign.boolean("allow_op_features") == Some(true)
+}
+
+/// The click events of one side, in line order: each line's own style, not its children's.
+pub fn click_events(sign: &Compound, front: bool) -> Vec<ClickEvent> {
+    text(sign, front)
+        .list("messages")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| decode_component(&NbtOps, line, 0).ok()?.style.click_event)
+        .collect()
 }
 
 /// Content keys of a text component other than plain `text`.
@@ -436,15 +456,17 @@ pub fn apply(
         }
     }
     world.block_changed(pos);
-    match sound {
-        Some(sound) => play_block_sound(world, pos, sound),
-        None => world.context().events.push(WorldEvent::LevelEvent {
+    if let Some(sound) = sound {
+        play_block_sound(world, pos, sound);
+    } else {
+        world.context().events.push(WorldEvent::LevelEvent {
             event: LEVEL_EVENT_WAX_ON,
             pos,
             data: 0,
             global: false,
             except: None,
-        }),
+        });
+        play_block_sound(world, pos, WAX_ON_SOUND);
     }
     true
 }

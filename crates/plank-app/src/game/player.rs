@@ -39,6 +39,8 @@ use super::secure_chat::PlayerChatState;
 use super::world::World;
 use crate::ServerSettings;
 
+/// The spectator camera.
+mod camera;
 mod movement;
 // M10 (design D45): the player's living tick, falls, item use, experience, death and respawn.
 mod death;
@@ -64,6 +66,7 @@ pub(in crate::game) use dimension::QueuedLevelWork;
     reason = "M12: the API cross-level `/tp` and the portals call"
 )]
 pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
+pub(in crate::game) use respawn_hold::RespawnReadiness;
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -74,6 +77,12 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const WIN_GAME: u8 = 4;
 /// Smallest view distance vanilla uses for chunk tracking.
 const MIN_VIEW_DISTANCE: u8 = 2;
+
+/// What a player waiting for its exit from the end keeps for later.
+struct ExitWait {
+    cooldown: i32,
+    seen: Vec<i32>,
+}
 
 /// One player in the game.
 #[allow(clippy::struct_excessive_bools)] // independent connection and stored flags
@@ -139,12 +148,19 @@ pub(crate) struct Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
     /// until the client asks to respawn.
     won_game: bool,
+    /// Set while the exit from the end waits for chunks (`respawn_hold`).
+    awaiting_exit: Option<ExitWait>,
     /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
     /// player itself. Not saved.
     camera: Option<i32>,
     /// Whether the player joined dead (saved with no health): they stay dead until they
     /// respawn, and a save meanwhile keeps the death state.
     saved_dead: bool,
+    /// Paper's `keepLevel`, decided at the death and saved with the player as
+    /// `bukkit.keepLevel`: the respawn keeps the experience level.
+    keep_level: bool,
+    /// The inventory dropped at the last death: the respawn forgets what was worn.
+    inventory_dropped: bool,
     /// Whether the player's data may be written back (`ReadOnly` for a refused file, R61).
     persistence: PlayerPersistence,
     /// The document loaded for this player, handed back on save so every key Plank does not
@@ -185,6 +201,8 @@ pub(crate) struct Player {
     ticket_chunk: ChunkPos,
     loaded: bool,
     disconnected: bool,
+    /// The server kicked the player (the leave line differs).
+    kicked: bool,
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
@@ -330,8 +348,11 @@ impl Player {
                 .and_then(|raw| raw.boolean("seenCredits"))
                 .unwrap_or(false),
             won_game: false,
+            awaiting_exit: None,
             camera: None,
             saved_dead: spawn.saved_dead,
+            keep_level: false,
+            inventory_dropped: false,
             persistence: spawn.persistence,
             raw: spawn.raw,
             login_ms: spawn.login_ms,
@@ -359,6 +380,7 @@ impl Player {
             ticket_chunk: chunk_of(pos),
             loaded: false,
             disconnected: false,
+            kicked: false,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
             recorded_criteria: super::scoreboard::RecordedCriteria::default(),
@@ -502,12 +524,6 @@ impl Player {
     /// ridden mob reads them on its next travel.
     pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
         self.ride_input = input;
-    }
-
-    /// `setShiftKeyDown` from an interact packet: the shared shift flag the
-    /// rider input and `canRide` read, written by both input packets.
-    pub(crate) fn set_ride_sneak(&mut self, sneak: bool) {
-        self.ride_input.sneak = sneak;
     }
 
     /// The boarding cooldown left (`Entity.boardingCooldown`).
@@ -679,6 +695,54 @@ impl Player {
         self.disconnected
     }
 
+    /// Whether the server kicked the player.
+    pub(in crate::game) fn was_kicked(&self) -> bool {
+        self.kicked
+    }
+
+    /// Sets the disconnected mark and returns what it was, for work that has to treat a
+    /// leaving player as present.
+    pub(in crate::game) fn swap_disconnected(&mut self, disconnected: bool) -> bool {
+        std::mem::replace(&mut self.disconnected, disconnected)
+    }
+
+    /// Whether the exit from the end waits for chunks.
+    pub(in crate::game) fn awaiting_exit(&self) -> bool {
+        self.awaiting_exit.is_some()
+    }
+
+    /// The exit from the end starts to wait: the player floats no longer, and its portal
+    /// cooldown is put aside, so a quit or a stop now saves a player that the portal takes
+    /// again at once. `seen` are the entities its client still shows.
+    pub(in crate::game) fn await_exit(&mut self, seen: Vec<i32>) {
+        if self.awaiting_exit.is_none() {
+            self.awaiting_exit = Some(ExitWait {
+                cooldown: std::mem::take(&mut self.portal_cooldown),
+                seen,
+            });
+            self.movement.stop_floating();
+        }
+    }
+
+    /// The wait is over; the portal cooldown is back. Returns the entities the client still
+    /// shows, which it has to be told to remove.
+    pub(in crate::game) fn end_exit_wait(&mut self) -> Vec<i32> {
+        self.awaiting_exit.take().map_or_else(Vec::new, |wait| {
+            self.portal_cooldown = wait.cooldown;
+            wait.seen
+        })
+    }
+
+    /// What the client of a player back in its level may have changed on its own while its
+    /// packets were dropped: the inventory, the held slot and the abilities.
+    pub(in crate::game) fn resend_after_wait(&mut self) {
+        self.send_inventory_menu();
+        self.send(&plank_protocol::packets::play::SetHeldSlot {
+            slot: VarInt(i32::from(self.inventory.items.selected())),
+        });
+        self.send_abilities();
+    }
+
     /// The portal cooldown and process (M12 Q2, `game::portal`).
     pub(in crate::game) fn portal_state(
         &mut self,
@@ -785,6 +849,8 @@ impl Player {
             }
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
+            doc.compound_entry("bukkit")
+                .insert("keepLevel", self.keep_level);
             self.write_sleeping(&mut doc);
             // M11d SK-R3: the vehicle stack travels with the player data; without one the
             // stale key goes (vanilla rebuilds the document, so it never keeps an old stack).
@@ -941,9 +1007,9 @@ impl Player {
         self.send_abilities();
     }
 
-    /// `setCamera(this)` of the gamemode change: teleport to its own place, then the
+    /// `setCamera(this)`: teleport to its own place, then the
     /// `set_camera` packet with its own id — only when another entity was watched.
-    fn reset_camera_to_self(&mut self) {
+    pub(in crate::game) fn reset_camera_to_self(&mut self) {
         if self.camera.take().is_some() {
             let pos = self.pos;
             let (yaw, pitch) = (self.yaw, self.pitch);
@@ -1034,6 +1100,19 @@ impl Player {
     /// The main-hand stack for game rules (a locked stack counts as empty).
     pub fn main_hand_stack(&self) -> plank_items::ItemStack {
         self.inventory.items.main_hand_stack()
+    }
+
+    /// Whether a Riptide spin is running (living flag bit 4).
+    pub(crate) fn is_auto_spin_attack(&self) -> bool {
+        self.living.use_state.flags & plank_game::interaction::shoot::SPIN_FLAG != 0
+    }
+
+    /// `Player.getWeaponItem`: the trident of a running Riptide spin, else the main hand.
+    pub fn weapon_stack(&self) -> plank_items::ItemStack {
+        if self.is_auto_spin_attack() && !self.living.spin_attack_item.is_empty() {
+            return self.living.spin_attack_item.clone();
+        }
+        self.main_hand_stack()
     }
 
     /// The off-hand stack for game rules (a locked stack counts as empty).
@@ -1151,6 +1230,7 @@ impl Player {
         self.send(&play::Disconnect { reason });
         let _ = self.sink.send(Outbound::Close);
         self.disconnected = true;
+        self.kicked = true;
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1285,7 +1365,7 @@ impl Player {
     pub fn send_inventory_menu(&mut self) {
         let mut out = plank_game::menu::MenuOutput::default();
         let inv = &mut self.inventory;
-        inv.menus.send_all_data(&mut inv.items, None, &mut out);
+        inv.menus.send_inventory_data(&mut inv.items, &mut out);
         super::inventory::send_packets(self, out.packets);
     }
 

@@ -198,19 +198,6 @@ fn spawn_rules_delays_and_new_records() {
 }
 
 #[test]
-fn container_scatter_splits_into_pieces() {
-    let mut random = JavaRandom::new(11);
-    let pieces = container_scatter([3.0, 64.0, -5.0], stone(64), &mut random);
-    let total: i32 = pieces.iter().map(|(_, s)| s.count()).sum();
-    assert_eq!(total, 64);
-    for (spec, piece) in &pieces {
-        assert!((1..=30).contains(&piece.count()));
-        assert!(spec.pos[0] >= 3.125 && spec.pos[0] <= 3.875);
-        assert_eq!(spec.pickup_delay, 0);
-    }
-}
-
-#[test]
 fn player_drop_draws_stay_pinned() {
     // The constructor's motion draws come first, then the branch draws in their own order;
     // the exact seeded values and the total draw count are behaviour.

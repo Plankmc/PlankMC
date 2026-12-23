@@ -237,13 +237,13 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     )]);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert!(cat_data(&mut h).tame.sitting);
     assert!(cat_data(&mut h).in_sitting_pose);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert!(!cat_data(&mut h).tame.sitting);
 
@@ -259,7 +259,7 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     give(&mut h, "minecraft:cod");
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server),
+        InteractionResult::Success(SwingSource::Client),
         "the toggle does not use the cod"
     );
     assert!(cat_data(&mut h).tame.sitting, "the sit toggle ran");
@@ -867,4 +867,103 @@ fn m11d_ct_phantom_is_scared_by_a_cat() {
             )),
         "the cat hissed"
     );
+}
+
+/// The prey each target goal of the mob finds over many interval draws.
+fn hunted(h: &mut Harness) -> Vec<Option<crate::entity::EntityRef>> {
+    use crate::entity::ai::goal::GoalKind;
+
+    let entity = h.world.context().entities.get_mut(h.id).unwrap();
+    let crate::entity::EntityKind::Mob(record) = &mut entity.kind else {
+        panic!("a mob");
+    };
+    let ai = record.ai.take().unwrap();
+    ai.targets
+        .goals
+        .iter()
+        .map(|entry| {
+            let mut goal = entry.goal.clone();
+            if !(0..200).any(|_| h.run(|cx| goal.can_use(cx))) {
+                return None;
+            }
+            match goal {
+                GoalKind::NonTameRandomTarget(goal) => goal.inner.target,
+                GoalKind::NearestAttackableTarget(goal) => goal.target,
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// A level with the hunter and one `prey` three blocks away, a baby when `baby`, in water
+/// when `wet`; returns the harness and the prey.
+fn with_prey(prey: &str, baby: bool, wet: bool) -> (Harness, crate::entity::EntityRef) {
+    let mut h = harness();
+    let id = h.world.add_mob(prey, Vec3::new(3.5, 64.0, 0.5));
+    if baby {
+        crate::entity::mob::breeding::set_age(&mut h.world, id, -24_000);
+    }
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .physics
+        .in_water = wet;
+    (h, crate::entity::EntityRef::Stored(id))
+}
+
+/// `Cat.registerGoals`: an untamed cat hunts rabbits and baby turtles on land; a tamed one
+/// hunts nothing.
+#[test]
+fn an_untamed_cat_hunts_rabbits_and_baby_turtles_on_land() {
+    let (mut h, rabbit) = with_prey("minecraft:rabbit", false, false);
+    assert_eq!(hunted(&mut h), [Some(rabbit), None]);
+    let (mut h, turtle) = with_prey("minecraft:turtle", true, false);
+    assert_eq!(hunted(&mut h), [None, Some(turtle)]);
+    for (baby, wet) in [(false, false), (true, true)] {
+        let (mut h, _) = with_prey("minecraft:turtle", baby, wet);
+        assert_eq!(hunted(&mut h), [None, None], "{baby} {wet}");
+    }
+    for (prey, baby) in [("minecraft:rabbit", false), ("minecraft:turtle", true)] {
+        let (mut h, _) = with_prey(prey, baby, false);
+        edit(&mut h, |cat| cat.tame.tame = true);
+        assert_eq!(hunted(&mut h), [None, None], "tamed {prey}");
+    }
+}
+
+/// `NonTameRandomTargetGoal.canContinueToUse` runs the search's conditions again, the
+/// selector and the line of sight included: a cat drops a rabbit that got behind a wall and
+/// a turtle that took to the water.
+#[test]
+fn a_hunting_cat_drops_prey_it_would_no_longer_pick() {
+    use crate::entity::ai::goal::GoalKind;
+
+    for (prey, baby, at) in [
+        ("minecraft:rabbit", false, 0),
+        ("minecraft:turtle", true, 1),
+    ] {
+        let (mut h, target) = with_prey(prey, baby, false);
+        let goal = mob(&mut h).ai.as_ref().unwrap().targets.goals[at]
+            .goal
+            .clone();
+        let GoalKind::NonTameRandomTarget(mut goal) = goal else {
+            panic!("a hunting goal");
+        };
+        assert!((0..200).any(|_| h.run(|cx| goal.can_use(cx))), "{prey}");
+        h.run(|cx| goal.start(cx));
+        h.sensing.clear();
+        assert!(h.run(|cx| goal.can_continue(cx)), "{prey}");
+        if baby {
+            let id = target.id();
+            let entity = h.world.context().entities.get_mut(id).unwrap();
+            entity.base.physics.in_water = true;
+        } else {
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            h.world.put(plank_types::BlockPos::new(2, 64, 0), stone);
+        }
+        h.sensing.clear();
+        assert!(!h.run(|cx| goal.can_continue(cx)), "{prey}");
+    }
 }

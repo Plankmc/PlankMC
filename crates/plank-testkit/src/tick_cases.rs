@@ -217,6 +217,9 @@ pub struct TickSetup {
     /// A world folder to start from (copied; the copy is the server's); `None` creates a new
     /// flat world.
     pub world: Option<PathBuf>,
+    /// Keeps the entities of [`Self::world`] (a world a scene saved): Paper is not told to
+    /// kill what it starts with.
+    pub keep_entities: bool,
     /// The most scheduled block ticks one game tick runs (M9 design D4): Paper's
     /// `environment.max-block-ticks` (in its `config/paper-world-defaults.yml`) and Plank's
     /// `plank.toml [ticks] max-block-ticks`. `None` keeps both defaults (65 536).
@@ -231,7 +234,8 @@ pub struct TickSetup {
     /// jar under `plugins/`, for example). Plank ignores them.
     pub paper_files: Vec<(String, Vec<u8>)>,
     /// Extra `server.properties` entries for Paper (for example `pause-when-empty-seconds`,
-    /// which a script without a player must switch off). Plank ignores them.
+    /// which a script without a player must switch off). Plank takes
+    /// `pause-when-empty-seconds` from them and ignores the rest.
     pub paper_properties: Vec<(String, String)>,
     /// Keep the nether and the end loaded, with this level type (for example
     /// `minecraft:flat_all_dimensions`), as `PaperProps::with_dimensions` does for Paper;
@@ -254,6 +258,7 @@ impl Default for TickSetup {
             operators: vec!["Alpha".to_owned()],
             random_tick_speed: 0,
             world: None,
+            keep_entities: false,
             max_block_ticks: None,
             biome: None,
             paper_files: Vec::new(),
@@ -266,7 +271,8 @@ impl Default for TickSetup {
 }
 
 impl TickSetup {
-    /// The same setup with this `server.properties` entry for Paper (Plank ignores it).
+    /// The same setup with this `server.properties` entry (see
+    /// [`TickSetup::paper_properties`]).
     #[must_use]
     pub fn with_paper_property(mut self, key: &str, value: &str) -> Self {
         self.paper_properties
@@ -496,6 +502,13 @@ impl TickServer {
                 settings.view_distance = setup.view_distance;
                 settings.simulation_distance = setup.simulation_distance;
                 settings.spawn_protection = 0;
+                for (key, value) in &setup.paper_properties {
+                    if key == "pause-when-empty-seconds" {
+                        settings.pause_when_empty_seconds = value
+                            .parse()
+                            .context("pause-when-empty-seconds is a number")?;
+                    }
+                }
                 let mut config = reference_world(world.path());
                 if let Some(level_type) = &setup.dimensions {
                     config = with_dimensions(config);
@@ -680,7 +693,7 @@ impl TickServer {
             let answer = rcon.command(rule)?;
             println!("{:?} `{rule}`: {}", self.kind(), answer.trim());
         }
-        if self.kind() == Kind::Paper {
+        if self.kind() == Kind::Paper && !setup.keep_entities {
             // The flat world starts with animals.
             rcon.command("kill @e[type=!minecraft:player]")?;
             std::thread::sleep(Duration::from_secs(2));
@@ -3054,6 +3067,22 @@ impl<'a> TickScript<'a> {
         report_records(&self.records, &self.extra, keep)
     }
 
+    /// `name` quits cleanly in the middle of the script, then the others settle. Later records
+    /// have no lines of theirs; the script's first player must stay.
+    pub async fn leave(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .players
+            .iter()
+            .position(|player| player.name == name)
+            .with_context(|| format!("no player {name}"))?;
+        anyhow::ensure!(
+            index != 0,
+            "{name} runs the script's commands and cannot leave"
+        );
+        self.players.remove(index).session.disconnect().await?;
+        self.settle().await
+    }
+
     /// Every player quits cleanly; returns the report with each player's lines passed through
     /// `keep` first (see [`TickScript::report_with`]).
     pub async fn finish_with(self, keep: impl Fn(&[String]) -> Vec<String>) -> Result<Report> {
@@ -4435,6 +4464,22 @@ mod tests {
             RenderOptions::default(),
             RenderExtras::default()
         ));
+    }
+
+    #[test]
+    fn event_lines_keep_a_value_cleared_outside_a_bundle() {
+        let lines: Vec<String> = [
+            "entity_data E1 [8=1 stone]",
+            "entity_data E1 [8=20]",
+            "entity_data E2 [6=pose 1, 16=-]",
+            "entity_data E3 [18=Enum { serializer: 35, id: 0 }, 9=1f]",
+            "entity_data E4 [16=Direction(0)]",
+            "motion E1 (0.1000, 0.0000, 0.0000)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        // The cleared values stay, and so does every other value the client does not hold yet.
+        assert_eq!(event_lines(&lines), lines[..5]);
     }
 
     #[test]

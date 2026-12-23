@@ -1062,3 +1062,44 @@ fn laid_eggs_post_a_block_place() {
         );
     }
 }
+
+/// `Turtle.thunderHit`: the bolt's damage is lethal and sets nothing on fire; an adult
+/// drops the bowl of a lightning death.
+#[test]
+fn lightning_kills_a_turtle() {
+    use crate::entity::lightning;
+
+    for baby in [false, true] {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 2;
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in 4..13 {
+            for z in 4..13 {
+                world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        let id = world.add_mob("minecraft:turtle", AT);
+        if baby && let Some(entity) = world.context().entities.get_mut(id) {
+            breeding::set_age_of(entity, -24_000);
+        }
+        let bolt = lightning::create(&mut world, AT);
+        let bolt = crate::entity::add_fresh_entity(&mut world, bolt);
+        lightning::tick(&mut world, &mut NoPlayers, bolt);
+        let turtle = world.context_ref().entities.get(id).unwrap();
+        let EntityKind::Mob(mob) = &turtle.kind else {
+            panic!("a turtle");
+        };
+        assert!(mob.living.health <= 0.0, "baby {baby}");
+        assert!(turtle.base.remaining_fire_ticks <= 0, "no fire");
+        let bowls = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| {
+                matches!(&entity.kind, EntityKind::Item(item)
+                    if item.stack().item().name() == "minecraft:bowl")
+            })
+            .count();
+        assert_eq!(bowls, usize::from(!baby), "baby {baby}");
+    }
+}

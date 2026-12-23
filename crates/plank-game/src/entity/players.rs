@@ -121,6 +121,8 @@ pub enum PlayerChange {
     },
     /// `setArrowCount(count + 1)` (a non-piercing arrow that hurt the player, B16).
     AddArrow,
+    /// `setStingerCount(count + 1)` (a bee's sting that hurt the player).
+    AddStinger,
     /// `addEffect(effect, source)` (tipped and spectral arrows, splash potions, clouds).
     AddEffect {
         /// The effect.
@@ -204,6 +206,7 @@ pub struct SleepInfo {
 /// A connected player the level does not hold (M12 Q3): in another level, or out of every
 /// level (watching the end credits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "four independent facts")]
 pub struct PlayerElsewhere {
     /// `isAlive`: neither dead nor removed.
     pub alive: bool,
@@ -211,6 +214,9 @@ pub struct PlayerElsewhere {
     pub won_game: bool,
     /// `seenCredits`.
     pub seen_credits: bool,
+    /// Alive and on its way to another level, not there yet (the official server moves it
+    /// in one step).
+    pub changing_level: bool,
 }
 
 /// The entity phase's port to the players (B9); see the module documentation.
@@ -222,6 +228,18 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// `applyItemBlocking(level, source, amount)` of the player now, with the blocking item's
+    /// effects: the damage it takes off. 0 by default and for a missing player.
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        let _ = (world, player, source, amount);
+        0.0
+    }
     /// `setLastHurtMob(target)` on `player` now (an arrow's or wind charge's owner):
     /// a living target is remembered, anything else clears the memory. Does nothing by
     /// default; a port that tracks the memory overrides it.
@@ -268,6 +286,18 @@ pub trait PlayerPort {
     /// default; a port through which players ride must override both methods.
     fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
         let _ = (player, input);
+    }
+    /// `Entity.isShiftKeyDown`: the player's own shift flag, which boarding and the sneak
+    /// dismount read. It differs from [`Self::ride_input`]'s `sneak`, the client's last
+    /// input, after an interact or a release. By default the input's.
+    fn shift_key_down(&self, player: i32) -> bool {
+        self.ride_input(player).sneak
+    }
+    /// Paper's `Player.rideTick` after a sneaking rider got off: the shift flag is cleared
+    /// (`setShiftKeyDown(false)`). The client's last input stays, so the flag comes back only
+    /// when the client's shift key changes. Does nothing by default.
+    fn release_sneak(&mut self, player: i32) {
+        let _ = player;
     }
     /// The player's `boardingCooldown` (ticks until it may board a vehicle
     /// without force again; `Entity.removePassenger` sets 60 on every

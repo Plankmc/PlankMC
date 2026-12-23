@@ -27,6 +27,7 @@ pub mod piece;
 pub mod pieces;
 pub mod placement;
 pub mod registry;
+pub mod ring_cache;
 pub mod rings;
 pub mod spawn;
 pub mod starts;

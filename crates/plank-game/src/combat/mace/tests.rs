@@ -43,6 +43,7 @@ fn smasher(weapon: ItemStack, fall: f64) -> AttackerSnapshot {
         known_lateral_speed_sqr: 0.0,
         movement_speed: 0.1,
         fall_flying: false,
+        main_hand: None,
     }
 }
 

@@ -25,8 +25,8 @@
 //! **Ignition** ([`interact`]): an item of `#creeper_igniters` (flint and steel, fire charges)
 //! plays its use sound for everyone but the player with the pitch `E.nextFloat() × 0.4 + 0.8`,
 //! sets the ignited flag through Paper's `CreeperIgniteEvent`
-//! ([`crate::hooks::GameHooks::creeper_ignite`]) and succeeds; the item's damage or use is the
-//! application's (the player port cannot change a hand). A loaded `ignited` flag is set without
+//! ([`crate::hooks::GameHooks::creeper_ignite`]) and succeeds; an item without durability is
+//! used up, one with it takes 1 damage. A loaded `ignited` flag is set without
 //! the event.
 //!
 //! **Falls** ([`on_fall`]): a landing adds `⌊fall distance × 1.5⌋` to the swell, capped at the
@@ -447,6 +447,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         });
     }
     ignite(cx);
+    // Paper: an item without durability is used up, one with it takes damage.
+    if cx.held_stack(player, hand).max_damage().unwrap_or(0) == 0 {
+        cx.shrink_held();
+    } else {
+        cx.wear_held(1);
+    }
     InteractionResult::Success(SwingSource::Client)
 }
 

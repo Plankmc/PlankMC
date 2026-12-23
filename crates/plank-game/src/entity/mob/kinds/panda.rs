@@ -408,8 +408,8 @@ fn offer_hand_item(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionR
     }
     if panda_data(cx).is_some_and(|posture| posture.is_on_back()) {
         update(cx, |posture| posture.set_on_back(false));
-        // Waking up uses no item officially, whatever the hand holds.
-        return InteractionResult::SuccessWithoutItem(SwingSource::Client);
+        // Waking up uses no item up.
+        return InteractionResult::Success(SwingSource::Client);
     }
     if is_food(offered_item) {
         return offer_food_snack(cx, player, offered_item);
@@ -436,6 +436,7 @@ fn grow_youngster_with_snack(cx: &mut MobCtx<'_>) -> Option<InteractionResult> {
         reason = "the aging amount goes int to float to int"
     )]
     let grown_seconds = ((-age_now / 20) as f32 * 0.1) as i32;
+    cx.use_player_item();
     breeding::age_up(cx, grown_seconds, true);
     Some(InteractionResult::Success(SwingSource::Client))
 }
@@ -460,6 +461,7 @@ fn settle_for_snack(
     let snack = ItemStack::of(offered_item, 1);
     let displaced_stack = replace_item_slot(cx, EquipmentSlot::Mainhand, snack);
     drop_displaced_snack(cx, player, displaced_stack);
+    cx.use_player_item();
     InteractionResult::Success(SwingSource::Server)
 }
 
@@ -501,6 +503,7 @@ fn offer_food_snack(
     }
     let adult_age = breeding::age(cx.mob());
     if adult_age == 0 && breeding::can_fall_in_love(cx.mob()) {
+        cx.use_player_item();
         breeding::set_in_love(cx, Some(player));
         return InteractionResult::Success(SwingSource::Server);
     }

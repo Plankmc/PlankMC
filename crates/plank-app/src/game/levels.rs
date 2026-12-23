@@ -32,7 +32,7 @@ use bytes::Bytes;
 use plank_game::entity::{Entity, EntityRef};
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::{Encode, Packet, encode_packet};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -104,6 +104,17 @@ impl ServerState {
         );
     }
 
+    /// Runs `f` on the raid runtimes of the parked level `level`.
+    pub(in crate::game) fn with_parked_raids(
+        &mut self,
+        level: LevelId,
+        f: impl FnOnce(&mut plank_game::village::raid::RaidRuntimes),
+    ) {
+        if let Some(parked) = self.levels.parked.get_mut(&level) {
+            f(&mut parked.changes.context.raids);
+        }
+    }
+
     /// The loaded levels in vanilla's order.
     pub(crate) fn level_ids(&self) -> Vec<LevelId> {
         let mut ids: Vec<LevelId> = self.levels.parked.keys().copied().collect();
@@ -148,6 +159,18 @@ impl ServerState {
                 .values()
                 .find_map(|parked| parked.changes.context.entities.get(id))
         })
+    }
+
+    /// The entity store of every loaded level, the one worked on first.
+    pub(crate) fn entity_stores(
+        &self,
+    ) -> impl Iterator<Item = (LevelId, &plank_game::entity::store::EntityStore)> {
+        std::iter::once((self.world.level, &self.block_changes.context.entities)).chain(
+            self.levels
+                .parked
+                .iter()
+                .map(|(level, parked)| (*level, &parked.changes.context.entities)),
+        )
     }
 
     /// Whether `level` is loaded.
@@ -232,6 +255,33 @@ impl ServerState {
         worlds
     }
 
+    /// The loaded level `level`, worked on or not, with its entity store.
+    pub(crate) fn level_store(
+        &self,
+        level: LevelId,
+    ) -> Option<(&World, &plank_game::entity::store::EntityStore)> {
+        if self.world.level == level {
+            return Some((&self.world, &self.block_changes.context.entities));
+        }
+        self.levels
+            .parked
+            .get(&level)
+            .map(|parked| (&parked.world, &parked.changes.context.entities))
+    }
+
+    /// Every loaded level in vanilla's order, worked on or not, with its entity store.
+    pub(crate) fn level_stores(&self) -> Vec<(&World, &plank_game::entity::store::EntityStore)> {
+        let mut levels: Vec<(&World, &plank_game::entity::store::EntityStore)> = self
+            .levels
+            .parked
+            .values()
+            .map(|parked| (&parked.world, &parked.changes.context.entities))
+            .collect();
+        levels.push((&self.world, &self.block_changes.context.entities));
+        levels.sort_unstable_by_key(|(world, _)| world.level);
+        levels
+    }
+
     /// Every loaded level's block-change state, worked on or not.
     pub(crate) fn all_block_changes_mut(&mut self) -> Vec<&mut BlockChanges> {
         let mut all: Vec<&mut BlockChanges> = self
@@ -242,6 +292,28 @@ impl ServerState {
             .collect();
         all.push(&mut self.block_changes);
         all
+    }
+
+    /// The player object holding leashes is gone or can no longer interact with its level
+    /// (quit, death, respawn, end credits): the mobs and vehicles it held in any
+    /// level drop their leads at their next leash tick (`Leashable.tickLeash`).
+    pub(crate) fn leash_holder_gone(&mut self, uuid: Uuid) {
+        let gone = FxHashSet::from_iter([uuid.as_u128()]);
+        for changes in self.all_block_changes_mut() {
+            plank_game::entity::mob::leash::holders_gone(&mut changes.context.entities, &gone);
+        }
+    }
+
+    /// The player `uuid` became a spectator or left spectator: the leashes it holds in any
+    /// level are cut at their next leash tick, unless it left spectator before that tick.
+    pub(crate) fn leash_holder_spectator(&mut self, uuid: Uuid, spectator: bool) {
+        for changes in self.all_block_changes_mut() {
+            plank_game::entity::mob::leash::holder_spectator(
+                &mut changes.context.entities,
+                uuid.as_u128(),
+                spectator,
+            );
+        }
     }
 
     /// `/save-on` and `/save-off` (vanilla's `noSave` of every level): whether any level's

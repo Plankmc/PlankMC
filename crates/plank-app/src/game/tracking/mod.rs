@@ -448,6 +448,21 @@ impl Tracking {
         connection: ConnectionId,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
+        for id in self.unpair_viewer(connection, players) {
+            if let Some(bytes) = encode(&RemoveEntities::single(id)) {
+                send_to(players, connection, &bytes);
+            }
+        }
+    }
+
+    /// Takes `connection` out of every tracker, its viewers getting `remove_entities` for it,
+    /// without telling its own client anything. Returns the entities that client shows, in id
+    /// order.
+    pub(in crate::game) fn unpair_viewer(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) -> Vec<i32> {
         let mut seen: Vec<i32> = self
             .tracked
             .iter()
@@ -461,12 +476,8 @@ impl Tracking {
             )
             .collect();
         seen.sort_unstable();
-        for id in seen {
-            if let Some(bytes) = encode(&RemoveEntities::single(id)) {
-                send_to(players, connection, &bytes);
-            }
-        }
         self.remove_player(connection, players);
+        seen
     }
 
     /// `Entity.setPosRaw`'s waypoint updates of a player that moved without a move packet (a
@@ -503,13 +514,17 @@ impl Tracking {
         let loaded = player.client_loaded();
         let after = player.pos();
         match input {
-            // `handlePlayerInput`: the last client input is always kept (the ridden mob
-            // reads it); `setShiftKeyDown` runs once the client has loaded.
+            // Paper's `handlePlayerInput`: the last client input is always kept (the ridden
+            // mob and the input predicates read it); `setShiftKeyDown` runs once the client
+            // has loaded, and only when the input's shift key differs from the last one, so
+            // a flag an interact or a dismount set stays until the key moves.
             PacketInput::Input { shift, flags } => {
+                let mut changed = false;
                 if let Some(player) = players.get_mut(&connection) {
+                    changed = player.ride_input().sneak != shift;
                     super::riding::on_player_input(player, flags);
                 }
-                if loaded {
+                if loaded && changed {
                     tracked.data.set_flag(FLAG_SHIFT_KEY_DOWN, shift);
                 }
             }

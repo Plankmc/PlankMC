@@ -13,6 +13,7 @@
 //! stay-out and locate cooldowns and the rolling flag.
 
 use plank_items::ItemId;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
@@ -21,6 +22,7 @@ use super::super::sounds::MobSoundSet;
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
+use crate::attribute::definitions::names;
 use crate::entity::ai::Navigator as _;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::loot::random::RandomSource as _;
@@ -528,9 +530,8 @@ pub fn is_food(item: ItemId) -> bool {
 /// `Bee.mobInteract`: a bee-food flower whose block gives the bee an effect (the wither
 /// rose's wither, the open eyeblossom's poison) applies it and answers success; every
 /// other item (a closed eyeblossom is not bee food) passes to the `Animal` super the
-/// dispatcher runs. The caller uses up the flower when the result consumes the action
-/// (`usePlayerItem`: one item in survival, kept in creative), as with the other
-/// feedings.
+/// dispatcher runs. The flower is used up (`usePlayerItem`: one item in survival, kept in
+/// creative), as with the other feedings.
 pub fn interact(
     cx: &mut MobCtx<'_>,
     player: i32,
@@ -548,6 +549,7 @@ pub fn interact(
         "minecraft:open_eyeblossom" => ("minecraft:poison", 25),
         _ => return InteractionResult::Pass,
     };
+    cx.use_player_item();
     if let Some(effect_id) = plank_data::effects::mob_effect_id(effect_name) {
         let instance =
             crate::living::effects::MobEffectInstance::new(u32::from(effect_id), duration, 0);
@@ -930,13 +932,66 @@ fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
 #[cfg(test)]
 mod tests;
 
-/// The sting's part of `doHurtTarget`, called after the hurt landed: the poison by
-/// difficulty (10 s normal, 18 s hard, none otherwise), the stung flag, the anger dropped and
-/// the sting sound.
-pub fn after_hurt_target(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) {
+/// `Bee.doHurtTarget`, `None` for another mob: the attack damage as a whole number with the
+/// `sting` source (no weapon damage, no extra knockback) and, on a hit, the post-attack
+/// effects, one more stinger in the victim, the poison by difficulty (10 s normal, 18 s hard,
+/// none otherwise), the stung flag, the anger dropped and the sting sound.
+pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) -> Option<bool> {
+    cx.entity()?;
     if !matches!(cx.mob().species, Species::Bee(_)) {
-        return;
+        return None;
     }
+    let mut source = crate::living::damage::DamageSource::of("minecraft:sting");
+    let me = crate::entity::EntityRef::Stored(cx.id);
+    source.direct = Some(me);
+    source.causing = Some(me);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "vanilla's (int) attack damage"
+    )]
+    let damage = cx.attribute(names::ATTACK_DAMAGE) as i32 as f32;
+    if !cx.hurt(target, &source, damage).hurt {
+        return Some(false);
+    }
+    let weapon = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
+    crate::entity::mob::attack::post_attack(cx, target, &weapon, &source);
+    add_stinger(cx, target);
+    after_sting(cx, target);
+    Some(true)
+}
+
+/// `setStingerCount(count + 1)` of a living victim.
+fn add_stinger(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) {
+    match target {
+        crate::entity::EntityRef::Player(player) => cx.players.apply(
+            &mut *cx.world,
+            player,
+            crate::entity::players::PlayerChange::AddStinger,
+        ),
+        crate::entity::EntityRef::Stored(id) => {
+            let Some(entity) = cx.world.context().entities.get_mut(id) else {
+                return;
+            };
+            let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                return;
+            };
+            mob.living.stinger_count += 1;
+            let count = mob.living.stinger_count;
+            if let Some(slot) =
+                crate::entity::data::index(entity.base.type_id, "DATA_STINGER_COUNT_ID")
+            {
+                entity
+                    .base
+                    .data
+                    .set(slot, crate::entity::data::DataValue::Int(count));
+            }
+        }
+    }
+}
+
+/// The sting's effects on the victim and the bee.
+fn after_sting(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) {
     let difficulty = cx.world.context_ref().environment.difficulty;
     let poison_seconds = match difficulty {
         2 => POISON_SECONDS_NORMAL,

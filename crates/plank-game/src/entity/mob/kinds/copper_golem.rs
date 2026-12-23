@@ -48,11 +48,11 @@ use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
@@ -431,6 +431,21 @@ pub fn clear_opened_chest_pos(cx: &mut MobCtx<'_>) {
     set_data(cx, &golem);
 }
 
+/// `CopperGolem.getContainerInteractionRange`.
+pub const CONTAINER_INTERACTION_RANGE: f64 = 3.0;
+
+/// `CopperGolem.hasContainerOpen`: `entity` is a copper golem that opened the block at
+/// `pos`, or the chest whose double chest has its other half there.
+pub fn has_container_open(world: &dyn BlockWorld, entity: &Entity, pos: BlockPos) -> bool {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return false;
+    };
+    let Some(opened) = data_of(mob).and_then(|data| data.opened_chest_pos) else {
+        return false;
+    };
+    opened == pos || crate::container::other_chest_half(opened, world.state(opened)) == Some(pos)
+}
+
 /// The item in the golem's main hand.
 pub fn main_hand(mob: &Mob) -> ItemStack {
     mob.mob.equipment.get(EquipmentSlot::Mainhand).clone()
@@ -450,8 +465,7 @@ pub fn ready_for_shearing(mob: &Mob) -> bool {
     !antenna.is_air() && super::cow::item_tagged(antenna, "minecraft:shearable_from_copper_golem")
 }
 
-/// `mobInteract` (see the module documentation). The caller consumes and damages the hand
-/// item of a consuming result.
+/// `mobInteract` (see the module documentation).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
@@ -475,6 +489,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         shear(cx, crate::world::events::SoundSource::Players);
         cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
+        cx.wear_held(1);
         return InteractionResult::Success(SwingSource::Client);
     }
     // Honeycomb waxes it.
@@ -510,6 +525,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 });
         }
         set_next_weather_age(cx, IGNORE_WEATHERING_TICK);
+        cx.use_player_item();
         return InteractionResult::Success(SwingSource::Server);
     }
     // An axe un-waxes it, or scrapes one stage off.
@@ -518,6 +534,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             play_sound_at(cx, "minecraft:item.axe.wax_off");
             level_event_at_golem(cx, 3004);
             set_next_weather_age(cx, UNSET_WEATHERING_TICK);
+            cx.wear_held(1);
             return InteractionResult::Success(SwingSource::Server);
         }
         let state = weather_state(cx.mob());
@@ -526,6 +543,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             level_event_at_golem(cx, 3005);
             set_next_weather_age(cx, UNSET_WEATHERING_TICK);
             set_weather_state(cx, state.previous());
+            cx.wear_held(1);
             return InteractionResult::Success(SwingSource::Server);
         }
     }

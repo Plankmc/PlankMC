@@ -983,7 +983,7 @@ fn vectors_are_read_leniently() {
 }
 
 #[test]
-fn a_root_vehicle_moves_only_when_the_player_moved() {
+fn a_root_vehicle_keeps_its_own_position_wherever_the_player_is_saved() {
     let (_temp, paths) = flat_world();
     let data = loaded(load_player(&paths, &offline("DiffJoin"), now()));
     let vehicle = Compound::new()
@@ -1013,16 +1013,10 @@ fn a_root_vehicle_moves_only_when_the_player_moved() {
     );
     assert_eq!(merged.compound("RootVehicle"), Some(&vehicle));
 
-    // Saved elsewhere: only `Entity.Pos` follows the player.
+    // Saved elsewhere (the seat): the vehicle still stays where it is.
     fields.pos = [20.5, -59.0, 3.5];
     let merged = merge_player(&save_of(&riding, "DiffJoin", fields), uuid(DIFFJOIN), 1);
-    let moved = merged.compound("RootVehicle").unwrap();
-    let mut expected = vehicle;
-    expected
-        .compound_mut("Entity")
-        .unwrap()
-        .insert("Pos", doubles([20.5, -59.0, 3.5]));
-    assert_eq!(moved, &expected);
+    assert_eq!(merged.compound("RootVehicle"), Some(&vehicle));
     assert_non_owned_kept(&riding.raw, &merged);
 }
 
@@ -1064,15 +1058,8 @@ fn a_nested_root_vehicle_round_trips_through_merge() {
     );
     assert_eq!(merged.compound("RootVehicle"), Some(&vehicle));
 
-    // Saved elsewhere: only the root's position follows; `Attach` and the nested stack stay.
+    // Saved elsewhere: the root, `Attach` and the nested stack stay as they are.
     fields.pos = [20.5, -59.0, 3.5];
     let merged = merge_player(&save_of(&riding, "DiffJoin", fields), uuid(DIFFJOIN), 1);
-    let moved = merged.compound("RootVehicle").unwrap();
-    let mut expected = vehicle;
-    expected
-        .compound_mut("Entity")
-        .unwrap()
-        .insert("Pos", doubles([20.5, -59.0, 3.5]));
-    assert_eq!(moved, &expected);
-    assert_non_owned_kept(&riding.raw, &merged);
+    assert_eq!(merged.compound("RootVehicle"), Some(&vehicle));
 }

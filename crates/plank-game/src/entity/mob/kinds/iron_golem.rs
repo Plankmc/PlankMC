@@ -387,6 +387,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if cx.mob().living.health == health {
         return InteractionResult::Pass;
     }
+    cx.consume_held();
     let jitter = cx.e().next_float() - cx.e().next_float();
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.iron_golem.repair") {
         cx.sound(sound, 1.0, 1.0 + jitter * 0.2);

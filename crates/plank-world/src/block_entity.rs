@@ -125,9 +125,9 @@ pub fn sends_update_packet(kind: u32) -> bool {
 /// The block entities of a chunk.
 ///
 /// *Live* entities have a known type and are sent to clients; *pending* ones are compounds
-/// kept verbatim and never sent: `keepPacked` entries and unknown types (R17). Plank keeps
-/// unknown types where vanilla drops them, so a world never loses data a plugin or newer
-/// version wrote.
+/// kept verbatim and never sent: `keepPacked` entries and `DUMMY` ones until the chunk is
+/// loaded, and unknown types (R17). Plank keeps an unknown pending type where vanilla drops
+/// it, so a world never loses data a plugin or newer version wrote.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BlockEntities {
     live: BTreeMap<LocalPos, BlockEntity>,
@@ -169,6 +169,11 @@ impl BlockEntities {
     /// Keeps a compound verbatim, after the ones already pending.
     pub fn push_pending(&mut self, nbt: Compound) {
         self.pending.push(nbt);
+    }
+
+    /// Takes the pending compounds, in order, leaving none.
+    pub fn take_pending(&mut self) -> Vec<Compound> {
+        std::mem::take(&mut self.pending)
     }
 
     /// Pending compounds, in the order they were added (disk order).

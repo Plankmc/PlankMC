@@ -164,6 +164,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         hooks.ask(|hooks| hooks.bucket_fill(scope, &event)),
         Decision::Cancel
     ) {
+        cx.resync_held();
         return InteractionResult::Pass;
     }
     // `player.playSound(COW_MILK, 1, 1)`: at the player, for everyone but the player.
@@ -182,6 +183,9 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             pitch: 1.0,
             except: Some(player),
         });
+    }
+    if let Some(id) = ItemId::from_name("minecraft:milk_bucket") {
+        cx.fill_held(plank_items::ItemStack::of(id, 1), true);
     }
     InteractionResult::Success(SwingSource::Client)
 }

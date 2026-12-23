@@ -1034,6 +1034,7 @@ fn changes_of(
             external: Some(&mut *contents),
             local_changed: false,
             local_notifications: 0,
+            equipment_sets: 0,
             take_craft: crate::menu::TakeCraft::Removed,
             random: None,
         };

@@ -265,6 +265,8 @@ fn play_at(
     };
     let max_dist_sqr = range * range;
     let source_level = exec.source().level;
+    // One seed a command, shared by every hearer: the client picks the sound's variant by it.
+    let seed = exec.state().block_changes.next_seed();
     let mut tracker: ResponseTracker<PlayerView> = ResponseTracker::new();
     for target in &targets {
         if target.level != source_level {
@@ -300,7 +302,7 @@ fn play_at(
             z: sound_coord(at.z),
             volume: heard,
             pitch,
-            seed: 0,
+            seed,
         });
         tracker.track(target.clone(), 1);
     }
@@ -484,6 +486,26 @@ mod tests {
                 assert!((heard[0].volume - 0.5).abs() < 1e-6, "{version}: {heard:?}");
             });
         }
+    }
+
+    /// Every hearer of one `/playsound` gets the same seed, and the next command another.
+    #[test]
+    fn a_command_draws_one_seed_for_all_hearers() {
+        let (mut server, bravo) = two();
+        server.alex.0.lock().unwrap().clear();
+        bravo.0.lock().unwrap().clear();
+        let mut seeds = Vec::new();
+        for _ in 0..2 {
+            server.run("playsound minecraft:ambient.cave master @a ~ ~ ~");
+            let alex = decoded::<Sound>(&server.alex);
+            let other = decoded::<Sound>(&bravo);
+            assert_eq!((alex.len(), other.len()), (1, 1));
+            assert_eq!(alex[0].seed, other[0].seed);
+            seeds.push(alex[0].seed);
+            server.alex.0.lock().unwrap().clear();
+            bravo.0.lock().unwrap().clear();
+        }
+        assert_ne!(seeds[0], seeds[1]);
     }
 
     /// A sound at the source with no targets argument reaches the source player.

@@ -149,14 +149,25 @@ impl ServerState {
     /// its use when the click's ray found a block; the used stack goes to the
     /// trackers and the living flags with the next tracker pass, as for a started use.
     pub(in crate::game) fn start_brushing(&mut self, connection: ConnectionId, hand: Hand) {
+        self.start_item_use(connection, hand, 200);
+    }
+
+    /// `startUsingItem` of the stack in `hand` for `duration` ticks (0 for an ender eye,
+    /// whose use lasts until the client releases it).
+    pub(in crate::game) fn start_item_use(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        duration: i32,
+    ) {
         let stack = self.hand_stack(connection, hand);
         if stack.is_empty() {
             return;
         }
         let facts = self.player_facts();
         let Some(((), events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
-            state.use_state.start(hand, stack.clone(), 200);
-            // `BrushItem.useOn`'s `startUsingItem`: its start vibration goes with it.
+            state.use_state.start(hand, stack.clone(), duration);
+            // `startUsingItem`'s start vibration goes with it.
             use_state::flush_use_vibrations_ctx(state, ctx);
         }) else {
             return;

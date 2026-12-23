@@ -1145,3 +1145,368 @@ fn an_inline_equip_sound_is_sent_with_its_fixed_range() {
         }
     );
 }
+
+/// `ServerPlayer.drop` from a menu: a click outside the window and `THROW` count the item's
+/// `dropped` statistic and `drop`; a stack that is not thrown from the hand counts neither.
+#[test]
+fn menu_throws_count_the_drop_statistics() {
+    use plank_game::stat::{StatKey, StatKind, custom};
+
+    let stored = StoredPlayer {
+        inventory: vec![
+            entry(9, "minecraft:stone", 5),
+            entry(10, "minecraft:stone", 7),
+        ],
+        ..StoredPlayer::default()
+    };
+    let mut game = Game::new(Some(stored));
+    game.take();
+    let counts = |game: &Game| {
+        let stats = game.state.players[&ALEX].stats();
+        (
+            stats.get(&StatKey::new(StatKind::Dropped, "minecraft:stone")),
+            stats.get(&StatKey::custom(custom::DROP)),
+        )
+    };
+    let input = |slot: i16, button: i8, input: ClickType| {
+        play::Serverbound::ContainerClick(ContainerClick {
+            container_id: VarInt(0),
+            state_id: VarInt(4),
+            slot,
+            button,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        })
+    };
+    // Pick up 5, throw one with a right click outside, then the other four.
+    game.packet(input(9, 0, ClickType::Pickup));
+    assert_eq!(counts(&game), (0, 0));
+    game.packet(input(-999, 1, ClickType::Pickup));
+    assert_eq!(counts(&game), (1, 1));
+    game.packet(input(-999, 0, ClickType::Pickup));
+    assert_eq!(counts(&game), (5, 2));
+    // `Q` over a slot, then control-`Q`.
+    game.packet(input(10, 0, ClickType::Throw));
+    assert_eq!(counts(&game), (6, 3));
+    game.packet(input(10, 1, ClickType::Throw));
+    assert_eq!(counts(&game), (12, 4));
+    // A stack the game drops for the player (`drop(stack, false)`) counts nothing.
+    game.state.drop_from_player(ALEX, stone(2), false);
+    assert_eq!(counts(&game), (12, 4));
+}
+
+/// A game with the chunks around the spawn loaded.
+fn loaded_game(mode: GameMode) -> Game {
+    let mut game = Game::new(None);
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(mode);
+    game.take();
+    game
+}
+
+fn item(name: &str) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), 1)
+}
+
+fn set_hand(game: &mut Game, stack: ItemStack) {
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    assert!(player.inventory_mut().items.set_main_hand(stack));
+}
+
+/// Summons `kind` `ahead` blocks south of the player.
+fn summon(game: &mut Game, kind: &str, ahead: f64, nbt: Option<&Compound>) -> i32 {
+    let feet = game.state.players[&ALEX].pos();
+    let at = plank_types::Vec3::new(feet.x, feet.y, feet.z + ahead);
+    game.state
+        .summon_entity(kind, at, nbt)
+        .unwrap_or_else(|error| panic!("{kind}: {error:?}"))
+}
+
+fn pick_entity(game: &mut Game, id: i32, include_data: bool) {
+    game.packet(play::Serverbound::PickItemFromEntity(
+        play::PickItemFromEntity {
+            entity_id: VarInt(id),
+            include_data,
+        },
+    ));
+}
+
+fn selected(game: &Game) -> ItemStack {
+    game.inv()
+        .stack(usize::from(game.inv().selected()))
+        .unwrap()
+}
+
+/// Summons `kind` next to the player and returns what a creative pick of it puts in the
+/// empty hand; the entity is removed again.
+fn picked(game: &mut Game, kind: &str, nbt: Option<&Compound>) -> ItemStack {
+    for slot in 0..36 {
+        game.state
+            .players
+            .get_mut(&ALEX)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_stack(slot, ItemStack::EMPTY);
+    }
+    let id = summon(game, kind, 2.0, nbt);
+    pick_entity(game, id, false);
+    let stack = selected(game);
+    game.state
+        .block_changes
+        .context
+        .entities
+        .remove(id, plank_game::entity::RemovalReason::Discarded);
+    stack
+}
+
+/// `Entity.getPickResult` per kind of entity.
+#[test]
+fn pick_entity_gives_each_kind_its_item() {
+    let mut game = loaded_game(GameMode::Creative);
+    let color = |color: &str| {
+        let mut c = Compound::new();
+        c.insert("color", Tag::String(color.into()));
+        c
+    };
+    let red = color("red");
+    let table: &[(&str, Option<&Compound>, &str)] = &[
+        ("minecraft:zombie", None, "minecraft:zombie_spawn_egg"),
+        ("minecraft:cow", None, "minecraft:cow_spawn_egg"),
+        ("minecraft:wither", None, "minecraft:wither_spawn_egg"),
+        ("minecraft:oak_boat", None, "minecraft:oak_boat"),
+        (
+            "minecraft:bamboo_chest_raft",
+            None,
+            "minecraft:bamboo_chest_raft",
+        ),
+        ("minecraft:minecart", None, "minecraft:minecart"),
+        ("minecraft:chest_minecart", None, "minecraft:chest_minecart"),
+        (
+            "minecraft:furnace_minecart",
+            None,
+            "minecraft:furnace_minecart",
+        ),
+        ("minecraft:tnt_minecart", None, "minecraft:tnt_minecart"),
+        (
+            "minecraft:hopper_minecart",
+            None,
+            "minecraft:hopper_minecart",
+        ),
+        (
+            "minecraft:command_block_minecart",
+            None,
+            "minecraft:command_block_minecart",
+        ),
+        ("minecraft:spawner_minecart", None, "minecraft:minecart"),
+        ("minecraft:item_frame", None, "minecraft:item_frame"),
+        (
+            "minecraft:glow_item_frame",
+            None,
+            "minecraft:glow_item_frame",
+        ),
+        ("minecraft:painting", None, "minecraft:painting"),
+        ("minecraft:armor_stand", None, "minecraft:armor_stand"),
+        ("minecraft:end_crystal", None, "minecraft:end_crystal"),
+        ("minecraft:leash_knot", None, "minecraft:lead"),
+        ("minecraft:cushion", None, "minecraft:white_cushion"),
+        ("minecraft:cushion", Some(&red), "minecraft:red_cushion"),
+    ];
+    for (kind, nbt, expected) in table {
+        assert_eq!(picked(&mut game, kind, *nbt), item(expected), "{kind}");
+    }
+    for kind in [
+        "minecraft:tnt",
+        "minecraft:arrow",
+        "minecraft:experience_orb",
+    ] {
+        assert_eq!(picked(&mut game, kind, None), ItemStack::EMPTY, "{kind}");
+    }
+}
+
+/// A frame gives a copy of its framed item with its components, or itself named like the
+/// frame when empty.
+#[test]
+fn pick_entity_copies_a_framed_item_or_names_the_frame() {
+    let mut game = loaded_game(GameMode::Creative);
+    let mut framed = item("minecraft:diamond_sword");
+    let name = ComponentValue::decode(
+        ComponentType::CUSTOM_NAME,
+        &plank_items::ops::NbtOps,
+        &Tag::String("Edge".into()),
+    )
+    .unwrap();
+    framed.set(ComponentType::CUSTOM_NAME, name.clone());
+    let mut full = Compound::new();
+    full.insert("Item", framed.to_nbt().unwrap());
+    assert_eq!(
+        picked(&mut game, "minecraft:item_frame", Some(&full)),
+        framed
+    );
+    let mut empty = Compound::new();
+    empty.insert("CustomName", Tag::String("Edge".into()));
+    let mut named = item("minecraft:item_frame");
+    named.set(ComponentType::CUSTOM_NAME, name);
+    assert_eq!(
+        picked(&mut game, "minecraft:item_frame", Some(&empty)),
+        named
+    );
+}
+
+/// The dragon's child hitboxes pick as the dragon.
+#[test]
+fn pick_entity_on_a_dragon_part_gives_the_dragon_egg() {
+    let mut game = loaded_game(GameMode::Creative);
+    let dragon = summon(&mut game, "minecraft:ender_dragon", 3.0, None);
+    game.state.tick(Instant::now());
+    let part = game.state.block_changes.context.entities.part_ids(dragon)[0];
+    pick_entity(&mut game, part, false);
+    assert_eq!(selected(&game), item("minecraft:ender_dragon_spawn_egg"));
+}
+
+/// Survival only selects an item already held; an entity out of reach is ignored.
+#[test]
+fn pick_entity_selects_in_survival_and_needs_reach() {
+    let mut game = loaded_game(GameMode::Survival);
+    let near = summon(&mut game, "minecraft:zombie", 2.0, None);
+    pick_entity(&mut game, near, false);
+    assert_eq!(selected(&game), ItemStack::EMPTY);
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    player
+        .inventory_mut()
+        .items
+        .set_stack(3, item("minecraft:zombie_spawn_egg"));
+    pick_entity(&mut game, near, false);
+    assert_eq!(game.inv().selected(), 3);
+    assert!(game.take().iter().any(|(id, _)| *id == cb::SET_HELD_SLOT));
+
+    let far = summon(&mut game, "minecraft:cow", 9.0, None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    set_hand(&mut game, ItemStack::EMPTY);
+    pick_entity(&mut game, far, false);
+    assert_eq!(selected(&game), ItemStack::EMPTY);
+}
+
+/// A mannequin record as a chunk load leaves it (`/summon` refuses mannequins), beside
+/// the player.
+fn stored_mannequin(game: &mut Game) -> i32 {
+    let feet = game.state.players[&ALEX].pos();
+    let kind = plank_data::entities::entity_type_id("minecraft:mannequin").unwrap();
+    let id = 999_001;
+    let base = plank_game::entity::EntityBase::new(
+        id,
+        0x1234,
+        i32::from(kind),
+        plank_types::Vec3::new(feet.x, feet.y, feet.z + 2.0),
+        0.6,
+        1.8,
+    );
+    let raw = Compound::new().with("id", "minecraft:mannequin");
+    game.state
+        .block_changes
+        .context
+        .entities
+        .add(plank_game::entity::Entity {
+            base,
+            kind: plank_game::entity::EntityKind::Static(
+                plank_game::entity::static_entity::StaticEntity { raw },
+            ),
+        });
+    game.state.tick(Instant::now());
+    pump(&mut game.state, &game.storage, &game.channel);
+    id
+}
+
+/// Ctrl pick on a player or mannequin prints their profile for a game master, and only for
+/// one.
+#[test]
+fn pick_entity_with_data_prints_a_profile_for_game_masters() {
+    let mut game = loaded_game(GameMode::Creative);
+    let other = Recorder::default();
+    game.state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 2,
+            profile: GameProfile::offline("Steve"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(other),
+        }),
+        Instant::now(),
+    );
+    pump(&mut game.state, &game.storage, &game.channel);
+    let steve = game.state.players[&2].entity_id();
+    let mannequin = stored_mannequin(&mut game);
+    game.take();
+    let profile_messages = |game: &Game| {
+        game.take()
+            .iter()
+            .filter(|(id, _)| *id == cb::SYSTEM_CHAT)
+            .filter(|(_, body)| {
+                String::from_utf8_lossy(body).contains("commands.fetchprofile.entity.success")
+            })
+            .count()
+    };
+    pick_entity(&mut game, steve, true);
+    assert_eq!(profile_messages(&game), 0, "not an operator");
+    assert!(
+        game.state
+            .admin
+            .op(plank_ports::NameAndId::of(&GameProfile::offline("Alex")))
+    );
+    game.take();
+    pick_entity(&mut game, steve, false);
+    assert_eq!(profile_messages(&game), 0, "without the modifier");
+    pick_entity(&mut game, steve, true);
+    assert_eq!(profile_messages(&game), 1);
+    pick_entity(&mut game, mannequin, true);
+    assert_eq!(profile_messages(&game), 1);
+    assert_eq!(selected(&game), ItemStack::EMPTY, "neither gives an item");
+}
+
+/// Picking a light block keeps its level on the item.
+#[test]
+fn pick_block_keeps_a_light_blocks_level() {
+    let mut game = loaded_game(GameMode::Creative);
+    let pos = BlockPos::new(2, -60, 0);
+    let light = plank_data::blocks::block("minecraft:light")
+        .unwrap()
+        .state_with(&[("level", "7")])
+        .unwrap();
+    game.state
+        .world
+        .chunks
+        .get_mut(pos.chunk())
+        .expect("loaded")
+        .set_block(2, -60, 0, light);
+    let pick = play::Serverbound::PickItemFromBlock(PickItemFromBlock {
+        pos,
+        include_data: false,
+    });
+    game.packet(pick.clone());
+    let stack = selected(&game);
+    assert_eq!(stack.item().name(), "minecraft:light");
+    let Some(ComponentValue::BlockState(state)) = stack.get(ComponentType::BLOCK_STATE) else {
+        panic!("the light carries its level: {stack:?}");
+    };
+    assert_eq!(state.properties.get("level").map(String::as_str), Some("7"));
+    // The same stack already held is selected, not added twice.
+    set_hand(&mut game, ItemStack::EMPTY);
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    player.inventory_mut().items.set_stack(4, stack.clone());
+    player.inventory_mut().items.set_selected(0);
+    game.packet(pick);
+    assert_eq!(game.inv().selected(), 4);
+}

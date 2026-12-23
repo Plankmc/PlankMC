@@ -1104,3 +1104,490 @@ fn shearing_the_antenna_posts_unequip_then_shear() {
         }
     }
 }
+
+/// A golem near a chest another golem has open stops and waits, then walks on once it is
+/// closed (`shouldQueueForTarget`).
+#[test]
+fn a_golem_queues_for_a_chest_somebody_has_open() {
+    use crate::entity::ai::brain::behaviors::copper_golem::{
+        TransportItemState, TransportItemsBetweenContainers,
+    };
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let chest_pos = BlockPos::new(2, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    h.world.put_block_entity(chest_pos, chest);
+    let other = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(3.5, 64.0, 0.5));
+    edit_data(&mut h.world, other, |data| {
+        data.opened_chest_pos = Some(chest_pos);
+    });
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    // The first tick chooses the chest, the second one comes within 3 of it.
+    h.run(|cx| {
+        behavior.tick(cx, &mut memories, 0);
+        behavior.tick(cx, &mut memories, 1);
+    });
+    assert_eq!(behavior.state, TransportItemState::Queuing);
+    h.run(|cx| behavior.tick(cx, &mut memories, 2));
+    assert_eq!(behavior.state, TransportItemState::Queuing);
+    edit_data(&mut h.world, other, |data| data.opened_chest_pos = None);
+    h.run(|cx| behavior.tick(cx, &mut memories, 3));
+    assert_eq!(behavior.state, TransportItemState::Travelling);
+    assert!(memories.has(MemoryId::WalkTarget));
+}
+
+/// The sorting behavior lets paths end below the surface, so the walk to a chest ends beside
+/// it and not on top of it.
+#[test]
+fn a_sorting_golem_paths_beside_a_chest_not_onto_it() {
+    use crate::entity::ai::Navigator;
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::Memories;
+    use crate::entity::ai::navigation::PathNavigation;
+    let mut h = harness();
+    let id = h.id;
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=8 {
+        for z in -3..=3 {
+            h.world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let chest = BlockPos::new(5, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    h.world.put(chest, chest_state);
+    let mut real = PathNavigation::for_type(type_id(), 16.0);
+    let end = |h: &mut crate::entity::ai::test_support::Harness, real: &mut PathNavigation| {
+        h.run(|cx| {
+            let path = real.create_path_to_pos(cx.mob, chest, 0);
+            path.and_then(|path| path.end_node().map(|node| (node.y, node.x)))
+        })
+    };
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    let mut memories = Memories::default();
+    // Without the flag the golem would step up onto the chest.
+    assert_eq!(end(&mut h, &mut real).map(|(y, _)| y), Some(65));
+    h.run(|cx| {
+        let mut cx = crate::entity::ai::AiCx {
+            mob: &mut *cx.mob,
+            nav: &mut real,
+            moves: &mut *cx.moves,
+            look: &mut *cx.look,
+            jump: &mut *cx.jump,
+            sensing: &mut *cx.sensing,
+        };
+        behavior.start(&mut cx, &mut memories, 0);
+    });
+    assert_eq!(end(&mut h, &mut real).map(|(y, _)| y), Some(64));
+}
+
+/// A walled-in chest: the path ends where no side of it can be reached and seen, so the
+/// golem gives it up (`hasValidTravellingPath`).
+#[test]
+fn a_walled_in_chest_is_marked_unreachable() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    use crate::entity::ai::navigation::PathNavigation;
+    let mut h = harness();
+    let id = h.id;
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=8 {
+        for z in -3..=3 {
+            h.world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let chest = BlockPos::new(5, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest, chest_state);
+    let entity = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest.x,
+        chest.y,
+        chest.z,
+    )
+    .unwrap();
+    h.world.put_block_entity(chest, entity);
+    for x in 3..=7 {
+        for z in -2..=2 {
+            for y in 64..=66 {
+                // Open only right above the chest, so that it is not blocked.
+                if BlockPos::new(x, y, z) != chest && BlockPos::new(x, y - 1, z) != chest {
+                    h.world.put(BlockPos::new(x, y, z), stone);
+                }
+            }
+        }
+    }
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut real = PathNavigation::for_type(type_id(), 16.0);
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        let mut cx = crate::entity::ai::AiCx {
+            mob: &mut *cx.mob,
+            nav: &mut real,
+            moves: &mut *cx.moves,
+            look: &mut *cx.look,
+            jump: &mut *cx.jump,
+            sensing: &mut *cx.sensing,
+        };
+        behavior.start(&mut cx, &mut memories, 0);
+        behavior.tick(&mut cx, &mut memories, 0);
+        assert_eq!(behavior.target.map(|target| target.pos), Some(chest));
+        behavior.tick(&mut cx, &mut memories, 1);
+    });
+    // Given up and, with no other chest, resting: the cooldown also clears both position
+    // memories.
+    assert_eq!(behavior.target, None);
+    assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
+}
+
+/// The sorting behavior never times out (`timedOut` is false): a trip and its 60 ticks at
+/// the chest outlast the default duration of a behavior.
+#[test]
+fn the_sorting_behavior_outlasts_the_default_duration() {
+    use crate::entity::ai::brain::behavior::BehaviorStatus;
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut node = TransportItemsBetweenContainers::node();
+    assert!(h.run(|cx| node.try_start(cx, &mut memories, 0)));
+    memories.erase(MemoryId::TransportItemsCooldownTicks);
+    h.run(|cx| node.tick_or_stop(cx, &mut memories, 1000));
+    // With no chest the tick rests the golem; only that stops the behavior, not the time.
+    assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
+    assert_eq!(node.status(), BehaviorStatus::Running);
+}
+
+/// The memories the sorting behavior asks for.
+fn sorting_memories() -> crate::entity::ai::brain::memory::Memories {
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    memories
+}
+
+/// The halves of the double chest beside the golem: it faces north, so the right half, the
+/// container's first, is the farther one.
+const LEFT: BlockPos = BlockPos::new(1, 64, 0);
+const RIGHT: BlockPos = BlockPos::new(2, 64, 0);
+
+fn put_chest(
+    world: &mut MemoryWorld,
+    pos: BlockPos,
+    name: &str,
+    half: &str,
+    slots: &[plank_items::ItemSlot],
+) {
+    let state =
+        plank_data::blocks::block_of_state(plank_data::blocks::default_state(name).unwrap())
+            .unwrap()
+            .state_with(&[
+                ("facing", "north"),
+                ("type", half),
+                ("waterlogged", "false"),
+            ])
+            .unwrap();
+    world.put(pos, state);
+    let mut chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(state).unwrap(),
+        pos.x,
+        pos.y,
+        pos.z,
+    )
+    .unwrap();
+    if let Some(items) = crate::container::block_entity::items_tag(slots, false).unwrap() {
+        chest.nbt.insert("Items", items);
+    }
+    world.put_block_entity(pos, chest);
+}
+
+fn stack(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), count)
+}
+
+/// 27 slots, `filled` from the first one on.
+fn slots(filled: &[ItemStack]) -> Vec<plank_items::ItemSlot> {
+    let mut slots = vec![plank_items::ItemSlot::Empty; 27];
+    for (slot, stack) in slots.iter_mut().zip(filled) {
+        *slot = plank_items::ItemSlot::from_stack(stack.clone());
+    }
+    slots
+}
+
+/// The items of `name` in the chest half at `pos`.
+fn count_in(world: &mut MemoryWorld, pos: BlockPos, name: &str) -> i32 {
+    let item = ItemId::from_name(name).unwrap();
+    crate::block_entity::with_live(world, pos, |_world, live| {
+        let storage = live.storage().unwrap();
+        (0..27)
+            .filter_map(|slot| crate::menu::Storage::get(&storage, slot).stack().cloned())
+            .filter(|stack| stack.item() == item)
+            .map(|stack| stack.count())
+            .sum()
+    })
+    .unwrap()
+}
+
+/// A harness with the double chest `name` holding `left` and `right`, and the golem `hand`.
+fn double_chest(name: &str, left: &[ItemStack], right: &[ItemStack], hand: &ItemStack) -> Harness {
+    let mut h = harness();
+    put_chest(&mut h.world, LEFT, name, "left", &slots(left));
+    put_chest(&mut h.world, RIGHT, name, "right", &slots(right));
+    if !hand.is_empty() {
+        h.run(|cx| {
+            set_main_hand(cx.mob, hand.clone());
+        });
+    }
+    h
+}
+
+/// One whole visit: choose, arrive, 60 ticks at the chest.
+fn visit(h: &mut Harness) {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    let mut memories = sorting_memories();
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        for tick in 0..61 {
+            behavior.tick(cx, &mut memories, i64::from(tick));
+        }
+    });
+}
+
+/// `CompoundContainer`: a double chest is read and written as one, the right half first.
+#[test]
+fn a_double_chest_is_one_container() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let iron = "minecraft:iron_ingot";
+    let cobble = "minecraft:cobblestone";
+    // Picking up: the chosen half is empty, the items are in the other one.
+    let mut h = double_chest(
+        "minecraft:copper_chest",
+        &[],
+        &[stack(iron, 20)],
+        &ItemStack::EMPTY,
+    );
+    visit(&mut h);
+    assert_eq!(main_hand(mob_in(&mut h.world, h.id)).count(), 16);
+    assert_eq!(count_in(&mut h.world, RIGHT, iron), 4);
+
+    // An empty chosen half beside another item: refused.
+    let mut h = double_chest("minecraft:chest", &[], &[stack(cobble, 3)], &stack(iron, 5));
+    visit(&mut h);
+    assert_eq!(main_hand(mob_in(&mut h.world, h.id)).count(), 5);
+    assert_eq!(count_in(&mut h.world, LEFT, iron), 0);
+    assert_eq!(count_in(&mut h.world, RIGHT, iron), 0);
+
+    // The same item only in the other half: put down there, the first slots of the chest.
+    let mut h = double_chest(
+        "minecraft:chest",
+        &[stack(cobble, 3)],
+        &[stack(iron, 1)],
+        &stack(iron, 5),
+    );
+    visit(&mut h);
+    assert!(main_hand(mob_in(&mut h.world, h.id)).is_empty());
+    assert_eq!(count_in(&mut h.world, RIGHT, iron), 6);
+    assert_eq!(count_in(&mut h.world, LEFT, iron), 0);
+
+    // A first half that is nearly full: the rest goes into the second one.
+    let mut full = vec![stack(iron, 64); 26];
+    full.push(stack(iron, 60));
+    let mut h = double_chest("minecraft:chest", &[], &full, &stack(iron, 16));
+    visit(&mut h);
+    let hand = main_hand(mob_in(&mut h.world, h.id)).count();
+    assert_eq!(count_in(&mut h.world, RIGHT, iron), 27 * 64);
+    assert_eq!(
+        count_in(&mut h.world, LEFT, iron) + count_in(&mut h.world, RIGHT, iron) + hand,
+        26 * 64 + 60 + 16
+    );
+    assert_eq!(count_in(&mut h.world, LEFT, iron), 12);
+}
+
+/// Queueing: two golems waiting for one chest do not open it together; the second one sees
+/// the first one's open in the same tick.
+#[test]
+fn only_one_of_two_waiting_golems_opens_the_chest() {
+    use crate::entity::ai::brain::behaviors::copper_golem::{
+        TransportItemState, TransportItemsBetweenContainers,
+    };
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut h = harness();
+    let chest = BlockPos::new(1, 64, 0);
+    put_chest(
+        &mut h.world,
+        chest,
+        "minecraft:copper_chest",
+        "single",
+        &slots(&[]),
+    );
+    let holder = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(2.5, 64.0, 0.5));
+    edit_data(&mut h.world, holder, |data| {
+        data.opened_chest_pos = Some(chest);
+    });
+    let other = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(1.5, 64.0, 1.5));
+    let first = h.id;
+    let mut golems = [first, other].map(|id| {
+        (
+            id,
+            sorting_memories(),
+            TransportItemsBetweenContainers::copper_golem(),
+        )
+    });
+    let mut tick = |h: &mut Harness, time: i64| {
+        for (id, memories, behavior) in &mut golems {
+            h.id = *id;
+            h.run(|cx| behavior.tick(cx, memories, time));
+        }
+        golems.each_ref().map(|(_, _, behavior)| behavior.state)
+    };
+    tick(&mut h, 0);
+    assert_eq!(tick(&mut h, 1), [TransportItemState::Queuing; 2]);
+    edit_data(&mut h.world, holder, |data| data.opened_chest_pos = None);
+    // Both resume and arrive in this tick; only the first starts.
+    assert_eq!(
+        tick(&mut h, 2),
+        [TransportItemState::Interacting, TransportItemState::Queuing]
+    );
+    assert_eq!(
+        data_of(&mut h.world, first).opened_chest_pos,
+        Some(chest),
+        "opened in the tick it arrived"
+    );
+}
+
+/// A target whose block entity was replaced is dropped, and the golem that then finds
+/// nothing is idle in that same tick.
+#[test]
+fn a_replaced_target_is_dropped() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::MemoryId;
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut h = harness();
+    let chest = BlockPos::new(1, 64, 0);
+    let put = |world: &mut MemoryWorld| {
+        put_chest(
+            world,
+            chest,
+            "minecraft:copper_chest",
+            "single",
+            &slots(&[]),
+        );
+    };
+    put(&mut h.world);
+    let mut memories = sorting_memories();
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        behavior.tick(cx, &mut memories, 0);
+        behavior.tick(cx, &mut memories, 1);
+        behavior.tick(cx, &mut memories, 2);
+    });
+    assert!(data_of(&mut h.world, h.id).opened_chest_pos.is_some());
+    h.world.take_block_entity(chest);
+    put(&mut h.world);
+    h.run(|cx| behavior.tick(cx, &mut memories, 3));
+    assert_eq!(behavior.target, None);
+    assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
+    let golem = data_of(&mut h.world, h.id);
+    assert_eq!(golem.opened_chest_pos, None);
+    assert_eq!(golem.state, CopperGolemState::Idle);
+}
+
+/// The other half blocked while the golem is at the chest: 26.4 combines the chest again and
+/// finds no container, 26.3 keeps the one it chose.
+#[test]
+fn a_half_blocked_during_the_visit() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let iron = "minecraft:iron_ingot";
+    let mut h = double_chest(
+        "minecraft:copper_chest",
+        &[stack(iron, 8)],
+        &[],
+        &ItemStack::EMPTY,
+    );
+    let mut memories = sorting_memories();
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        for tick in 0..3 {
+            behavior.tick(cx, &mut memories, i64::from(tick));
+        }
+    });
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    h.world
+        .put(BlockPos::new(RIGHT.x, RIGHT.y + 1, RIGHT.z), stone);
+    h.run(|cx| {
+        for tick in 3..61 {
+            behavior.tick(cx, &mut memories, i64::from(tick));
+        }
+    });
+    let kept = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    let hand = main_hand(mob_in(&mut h.world, h.id)).count();
+    assert_eq!(hand, if kept { 8 } else { 0 });
+}

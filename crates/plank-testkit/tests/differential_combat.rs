@@ -233,49 +233,11 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion arrow (")),
         why: Q3_ARROW_SYNCS,
     },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 arrow 12 at once*",
-        fix: Fix::MayVary(&Fix::Unordered("motion Victim (")),
-        why: Q3_ARROW_TICK,
-    },
-    // The `/damage`'s own health packet goes out only when the arrow does not land in its tick.
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 arrow 12 at once*",
-        fix: Fix::MayVary(&Fix::PaperOnlyContaining("set_health 990 ")),
-        why: Q3_ARROW_TICK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 arrow 12 at once*",
-        fix: Fix::MayVary(&Fix::PlankOnlyContaining("set_health 990 ")),
-        why: Q3_ARROW_TICK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 arrow 12 at once after damage 10 healths",
-        fix: Fix::MayVary(&Fix::Swap {
-            paper: "Victim [990.0, 988.0]",
-            plank: "Victim [988.0]",
-        }),
-        why: Q3_ARROW_TICK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 arrow 12 at once after damage 10 healths",
-        fix: Fix::MayVary(&Fix::Swap {
-            paper: "Victim [988.0]",
-            plank: "Victim [990.0, 988.0]",
-        }),
-        why: Q3_ARROW_TICK,
-    },
 ];
 
 /// A bounced arrow's motion syncs inside a real-time window: how many the window catches varies.
 const Q3_ARROW_SYNCS: &str = "real time (not a bug): a bounced summoned arrow's motion goes to trackers at wall-clock tracker passes; the 300 ms window catches one or two of them on either server";
 const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last step sound of the 0.3 charge lands before or after the kinetic hit it shares a tick with (real-time ticks); the sound itself is still compared";
-const Q3_ARROW_TICK: &str = "varies between runs on both servers: whether the `/damage` and the summoned arrow fall in the same tick; when they do, the `/damage`'s own health (990) is never sent, and the knockback motion goes out before or after the arrow's hit sound and removal; the final health 988 and the motion's value are still compared";
 
 const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
@@ -1185,22 +1147,25 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     heal_for(s, &[V], 1200).await?;
 
     // Open item Q3: arrows within the 10 hurt-cooldown ticks of `/damage 10` (the arrow hits in
-    // its first tick): worth 2 at once and 300 ms later, worth 12 at once (more than the last
-    // hurt), and worth 2 after 700 ms (the cooldown over). The `/damage` comes from a position
-    // west of the Victim, so its knockback (now dealt, M10b FX2) is not the random one.
+    // its first tick): worth 2 and worth 12 (more than the last hurt) 300 ms later, and worth 2
+    // after 700 ms (the cooldown over). The `/damage` comes from a position west of the Victim,
+    // so its knockback (now dealt, M10b FX2) is not the random one. Never sooner: whether two
+    // RCON commands share a tick is up to the wall clock, no single command does both, and
+    // within the first few ticks the Victim's step sound falls before or after the arrow. The
+    // same-tick order (the arrow's spawn, then the victim's motion) is Plank's unit test
+    // `a_summon_in_the_tick_of_a_hit_spawns_before_the_victims_motion`; the health of a
+    // `/damage` whose arrow lands in its tick is not compared.
     for (label, wait, speed) in [
-        ("q3 arrow 2 at once after damage 10", 0, 1.0),
         ("q3 arrow 2 300 ms after damage 10", 300, 1.0),
-        ("q3 arrow 12 at once after damage 10", 0, 6.0),
+        ("q3 arrow 12 300 ms after damage 10", 300, 6.0),
         ("q3 arrow 2 700 ms after damage 10", 700, 1.0),
     ] {
-        let mut steps = vec![Act::command(
-            "damage Victim 10 minecraft:mob_attack at 0.5 -60 0.5",
-        )];
-        if wait > 0 {
-            steps.push(Act::wait_ms(wait));
-        }
-        steps.extend([Act::command(&arrow_at_victim(speed)), Act::wait_ms(600)]);
+        let steps = vec![
+            Act::command("damage Victim 10 minecraft:mob_attack at 0.5 -60 0.5"),
+            Act::wait_ms(wait),
+            Act::command(&arrow_at_victim(speed)),
+            Act::wait_ms(600),
+        ];
         act(s, r, label, &steps).await?;
         // A refused arrow bounces back and keeps flying (no gravity).
         setup(s, &["kill @e[type=minecraft:arrow]"], 300).await?;

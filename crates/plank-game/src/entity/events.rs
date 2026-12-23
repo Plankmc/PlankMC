@@ -99,6 +99,21 @@ pub enum EntityEvent {
         /// The source.
         source: DamageSource,
     },
+    /// A tamable animal with an owner died (`TamableAnimal.die`): its owner reads the death
+    /// message, when a player of this server.
+    PetDied {
+        /// The animal's entity id.
+        id: i32,
+        /// The owner's UUID.
+        owner: u128,
+        /// The kill credit at the death.
+        credit: Option<super::EntityRef>,
+        /// The animal's combat record at the death.
+        combat: Box<crate::living::combat_tracker::CombatTracker>,
+        /// The records of the entities that record and the credit refer to, as they were at
+        /// the death: some leave the level before the event is handled.
+        attackers: Vec<super::Entity>,
+    },
     /// A sound at a position (`playSound`), heard within `16 × max(volume, 1)` blocks.
     Sound {
         /// `minecraft:sound_event` registry id.
@@ -179,6 +194,17 @@ pub enum EntityEvent {
         target: i32,
         /// The motion added.
         motion: Vec3,
+    },
+    /// A potent sulfur geyser under a player: the fall distance is clamped and, with
+    /// `launch`, the server-side motion rises while its vertical part is below
+    /// `max_motion_y`. No velocity packet: the client launches itself.
+    PlayerGeyser {
+        /// The player's entity id.
+        target: i32,
+        /// Whether the motion is pushed (not for a flying or riding player).
+        launch: bool,
+        /// The vertical motion from which the push stops.
+        max_motion_y: f64,
     },
     /// Set a player on fire (`igniteForTicks` / `igniteForSeconds`).
     PlayerIgnite {

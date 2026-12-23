@@ -51,7 +51,7 @@ use crate::game::commands::arguments::{
     RotationArgument, Vec3Argument, wrap_degrees,
 };
 use crate::game::commands::level_change::{
-    change_entity_level, change_level, source_target, target_level, with_level,
+    change_entity_level, change_level, reset_target_camera, source_target, target_level, with_level,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
@@ -337,6 +337,7 @@ fn perform(
             vec![],
         ));
     }
+    reset_target_camera(exec, target);
     if target_level(target) != level {
         return move_to_level(exec, target, level, pos, relatives, angles);
     }
@@ -503,6 +504,8 @@ impl ServerState {
         // `ServerPlayer.teleportTo`: a sleeping player leaves its bed first, so a relative
         // axis counts from where it then stands.
         self.wake_player(connection, true, true);
+        // A player waiting for its exit from the end is moved from where it is.
+        self.cancel_exit_wait(connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

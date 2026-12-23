@@ -39,10 +39,12 @@ pub mod boss_bar;
 pub mod cloud;
 pub mod collider;
 pub mod data;
+pub mod display;
 pub mod events;
 pub mod falling_block;
 pub mod fangs;
 pub mod index;
+pub mod interaction;
 pub mod item;
 pub mod leash;
 pub mod lightning;
@@ -54,6 +56,7 @@ pub mod nbt;
 pub mod ominous_item_spawner;
 pub mod orb;
 pub mod physics;
+pub mod pick_result;
 pub mod players;
 pub mod potion_targets;
 pub mod projectile;
@@ -63,6 +66,7 @@ pub mod spawn_util;
 pub mod static_entity;
 pub mod store;
 pub mod tnt;
+pub mod transformation;
 pub mod types;
 pub mod vehicle;
 
@@ -439,15 +443,16 @@ impl EntityBase {
     }
 
     /// The box (`makeBoundingBox`): `width` wide and `height` high, centred on the position.
+    /// A negative size (an interaction's) gives the sorted box, as `new AABB` does.
     pub fn bounding_box(&self) -> Aabb {
-        let half = f64::from(self.width) / 2.0;
+        let half = f64::from(self.width.abs()) / 2.0;
         let height = f64::from(self.height);
         [
             self.pos.x - half,
-            self.pos.y,
+            self.pos.y + height.min(0.0),
             self.pos.z - half,
             self.pos.x + half,
-            self.pos.y + height,
+            self.pos.y + height.max(0.0),
             self.pos.z + half,
         ]
     }
@@ -524,6 +529,12 @@ pub enum EntityKind {
     /// `minecraft:ominous_item_spawner` (v1.0 gaps): the item an ominous trial spawner
     /// shoots out.
     OminousItemSpawner(ominous_item_spawner::OminousItemSpawner),
+    /// A block, item or text display.
+    Display(Box<display::Display>),
+    /// `minecraft:interaction`.
+    Interaction(interaction::Interaction),
+    /// `minecraft:marker`, which has only the common fields and is never sent.
+    Marker,
 }
 
 /// One entity record of the store (D5).
@@ -578,8 +589,10 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
 /// directly or through its passengers. `riders` are the level's riding players with the
 /// vehicle each rides. Every entity under such a player goes through the pass as usual
 /// (`checkDespawn` included), and its vehicle chain's root ticks all its passengers, the
-/// ones that carry no player too (`tickPassenger` does not ask). Without a rider nothing
-/// happens. Returns the ids of the ticking trees.
+/// ones that carry no player too (`tickPassenger` does not ask). Without a rider no entity
+/// ticks, but the activation boxes are still refreshed: Paper does that on every server tick,
+/// marking the entities in range and refilling the wake-up budgets. Returns the ids of the
+/// ticking trees.
 pub fn tick_ridden_entities(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -614,7 +627,9 @@ pub fn tick_ridden_entities(
             trees.extend_from_slice(&entity.base.passenger_ids);
         }
     }
-    if !carriers.is_empty() {
+    if carriers.is_empty() {
+        activation::update_activation(world);
+    } else {
         tick_list(world, players, |id| carriers.contains(&id));
     }
     ticking
@@ -673,6 +688,8 @@ enum Kind {
     Falling,
     Tnt,
     Static,
+    /// A display, interaction or marker: its tick does nothing of its own.
+    Inert,
     Vehicle,
     Projectile,
     Cloud,
@@ -719,6 +736,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     let active = match kind {
         Kind::Falling | Kind::Tnt | Kind::Lightning => true,
         Kind::Static
+        | Kind::Inert
         | Kind::Cloud
         | Kind::Item
         | Kind::Orb
@@ -728,9 +746,9 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         | Kind::Projectile
         | Kind::Vehicle => activation::is_active(world, id),
     };
-    // `baseTick`'s first step, which falling blocks and primed TNT never run.
+    // `baseTick`'s first step, which falling blocks, primed TNT and inert entities never run.
     if active
-        && !matches!(kind, Kind::Falling | Kind::Tnt)
+        && !matches!(kind, Kind::Falling | Kind::Tnt | Kind::Inert)
         && let Some(entity) = world.context().entities.get_mut(id)
     {
         entity.base.compute_speed();
@@ -777,14 +795,15 @@ fn run_kind(
         | Kind::Tnt
         | Kind::Orb
         | Kind::Static
+        | Kind::Inert
         | Kind::Lightning
         | Kind::Fangs
         | Kind::OminousItemSpawner
         | Kind::Vehicle => {}
     }
-    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
-    // simulated and keep their stored portal state.
-    if active && !matches!(kind, Kind::Static) {
+    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static and inert entities
+    // are not simulated and keep their stored portal state.
+    if active && !matches!(kind, Kind::Static | Kind::Inert) {
         post_tick_portal(world, id);
     }
     // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the
@@ -822,6 +841,7 @@ fn kind_of(kind: &EntityKind) -> Kind {
         EntityKind::FallingBlock(_) => Kind::Falling,
         EntityKind::PrimedTnt(_) => Kind::Tnt,
         EntityKind::Static(_) => Kind::Static,
+        EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker => Kind::Inert,
         EntityKind::Vehicle(_) => Kind::Vehicle,
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,

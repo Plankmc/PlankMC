@@ -598,6 +598,7 @@ impl BlockWorld for LevelBlocks<'_> {
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.changes.context.block_entities.note_removed(pos);
         self.changes.context.block_entities.invalidate(pos);
         self.changes
             .context
@@ -660,12 +661,18 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn find_nearest_eye_structure(&self, pos: BlockPos) -> Option<BlockPos> {
         let generator = self.generator.as_ref()?;
-        let targets = eye_located_structures()?;
+        let targets = structures_in("minecraft:eye_of_ender_located")?;
         generator
             .locate_structure(&targets, pos, 100, &|chunk| {
                 self.world_border().is_chunk_in_bounds(chunk)
             })
             .map(|(found, _)| found)
+    }
+
+    fn find_nearest_dolphin_structure(&self, pos: BlockPos) -> Option<BlockPos> {
+        let generator = self.generator.as_ref()?;
+        let targets = structures_in("minecraft:dolphin_located")?;
+        generator.locate_map_structure(&targets, pos, 50, false)
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
@@ -708,11 +715,10 @@ impl BlockWorld for LevelBlocks<'_> {
     }
 }
 
-/// The members of `#minecraft:eye_of_ender_located` in the running version, as registry
-/// ids (the stronghold in both versions).
-fn eye_located_structures() -> Option<Vec<plank_types::Identifier>> {
+/// The members of the structure tag `name` in the running version, as registry ids.
+fn structures_in(name: &str) -> Option<Vec<plank_types::Identifier>> {
     let version = plank_data::game_data::current();
-    let tag = plank_data::tags::structure_tag(version, "minecraft:eye_of_ender_located")?;
+    let tag = plank_data::tags::structure_tag(version, name)?;
     let structures = plank_data::worldgen::current_tables().structures;
     Some(
         tag.ids
@@ -910,13 +916,15 @@ impl ServerState {
         let away = &mut self.block_changes.context.away_players;
         let mut count = 0;
         for (connection, player) in self.players.iter().chain(self.levels.away.iter()) {
-            if player.level() == level || player.is_disconnected() {
+            // Still a player of the server while it waits for its exit from this level.
+            if (player.level() == level && !player.awaiting_exit()) || player.is_disconnected() {
                 continue;
             }
-            let sneaking = self.tracking.is_crouching(*connection);
+            let crouching = self.tracking.is_crouching(*connection);
+            let sneaking = self.tracking.is_holding_shift(*connection);
             let height = if player.in_low_pose() {
                 LOW_HEIGHT
-            } else if sneaking {
+            } else if crouching {
                 CROUCHING_HEIGHT
             } else {
                 PLAYER_HEIGHT
@@ -984,7 +992,7 @@ impl ServerState {
         let obstacles: Vec<Aabb> = self
             .players
             .values()
-            .filter(|p| p.level() == level && !p.is_spectator())
+            .filter(|p| p.level() == level && !p.is_spectator() && !p.awaiting_exit())
             .map(|p| {
                 let pos = p.pos();
                 [
@@ -1096,7 +1104,8 @@ fn player_snapshot(
         connections
             .into_iter()
             .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
-            .filter(|(_, player)| player.level() == level)
+            // A player waiting for its exit from the end is gone from it.
+            .filter(|(_, player)| player.level() == level && !player.awaiting_exit())
             .map(|(connection, player)| {
                 let feet = player.pos();
                 let crouching = tracking.is_crouching(connection);
@@ -1143,7 +1152,7 @@ fn player_snapshot(
                     // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                     alive: !player.is_dead(),
                     invulnerable_time: player.living().invulnerable_time,
-                    sneaking: crouching,
+                    sneaking: tracking.is_holding_shift(connection),
                     creative_flying: game_mode == plank_types::GameMode::Creative
                         && player.is_flying(),
                     spectator: player.is_spectator(),
@@ -1187,7 +1196,7 @@ pub(crate) fn player_snapshot_full(
     connections
         .into_iter()
         .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
-        .filter(|(_, player)| player.level() == level)
+        .filter(|(_, player)| player.level() == level && !player.awaiting_exit())
         .map(|(connection, player)| {
             let feet = player.pos();
             let crouching = tracking.is_crouching(connection);
@@ -1235,7 +1244,7 @@ pub(crate) fn player_snapshot_full(
                 // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                 alive: !player.is_dead(),
                 invulnerable_time: player.living().invulnerable_time,
-                sneaking: crouching,
+                sneaking: tracking.is_holding_shift(connection),
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.facts_on_ground(),

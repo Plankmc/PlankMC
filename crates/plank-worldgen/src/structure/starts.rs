@@ -25,6 +25,7 @@ use plank_game::loot::random::RandomSource;
 use plank_types::ChunkPos;
 
 use super::placement::PlacementState;
+use super::ring_cache::RingStore;
 use super::rings::{PrefetchedRings, RingCache};
 use super::types::{Structure, StructureSelection, StructureSet, StructureStart};
 use super::{StructureEnv, large_feature_random};
@@ -148,6 +149,13 @@ impl StartCache {
     /// instead of computing them on first use. Call it before generating anything.
     pub fn install_prefetched_rings(&mut self, prefetched: PrefetchedRings) {
         self.rings.install_prefetched(prefetched);
+    }
+
+    /// Keeps the ring positions of the noise generator with settings `settings_id` in
+    /// `store` ([`super::rings::RingCache::remember_in`]). Call it before generating
+    /// anything.
+    pub fn remember_rings(&mut self, store: Arc<dyn RingStore>, settings_id: &str) {
+        self.rings.remember_in(store, settings_id);
     }
 
     /// `possibleStructureSets`: indices of the sets with a structure whose biomes the biome

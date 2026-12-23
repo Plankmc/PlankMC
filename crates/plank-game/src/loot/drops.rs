@@ -21,7 +21,8 @@
 //! after the items. A broken furnace pays its `RecipesUsed` the same way after its contents
 //! ([`pre_remove_side_effects`]).
 
-use plank_items::{ItemId, ItemStack};
+use plank_items::components::records::BlockStateProperties;
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::BlockPos;
 use plank_world::BlockEntity;
 
@@ -246,6 +247,7 @@ pub fn pop_resource(
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        motion_drawn: false,
     })
 }
 
@@ -277,6 +279,7 @@ pub fn scatter(
             pickup_delay: 0,
             thrower: None,
             owner: None,
+            motion_drawn: false,
         });
     }
 }
@@ -304,12 +307,40 @@ fn type_name(kind: u32) -> &'static str {
     plank_items::registry::entry_of("minecraft:block_entity_type", kind).unwrap_or("")
 }
 
+/// Whether `entity` holds a stack Plank cannot decode (a locked slot). Removing it would drop
+/// the rest and destroy that stack, so its block is not broken or replaced.
+pub fn holds_locked_stack(entity: &BlockEntity) -> bool {
+    let name = type_name(entity.kind);
+    let locked = |key: &str| {
+        entity
+            .nbt
+            .compound(key)
+            .is_some_and(|stored| plank_items::ItemSlot::from_nbt(stored).is_locked())
+    };
+    match name {
+        "minecraft:decorated_pot" => locked("item"),
+        "minecraft:lectern" => locked("Book"),
+        "minecraft:jukebox" => locked("RecordItem"),
+        _ if name == "minecraft:shulker_box" || container_size(name).is_some() => entity
+            .nbt
+            .list("Items")
+            .is_some_and(|items| slots_of(items).iter().any(plank_items::ItemSlot::is_locked)),
+        _ => false,
+    }
+}
+
+/// [`holds_locked_stack`] for the block at `pos`.
+pub fn keeps_locked_stack(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::blocks::has_block_entity(world.state(pos))
+        && world.block_entity(pos).is_some_and(holds_locked_stack)
+}
+
 /// `BlockEntity.preRemoveSideEffects`: what a removed block entity drops. Containers scatter
 /// every slot (shulker boxes keep theirs in the item), jukeboxes pop their disc (a playing
 /// song stops first, [`crate::block_entity::jukebox::pop_on_removal`]), lecterns their book.
 /// A container that still has a pending `LootTable` rolls it first, with no player
-/// ([`crate::loot::container`]: `Containers.dropContents` reads every slot). Undecodable
-/// (locked) stacks are not dropped.
+/// ([`crate::loot::container`]: `Containers.dropContents` reads every slot). A block holding an
+/// undecodable (locked) stack never gets here ([`holds_locked_stack`]).
 pub fn pre_remove_side_effects(
     world: &mut dyn BlockWorld,
     random: &mut dyn RandomSource,
@@ -341,15 +372,6 @@ pub fn pre_remove_side_effects(
             let stack = slot.stack().cloned().unwrap_or(ItemStack::EMPTY);
             scatter(random, &mut events, pos, stack);
         }
-    } else if name == "minecraft:beehive" {
-        // M11d BE: BeehiveBlock.playerDestroy releases the bees as an emergency.
-        crate::block_entity::beehive::empty_all_living(
-            world,
-            pos,
-            old_state,
-            None,
-            crate::block_entity::beehive::BeeReleaseStatus::Emergency,
-        );
     } else if name == "minecraft:jukebox" {
         // `popOutTheItem`: the song stops and the disc drops, in order with its events.
         crate::block_entity::jukebox::pop_on_removal(world, random, pos, old_state, nbt);
@@ -378,6 +400,7 @@ pub fn pre_remove_side_effects(
             pickup_delay: DEFAULT_PICKUP_DELAY,
             thrower: None,
             owner: None,
+            motion_drawn: false,
         });
     }
     let outbox = &mut world.context().events;
@@ -413,6 +436,51 @@ pub fn on_block_entity_removed(
     );
     let mut random = LegacyRandom::new(seed.cast_signed());
     pre_remove_side_effects(world, &mut random, pos, old_state, entity);
+}
+
+/// `BeehiveBlock.playerWillDestroy` for a creative player: a hive with bees or honey drops
+/// itself with them (its components and honey level) at the block's corner.
+pub fn creative_hive_drop(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    hive: &BlockEntity,
+) {
+    if !crate::blocks::beehive::is_hive(state) {
+        return;
+    }
+    let honey = plank_data::blocks::property_of(state, "honey_level").unwrap_or("0");
+    let empty = crate::block_entity::beehive::BeehiveLive::decode(&hive.nbt).is_empty();
+    if empty && honey == "0" {
+        return;
+    }
+    let Some(item) = plank_data::physics::block_of_state(state)
+        .and_then(|b| ItemId::from_raw(u32::from(b.item)))
+        .filter(|item| !item.is_air())
+    else {
+        return;
+    };
+    let mut stack = ItemStack::of(item, 1);
+    for (ty, value) in block_entity_components(hive) {
+        stack.set(ty, value);
+    }
+    let mut properties = BlockStateProperties::default();
+    properties
+        .properties
+        .insert("honey_level".to_owned(), honey.to_owned());
+    stack.set(
+        ComponentType::BLOCK_STATE,
+        ComponentValue::BlockState(std::sync::Arc::new(properties)),
+    );
+    world.context().events.push(WorldEvent::SpawnItem {
+        pos: [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)],
+        stack,
+        motion: None,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+        owner: None,
+        motion_drawn: false,
+    });
 }
 
 /// `ShulkerBoxBlock.playerWillDestroy` for a creative player: a non-empty shulker box drops
@@ -466,6 +534,7 @@ pub fn creative_shulker_drop(
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        motion_drawn: false,
     });
     true
 }
@@ -504,6 +573,15 @@ pub fn resolve_drop_resources(
             out.push(event);
             continue;
         };
+        // `BeehiveBlock.getDrops`: the break of a wither (and the like) lets the bees out.
+        if let Some(entity) = breaker
+            && let Some(hive) = &block_entity
+            && crate::blocks::beehive::is_hive(state)
+            && crate::block_entity::beehive::releases_on_drops(world.as_dyn(), entity)
+        {
+            crate::block_entity::beehive::release_removed(world, pos, state, &hive.nbt, None);
+            out.extend(world.context().events.drain());
+        }
         let stacks = block_drops(
             world,
             random,

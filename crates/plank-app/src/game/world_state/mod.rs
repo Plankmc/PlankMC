@@ -18,7 +18,7 @@ use plank_game::environment::attributes;
 use plank_ports::{ConnectionId, LevelId, SpawnPoint};
 use plank_protocol::packets::play::{self, GameEvent, game_event};
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, Difficulty, TextComponent};
+use plank_types::{BlockPos, Difficulty, Identifier, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::warn;
 
@@ -158,6 +158,38 @@ impl ServerState {
         }
     }
 
+    /// `ServerGamePacketListenerImpl.sendGameRuleValues`: every rule of the level with its
+    /// value, for a gamemaster's game rules screen; anyone else gets nothing (the official
+    /// server only logs it).
+    pub(crate) fn send_game_rule_values(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if self.op_level(player.uuid()) < GAMEMASTER_LEVEL {
+            warn!(
+                "Player {} tried to request game rule values without required permissions",
+                player.name()
+            );
+            return;
+        }
+        let values = self
+            .world
+            .level_state
+            .rules()
+            .iter()
+            .filter_map(|(rule, value)| {
+                let game_rule = Identifier::parse(&format!("minecraft:{}", rule.name)).ok()?;
+                Some(play::GameRuleEntry {
+                    game_rule,
+                    value: value.serialize(),
+                })
+            })
+            .collect();
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.send(&play::GameRuleValues { values });
+        }
+    }
+
     /// `ServerGamePacketListenerImpl.handleSetGameRule`: a gamemaster's entries are parsed
     /// and applied (each change announced to operators as `commands.gamerule.set`); a player
     /// without the gamemaster permission is refused (the official server only logs it), and
@@ -240,10 +272,24 @@ impl ServerState {
         true
     }
 
-    /// `MinecraftServer.setDifficultyLocked`; every player gets `change_difficulty`.
+    /// `MinecraftServer.setDifficultyLocked`: every level takes the lock, and every player
+    /// gets `change_difficulty` with their own level's difficulty.
     pub(crate) fn set_difficulty_locked(&mut self, locked: bool) {
-        let packet = self.world.level_state.set_difficulty_locked(locked);
-        broadcast(&mut self.players, &packet);
+        for level in self.level_ids() {
+            let Some(state) = self.level_state_mut(level) else {
+                continue;
+            };
+            let packet = state.set_difficulty_locked(locked);
+            for player in self
+                .players
+                .values_mut()
+                .chain(self.levels.away.values_mut())
+            {
+                if player.level() == level {
+                    player.send(&packet);
+                }
+            }
+        }
     }
 
     // --- weather ------------------------------------------------------------------------------
