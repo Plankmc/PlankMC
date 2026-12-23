@@ -476,26 +476,47 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
 
 // --- saved data and players ------------------------------------------------------------------
 
-/// Fixes every `.dat` document under `data/` (all dimensions).
+/// Stamps every `.dat` document under `data/` (all dimensions) and fixes the items of those
+/// the official fixer reaches items in.
 fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), UpgradeError> {
-    for file in saved_data_files(world)? {
-        let read = nbt_file::read_nbt_any(&file);
-        let Some(mut root) = upgradable_document(report, &file, read)? else {
-            continue;
-        };
-        root.insert("DataVersion", GameVersion::V26_4.data_version());
-        // Command storage (`data/<namespace>/command_storage.dat`) is arbitrary NBT; the
-        // official fixer has no typed items there.
-        if file
-            .file_name()
-            .is_none_or(|name| name != "command_storage.dat")
-        {
-            fix_items_tree(&mut root);
+    for dimension in dimensions(world) {
+        let data = dimension.join("data");
+        let mut files = Vec::new();
+        dat_files(&data, &mut files)?;
+        for file in files {
+            let read = nbt_file::read_nbt_any(&file);
+            let Some(mut root) = upgradable_document(report, &file, read)? else {
+                continue;
+            };
+            root.insert("DataVersion", GameVersion::V26_4.data_version());
+            if file.strip_prefix(&data).is_ok_and(holds_texts) {
+                fix_items_tree(&mut root);
+            }
+            write_gzip(&file, &root)?;
+            report.saved_data_files += 1;
         }
-        write_gzip(&file, &root)?;
-        report.saved_data_files += 1;
     }
     Ok(())
+}
+
+/// Whether the saved document at `path`, relative to its `data` folder, is one whose items the
+/// official fixer converts. It does so only inside a text that shows an item, and only the
+/// scoreboard, the custom boss bars and the maps (banner names) have typed texts. Every other
+/// document, command storage and unknown ones included, is free-form to it. Both layouts
+/// count: `minecraft/<id>.dat` and the older flat names.
+fn holds_texts(path: &Path) -> bool {
+    let map = |name: &str, prefix: &str| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(".dat"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let parts: Option<Vec<_>> = path.iter().map(std::ffi::OsStr::to_str).collect();
+    match parts.unwrap_or_default().as_slice() {
+        ["scoreboard.dat"] | ["minecraft", "scoreboard.dat" | "custom_boss_events.dat"] => true,
+        ["minecraft", "maps", name] => map(name, ""),
+        [name] => map(name, "map_"),
+        _ => false,
+    }
 }
 
 /// Fixes every player file under `playerdata/`.
@@ -1960,30 +1981,76 @@ mod document_tests {
         upgrade_world(world, GameVersion::V26_3, GameVersion::V26_4)
     }
 
-    /// Command storage is free-form NBT: the upgrade stamps it and changes nothing in it.
-    #[test]
-    fn command_storage_contents_are_not_converted() {
-        let dir = world();
+    /// A document whose contents look like an item the upgrade would add sounds to.
+    fn item_document() -> Compound {
         let item = Compound::new().with("id", "x").with(
             "components",
             Compound::new()
                 .with("minecraft:consumable", Compound::new())
                 .with("minecraft:equippable", Compound::new().with("slot", "head")),
         );
-        let data = Compound::new().with("contents", Compound::new().with("a", item));
-        let document = Compound::new()
-            .with("DataVersion", 5023i32)
-            .with("data", data.clone());
-        let storage = dir.path().join("data/mymap/command_storage.dat");
-        put(&storage, &document);
-        // The same item in another saved data file gains the sounds.
-        let other = dir.path().join("data/mymap/other.dat");
-        put(&other, &document);
+        Compound::new().with("DataVersion", 5023i32).with(
+            "data",
+            Compound::new().with("contents", Compound::new().with("a", item)),
+        )
+    }
+
+    /// Upgrades a world holding the same item-like document at every path and says whether
+    /// each one's content was converted; all of them are stamped.
+    fn converted(paths: &[&str]) -> Vec<bool> {
+        let dir = world();
+        let document = item_document();
+        for path in paths {
+            put(&dir.path().join(path), &document);
+        }
         upgrade(dir.path()).unwrap();
-        let stored = get(&storage);
-        assert_eq!(stored.int("DataVersion"), Some(5136));
-        assert_eq!(stored.compound("data"), Some(&data));
-        assert_ne!(get(&other).compound("data"), Some(&data));
+        paths
+            .iter()
+            .map(|path| {
+                let stored = get(&dir.path().join(path));
+                assert_eq!(stored.int("DataVersion"), Some(5136), "{path}");
+                stored.compound("data") != document.compound("data")
+            })
+            .collect()
+    }
+
+    /// Command storage and documents Plank does not know are free-form NBT: the upgrade
+    /// stamps them and changes nothing in them.
+    #[test]
+    fn free_form_documents_are_not_converted() {
+        let paths = [
+            "data/command_storage_minecraft.dat",
+            "data/minecraft/command_storage.dat",
+            "data/minecraft/command_storage_minecraft.dat",
+            "data/mymap/command_storage.dat",
+            "dimensions/minecraft/overworld/data/minecraft/command_storage_minecraft.dat",
+            "dimensions/my/deep/cave/data/mymap/command_storage.dat",
+            "data/myplugin/state.dat",
+            "data/mymap/scoreboard.dat",
+            "data/mymap/maps/1.dat",
+            "dimensions/minecraft/the_nether/data/plugin.dat",
+            "data/minecraft/maps/last_id.dat",
+            "data/minecraft/raids.dat",
+        ];
+        for (path, changed) in paths.iter().zip(converted(&paths)) {
+            assert!(!changed, "{path} was converted");
+        }
+    }
+
+    /// The documents whose texts can show an item are converted, in both layouts.
+    #[test]
+    fn documents_with_texts_are_converted() {
+        let paths = [
+            "data/minecraft/scoreboard.dat",
+            "data/minecraft/custom_boss_events.dat",
+            "data/minecraft/maps/0.dat",
+            "dimensions/minecraft/overworld/data/minecraft/maps/3.dat",
+            "data/scoreboard.dat",
+            "data/map_2.dat",
+        ];
+        for (path, changed) in paths.iter().zip(converted(&paths)) {
+            assert!(changed, "{path} was not converted");
+        }
     }
 
     /// A document that cannot be read or has no `DataVersion` is carried byte for byte,
