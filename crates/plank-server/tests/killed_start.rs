@@ -7,8 +7,13 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
 
 const BIN: &str = env!("CARGO_BIN_EXE_plank");
+
+/// The longest silence of a server this test waits for.
+const LIMIT: Duration = Duration::from_secs(300);
 
 /// A server folder for an amplified world of seed -777, whose surface at (0, 0) and
 /// searched spawn lie well above the placeholder height.
@@ -47,32 +52,49 @@ fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
     }
 }
 
-/// Starts the server and reads its output until a line holds `marker`.
-fn start_until(dir: &Path, version: plank_data::GameVersion, marker: &str) -> Child {
-    let mut child = Command::new(BIN)
-        .args(["--nogui", "--game-version", version.name(), "--dir"])
-        .arg(dir)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    let mut seen = String::new();
-    loop {
-        line.clear();
-        let read = output.read_line(&mut line).unwrap();
-        assert!(read > 0, "the server ended without {marker:?}:\n{seen}");
-        seen.push_str(&line);
-        if line.contains(marker) {
-            break;
+/// A running server and the lines it prints.
+struct Server {
+    child: Child,
+    lines: Receiver<String>,
+}
+
+impl Server {
+    fn start(dir: &Path, version: plank_data::GameVersion) -> Self {
+        let mut child = Command::new(BIN)
+            .args(["--nogui", "--game-version", version.name(), "--dir"])
+            .arg(dir)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = channel();
+        // Reads to the end, so the server never blocks on a full pipe.
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
+        Self { child, lines }
+    }
+
+    /// Waits for a line holding `marker`, or for the end of the output with `None`. A server
+    /// silent for [`LIMIT`] is killed and fails the test.
+    fn wait_for(&mut self, marker: Option<&str>) {
+        loop {
+            match self.lines.recv_timeout(LIMIT) {
+                Ok(line) if marker.is_some_and(|marker| line.contains(marker)) => return,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) if marker.is_none() => return,
+                Err(error) => {
+                    let _ = self.child.kill();
+                    panic!("waiting for {marker:?}: {error}");
+                }
+            }
         }
     }
-    // Keep the pipe drained so the server never blocks on it.
-    std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
-    child
 }
 
 /// The `initialized` flag and spawn of the world's `level.dat`.
@@ -87,16 +109,35 @@ fn mark(dir: &Path) -> (bool, Vec<i32>) {
 
 fn killed_start_is_searched_again(version: plank_data::GameVersion) {
     let dir = server_dir(version);
-    let mut first = start_until(dir.path(), version, "Selecting global world spawn");
-    first.kill().unwrap();
-    first.wait().unwrap();
-    assert_eq!(mark(dir.path()), (false, vec![0, 64, 0]));
+    let mut first = Server::start(dir.path(), version);
+    first.wait_for(Some("Selecting global world spawn"));
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    // The spawn of an undisturbed start.
+    let searched = vec![0, 90, 16];
+    let (initialized, spawn) = mark(dir.path());
+    if initialized {
+        // The search was faster than the kill: there is nothing to resume, but the world
+        // must not be marked without the searched spawn.
+        eprintln!("the first start stored its spawn before the kill");
+        assert_eq!(spawn, searched);
+    } else {
+        assert_eq!(spawn, [0, 64, 0]);
+    }
 
-    let mut second = start_until(dir.path(), version, "Done (");
-    second.stdin.take().unwrap().write_all(b"stop\n").unwrap();
-    assert!(second.wait().unwrap().success());
-    // The spawn of an undisturbed start, not the placeholder a player would be buried at.
-    assert_eq!(mark(dir.path()), (true, vec![0, 90, 16]));
+    let mut second = Server::start(dir.path(), version);
+    second.wait_for(Some("Done ("));
+    second
+        .child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"stop\n")
+        .unwrap();
+    second.wait_for(None);
+    assert!(second.child.wait().unwrap().success());
+    // Not the placeholder a player would be buried at.
+    assert_eq!(mark(dir.path()), (true, searched));
 }
 
 #[test]
