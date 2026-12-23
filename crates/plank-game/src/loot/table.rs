@@ -1893,10 +1893,11 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
             "type_specific/player" => predicate.player = Some(player_predicate(part)?),
             "type_specific/sheep" => {
                 let object = obj(part, "sheep predicate")?;
-                match object.get("sheared") {
-                    None => {}
-                    Some(Value::Bool(sheared)) => predicate.sheep_sheared = Some(*sheared),
-                    Some(_) => return Err("sheep predicate: sheared".to_owned()),
+                if let Some(sheared) = object.get("sheared") {
+                    predicate.sheep_sheared = Some(
+                        bool_of(Some(sheared))
+                            .ok_or_else(|| "sheep predicate: sheared".to_owned())?,
+                    );
                 }
             }
             "type_specific/cube_mob" => {
@@ -1989,8 +1990,7 @@ fn raider_flags(part: &Value) -> Result<(bool, bool)> {
     let flag = |key: &str| -> Result<bool> {
         match object.get(key) {
             None => Ok(false),
-            Some(Value::Bool(value)) => Ok(*value),
-            Some(_) => Err(format!("raider predicate: {key}")),
+            value => bool_of(value).ok_or_else(|| format!("raider predicate: {key}")),
         }
     };
     Ok((flag("has_raid")?, flag("is_captain")?))
@@ -2058,6 +2058,29 @@ mod tests {
         let wanted = [Some(true), None, None, None, None, Some(false), None];
         assert_eq!(predicate.input, wanted);
         assert!(player_predicate(&serde_json::json!({"input": {"fly": true}})).is_err());
+    }
+
+    /// An inline predicate of a command writes booleans as SNBT bytes.
+    #[test]
+    fn sheep_and_raider_flags_read_command_booleans() {
+        let sheep = |sheared: Value| {
+            entity_predicate(&serde_json::json!({"type_specific/sheep": {"sheared": sheared}}))
+                .map(|predicate| predicate.sheep_sheared)
+        };
+        assert_eq!(sheep(serde_json::json!(1)), Ok(Some(true)));
+        assert_eq!(sheep(serde_json::json!(0)), Ok(Some(false)));
+        assert_eq!(sheep(serde_json::json!(false)), Ok(Some(false)));
+        assert!(sheep(serde_json::json!("yes")).is_err());
+        let raider = |part: Value| raider_flags(&part);
+        assert_eq!(
+            raider(serde_json::json!({"has_raid": 1, "is_captain": 0})),
+            Ok((true, false))
+        );
+        assert_eq!(
+            raider(serde_json::json!({"is_captain": true})),
+            Ok((false, true))
+        );
+        assert!(raider(serde_json::json!({"has_raid": "yes"})).is_err());
     }
 
     #[test]

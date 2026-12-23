@@ -563,13 +563,12 @@ impl Entity {
 /// started (entities appended during the pass tick next tick; entities removed or no longer
 /// ticking are skipped): for a mob `checkDespawn` ([`mob::despawn::check_despawn`]), `commonTick` (old position and rotation, `tickCount + 1`,
 /// `invulnerableTime − 1`), then, when [`activation::is_active`], the kind's tick, otherwise its
-/// inactive tick. Primed TNT and falling blocks are never throttled. Static entities do
-/// nothing. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
+/// inactive tick. Primed TNT, falling blocks and lightning bolts are never throttled. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
 /// pickup delay, age, despawn) when inactive.
 ///
 /// M10b (B8, B9): `players` is the port to the players the projectile and cloud ticks hurt
-/// and change at once. Projectiles are never throttled ([`projectile::tick`]); clouds tick
-/// only when active ([`cloud::tick`]).
+/// and change at once. An inactive projectile runs [`projectile::inactive_tick`]; an inactive
+/// cloud only ends ([`cloud::inactive_tick`]).
 pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     tick_list(world, players, |_| true);
 }
@@ -714,7 +713,110 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         return;
     };
     common_tick(&mut entity.base);
-    let kind = match entity.kind {
+    let kind = kind_of(&entity.kind);
+    // Paper's activation check, made once (falling blocks, TNT and lightning bolts are never
+    // throttled).
+    let active = match kind {
+        Kind::Falling | Kind::Tnt | Kind::Lightning => true,
+        Kind::Static
+        | Kind::Cloud
+        | Kind::Item
+        | Kind::Orb
+        | Kind::Mob
+        | Kind::Fangs
+        | Kind::OminousItemSpawner
+        | Kind::Projectile
+        | Kind::Vehicle => activation::is_active(world, id),
+    };
+    // `baseTick`'s first step, which falling blocks and primed TNT never run.
+    if active
+        && !matches!(kind, Kind::Falling | Kind::Tnt)
+        && let Some(entity) = world.context().entities.get_mut(id)
+    {
+        entity.base.compute_speed();
+    }
+    run_kind(world, players, id, kind, active);
+    // M11b (design D11): `tickPassenger` for each passenger (`/ride` seats on any entity).
+    mount::tick_passengers(world, players, id, active);
+}
+
+/// The kind's tick, or its inactive tick when not `active`, then what follows a tick: the
+/// portal and a multipart mob's child hitboxes.
+fn run_kind(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    kind: Kind,
+    active: bool,
+) {
+    match kind {
+        Kind::Falling if active => falling_block::tick(world, id),
+        Kind::Tnt if active => tnt::tick(world, id),
+        Kind::Projectile if active => projectile::tick(world, players, id),
+        Kind::Projectile => projectile::inactive_tick(world, players, id),
+        Kind::Cloud if active => cloud::tick(world, players, id),
+        Kind::Item if active => item::tick(world, id),
+        Kind::Item => item::inactive_tick(world, id),
+        Kind::Orb if active => orb::tick(world, id),
+        // M11a: the mob tick, or Paper's inactive mob tick (design D12).
+        Kind::Mob if active => mob::tick::tick(world, players, id),
+        Kind::Mob => mob::tick::inactive_tick(world, players, id),
+        // M11c1: the bolt (LT) and the fangs (IS).
+        Kind::Lightning if active => lightning::tick(world, players, id),
+        Kind::Fangs if active => fangs::tick(world, players, id),
+        Kind::OminousItemSpawner if active => ominous_item_spawner::tick(world, id),
+        // M11d SK-V: the boat or minecart (never throttled by Paper's activation range; a
+        // rider of an inactive vehicle is).
+        Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
+        // v1.0: a frame or painting checks that it survives every 101 ticks, an armor stand
+        // falls and burns; the other static entities never tick.
+        Kind::Static if active => static_entity::tick(world, id),
+        Kind::Cloud => cloud::inactive_tick(world, id),
+        // Every other inactive kind does nothing (`Entity.inactiveTick`, S4).
+        Kind::Falling
+        | Kind::Tnt
+        | Kind::Orb
+        | Kind::Static
+        | Kind::Lightning
+        | Kind::Fangs
+        | Kind::OminousItemSpawner
+        | Kind::Vehicle => {}
+    }
+    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
+    // simulated and keep their stored portal state.
+    if active && !matches!(kind, Kind::Static) {
+        post_tick_portal(world, id);
+    }
+    // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the
+    // parent's tick placed them; the index sees them for collisions and damage routing).
+    if matches!(kind, Kind::Mob) {
+        sync_parts(world, id);
+    }
+}
+
+/// `rideTick` (or the inactive tick) of a passenger that is no mob, its motion already zeroed
+/// by the caller, which also places it on its vehicle afterwards.
+fn ride_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, active: bool) {
+    let Some(kind) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|e| kind_of(&e.kind))
+    else {
+        return;
+    };
+    run_kind(world, players, id, kind, active);
+    // `LivingEntity.rideTick` resets the fall distance; the armor stand is the only living
+    // entity that is no mob.
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && matches!(entity.kind, EntityKind::Static(_))
+    {
+        entity.base.fall_distance = 0.0;
+    }
+}
+
+fn kind_of(kind: &EntityKind) -> Kind {
+    match kind {
         EntityKind::Item(_) => Kind::Item,
         EntityKind::ExperienceOrb(_) => Kind::Orb,
         EntityKind::FallingBlock(_) => Kind::Falling,
@@ -727,65 +829,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::Lightning(_) => Kind::Lightning,
         EntityKind::Fangs(_) => Kind::Fangs,
         EntityKind::OminousItemSpawner(_) => Kind::OminousItemSpawner,
-    };
-    // Paper's activation check, made once (falling blocks, TNT and projectiles are never
-    // throttled; static entities never tick).
-    let active = match kind {
-        Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
-        Kind::Cloud
-        | Kind::Item
-        | Kind::Orb
-        | Kind::Mob
-        | Kind::Fangs
-        | Kind::OminousItemSpawner
-        | Kind::Vehicle => activation::is_active(world, id),
-    };
-    // `baseTick`'s first step, which falling blocks and primed TNT never run.
-    if active
-        && !matches!(kind, Kind::Falling | Kind::Tnt)
-        && let Some(entity) = world.context().entities.get_mut(id)
-    {
-        entity.base.compute_speed();
     }
-    match kind {
-        // Never throttled (D7, S4).
-        Kind::Falling => falling_block::tick(world, id),
-        Kind::Tnt => tnt::tick(world, id),
-        // Never throttled (M10b B8, X1 S3).
-        Kind::Projectile => projectile::tick(world, players, id),
-        Kind::Cloud if active => cloud::tick(world, players, id),
-        Kind::Item if active => item::tick(world, id),
-        Kind::Item => item::inactive_tick(world, id),
-        Kind::Orb if active => orb::tick(world, id),
-        // M11a: the mob tick, or Paper's inactive mob tick (design D12).
-        Kind::Mob if active => mob::tick::tick(world, players, id),
-        Kind::Mob => mob::tick::inactive_tick(world, id),
-        // M11c1: the bolt (LT) and the fangs (IS).
-        Kind::Lightning => lightning::tick(world, players, id),
-        Kind::Fangs if active => fangs::tick(world, players, id),
-        Kind::OminousItemSpawner if active => ominous_item_spawner::tick(world, id),
-        // M11d SK-V: the boat or minecart (never throttled by Paper's activation range, so
-        // `active` is always true; the arm stays the rule).
-        Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
-        // v1.0: a frame or painting checks that it survives every 101 ticks, an armor stand
-        // falls and burns; the other static entities never tick.
-        Kind::Static => static_entity::tick(world, id),
-        // An inactive orb, cloud, vehicle or fangs does nothing (`Entity.inactiveTick`, S4).
-        Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::OminousItemSpawner | Kind::Vehicle => {}
-    }
-    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
-    // simulated and keep their stored portal state.
-    if !matches!(kind, Kind::Static) {
-        post_tick_portal(world, id);
-    }
-    // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the
-    // parent's tick placed them; the index sees them for collisions and damage routing).
-    if matches!(kind, Kind::Mob) {
-        sync_parts(world, id);
-    }
-    // M11b (design D11): `tickPassenger` for each passenger, of whatever it rides (`/ride`
-    // puts riders on any entity).
-    mount::tick_passengers(world, players, id, active);
 }
 
 /// M11c2 MP: re-files the child hitboxes of the multipart mob `id` after its tick, from the

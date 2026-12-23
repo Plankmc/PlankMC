@@ -164,7 +164,11 @@ fn a_hurt_camel_stands_up_at_once() {
         players: &mut players,
         id,
     };
-    camel::on_hurt(&mut cx);
+    let outcome = crate::living::damage::HurtOutcome {
+        hurt: true,
+        ..Default::default()
+    };
+    camel::on_hurt(&mut cx, &outcome);
     let time = world.game_time();
     let state = camel_of(&world, id);
     assert!(!state.sitting());
@@ -316,4 +320,34 @@ fn m11c1_mr_camel_husk_mobdata_lines_match_the_oracle() {
     }
     assert!(checked >= 19, "the A line and the S lines ({checked})");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn only_an_accepted_hit_posts_the_camels_entity_action() {
+    let source = crate::living::damage::DamageSource::of("minecraft:generic");
+    for name in ["minecraft:camel", "minecraft:camel_husk"] {
+        let mut world = world();
+        world.listen(BlockPos::new(8, 64, 8), 16);
+        let id = world.add_mob(name, AT);
+        let invulnerable = world.add_mob(name, AT);
+        world
+            .context()
+            .entities
+            .get_mut(invulnerable)
+            .unwrap()
+            .base
+            .invulnerable = true;
+        world.take_game_events();
+        let hit = |world: &mut MemoryWorld, id: i32| {
+            crate::entity::mob::living::hurt_stored(world, id, &source, 1.0);
+            world
+                .take_game_events()
+                .iter()
+                .filter(|post| post.event == crate::world::game_event::GameEvent::ENTITY_ACTION)
+                .count()
+        };
+        assert_eq!(hit(&mut world, id), 1, "{name}");
+        assert_eq!(hit(&mut world, id), 0, "{name}: inside the cooldown");
+        assert_eq!(hit(&mut world, invulnerable), 0, "{name}: invulnerable");
+    }
 }

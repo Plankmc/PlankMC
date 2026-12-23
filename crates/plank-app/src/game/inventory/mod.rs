@@ -25,6 +25,7 @@ pub(crate) mod handlers;
 mod tests;
 
 use bytes::Bytes;
+use plank_game::entity::EntityRef;
 use plank_game::entity::item::{JavaRandom, player_drop};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::persist::{LoadedItems, encode_items};
@@ -32,7 +33,9 @@ use plank_game::inventory::player::{ItemDrop, PlayerInventory};
 use plank_game::loot::random::RandomSource;
 use plank_game::menu::{MenuOutput, MenuPacket, PlayerMenus, PlayerState};
 use plank_game::world::events::{SoundSource, WorldEvent, WorldEvents};
+use plank_game::world::game_event::post_equip_event;
 use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::registry::Holder;
 use plank_ports::{ConnectionId, PlayerItems};
 use plank_protocol::packets::play::block::sound_coord;
@@ -211,6 +214,28 @@ enum Effect {
     Award(plank_game::menu::MenuAward),
 }
 
+impl ServerState {
+    /// The equip game event of the player of `connection` for a `slot` that went from `old`
+    /// to `new` (only the armor slots are told).
+    pub(in crate::game) fn post_player_equip(
+        &mut self,
+        connection: ConnectionId,
+        slot: EquipmentSlot,
+        old: &ItemStack,
+        new: &ItemStack,
+    ) {
+        // No listener in the level: no world view to build.
+        if self.block_changes.context.game_events.is_empty() {
+            return;
+        }
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let wearer = EntityRef::Player(player.entity_id());
+        post_equip_event(&mut self.level_blocks(), wearer, slot, old, new);
+    }
+}
+
 /// Delivers what a packet handler's menu operation produced, in vanilla's order: the packets,
 /// with each sound played and each drop spawned at once at the point where it happened (see
 /// the module documentation).
@@ -222,7 +247,11 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
         sounds,
         refused_locked: _,
         awards,
+        equips,
     } = out;
+    for equip in equips {
+        state.post_player_equip(connection, equip.slot, &equip.previous, &equip.new);
+    }
     let end = packets.len();
     let mut effects: Vec<(usize, Effect)> = sounds
         .into_iter()
@@ -484,30 +513,36 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
     }
 }
 
+/// One player's container menu broadcast now: `containerMenu.broadcastChanges`
+/// (the menu tick's slot diffs and the inventory listener, in that order).
+pub(crate) fn broadcast_menu_now(state: &mut ServerState, connection: ConnectionId) {
+    let mut out = MenuOutput::default();
+    // A container menu lends its storage (M7 W4-M).
+    super::containers::with_menus(state, connection, |menus, items, external, _| {
+        menus.tick(items, external, &mut out);
+    });
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
+    super::recipes::inventory_changed(
+        player,
+        state
+            .world
+            .level_state
+            .rules()
+            .get_bool("show_advancement_messages"),
+    );
+    deliver_to(player, &mut state.block_changes.context.events, out);
+}
+
 /// D7 step 6b for items: each player's container menu broadcast (with Paper's window-0
 /// resync while another menu is open), then equipment changes to the trackers.
 pub(crate) fn tick(state: &mut ServerState) {
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
     for connection in &connections {
-        let mut out = MenuOutput::default();
-        // A container menu lends its storage (M7 W4-M).
-        super::containers::with_menus(state, *connection, |menus, items, external, _| {
-            menus.tick(items, external, &mut out);
-        });
-        let Some(player) = state.players.get_mut(connection) else {
-            continue;
-        };
-        // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
-        super::recipes::inventory_changed(
-            player,
-            state
-                .world
-                .level_state
-                .rules()
-                .get_bool("show_advancement_messages"),
-        );
-        deliver_to(player, &mut state.block_changes.context.events, out);
+        broadcast_menu_now(state, *connection);
     }
     // A player who picked an item up this tick is checked at the next tick, like vanilla
     // (its check runs before the pickup), so others see the item's removal first.

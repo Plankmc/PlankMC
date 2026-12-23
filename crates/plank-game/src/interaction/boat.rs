@@ -11,9 +11,9 @@
 //! 3. a block hit spawns the boat at the hit location, facing the player; it must fit
 //!    there (`noCollision`: no block, no boat, minecart or pushable living entity, the
 //!    user included), else the use fails;
-//! 4. the boat is added with the stack's custom name, `entity_place` is posted, the item
-//!    is consumed (not in creative), its use is counted and the use succeeds with the
-//!    client's swing.
+//! 4. the boat is added with the stack's custom name, `entity_place` is posted where the
+//!    ray hit, the item is consumed (not in creative), its use is counted and the use
+//!    succeeds with the client's swing.
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -21,7 +21,7 @@ use plank_types::Vec3;
 
 use super::clip::{self, ClipFluid};
 use super::place_context::Placer;
-use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome, player_event_context};
 use crate::entity::index::IndexEntry;
 use crate::entity::mob::species::Species;
 use crate::entity::physics::shapes::CollisionContext;
@@ -30,7 +30,7 @@ use crate::entity::static_entity::{StaticKind, armor_stand};
 use crate::entity::vehicle::record::VehicleKind;
 use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::world::BlockWorld;
-use crate::world::game_event::{GameEvent, GameEventContext};
+use crate::world::game_event::GameEvent;
 
 /// The margin the server takes off the new boat's box before the entity test.
 const COLLISION_EPSILON: f64 = 1.0e-7;
@@ -88,11 +88,8 @@ pub fn use_item(
     {
         entity.base.custom_name = Some(tag);
     }
-    world.post_game_event(
-        GameEvent::ENTITY_PLACE,
-        location,
-        &GameEventContext::of(EntityRef::Player(placer.entity_id)),
-    );
+    let event_context = player_event_context(placer);
+    world.post_game_event(GameEvent::ENTITY_PLACE, location, &event_context);
     let item = stack.item().name();
     // `ItemStack.consume(1, player)`: creative players keep the stack.
     if !placer.infinite_materials() {

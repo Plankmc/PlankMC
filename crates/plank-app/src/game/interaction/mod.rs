@@ -584,7 +584,12 @@ impl ServerState {
             .values()
             .filter(|viewer| {
                 viewer.connection_id() == connection
-                    || super::tracking::can_see(viewer, player, percentage)
+                    || super::tracking::can_see(
+                        viewer,
+                        player,
+                        percentage,
+                        i32::from(self.settings.view_distance),
+                    )
             })
             .map(super::player::Player::connection_id)
             .collect();

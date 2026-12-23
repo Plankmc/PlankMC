@@ -35,10 +35,13 @@
 //!
 //! # The inactive tick ([`inactive_tick`], design D12)
 //!
+//! A villager first does its own part ([`inactive_villager_step`]: it keeps thinking). Then
 //! `noActionTime + 1`; for an aware mob, the goal selector's every-third full tick and the
 //! target selector's ([`crate::entity::ai::goal::selector::inactive_tick_selectors`]); then an
 //! ageable mob ages one step toward 0 ([`super::breeding::age_step`]: alive, and a baby only
-//! when not age-locked), aware or not. No sensing, navigation, brain, controls or travel.
+//! when not age-locked), aware or not. No sensing reset, navigation, controls or travel, and
+//! no brain for any other mob than the villager (piglins, axolotls, goats, allays, wardens
+//! and the rest have no `inactiveTick` of their own in Paper).
 //!
 //! # Gaps
 //!
@@ -50,6 +53,8 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, Vec3};
 
 use super::MobCtx;
+use super::kinds::villager;
+use super::species::Species;
 use super::state::AiNote;
 use crate::entity::ai::control::body_moved;
 use crate::entity::ai::goal::selector::{inactive_tick_selectors, tick_selectors};
@@ -1968,13 +1973,17 @@ fn is_sun_burn_tick(cx: &mut MobCtx<'_>) -> bool {
 /// order: `noActionTime`, then (aware only) `Mob.inactiveTick`'s selectors, then
 /// `AgeableMob.inactiveTick`'s age step (an alive baby that can age up, so not age-locked,
 /// or an adult on cooldown; unaware mobs age too).
-pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
+pub fn inactive_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    if mob_of(world.as_dyn(), id)
+        .is_some_and(|(_, mob)| matches!(mob.species, Species::Villager(_)))
+    {
+        inactive_villager_step(world, players, id);
+    }
     let Some((_, mob)) = mob_mut(world, id) else {
         return;
     };
     mob.mob.body.no_action_time = mob.mob.body.no_action_time.wrapping_add(1);
     let aware = mob.mob.aware;
-    let mut players = NoPlayers;
     if aware {
         let Some(mut ai) = detach(world, id) else {
             return;
@@ -1982,7 +1991,7 @@ pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
         if let Some(ai) = ai.as_deref_mut() {
             let mut mob_cx = MobCtx {
                 world: &mut *world,
-                players: &mut players,
+                players: &mut *players,
                 id,
             };
             let (goals, targets, _, mut parts) = ai.split();
@@ -1990,17 +1999,55 @@ pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
                 inactive_tick_selectors(goals, targets, cx);
             });
         }
-        reattach(world, &mut players, id, ai);
+        reattach(world, players, id, ai);
     }
     if mob_of(world.as_dyn(), id).is_none() {
         return;
     }
     let mut cx = MobCtx {
         world: &mut *world,
-        players: &mut players,
+        players,
         id,
     };
     super::breeding::age_step(&mut cx);
+}
+
+/// What Paper's `Villager.inactiveTick` adds before the common inactive tick
+/// (`tick-inactive-villagers`, on by default): the unhappy counter, `customServerAiStep`
+/// with the brain (not for an unaware or `NoAI` villager), the gossip decay. The navigation
+/// and the move, look and jump controls do not run: the villager walks only in its active
+/// ticks.
+fn inactive_villager_step(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    };
+    villager::count_down_unhappy(&mut cx);
+    let mob = cx.mob();
+    if mob.mob.aware && !mob.mob.no_ai {
+        let Some(mut ai) = detach(world, id) else {
+            return;
+        };
+        if let Some(ai) = ai.as_deref_mut() {
+            let mut mob_cx = MobCtx {
+                world: &mut *world,
+                players: &mut *players,
+                id,
+            };
+            let (_, _, brain, mut parts) = ai.split();
+            crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+                villager::custom_server_ai_step(cx, brain);
+            });
+            flush_pending(parts.navigation, &mut mob_cx);
+        }
+        reattach(world, players, id, ai);
+    }
+    if mob_of(world.as_dyn(), id).is_none() {
+        return;
+    }
+    let mut cx = MobCtx { world, players, id };
+    villager::decay_gossip_and_sync(&mut cx);
 }
 
 #[cfg(test)]

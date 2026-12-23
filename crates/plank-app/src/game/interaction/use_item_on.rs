@@ -59,6 +59,7 @@ use plank_game::interaction::use_on::{
 };
 use plank_game::inventory::player::SELECTION_SIZE;
 use plank_game::world::BlockWorld;
+use plank_game::world::game_event::{GameEvent, block_center};
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::InteractionHand;
@@ -910,6 +911,8 @@ impl ServerState {
             }
             EggOnSpawner::Configured => {
                 self.egg_used(connection, hand, pos);
+                let center = block_center(pos);
+                self.post_player_game_event(connection, GameEvent::BLOCK_CHANGE, center, None);
                 self.consume_hand_item(connection, hand);
                 return InteractionResult::Success(SwingSource::Client);
             }
@@ -937,7 +940,8 @@ impl ServerState {
         }
         self.egg_used(connection, hand, pos);
         self.consume_hand_item(connection, hand);
-        self.post_entity_place(connection, spawn_pos);
+        let center = block_center(spawn_pos);
+        self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
     }
 
@@ -945,19 +949,6 @@ impl ServerState {
     fn egg_used(&mut self, connection: ConnectionId, hand: Hand, pos: BlockPos) {
         let egg = self.hand_stack(connection, hand);
         self.item_used_on_block(connection, pos, &egg);
-    }
-
-    /// `level.gameEvent(player, ENTITY_PLACE, pos)` of an item that put an entity there.
-    pub(super) fn post_entity_place(&mut self, connection: ConnectionId, pos: BlockPos) {
-        let Some(player) = self.players.get(&connection) else {
-            return;
-        };
-        let source = plank_game::entity::EntityRef::Player(player.entity_id());
-        self.level_blocks().post_game_event(
-            plank_game::world::game_event::GameEvent::ENTITY_PLACE,
-            plank_game::world::game_event::block_center(pos),
-            &plank_game::world::game_event::GameEventContext::of(source),
-        );
     }
 
     /// `EndCrystalItem.useOn` at `pos`: on obsidian or bedrock with an empty block above and
@@ -1004,8 +995,9 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        let center = block_center(above);
+        self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         self.consume_hand_item(connection, hand);
-        self.post_entity_place(connection, above);
         self.try_respawn_end_dragon();
         self.award_stat(
             connection,

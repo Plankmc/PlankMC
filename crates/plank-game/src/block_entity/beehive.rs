@@ -23,7 +23,8 @@
 //! [`add_occupant`]: below the capacity of three, the bee stops riding, ejects its
 //! passengers and drops its leash; its saved data is stored and, when the hive has no flower
 //! position yet or the level random says so, the bee's flower position becomes the hive's.
-//! The bee is discarded and `setChanged` counted.
+//! The bee is discarded and `setChanged` counted. Entering and leaving post `block_change` of the hive with
+//! the bee as the source.
 //!
 //! `release_occupant` restores the stored entity without the ignored keys, at the front
 //! side of the hive (half a block plus the bee's half width, or the block centre when the
@@ -40,12 +41,16 @@ use super::LiveState;
 use crate::blocks::families::state::{get_dir, get_int, has, in_tag, with_int};
 use crate::blocks::sign::play_block_sound;
 use crate::blocks::support::collision_shape;
+use crate::entity::mob::kinds::bee::BeeData;
+use crate::entity::mob::spawn;
 use crate::entity::mob::species::Species;
-use crate::entity::{EntityKind, nbt as entity_nbt};
+use crate::entity::{EntityKind, EntityRef, nbt as entity_nbt};
+use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::Direction;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `BeehiveBlockEntity.MAX_OCCUPANTS`.
 pub const MAX_OCCUPANTS: usize = 3;
@@ -312,45 +317,12 @@ fn release_occupant(
     let Some(mut entity) = create_entity(world, pos, occupant) else {
         return false;
     };
-    if let EntityKind::Mob(mob) = &mut entity.kind
-        && let Species::Bee(bee) = &mut mob.species
-    {
-        if let Some(flower) = saved_flower_pos
-            && bee.flower_pos.is_none()
-        {
-            let draw = world.context().random.next_float();
-            if draw < 0.9 {
-                bee.flower_pos = Some(flower);
-            }
-        }
-        if status == BeeReleaseStatus::HoneyDelivered {
-            bee.has_nectar = false;
-            bee.crops_grown_since_pollination = 0;
-            if in_tag(state, "minecraft:beehives") && has(state, "honey_level") {
-                let honey = get_int(state, "honey_level").unwrap_or(0);
-                if honey < 5 {
-                    let increase = if world.context().random.next_int_bounded(100) == 0 {
-                        2
-                    } else {
-                        1
-                    };
-                    let increase = if honey + increase > 5 {
-                        increase - 1
-                    } else {
-                        increase
-                    };
-                    let grown = with_int(state, "honey_level", honey + increase);
-                    world.set_block_default(pos, grown, UpdateFlags::ALL);
-                }
-            }
-        }
+    if matches!(&entity.kind, EntityKind::Mob(mob) if matches!(mob.species, Species::Bee(_))) {
         // `snapTo`: the position at the front side, with the entity's own rotation.
-        let width = entity.base.width;
-        #[allow(clippy::cast_precision_loss, reason = "the half width")]
         let delta = if front_blocked {
             0.0
         } else {
-            0.55 + f64::from(width) / 2.0
+            0.55 + f64::from(entity.base.width) / 2.0
         };
         let (step_x, step_z) = step(facing);
         let at = Vec3::new(
@@ -361,11 +333,75 @@ fn release_occupant(
         entity.base.pos = at;
         entity.base.old_pos = at;
     }
+    // Paper keeps the reason a bee was loaded with: `BEEHIVE` names the spawn event only.
+    let loaded_reason = entity.base.spawn_reason;
+    // Paper adds the bee before the hive changes: a refused spawn leaves all of it as it was.
+    let Some(id) = spawn::add_mob(world, entity, SpawnReason::Beehive) else {
+        return false;
+    };
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.spawn_reason = loaded_reason.or(entity.base.spawn_reason);
+    }
+    if let Some(flowerless) = released_bee(world, id).map(|bee| bee.flower_pos.is_none()) {
+        // The flower draw comes before the honey's.
+        let flower =
+            saved_flower_pos.filter(|_| flowerless && world.context().random.next_float() < 0.9);
+        let delivered = status == BeeReleaseStatus::HoneyDelivered;
+        if let Some(bee) = released_bee(world, id) {
+            if flower.is_some() {
+                bee.flower_pos = flower;
+            }
+            if delivered {
+                bee.has_nectar = false;
+                bee.crops_grown_since_pollination = 0;
+            }
+        }
+        if delivered && in_tag(state, "minecraft:beehives") && has(state, "honey_level") {
+            let honey = get_int(state, "honey_level").unwrap_or(0);
+            if honey < 5 {
+                let increase = if world.context().random.next_int_bounded(100) == 0 {
+                    2
+                } else {
+                    1
+                };
+                let increase = if honey + increase > 5 {
+                    increase - 1
+                } else {
+                    increase
+                };
+                let grown = with_int(state, "honey_level", honey + increase);
+                world.set_block_default(pos, grown, UpdateFlags::ALL);
+            }
+        }
+    }
     play_block_sound(world, pos, "minecraft:block.beehive.exit");
     if let Some(spawned) = spawned {
-        spawned.push(entity.base.id);
+        spawned.push(id);
     }
-    crate::entity::add_fresh_entity(world, entity) > 0
+    // The released bee is the source, so this follows its arrival in the level.
+    post_occupant_change(world, pos, id);
+    true
+}
+
+/// The bee record of the entity `id`, when it is one.
+fn released_bee(world: &mut dyn BlockWorld, id: i32) -> Option<&mut BeeData> {
+    match &mut world.context().entities.get_mut(id)?.kind {
+        EntityKind::Mob(mob) => match &mut mob.species {
+            Species::Bee(bee) => Some(bee),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `block_change` of the hive at `pos`, with its state now and the bee `bee_id` as the source.
+fn post_occupant_change(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
+    let state = world.state(pos);
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of_entity_and_state(EntityRef::Stored(bee_id), state),
+    );
 }
 
 /// `Occupant.createEntity`: the stored data without the ignored keys and with a position to
@@ -535,7 +571,8 @@ pub fn empty_all_living(
     release_all(world, pos, state, occupants, player, status, flower)
 }
 
-/// Releases `occupants` in order, returning the spawned bee ids.
+/// Releases `occupants` (taken out of the live hive) in order, returning the spawned bee
+/// ids; a refused one goes back.
 fn release_all(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -546,8 +583,9 @@ fn release_all(
     saved_flower_pos: Option<BlockPos>,
 ) -> Vec<i32> {
     let mut spawned = Vec::new();
+    let mut refused = Vec::new();
     for occupant in occupants {
-        release_occupant(
+        if !release_occupant(
             world,
             pos,
             state,
@@ -555,7 +593,17 @@ fn release_all(
             Some(&mut spawned),
             status,
             saved_flower_pos,
-        );
+        ) {
+            refused.push(occupant);
+        }
+    }
+    // Only the bees that left are taken out of the hive: the rest stay stored, in order.
+    if !refused.is_empty() {
+        super::with_live(world, pos, |_, live| {
+            if let LiveState::Beehive(hive) = &mut live.state {
+                hive.stored.splice(0..0, refused);
+            }
+        });
     }
     if spawned.is_empty() {
         return spawned;
@@ -673,6 +721,7 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
         return;
     }
     play_block_sound(world, pos, "minecraft:block.beehive.enter");
+    post_occupant_change(world, pos, bee_id);
     // `addOccupant`: `dropLeash` before the discard (the removal itself stops the
     // bee riding and ejects its passengers, as `stopRiding`/`ejectPassengers` do).
     crate::entity::mob::leash::drop_leash(

@@ -6,7 +6,8 @@
 //! ([`Environment::eyeblossom_open`](crate::world::Environment::eyeblossom_open); neither
 //! open nor closed keeps the block as it is). On a difference:
 //!
-//! 1. the block swaps to the other kind (`setBlockAndUpdate`);
+//! 1. the block swaps to the other kind (`setBlockAndUpdate`); an eyeblossom, not a potted
+//!    one, then posts `block_change` with the state it had;
 //! 2. the trail particle goes out ([`WorldEvent::Particles`]): one particle at the block
 //!    centre, no spread or speed, towards a target drawn from the tick's random (a lifetime
 //!    `0.5 + next_double()`, then a velocity of `next_double() − 0.5`, `next_double() + 1`,
@@ -31,6 +32,7 @@ use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::random::SimpleRandom;
 use crate::world::ticks::schedule_block_tick;
 
@@ -145,6 +147,13 @@ fn try_swap(
         (false, true) => POTTED_CLOSED,
     };
     world.set_block_default(pos, default_of(swapped)?, UpdateFlags::ALL);
+    if !potted {
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(pos),
+            &GameEventContext::of_state(state),
+        );
+    }
     trail(world, pos, should_open, draws);
     if !potted {
         cascade(world, state, pos, draws);
@@ -465,5 +474,39 @@ mod tests {
         world.behaviour().tick(&mut world, state, at);
         assert_eq!(world.state(at), s("potted_open_eyeblossom"));
         assert_eq!(events(&world).len(), before);
+    }
+
+    /// An eyeblossom opening or closing posts `BLOCK_CHANGE` with the state it had, on a
+    /// random or a scheduled tick; a potted one posts nothing.
+    #[test]
+    fn eyeblossom_swaps_post_block_change() {
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let at = p(4, 64, 4);
+        let mut world = field(&[at]);
+        world.listen(at, 16);
+        random_tick_at(&mut world, at, &mut SimpleRandom::new(3));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(at));
+        assert_eq!(posts[0].context.source, None);
+        assert_eq!(
+            posts[0].context.affected_state,
+            Some(s("closed_eyeblossom"))
+        );
+
+        world.context().environment.eyeblossom_open = Some(false);
+        world.behaviour().tick(&mut world, s("open_eyeblossom"), at);
+        assert_eq!(world.state(at), s("closed_eyeblossom"));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.affected_state, Some(s("open_eyeblossom")));
+
+        world.put(at, s("potted_open_eyeblossom"));
+        random_tick_at(&mut world, at, &mut SimpleRandom::new(3));
+        assert_eq!(world.state(at), s("potted_closed_eyeblossom"));
+        assert!(world.take_game_events().is_empty());
     }
 }

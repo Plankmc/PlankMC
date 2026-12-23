@@ -694,3 +694,48 @@ fn look_goal_continues_on_a_live_target_without_a_pending_player() {
     };
     assert!(with_ai(&mut world, id, |cx| engaged.can_continue(cx)));
 }
+
+/// The take posts `block_destroy` with the block as it was; the leave posts `block_place`
+/// with the block placed. Both at the block centre, from the enderman.
+#[test]
+fn moving_a_block_posts_its_game_events() {
+    use crate::world::game_event::GameEvent;
+    use crate::world::game_event::events::block_center;
+
+    let seed = 42;
+    let at = goal_pos(seed, 4.0, 3.0);
+    let original = plank_data::blocks::block("minecraft:grass_block")
+        .and_then(|block| block.state_with(&[("snowy", "true")]))
+        .expect("snowy grass");
+    let mut world = MemoryWorld::new();
+    world.put(at, original);
+    let id = world.add_mob("minecraft:enderman", AT);
+    world.seed_randoms(seed, 1, 2);
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    with_ai(&mut world, id, |cx| EndermanGoal::TakeBlock.tick(cx));
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].event, GameEvent::BLOCK_DESTROY);
+    assert_eq!(posts[0].origin, block_center(at));
+    assert_eq!(posts[0].context.source, Some(EntityRef::Stored(id)));
+    assert_eq!(posts[0].context.affected_state, Some(original));
+
+    let seed = (0..1000)
+        .find(|&seed| goal_pos(seed, 2.0, 2.0).y == 64)
+        .expect("a seed at the floor");
+    let at = goal_pos(seed, 2.0, 2.0);
+    let grass = state("grass_block");
+    let mut world = MemoryWorld::new();
+    floor(&mut world, 4);
+    let id = world.add_mob("minecraft:enderman", AT);
+    with_cx(&mut world, id, |cx| set_carried(cx, Some(grass)));
+    world.seed_randoms(seed, 1, 2);
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    with_ai(&mut world, id, |cx| EndermanGoal::LeaveBlock.tick(cx));
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].event, GameEvent::BLOCK_PLACE);
+    assert_eq!(posts[0].origin, block_center(at));
+    assert_eq!(posts[0].context.source, Some(EntityRef::Stored(id)));
+    assert_eq!(posts[0].context.affected_state, Some(grass));
+}

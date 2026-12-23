@@ -129,8 +129,6 @@ pub struct MovementEmissionFacts {
     pub spectator: bool,
     /// `isSteppingCarefully()` (sneaking).
     pub stepping_carefully: bool,
-    /// `dampensVibrations()` (a warden digging, an item entity).
-    pub dampens_vibrations: bool,
     /// The `onFlap` sound of a flapping entity (the parrot's `entity.parrot.fly`, played at
     /// 0.15 volume and pitch 1); a chicken's flap plays none.
     pub flap_sound: Option<u32>,
@@ -150,7 +148,6 @@ impl MovementEmissionFacts {
         on_ground: false,
         spectator: false,
         stepping_carefully: false,
-        dampens_vibrations: false,
         flap_sound: None,
     };
 
@@ -170,8 +167,6 @@ impl MovementEmissionFacts {
             flap_speed: flap_speed(&mob.species),
             tick_count: entity.base.tick_count,
             on_ground: entity.base.on_ground,
-            // `Warden.dampensVibrations`: while digging or emerging.
-            dampens_vibrations: mob.is_digging_or_emerging(),
             // `Parrot.onFlap`: the fly sound (a chicken's flap is silent).
             flap_sound: matches!(type_name, Some("minecraft:parrot"))
                 .then(|| crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly"))
@@ -180,12 +175,12 @@ impl MovementEmissionFacts {
         }
     }
 
-    /// The context's source facts: spectator, sneaking and dampening.
+    /// The context's source facts: spectator and sneaking (the post adds the dampening).
     pub fn source_flags(self) -> crate::world::game_event::SourceFlags {
         crate::world::game_event::SourceFlags {
             spectator: self.spectator,
             stepping_carefully: self.stepping_carefully,
-            dampens_vibrations: self.dampens_vibrations,
+            dampens_vibrations: false,
         }
     }
 }
@@ -504,12 +499,7 @@ impl MoveFacts {
                 };
             }
         };
-        let mut facts = Self::for_kind(kind, entity.base.no_gravity);
-        // `ItemEntity.dampensVibrations`.
-        if matches!(&entity.kind, EntityKind::Item(_)) {
-            facts.emission.dampens_vibrations = true;
-        }
-        facts
+        Self::for_kind(kind, entity.base.no_gravity)
     }
 
     /// The facts of a living stored entity (M11a design §5 TR): `getGravity` (the
@@ -575,6 +565,10 @@ pub struct Landing {
 
 /// What one `Entity.move` did.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent outcomes of a move"
+)]
 pub struct MoveOutcome {
     /// The position changed.
     pub moved: bool,
@@ -587,6 +581,9 @@ pub struct MoveOutcome {
     /// The move took the flap branch (the supporting block is air); the species decides
     /// whether it flapped.
     pub flap: bool,
+    /// A temporarily active entity's move that did not happen: it left the entity's
+    /// collision flags as they were.
+    pub cancelled: bool,
 }
 
 /// `Entity.move(mover, delta)` of the stored entity `id` with a fresh [`MoveState`]: position,
@@ -611,6 +608,16 @@ pub fn move_entity(
         base.physics = state;
     }
     outcome
+}
+
+/// [`ActivationState::cancels_self_move`] for the stored entity `id` about to move by
+/// `delta`.
+///
+/// [`ActivationState::cancels_self_move`]: crate::entity::activation::ActivationState::cancels_self_move
+fn cancels_self_move(world: &dyn BlockWorld, id: i32, delta: Vec3) -> bool {
+    let activation = &world.context_ref().entities.activation;
+    base(world, id)
+        .is_some_and(|base| activation.cancels_self_move(id, base.type_id, delta == base.motion))
 }
 
 /// The stored entity's common fields.
@@ -706,6 +713,19 @@ pub fn move_with(
         if let Some(base) = base_mut(world, id) {
             base.motion = Vec3::ZERO;
         }
+    }
+
+    // Paper: a temporarily active entity (not an item) that moves itself by exactly its
+    // motion stands still instead. A stuck multiplier has already made it another vector.
+    if mover == MoverType::SelfMove
+        && length_sqr(multiplier) <= 1.0e-7
+        && cancels_self_move(world.as_dyn(), id, delta)
+    {
+        if let Some(base) = base_mut(world, id) {
+            base.motion = Vec3::ZERO;
+        }
+        outcome.cancelled = true;
+        return outcome;
     }
 
     // A player-controlled entity is client-authoritative (`isLocalInstanceAuthoritative` is

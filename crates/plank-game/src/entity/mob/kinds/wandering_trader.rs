@@ -512,17 +512,19 @@ impl UseItem {
     fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         let stack = self.item.stack();
         let duration = crate::interaction::consume::use_duration(&stack).unwrap_or(0);
-        let mob = cx.mob.mob_mut();
-        mob.mob.equipment.set(
+        crate::entity::mob::pickup::replace_item_slot(
+            cx.mob,
             plank_items::components::equippable::EquipmentSlot::Mainhand,
             stack.clone(),
         );
+        let mob = cx.mob.mob_mut();
         mob.living.use_state.start(Hand::Main, stack, duration);
     }
 
     /// `stop`: the hand empties and the finish sound plays at `0.9 + E.nextFloat() * 0.2`.
     fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        cx.mob.mob_mut().mob.equipment.set(
+        crate::entity::mob::pickup::replace_item_slot(
+            cx.mob,
             plank_items::components::equippable::EquipmentSlot::Mainhand,
             plank_items::ItemStack::EMPTY,
         );
