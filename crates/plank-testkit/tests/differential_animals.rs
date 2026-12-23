@@ -41,7 +41,7 @@ use plank_testkit::tick_cases::{chunks_of, saved_tick_entries};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup,
+    ALPHA, Lab, Style, differential, differential_with, mask, setup, without_pickup,
 };
 
 /// A spawn reduced to its kind (the position, yaw and motion are drawn).
@@ -198,9 +198,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("after", 3).await?;
     lab.window("shears on a full hive", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -223,9 +221,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("after", 3).await?;
     lab.window("a bottle on a full hive", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -249,9 +245,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("after", 3).await?;
     lab.window("stacked bottles on a full hive", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -357,9 +351,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("iron after", 3).await?;
     lab.window("an iron golem built", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -385,9 +377,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("snow after", 3).await?;
     lab.window("a snow golem built", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -412,9 +402,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("copper after", 8).await?;
     lab.window("a copper golem built", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -599,9 +587,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("shear", &mooshroom).await?;
     lab.steps("after", 5).await?;
     lab.window("a mooshroom sheared", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -625,9 +611,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("stew", &mooshroom).await?;
     lab.steps("after", 3).await?;
     lab.window("a bowl on a mooshroom", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }

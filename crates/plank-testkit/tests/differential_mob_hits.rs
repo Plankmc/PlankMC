@@ -27,7 +27,7 @@ use anyhow::Result;
 use plank_protocol::packets::play::{ClientTickEnd, MovePlayerPos};
 use plank_types::ChunkPos;
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup};
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, without_pickup};
 use plank_testkit::comparison_rules::sound_shape;
 
 async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
@@ -50,7 +50,8 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
 /// stacks their drawn count, orbs vanish, an anvil's chipped and damaged stages read as the
 /// anvil (the chip draw is unseeded on both servers) and movement is dropped.
 fn line(l: &str) -> Option<String> {
-    if is_pickup(l) || l.contains("experience_orb") {
+    let l = &without_pickup(l)?;
+    if l.contains("experience_orb") {
         return None;
     }
     if l.starts_with("add_entity") && l.contains(" item ") {

@@ -409,7 +409,8 @@ use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer, TickSetup};
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, runtime, setup, shape_only,
+    ALPHA, Lab, Style, differential, differential_with, mask, runtime, setup, shape_only,
+    without_pickup,
 };
 use plank_testkit::comparison_rules::sound_shape;
 
@@ -454,9 +455,7 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
 
 /// A line of a vehicle trace: sounds lose their drawn pitch, spawns their drawn position.
 fn vehicle_line_raw(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = &without_pickup(l)?;
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
     }

@@ -44,16 +44,14 @@ use plank_types::{ChunkPos, offline_uuid};
 
 use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
-    is_pickup, mask, setup,
+    mask, setup, without_pickup,
 };
 use plank_testkit::comparison_rules::sound_shape;
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
 /// synched values their value (the drawn boost power, jump strength and pose timers).
 fn mount_line_raw(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = &without_pickup(l)?;
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
     }
@@ -244,9 +242,7 @@ async fn baby_pig_body(lab: &mut Lab<'_>) -> Result<()> {
 /// Only the shearing's own lines: the unequip sound, the dropped saddle and the cleared
 /// equipment slot.
 fn saddle_shear_line(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = &without_pickup(l)?;
     if l.starts_with("sound ") && l.contains("saddle.unequip") {
         return mount_line(l);
     }

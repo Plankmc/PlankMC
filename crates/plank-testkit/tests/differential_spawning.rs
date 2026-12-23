@@ -45,7 +45,7 @@ use plank_testkit::tick_cases::{
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::differential_mobs::{
-    ALPHA, Body, Lab, Style, diff, mask, norm_labels, preamble, runtime,
+    ALPHA, Body, Lab, Style, diff, mask, norm_labels, preamble, runtime, without_pickup,
 };
 
 const POOL_KINDS: [&str; 6] = [
@@ -524,10 +524,11 @@ async fn sheep_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 fn sheep_line<const STRICT: bool>(l: &str, victim: &str) -> Option<String> {
-    // `remove [#n]`: a dropped wool item that Alpha picked up (the timing is its random motion).
-    if is_own(l) || l == "bundle" || l.starts_with("remove [#") {
+    // The dropped wool that Alpha picks up (the timing is its random motion).
+    if is_own(l) || l == "bundle" {
         return None;
     }
+    let l = &without_pickup(l)?;
     if !STRICT && l.starts_with("sound") {
         let name = l.split(' ').nth(1).unwrap_or("");
         return Some(format!("sound {name}"));

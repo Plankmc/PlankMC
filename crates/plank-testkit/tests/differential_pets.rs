@@ -31,8 +31,8 @@ use anyhow::{Result, ensure};
 use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, differential_with, is_pickup, mask,
-    no_graze_floor, setup, shape_only, uuid_ints,
+    ALPHA, Lab, Style, clear_victims, differential, differential_with, mask, no_graze_floor, setup,
+    shape_only, uuid_ints, without_pickup,
 };
 use plank_testkit::comparison_rules::sound_shape;
 
@@ -136,9 +136,7 @@ fn pet_states() {
 
 /// A line of an interaction: sounds lose their drawn pitch, spawns their drawn position.
 fn pet_line_raw(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = &without_pickup(l)?;
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
     }
@@ -463,9 +461,7 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
         from,
         Style::QUIET,
         &|l| {
-            if is_pickup(l) {
-                return None;
-            }
+            let l = &without_pickup(l)?;
             let l = if l.starts_with("add_entity") {
                 mask(&mask(l, " at (", ")"), " data ", "")
             } else if l.contains("entity_data") {

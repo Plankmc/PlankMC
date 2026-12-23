@@ -26,7 +26,7 @@ use plank_protocol::types::{LpVec3, VarInt};
 use plank_testkit::interaction::face_centre;
 use plank_types::{BlockPos, Vec3};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask};
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, without_pickup};
 use plank_testkit::comparison_rules::sound_shape;
 
 /// `Direction` ids of the wire.
@@ -47,9 +47,7 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
 /// A line of the trace: sounds lose their drawn pitch, spawns their drawn position, and the
 /// items a break drops their random motion and position.
 fn line(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = &without_pickup(l)?;
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
     }

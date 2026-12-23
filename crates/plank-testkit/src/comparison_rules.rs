@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use plank_protocol::packets::play::AddEntity;
 use plank_protocol::packets::play::unpack_degrees;
+use plank_protocol::packets::play::{AddEntity, LevelParticles, ParticleOptions};
 
 /// Sound names (without `minecraft:`) whose pitch is a fresh random draw wherever the server
 /// sends them. A sound not listed (and not a mob voice, see [`is_voice`]) keeps its pitch.
@@ -432,6 +432,62 @@ pub fn spawn_rotation(kind: &str, add: &AddEntity) -> String {
     )
 }
 
+/// The particles the official server sends from a drawn position: water splashes and bubbles
+/// (`Entity.sendBubbleColumnParticles`, the water bottle on dirt, the fishing hook), a
+/// growing mob's (`AgeableMob`), and a creaking heart's trail.
+const DRAWN_PLACE_PARTICLES: &[&str] = &[
+    "splash",
+    "bubble",
+    "fishing",
+    "happy_villager",
+    "pause_mob_growth",
+    "reset_mob_growth",
+    "trail",
+];
+
+/// A `level_particles` of the particle `name` (without `minecraft:`) as a line: the particle
+/// and its option, the position, spread, speed and count. Only what the emitter draws shows
+/// `~`:
+///
+/// * the position of [`DRAWN_PLACE_PARTICLES`];
+/// * the trail's option too (its target and duration);
+/// * the spread (a velocity direction) of the fishing hook's wake, and of the egg bits and the
+///   smoke of a mob stamping on a turtle egg (`RemoveBlockGoal`, the only senders of `item`
+///   and `poof` at speed 0.15);
+/// * the speed of the powder snow's flakes;
+/// * the count of the fishing hook's teasing splash (two or three).
+pub fn particle_line(name: &str, packet: &LevelParticles) -> String {
+    let option = match &packet.particle {
+        ParticleOptions::Simple(_) => name.to_owned(),
+        _ if name == "trail" => name.to_owned(),
+        other => format!("{name} {other:?}"),
+    };
+    let three = |x: f32, y: f32, z: f32| format!("({x}, {y}, {z})");
+    let place = if DRAWN_PLACE_PARTICLES.contains(&name) {
+        "~".to_owned()
+    } else {
+        format!("({:.4}, {:.4}, {:.4})", packet.x, packet.y, packet.z)
+    };
+    #[allow(clippy::float_cmp, reason = "the exact value the goal sends")]
+    let stamped = matches!(name, "item" | "poof") && packet.x_max_speed == 0.15;
+    let spread = if name == "fishing" || stamped {
+        "~".to_owned()
+    } else {
+        three(packet.x_dist, packet.y_dist, packet.z_dist)
+    };
+    let speed = if name == "snowflake" {
+        "~".to_owned()
+    } else {
+        three(packet.x_max_speed, packet.y_max_speed, packet.z_max_speed)
+    };
+    let count = if name == "splash" && packet.count.0 > 1 {
+        "~".to_owned()
+    } else {
+        packet.count.0.to_string()
+    };
+    format!("level_particles {option} at {place} dist {spread} speed {speed} count {count}")
+}
+
 /// What one client holds of each entity's synched data, by the entity's label, as far as the
 /// rendered lines it was given show it.
 #[derive(Debug, Clone, Default)]
@@ -696,6 +752,25 @@ mod tests {
         assert_eq!(
             spawn_rotation("arrow", &add(east, -64, 0, 0)),
             " rot -90 0 head 0"
+        );
+    }
+
+    #[test]
+    fn particles_hide_only_what_is_drawn() {
+        let mut packet = LevelParticles::single(ParticleOptions::DAMAGE_INDICATOR, 1.0, 2.0, 3.0);
+        assert_eq!(
+            particle_line("damage_indicator", &packet),
+            "level_particles damage_indicator at (1.0000, 2.0000, 3.0000) dist (0, 0, 0) \
+             speed (0, 0, 0) count 1"
+        );
+        assert_eq!(
+            particle_line("happy_villager", &packet),
+            "level_particles happy_villager at ~ dist (0, 0, 0) speed (0, 0, 0) count 1"
+        );
+        packet.count = VarInt(3);
+        assert_eq!(
+            particle_line("splash", &packet),
+            "level_particles splash at ~ dist (0, 0, 0) speed (0, 0, 0) count ~"
         );
     }
 
