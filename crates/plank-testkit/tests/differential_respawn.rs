@@ -33,9 +33,9 @@ use plank_protocol::State;
 use plank_protocol::packets::play::EntityDataValue;
 use plank_protocol::packets::play::{
     ClientCommand, ClientCommandAction, ClientTickEnd, InteractionHand, MovePlayerPos,
-    PlayerCombatKill, PlayerCommand, RecipeBookChangeSettings, RecipeBookType, Respawn,
-    ServerboundPlayerAbilities, SetCamera, SetCarriedItem, SetEntityData, SetEntityLink, SetHealth,
-    SetPassengers, UpdateAttributes, UpdateMobEffect, UseItem, player_command_action,
+    PlayerCombatKill, PlayerCommand, PlayerPosition, RecipeBookChangeSettings, RecipeBookType,
+    Respawn, ServerboundPlayerAbilities, SetCamera, SetCarriedItem, SetEntityData, SetEntityLink,
+    SetHealth, SetPassengers, UpdateAttributes, UpdateMobEffect, UseItem, player_command_action,
 };
 use plank_protocol::types::VarInt;
 use plank_testkit::client::{Captured, LoginOptions, Session};
@@ -50,6 +50,9 @@ const CRED: &str = "Cred";
 const SPEC: &str = "Spec";
 const CREA: &str = "Crea";
 const OBS: &str = "Obs";
+
+/// The overworld of `flat_all_dimensions` is sandstone up to y 3: players stand at y 4.
+const WORLD_SPAWN: &str = "setworldspawn 0 4 0";
 
 const LEVELS: [&str; 3] = [
     "minecraft:overworld",
@@ -108,7 +111,7 @@ fn edit_player(world: &std::path::Path, name: &str) {
     if name != CRED {
         data.insert("PortalCooldown", Tag::Int(6000));
     }
-    data.insert("current_explosion_impact_pos", doubles([3.5, -60.0, 4.5]));
+    data.insert("current_explosion_impact_pos", doubles([3.5, 4.0, 4.5]));
     data.insert("ignore_fall_damage_from_current_explosion", Tag::Byte(1));
     data.insert("current_impulse_context_reset_grace_time", Tag::Int(6000));
     data.insert("Score", Tag::Int(77));
@@ -319,6 +322,8 @@ struct Run<'a> {
     server: &'a TickServer,
     rcon: Rcon,
     rows: Rows,
+    /// The statistics before each death, by `scene objective`.
+    before: BTreeMap<String, i64>,
     observer: Option<Session>,
 }
 
@@ -403,9 +408,19 @@ impl Run<'_> {
             let ticks = answer
                 .split_whitespace()
                 .find_map(|w| w.parse::<i64>().ok());
-            let compared = ticks.map_or(answer, |t| {
-                if t >= 100 { "grown" } else { "restarted" }.to_owned()
-            });
+            let compared = match ticks {
+                None => answer,
+                Some(ticks) => {
+                    let key = format!("{scene} {objective}");
+                    if phase == "before" {
+                        self.before.insert(key, ticks);
+                        "counted".to_owned()
+                    } else {
+                        let before = self.before.get(&key).copied().unwrap_or(0);
+                        statistic_class(phase, before, ticks)
+                    }
+                }
+            };
             self.put(scene, &format!("statistic {objective}"), phase, compared);
         }
         for (slot, item) in [
@@ -445,7 +460,7 @@ impl Run<'_> {
     /// Puts the non-default values on `name`, who is joined.
     async fn prepare(&mut self, session: &mut Session, name: &str, scene: &str) {
         self.cmd(&format!("gamemode survival {name}"));
-        self.cmd(&format!("tp {name} 2.5 -60 2.5 0 0"));
+        self.cmd(&format!("tp {name} 2.5 4 2.5 0 0"));
         self.pump(session, 1000).await;
         for command in [
             format!("attribute {name} minecraft:max_health base set 26"),
@@ -461,7 +476,7 @@ impl Run<'_> {
             format!("tag {name} add kept_tag"),
             format!("scoreboard players set {name} kept 7"),
             format!("team join red {name}"),
-            format!("spawnpoint {name} 5 -60 5"),
+            format!("spawnpoint {name} 5 4 5"),
             format!("recipe give {name} minecraft:beacon"),
             format!("item replace entity {name} enderchest.0 with minecraft:diamond 3"),
             format!(
@@ -481,20 +496,6 @@ impl Run<'_> {
             })
             .await
             .unwrap();
-        if scene != "credits" {
-            self.cmd(&format!(
-                "summon minecraft:oak_boat 2.5 -60 3.5 {{Tags:[\"boat{name}\"]}}"
-            ));
-            let [a, b, c, d] = uuid_ints(name);
-            self.cmd(&format!(
-                "summon minecraft:cow 3.5 -60 2.5 {{Tags:[\"cow{name}\"],NoAI:1b,PersistenceRequired:1b,leash:{{UUID:[I;{a},{b},{c},{d}]}}}}"
-            ));
-            self.pump(session, 500).await;
-            self.cmd(&format!(
-                "ride {name} mount @e[type=minecraft:oak_boat,tag=boat{name},limit=1]"
-            ));
-            self.pump(session, 500).await;
-        }
         // A cooldown from one use of a snowball.
         self.arm_snowballs(session, name).await;
         let before = self.snowballs(name);
@@ -563,16 +564,15 @@ impl Run<'_> {
             self.cmd("kill @e[type=minecraft:bee]");
         }
         if name == KIP {
-            self.cmd(&format!("ride {name} dismount"));
             // No gravity attribute: hovering is no offence on either server.
             self.cmd(&format!("attribute {name} minecraft:gravity base set 0"));
-            self.cmd(&format!("tp {name} 10.5 -40 10.5"));
+            self.cmd(&format!("tp {name} 10.5 24 10.5"));
             self.pump(session, 500).await;
             for step in 1..=3 {
                 session
                     .send(&MovePlayerPos {
                         x: 10.5,
-                        y: -40.0 - 2.0 * f64::from(step),
+                        y: 24.0 - 2.0 * f64::from(step),
                         z: 10.5,
                         flags: 0,
                     })
@@ -741,6 +741,21 @@ impl Run<'_> {
                         .or_default()
                         .push(render_line(packet, own, &names, &[]));
                 }
+                "game_event" => {
+                    listed.entry("game events").or_default().push(render_line(
+                        packet,
+                        own,
+                        &names,
+                        &[],
+                    ));
+                }
+                "player_position" => {
+                    let p: PlayerPosition = packet.decode_spawn_form().unwrap();
+                    latest.insert(
+                        "last position".to_owned(),
+                        format!("{} {} {}", p.x, p.y, p.z),
+                    );
+                }
                 "set_health" => {
                     let h: SetHealth = packet.decode_spawn_form().unwrap();
                     let line = format!(
@@ -823,10 +838,9 @@ impl Run<'_> {
         self.moment(&mut session, name).await;
         if name == DEE {
             // Water over the head: less air (and no fire).
-            self.cmd(&format!("ride {name} dismount"));
-            self.cmd("fill 19 -60 19 21 -59 21 minecraft:glass");
-            self.cmd("fill 20 -60 20 20 -59 20 minecraft:water");
-            self.cmd(&format!("tp {name} 20.5 -60 20.5"));
+            self.cmd("fill 19 4 19 21 5 21 minecraft:glass");
+            self.cmd("fill 20 4 20 20 5 20 minecraft:water");
+            self.cmd(&format!("tp {name} 20.5 4 20.5"));
             self.pump(&mut session, 3000).await;
         }
         self.snapshot(&mut session, scene, name, "before").await;
@@ -851,7 +865,7 @@ impl Run<'_> {
         self.snapshot(&mut session, scene, name, "dead").await;
         self.cmd("kill @e[type=minecraft:item]");
         self.cmd("kill @e[type=minecraft:experience_orb]");
-        self.cmd("fill 19 -60 19 21 -59 21 minecraft:air");
+        self.cmd("fill 19 4 19 21 5 21 minecraft:air");
         self.respawn(&mut session, scene, name).await;
         self.observer_rows(&session, scene, observed).await;
         self.cooldown_probe(&mut session, scene, name).await;
@@ -903,10 +917,10 @@ impl Run<'_> {
     /// A spectator watching an armour stand, and a flying creative player.
     async fn modes(&mut self, scene: &str, name: &str) {
         let mut session = self.join(name).await;
-        self.cmd(&format!("tp {name} 2.5 -60 8.5"));
+        self.cmd(&format!("tp {name} 2.5 4 8.5"));
         self.pump(&mut session, 1000).await;
         if name == SPEC {
-            self.cmd("summon minecraft:armor_stand 4.5 -60 8.5 {Tags:[\"watched\"]}");
+            self.cmd("summon minecraft:armor_stand 4.5 4 8.5 {Tags:[\"watched\"]}");
             self.cmd(&format!("gamemode spectator {name}"));
             self.pump(&mut session, 500).await;
             self.cmd(&format!(
@@ -919,6 +933,18 @@ impl Run<'_> {
                 .send(&ServerboundPlayerAbilities { flags: 2 })
                 .await
                 .unwrap();
+            // A vehicle and a leashed cow over the death.
+            self.cmd(&format!(
+                "summon minecraft:oak_boat 2.5 4 9.5 {{Tags:[\"boat{name}\"]}}"
+            ));
+            let [a, b, c, d] = uuid_ints(name);
+            self.cmd(&format!(
+                "summon minecraft:cow 3.5 4 8.5 {{Tags:[\"cow{name}\"],NoAI:1b,PersistenceRequired:1b,leash:{{UUID:[I;{a},{b},{c},{d}]}}}}"
+            ));
+            self.pump(&mut session, 500).await;
+            self.cmd(&format!(
+                "ride {name} mount @e[type=minecraft:oak_boat,tag=boat{name},limit=1]"
+            ));
         }
         self.pump(&mut session, 1000).await;
         self.snapshot(&mut session, scene, name, "before").await;
@@ -974,7 +1000,7 @@ fn file_rows(world: &std::path::Path) -> Rows {
 /// The count of an `execute if items` answer (`0` when the test fails).
 fn items_count(answer: &str) -> String {
     answer
-        .rsplit_once("count: ")
+        .rsplit_once("Count: ")
         .map_or_else(|| "0".to_owned(), |(_, v)| v.to_owned())
 }
 
@@ -989,6 +1015,21 @@ fn uuid_ints(name: &str) -> [i32; 4] {
             bytes[start + 3],
         ])
     })
+}
+
+/// A "since" statistic against its value before the death. On the death screen it either
+/// restarted at the death (20 ticks, the body's removal) or kept its value; later it is below
+/// the old value (restarted) or above it (kept).
+fn statistic_class(phase: &str, before: i64, ticks: i64) -> String {
+    let text = match phase {
+        "dead" if ticks < before && ticks <= 25 => "restarted, stopped",
+        "dead" if ticks < before => "restarted, counting",
+        "dead" if ticks - before <= 25 => "kept, stopped",
+        "dead" => "kept, counting",
+        _ if ticks < before => "restarted",
+        _ => "kept",
+    };
+    text.to_owned()
 }
 
 /// One synched value in its compared form.
@@ -1015,6 +1056,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
     let base = setup(version);
     // Every player joins once, so that both servers write a player file.
     let server = TickServer::start(kind, &base).unwrap();
+    server.connect().unwrap().command(WORLD_SPAWN).unwrap();
     runtime().block_on(async {
         let login = LoginOptions::for_version(server.addr(), server.version);
         for name in [DEE, KIP, CRED, SPEC, CREA] {
@@ -1038,6 +1080,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         server: &server,
         rcon,
         rows: Rows::new(),
+        before: BTreeMap::new(),
         observer: None,
     };
     for rule in [
@@ -1050,6 +1093,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
     ] {
         run.rule(rule);
     }
+    run.cmd(WORLD_SPAWN);
     run.cmd("difficulty easy");
     run.cmd("team add red");
     run.cmd("scoreboard objectives add kept dummy");
