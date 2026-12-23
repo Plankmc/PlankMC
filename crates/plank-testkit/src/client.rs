@@ -1558,6 +1558,10 @@ impl TestClient {
 /// chunk batches and `player_loaded`. Shared by [`TestClient::join`] and [`Session`] so both
 /// behave identically towards the server.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the client"
+)]
 struct Responder {
     confirmed_teleport: bool,
     load_start_seen: bool,
