@@ -463,7 +463,8 @@ async fn bar_after(lab: &mut Lab<'_>, what: &str, mark: usize, n: u32) -> Result
 
 /// One raider of each kind summoned near a running raid joins it in its latest wave, a rider
 /// too; one that may not join stays out. The wave's own raiders then leave, and the bar's
-/// values follow: two hits (the bar reads the health before a hit), a fire, and the deaths.
+/// values follow: two hits (the bar reads the health before a hit), a fire, an effect, a
+/// raider that leaves for another level, and the deaths.
 async fn joining_raiders_body(lab: &mut Lab<'_>) -> Result<()> {
     running_raid(lab).await?;
     let mark = received(lab);
@@ -498,14 +499,18 @@ async fn joining_raiders_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     bar_after(lab, "the fire", mark, 100).await?;
     membership(lab, &["evoker"]).await?;
-    for tag in [
-        "pillager",
-        "vindicator",
-        "evoker",
-        "illusioner",
-        "witch",
-        "rider",
-    ] {
+    // An effect hurts from inside the body, past the command's and the fire's way in.
+    let mark = received(lab);
+    lab.cmd("effect give @e[tag=illusioner,limit=1] minecraft:wither 5 1")
+        .await?;
+    bar_after(lab, "the wither", mark, 120).await?;
+    membership(lab, &["illusioner"]).await?;
+    // A raider that changes level is dropped with its health, at the raid's next cleanup.
+    let mark = received(lab);
+    lab.cmd("execute in minecraft:the_nether run tp @e[tag=witch,limit=1] 0.5 80 0.5")
+        .await?;
+    bar_after(lab, "the witch leaving", mark, 40).await?;
+    for tag in ["pillager", "vindicator", "evoker", "illusioner", "rider"] {
         let mark = received(lab);
         lab.cmd(&format!("kill @e[tag={tag}]")).await?;
         bar_after(lab, &format!("the death of the {tag}"), mark, 5).await?;
