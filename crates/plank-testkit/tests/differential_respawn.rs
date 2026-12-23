@@ -516,6 +516,7 @@ impl Run<'_> {
             format!(
                 "item replace entity {name} armor.feet with minecraft:diamond_boots[minecraft:enchantments={{\"minecraft:vanishing_curse\":1}}]"
             ),
+            format!("waypoint modify {name} color red"),
             format!("gamemode adventure {name}"),
         ] {
             self.cmd(&command);
