@@ -93,14 +93,13 @@ fn rotate(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     } else {
         y_arg
     };
-    // `Entity.setXRot`: the pitch wraps into a turn before it clamps, so
-    // 400 degrees is 40, not 90.
-    let absolute_pitch = ((if relative_x {
+    // `calculateAbsolute` clamps the pitch before any wrap: 400 degrees is 90.
+    let absolute_pitch = (if relative_x {
         current_pitch + x_arg
     } else {
         x_arg
-    }) % 360.0)
-        .clamp(-90.0, 90.0);
+    })
+    .clamp(-90.0, 90.0);
     with_level(exec, target_level(&target), |exec| {
         force_rotation(
             exec.state(),
@@ -289,17 +288,24 @@ mod tests {
         assert_eq!(server.only_key(), "commands.rotate.success");
     }
 
-    /// `Entity.setXRot` wraps the pitch into a turn before clamping
-    /// (`clamp(xRot % 360, -90, 90)`): 400 becomes 40, not 90 (and -400
-    /// becomes -40). `forceSetRotation` also turns a mob's head with its
+    /// `PositionMoveRotation.calculateAbsolute` clamps the pitch to Â±90 before
+    /// `Entity.setXRot` sees it: 400 becomes 90 (and -400 becomes -90), while
+    /// the client's packet keeps the raw value. `forceSetRotation` also turns a mob's head with its
     /// body (`setYHeadRot`): the head of a mob without AI follows at once.
     #[test]
-    fn pitch_wraps_before_clamping_and_turns_the_mob_head() {
-        let (mut pair, _bravo) = two();
+    fn pitch_clamps_before_any_wrap_and_turns_the_mob_head() {
+        let (mut pair, bravo) = two();
         pair.run("rotate Bravo 0 400");
-        assert_eq!(pitch_of(&pair, 2), 40.0);
+        assert_eq!(pitch_of(&pair, 2), 90.0);
+        assert_eq!(decoded::<PlayerRotation>(&bravo)[0].x_rot, 400.0);
         pair.run("rotate Bravo 0 -400");
-        assert_eq!(pitch_of(&pair, 2), -40.0);
+        assert_eq!(pitch_of(&pair, 2), -90.0);
+        // A relative pitch over the edge: from 80, `~20` of Bravo's own rotation.
+        pair.run("rotate Bravo 0 80");
+        clear(&bravo);
+        pair.run("execute as Bravo at @s run rotate @s ~ ~20");
+        assert_eq!(pitch_of(&pair, 2), 90.0);
+        assert_eq!(decoded::<PlayerRotation>(&bravo)[0].x_rot, 20.0);
 
         let mut solo = server();
         solo.run("summon minecraft:cow 0 -60 0");
@@ -311,11 +317,7 @@ mod tests {
             .into_iter()
             .find(|e| e.type_id.to_string() == "minecraft:cow")
             .unwrap();
-        assert_eq!(
-            cow.rot,
-            (40.0, 30.0),
-            "pitch 400 wraps to 40 before the clamp"
-        );
+        assert_eq!(cow.rot, (90.0, 30.0), "pitch 400 clamps to 90");
         let record = solo
             .state
             .block_changes
@@ -334,7 +336,7 @@ mod tests {
             .into_iter()
             .find(|e| e.type_id.to_string() == "minecraft:cow")
             .unwrap();
-        assert_eq!(cow.rot, (-40.0, 0.0), "pitch -400 wraps to -40");
+        assert_eq!(cow.rot, (-90.0, 0.0), "pitch -400 clamps to -90");
     }
 
     /// A stored entity rotates too (no packet).
