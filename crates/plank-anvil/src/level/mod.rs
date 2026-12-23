@@ -862,6 +862,14 @@ impl LevelDocuments {
             if let Some(spawn) = save.spawn {
                 data.insert("spawn", saved_data::spawn_compound(spawn));
             }
+            if let Some(initialized) = save.initialized {
+                data.insert("initialized", initialized);
+            }
+        }
+        if let Some(initialized) = save.initialized {
+            self.level_dat
+                .compound_entry("Data")
+                .insert("initialized", initialized);
         }
         level_dat::apply_world_values(
             self.level_dat.compound_entry("Data"),
@@ -1126,7 +1134,10 @@ impl OtherLevelDocuments {
             data.insert("game_type", level_data.int("GameType").unwrap_or(0));
         }
         if !data.contains_key("initialized") {
-            data.insert("initialized", true);
+            data.insert(
+                "initialized",
+                level_data.boolean("initialized").unwrap_or(true),
+            );
         }
         if !data.contains_key("spawn")
             && let Some(spawn) = level_data.compound("spawn")
@@ -1312,6 +1323,11 @@ pub(crate) fn read_level(
         dimensions,
         levels,
         spawn: spawn(override_data, level_data, &others),
+        // As Paper, the overworld's overrides decide; `level.dat` only without them.
+        initialized: override_data
+            .and_then(|o| o.boolean("initialized"))
+            .or_else(|| level_data.boolean("initialized"))
+            .unwrap_or(true),
         game_time: override_data
             .and_then(|o| o.long("game_time"))
             .or_else(|| level_data.long("Time"))

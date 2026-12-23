@@ -128,7 +128,8 @@ fn valid_settings(data: &Compound) -> bool {
 }
 
 /// The `paper/level_overrides` `data` of a new world: the spawn at `(0, spawn_y, 0)` facing
-/// south, game time 0, initialized, and the configured game type and difficulty (unlocked).
+/// south, game time 0, not yet initialized (the spawn search that sets the real spawn has
+/// not run), and the configured game type and difficulty (unlocked).
 fn new_world_overrides(options: &NewWorldOptions) -> Compound {
     let spawn = SpawnPoint {
         pos: BlockPos::new(0, options.spawn_y, 0),
@@ -140,7 +141,7 @@ fn new_world_overrides(options: &NewWorldOptions) -> Compound {
     Compound::new()
         .with("spawn", saved_data::spawn_compound(spawn))
         .with("game_time", 0i64)
-        .with("initialized", true)
+        .with("initialized", false)
         .with(
             "game_type",
             i32::from(saved_data::new_world_game_mode(options).id()),

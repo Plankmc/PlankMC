@@ -1237,8 +1237,9 @@ fn open_and_pregenerate(
     let settings = &config.settings;
     let created = !world.dir.join("level.dat").exists();
     let parsed = parse_level_type_for(&world.level_type, &world.generator_settings, created);
-    // A placeholder for a new world, written before its generator exists. The spawn search
-    // below replaces it (generators that serve empty chunks keep it).
+    // A placeholder for a new world, written before its generator exists, with the world
+    // marked not initialised. The spawn search below replaces it (generators that serve
+    // empty chunks keep it, and the mark).
     let spawn_y = if created {
         new_world_spawn_y(&parsed.preset, settings.seed, overworld)
     } else {
@@ -1284,25 +1285,18 @@ fn open_and_pregenerate(
         prefetched,
     );
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
-    if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
-        info!("Selecting global world spawn...");
+    #[cfg(test)]
+    if STOP_BEFORE_SPAWN_SEARCH.take() {
+        stop_storage(storage.as_ref());
+        return Ok(None);
     }
-    if info.created
-        && let Some(pos) = initial_world_spawn(&info, generator.as_ref(), overworld)
-    {
-        info.spawn = SpawnPoint {
-            pos,
-            ..Default::default()
-        };
-        storage.save_level(LevelSave {
-            spawn: Some(info.spawn),
-            ..LevelSave::new(
-                info.game_time,
-                info.clocks.clone(),
-                new_world_game_mode(info.generator(), settings.game_mode),
-            )
-        });
-    }
+    search_world_spawn(
+        &mut info,
+        generator.as_ref(),
+        storage.as_ref(),
+        overworld,
+        settings.game_mode,
+    );
 
     // Vanilla then loads the chunks of persistent tickets (forced chunks): the game state
     // restores them when it opens each level, so they load and tick before `Done`.
@@ -1339,6 +1333,48 @@ fn open_and_pregenerate(
             }
         },
     }))
+}
+
+/// Whether this start searches the world spawn: a world it created, or one whose earlier
+/// start ended before the search stored its result. An uninitialised overworld whose spawn
+/// is in another level (an imported world) keeps that spawn.
+fn needs_spawn_search(info: &WorldInfo) -> bool {
+    info.created || (!info.initialized && info.spawn.level == LevelId::OVERWORLD)
+}
+
+/// Searches the spawn of a world that needs it and stores it, with the world marked
+/// initialised in the same save. A generator that serves no real terrain has nothing to
+/// search: the stored spawn and mark stay, and a later start tries again.
+fn search_world_spawn(
+    info: &mut WorldInfo,
+    generator: &dyn ChunkGenerator,
+    storage: &dyn WorldStorage,
+    overworld: &'static DimensionType,
+    game_mode: GameMode,
+) {
+    if !needs_spawn_search(info) {
+        return;
+    }
+    if !matches!(info.generator(), StoredGenerator::Debug) {
+        info!("Selecting global world spawn...");
+    }
+    let Some(pos) = initial_world_spawn(info, generator, overworld) else {
+        return;
+    };
+    info.spawn = SpawnPoint {
+        pos,
+        ..Default::default()
+    };
+    info.initialized = true;
+    storage.save_level(LevelSave {
+        spawn: Some(info.spawn),
+        initialized: Some(true),
+        ..LevelSave::new(
+            info.game_time,
+            info.clocks.clone(),
+            new_world_game_mode(info.generator(), game_mode),
+        )
+    });
 }
 
 /// Pregenerates the overworld of a world created by this start around its spawn (D18, opt-in
@@ -1385,7 +1421,7 @@ fn pregenerate_new_world(
     }
 }
 
-/// The spawn of a world created by this start (vanilla `setInitialSpawn`, run synchronously
+/// The spawn of a world that is not initialised yet (vanilla `setInitialSpawn`, run synchronously
 /// as vanilla does): `(0, 80, 0)` in a debug world; otherwise the generator's origin chunk (the
 /// noise spawn finder for noise settings with spawn targets, else chunk (0, 0)) and spawn
 /// height, then the 11×11 chunk spiral over generated chunks. `None` keeps the stored spawn,
@@ -1638,6 +1674,14 @@ fn noise_generator(
     #[cfg(test)]
     BUILT_BIOMES.with_borrow_mut(|built| built.push(generator.biome_source().clone()));
     Ok(generator)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes the next [`open_and_pregenerate`] on this thread end where a killed first
+    /// start would: the world created and its spawn not searched.
+    static STOP_BEFORE_SPAWN_SEARCH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -1907,75 +1951,121 @@ mod tests {
         assert_eq!(flat.spawn.pos, BlockPos::new(0, -60, 0));
     }
 
+    /// The seeds of [`SPAWNS`].
+    const SPAWN_SEEDS: [i64; 3] = [0, 1_234_567_890, -777];
+
+    /// The stored spawn of every preset for [`SPAWN_SEEDS`], the same in both versions,
+    /// recorded from the server that built a throwaway generator for the placeholder.
+    const SPAWNS: [(&str, [[i32; 3]; 3]); 7] = [
+        ("minecraft:normal", [[-32, 69, 0], [0, 71, 0], [0, 81, 16]]),
+        (
+            "minecraft:large_biomes",
+            [[-112, 73, -1040], [0, 125, 0], [0, 73, 0]],
+        ),
+        (
+            "minecraft:amplified",
+            [[-32, 72, 0], [11, 70, 15], [0, 90, 16]],
+        ),
+        (
+            "minecraft:single_biome_surface",
+            [[-32, 65, 0], [0, 64, 0], [0, 72, 16]],
+        ),
+        ("minecraft:flat", [[0, -60, 0]; 3]),
+        ("minecraft:flat_all_dimensions", [[0, 4, 0]; 3]),
+        ("minecraft:debug_all_block_states", [[0, 80, 0]; 3]),
+    ];
+
+    fn overrides_path(config: &LaunchConfig) -> std::path::PathBuf {
+        config
+            .world
+            .dir
+            .join("dimensions/minecraft/overworld/data/paper/level_overrides.dat")
+    }
+
+    /// The `initialized` flag and spawn of `level.dat` (`backup`: `level.dat_old`).
+    fn level_mark(config: &LaunchConfig, backup: bool) -> (bool, Vec<i32>) {
+        let name = if backup { "level.dat_old" } else { "level.dat" };
+        let root = plank_anvil::nbt_file::read_gzip_nbt(&config.world.dir.join(name))
+            .unwrap()
+            .unwrap();
+        let data = root.compound("Data").unwrap();
+        let pos = data.compound("spawn").and_then(|s| s.int_array("pos"));
+        (data.boolean("initialized").unwrap(), pos.unwrap().to_vec())
+    }
+
+    /// The same of the overworld's `paper/level_overrides`.
+    fn overrides_mark(config: &LaunchConfig) -> (bool, Vec<i32>) {
+        let root = plank_anvil::nbt_file::read_gzip_nbt(&overrides_path(config))
+            .unwrap()
+            .unwrap();
+        let data = root.compound("data").unwrap();
+        let pos = data.compound("spawn").and_then(|s| s.int_array("pos"));
+        (data.boolean("initialized").unwrap(), pos.unwrap().to_vec())
+    }
+
+    /// Sets the flag and spawn of one stored file, as a hand edit would.
+    macro_rules! set_mark {
+        ($path:expr, $section:literal, $initialized:expr, $pos:expr) => {{
+            let path = $path;
+            let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+                .unwrap()
+                .unwrap();
+            let data = root.compound_entry($section);
+            data.insert("initialized", $initialized);
+            data.compound_entry("spawn").insert("pos", $pos.to_vec());
+            let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }};
+    }
+
+    fn spawn_config(
+        dir: &Path,
+        version: plank_data::GameVersion,
+        level_type: &str,
+        seed: i64,
+    ) -> LaunchConfig {
+        let mut config = config(dir);
+        config.settings.game_version = version;
+        config.settings.seed = seed;
+        config.world.level_type = level_type.to_owned();
+        config
+    }
+
+    /// A first start that ends where a killed one would: before the spawn search.
+    fn stop_before_search(config: &LaunchConfig) {
+        STOP_BEFORE_SPAWN_SEARCH.set(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel, None);
+        assert!(setup.unwrap().is_none());
+    }
+
     /// The spawn a finished start of a new world stores: in the values the server starts
-    /// with, in `level.dat`, and as a second start reads it back.
+    /// with, in both stored files with the world marked initialised, and as a second start
+    /// reads it back.
     fn stored_spawn(version: plank_data::GameVersion, level_type: &str, seed: i64) -> [i32; 3] {
         plank_data::game_data::with_version(version, || {
             let dir = tempfile::tempdir().unwrap();
-            let mut config = config(dir.path());
-            config.settings.game_version = version;
-            config.settings.seed = seed;
-            config.world.level_type = level_type.to_owned();
+            let config = spawn_config(dir.path(), version, level_type, seed);
             let created = open_world_info(&config);
-            assert!(created.created);
+            assert!(created.created && created.initialized);
             let pos = created.spawn.pos;
-            let level = plank_anvil::nbt_file::read_gzip_nbt(&config.world.dir.join("level.dat"))
-                .unwrap()
-                .unwrap();
-            let stored = level
-                .compound("Data")
-                .and_then(|data| data.compound("spawn"))
-                .and_then(|spawn| spawn.int_array("pos"))
-                .expect("a stored spawn");
-            assert_eq!(stored, [pos.x, pos.y, pos.z], "{level_type} {seed}");
+            let stored = (true, vec![pos.x, pos.y, pos.z]);
+            assert_eq!(level_mark(&config, false), stored, "{level_type} {seed}");
+            assert_eq!(overrides_mark(&config), stored, "{level_type} {seed}");
             let reopened = open_world_info(&config);
-            assert!(!reopened.created);
+            assert!(!reopened.created && reopened.initialized);
             assert_eq!(reopened.spawn.pos, pos, "{level_type} {seed}");
             [pos.x, pos.y, pos.z]
         })
     }
 
-    /// Every preset's stored spawn for seeds 0, 1234567890 and -777, the same in both
-    /// versions. The values were recorded from the server that built a throwaway generator
-    /// for the placeholder height.
     fn assert_stored_spawns(version: plank_data::GameVersion) {
         plank_mojang::testing::install_templates().expect("official server jar");
-        let actual: Vec<_> = [
-            "minecraft:normal",
-            "minecraft:large_biomes",
-            "minecraft:amplified",
-            "minecraft:single_biome_surface",
-            "minecraft:flat",
-            "minecraft:flat_all_dimensions",
-            "minecraft:debug_all_block_states",
-        ]
-        .into_iter()
-        .map(|level_type| {
-            let spawns =
-                [0, 1_234_567_890, -777].map(|seed| stored_spawn(version, level_type, seed));
+        let actual = SPAWNS.map(|(level_type, _)| {
+            let spawns = SPAWN_SEEDS.map(|seed| stored_spawn(version, level_type, seed));
             (level_type, spawns)
-        })
-        .collect();
-        let flat = [[0, -60, 0]; 3];
-        let expected = [
-            ("minecraft:normal", [[-32, 69, 0], [0, 71, 0], [0, 81, 16]]),
-            (
-                "minecraft:large_biomes",
-                [[-112, 73, -1040], [0, 125, 0], [0, 73, 0]],
-            ),
-            (
-                "minecraft:amplified",
-                [[-32, 72, 0], [11, 70, 15], [0, 90, 16]],
-            ),
-            (
-                "minecraft:single_biome_surface",
-                [[-32, 65, 0], [0, 64, 0], [0, 72, 16]],
-            ),
-            ("minecraft:flat", flat),
-            ("minecraft:flat_all_dimensions", [[0, 4, 0]; 3]),
-            ("minecraft:debug_all_block_states", [[0, 80, 0]; 3]),
-        ];
-        assert_eq!(actual, expected);
+        });
+        assert_eq!(actual, SPAWNS);
     }
 
     #[test]
@@ -1986,6 +2076,125 @@ mod tests {
     #[test]
     fn new_worlds_store_the_same_spawn_in_26_4() {
         assert_stored_spawns(plank_data::GameVersion::V26_4);
+    }
+
+    /// A start killed before its spawn search: the next start searches and stores what an
+    /// undisturbed first start stores.
+    fn assert_resumed_spawns(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // Preset, index into SPAWN_SEEDS, placeholder height.
+        for (level_type, seed, placeholder) in [
+            ("minecraft:normal", 0, 64),
+            ("minecraft:normal", 1, 64),
+            ("minecraft:large_biomes", 2, 64),
+            ("minecraft:amplified", 2, 64),
+            ("minecraft:flat", 1, -60),
+            ("minecraft:debug_all_block_states", 1, 80),
+        ] {
+            let expected = SPAWNS.iter().find(|(id, _)| *id == level_type).unwrap().1[seed];
+            let seed = SPAWN_SEEDS[seed];
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let config = spawn_config(dir.path(), version, level_type, seed);
+                stop_before_search(&config);
+                let half_made = (false, vec![0, placeholder, 0]);
+                assert_eq!(level_mark(&config, false), half_made, "{level_type} {seed}");
+                assert_eq!(overrides_mark(&config), half_made, "{level_type} {seed}");
+                // An existing world: no ring prefetch from the launch settings.
+                assert!(early_ring_prefetch(&config).is_none());
+
+                let resumed = open_world_info(&config);
+                assert!(!resumed.created && resumed.initialized);
+                let pos = resumed.spawn.pos;
+                assert_eq!([pos.x, pos.y, pos.z], expected, "{level_type} {seed}");
+                let found = (true, expected.to_vec());
+                assert_eq!(level_mark(&config, false), found);
+                assert_eq!(overrides_mark(&config), found);
+                assert_eq!(level_mark(&config, true), half_made);
+            });
+        }
+    }
+
+    #[test]
+    fn a_killed_first_start_finds_the_same_spawn_later_in_26_3() {
+        assert_resumed_spawns(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn a_killed_first_start_finds_the_same_spawn_later_in_26_4() {
+        assert_resumed_spawns(plank_data::GameVersion::V26_4);
+    }
+
+    #[test]
+    fn only_a_world_marked_uninitialized_is_searched_again() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let config = spawn_config(
+            dir.path(),
+            plank_data::GameVersion::default(),
+            "minecraft:flat",
+            1,
+        );
+        open_world_info(&config);
+        let by_hand = [5, 90, 5];
+        let kept = BlockPos::new(5, 90, 5);
+
+        set_mark!(config.world.dir.join("level.dat"), "Data", true, by_hand);
+        set_mark!(overrides_path(&config), "data", true, by_hand);
+        assert_eq!(open_world_info(&config).spawn.pos, kept);
+
+        // `level.dat` alone does not decide while the overrides say initialised.
+        set_mark!(config.world.dir.join("level.dat"), "Data", false, by_hand);
+        assert_eq!(open_world_info(&config).spawn.pos, kept);
+
+        // As the official server: an uninitialised world is searched, over a hand-set spawn.
+        set_mark!(overrides_path(&config), "data", false, by_hand);
+        let searched = open_world_info(&config);
+        assert_eq!(searched.spawn.pos, BlockPos::new(0, -60, 0));
+        assert_eq!(overrides_mark(&config), (true, vec![0, -60, 0]));
+
+        // A spawn in another level is never replaced by an overworld search.
+        let mut info = searched;
+        info.initialized = false;
+        assert!(needs_spawn_search(&info));
+        info.spawn.level = LevelId::NETHER;
+        assert!(!needs_spawn_search(&info));
+    }
+
+    #[test]
+    fn a_world_that_cannot_be_searched_keeps_its_spawn_and_its_mark() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let config = spawn_config(
+            dir.path(),
+            plank_data::GameVersion::default(),
+            "minecraft:flat",
+            1,
+        );
+        stop_before_search(&config);
+        let settings = config
+            .world
+            .dir
+            .join("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat");
+        let mut root = plank_anvil::nbt_file::read_gzip_nbt(&settings)
+            .unwrap()
+            .unwrap();
+        root.compound_entry("data")
+            .compound_entry("dimensions")
+            .compound_entry("minecraft:overworld")
+            .compound_entry("generator")
+            .insert("type", "example:unknown");
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+        std::fs::write(&settings, bytes).unwrap();
+        let by_hand = [5, 90, 5];
+        set_mark!(config.world.dir.join("level.dat"), "Data", false, by_hand);
+        set_mark!(overrides_path(&config), "data", false, by_hand);
+
+        let info = open_world_info(&config);
+        assert!(!info.initialized);
+        assert_eq!(info.spawn.pos, BlockPos::new(5, 90, 5));
+        assert_eq!(overrides_mark(&config), (false, by_hand.to_vec()));
+        assert_eq!(level_mark(&config, false), (false, by_hand.to_vec()));
     }
 
     /// A new noise world builds one generator per dimension and none for the placeholder.
@@ -3148,7 +3357,7 @@ permissions-level = 1
     }
 
     #[test]
-    fn new_world_spawn_heights_follow_the_preset() {
+    fn new_world_placeholder_heights_follow_the_preset() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         assert_eq!(new_world_spawn_y(&WorldPreset::Debug, 0, overworld), 80);
