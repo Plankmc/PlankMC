@@ -9,10 +9,11 @@
 //!   village: the effect packets, the omen sounds and the synched effect particles.
 //! * [`raiders_stay_far_away`]: in a raid that has started, the player moves beyond the hard
 //!   despawn range; the wave's raiders stay (a raider in a raid never despawns).
-//! * [`vindicator_break_door`]: a vindicator summoned inside an active raid beside a wooden
-//!   door on hard: the raid's existence and the door's outcome after it reached the door (the
-//!   raider open-door goal races the break goal, so no break completes while the door can be
-//!   opened).
+//! * [`vindicator_door`]: a vindicator summoned in a corridor behind a closed wooden door
+//!   during a raid joins it, walks out through the door (the raider open-door goal opens it,
+//!   so the break goal cannot finish) and leaves it shut and whole.
+//! * [`raiders_join_a_running_raid`] and its 26.4 run: every raider kind summoned near a
+//!   running raid joins it, and the raid's bar follows the joins, hits and deaths.
 //!
 //! The raid itself (bad omen converting to raid omen in a village, the raid's start, its
 //! waves, the boss bar, victory and hero rewards) has no Paper differential here: wave spawn
@@ -31,11 +32,12 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::Result;
-use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_testkit::tick_cases::TickSetup;
 use plank_types::{BlockPos, ChunkPos};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, preamble};
+use crate::differential_mobs::{
+    ALPHA, Lab, NOTE, Style, differential, differential_with, preamble, setup,
+};
 use crate::differential_villages::{saved_with_tag, square};
 
 // =============================================================================================
@@ -203,31 +205,29 @@ async fn raiders_far_body(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 // =============================================================================================
-// A vindicator breaking a door in a raid
+// A vindicator at a closed door in a raid
 // =============================================================================================
 
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
-fn vindicator_break_door() {
-    differential("raids_vindicator_break_door", |lab| {
+fn vindicator_door() {
+    differential("raids_vindicator_door", |lab| {
         Box::pin(vindicator_door_body(lab))
     });
 }
 
-/// A village (bell, bed, villager), bad omen on Alpha, and the raid that forms. Then a
-/// one-wide corridor 40 blocks away whose only exit is a wooden door, with a vindicator
-/// summoned inside: it joins the raid and reaches the door. The official raider open-door
-/// goal races the break goal (both are MOVE goals on the door, so a break cannot complete
-/// while the door can be opened), so the row compares the stable outcome: the raid exists,
-/// and after the run the door's open and broken flags and whether the vindicator got past it.
-async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
+/// A village (bell, bed, villager), bad omen on Alpha, and the raid with its first wave. The
+/// villager cannot be hurt, so the raid is not lost while the scene runs. Movement packets do
+/// not keep the settle going (nothing compares them).
+async fn running_raid(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
     preamble(lab).await?;
     lab.cmds(&[
         "difficulty hard",
         "setblock 4 -60 0 minecraft:red_bed[part=head,facing=north]",
         "setblock 4 -60 1 minecraft:red_bed[part=foot,facing=north]",
         "setblock 0 -60 3 minecraft:bell[attachment=floor,facing=north]",
-        "summon minecraft:villager 3.5 -60 2.5 {Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        "summon minecraft:villager 3.5 -60 2.5 {Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,Invulnerable:1b}",
     ])
     .await?;
     lab.steps("village", 5).await?;
@@ -235,60 +235,106 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     // The omen becomes a raid omen (30 s), which expires into the raid and its pre-raid
     // cooldown (15 s) before the first wave.
-    for stretch in 0..6 {
-        lab.steps(&format!("raid {stretch}"), 200).await?;
+    for stretch in 0..16 {
+        lab.s
+            .run_ticks(
+                &format!("raid {stretch}"),
+                if stretch == 0 { 900 } else { 100 },
+            )
+            .await?;
+        if passed(lab, "execute if entity @e[type=minecraft:pillager]").await? {
+            return Ok(());
+        }
     }
-    // The raid's own boss bar reached Alpha (a raw packet check: cheap over the whole trace).
-    let boss = lab
-        .s
+    anyhow::bail!("the first raid wave never spawned")
+}
+
+/// Whether the `execute if` command `command` passed.
+async fn passed(lab: &mut Lab<'_>, command: &str) -> Result<bool> {
+    Ok(!lab
+        .cmd(command)
+        .await?
+        .to_ascii_lowercase()
+        .contains("failed"))
+}
+
+/// The value `data get entity` gives for `path` of the mob tagged `tag`, `none` without one.
+async fn entity_data(lab: &mut Lab<'_>, tag: &str, path: &str) -> Result<String> {
+    let answer = lab
+        .cmd(&format!("data get entity @e[tag={tag},limit=1] {path}"))
+        .await?;
+    Ok(answer
+        .split_once("data: ")
+        .map_or_else(|| "none".to_owned(), |(_, value)| value.to_owned()))
+}
+
+/// Prints what this server's run compares, so a green run shows the values too.
+fn show(lab: &Lab<'_>) {
+    for line in &lab.out {
+        println!("{:?} {line}", lab.s.server().kind());
+    }
+}
+
+/// How many packets Alpha has received.
+fn received(lab: &Lab<'_>) -> usize {
+    lab.s
         .players()
         .iter()
         .filter(|player| player.name == ALPHA)
-        .flat_map(|player| player.session.trace().packets.iter())
-        .any(|packet| packet.id == cb::BOSS_EVENT);
-    lab.out.push(format!("raid boss bar: {boss}"));
-    let raiders = lab
-        .cmd("execute if entity @e[type=minecraft:pillager]")
-        .await?;
-    lab.out.push(format!(
-        "wave one: {}",
-        !raiders.to_ascii_lowercase().contains("failed")
-    ));
+        .map(|player| player.session.trace().packets.len())
+        .sum()
+}
 
-    // A one-wide corridor whose only exit is a door; Alpha behind it in survival so the
-    // vindicator takes a target through the open door, which then closes.
+/// How many boss bar packets Alpha received after its first `mark` packets.
+fn bar_packets(lab: &Lab<'_>, mark: usize) -> usize {
+    let version = lab.s.version();
+    lab.s
+        .players()
+        .iter()
+        .filter(|player| player.name == ALPHA)
+        .flat_map(|player| player.session.trace().packets.iter().skip(mark))
+        .filter(|packet| packet.name_for(version) == "minecraft:boss_event")
+        .count()
+}
+
+/// Beside a running raid, a one-wide corridor whose only exit is a closed wooden door, and a
+/// vindicator summoned inside. It joins the raid, walks towards the raid's centre and reaches
+/// the door with no target. The raider open-door goal opens it on the collision and closes it
+/// again at once, so the break goal (which needs a closed door) cannot finish and the
+/// vindicator gets through: compared are that it joined, that the door was opened, that it is
+/// shut and whole afterwards, and that the vindicator is beyond it (a mob standing against the
+/// shut door does not count as beyond).
+async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
+    running_raid(lab).await?;
+    lab.out
+        .push(format!("raid boss bar: {}", bar_packets(lab, 0) > 0));
     lab.cmds(&[
         "fill 40 -60 -1 44 -58 -1 minecraft:stone",
         "fill 40 -60 1 44 -58 1 minecraft:stone",
         "fill 44 -60 -1 44 -58 1 minecraft:stone",
         "fill 40 -58 -1 44 -58 1 minecraft:stone",
-        "setblock 40 -60 0 minecraft:oak_door[facing=east,half=lower,open=true,hinge=left]",
-        "setblock 40 -59 0 minecraft:oak_door[facing=east,half=upper,open=true,hinge=left]",
-        "gamemode survival Alpha",
-        "tp Alpha 38.5 -60 0.5",
-        "effect give Alpha minecraft:resistance 1000000 4",
-    ])
-    .await?;
-    lab.steps("room", 2).await?;
-    lab.summon(
-        "vindicator",
-        "vindicator",
-        [42.5, -60.0, 0.5],
-        "{Tags:[\"m\",\"probe\"],PersistenceRequired:1b,CanJoinRaid:1b}",
-    )
-    .await?;
-    lab.steps("seen", 20).await?;
-    lab.cmds(&[
         "setblock 40 -60 0 minecraft:oak_door[facing=east,half=lower,open=false,hinge=left]",
         "setblock 40 -59 0 minecraft:oak_door[facing=east,half=upper,open=false,hinge=left]",
+        "summon minecraft:vindicator 42.5 -60 0.5 {Tags:[\"m\",\"probe\"],PersistenceRequired:1b,CanJoinRaid:1b}",
     ])
     .await?;
-    lab.steps("towards the door", 400).await?;
-
+    let record = lab.s.run_ticks("towards the door", 400).await?.clone();
+    let door = BlockPos::new(40, -60, 0);
+    let openings = lab
+        .s
+        .changes(&record, ALPHA)
+        .iter()
+        .filter(|(pos, state)| *pos == door && state.contains("open=true"))
+        .count();
+    lab.out.push(format!("{NOTE}door openings: {openings}"));
+    let raid = entity_data(lab, "probe", "RaidId").await?;
+    anyhow::ensure!(raid != "none", "the vindicator never joined the raid");
+    anyhow::ensure!(openings > 0, "the vindicator never opened the door");
+    lab.out.push(format!("vindicator's raid: {raid}"));
     for (what, command) in [
         (
-            "vindicator past the door",
-            "execute if entity @e[tag=probe,x=30,y=-61,z=-4,dx=10,dy=5,dz=9]",
+            "vindicator beyond the door",
+            "execute if entity @e[tag=probe,x=30,y=-61,z=-4,dx=8,dy=5,dz=8]",
         ),
         (
             "door open after the run",
@@ -299,11 +345,96 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
             "execute if block 40 -60 0 minecraft:air",
         ),
     ] {
-        let state = lab.cmd(command).await?;
+        let state = passed(lab, command).await?;
+        lab.out.push(format!("{what}: {state}"));
+    }
+    show(lab);
+    Ok(())
+}
+
+// =============================================================================================
+// Raiders summoned beside a running raid
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn raiders_join_a_running_raid() {
+    differential("raids_join_a_running_raid", |lab| {
+        Box::pin(joining_raiders_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn raiders_join_a_running_raid_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "raids_join_a_running_raid_26_4", |lab| {
+        Box::pin(joining_raiders_body(lab))
+    });
+}
+
+/// The raider kinds the scene summons.
+const JOINERS: [&str; 6] = [
+    "pillager",
+    "vindicator",
+    "evoker",
+    "illusioner",
+    "ravager",
+    "witch",
+];
+
+/// One raider of each kind summoned (without AI) near a running raid joins it in its latest
+/// wave; one that may not join stays out. The bar, lowered by a hit on a raider of the wave,
+/// moves at every join, at a joiner's second hit (the bar reads the health before the hit) and
+/// at every death.
+async fn joining_raiders_body(lab: &mut Lab<'_>) -> Result<()> {
+    running_raid(lab).await?;
+    lab.cmd("damage @e[type=minecraft:pillager,limit=1] 10")
+        .await?;
+    let mark = received(lab);
+    for (index, kind) in JOINERS.iter().enumerate() {
+        lab.cmd(&format!(
+            "summon minecraft:{kind} {}.5 -60 12.5 {{Tags:[\"joiner\",\"{kind}\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:1b}}",
+            index * 2
+        ))
+        .await?;
+    }
+    lab.cmd(
+        "summon minecraft:pillager 14.5 -60 12.5 {Tags:[\"outsider\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:0b}",
+    )
+    .await?;
+    lab.s.run_ticks("join", 40).await?;
+    lab.out.push(format!(
+        "bar packets at the joins: {}",
+        bar_packets(lab, mark)
+    ));
+    for tag in JOINERS.iter().chain(&["outsider"]) {
+        let raid = entity_data(lab, tag, "RaidId").await?;
+        let wave = entity_data(lab, tag, "Wave").await?;
+        lab.out.push(format!("{tag}: raid {raid} wave {wave}"));
+    }
+    anyhow::ensure!(
+        entity_data(lab, "vindicator", "RaidId").await? != "none",
+        "the summoned vindicator never joined the raid"
+    );
+    for hit in ["first", "second"] {
+        let mark = received(lab);
+        lab.cmd("damage @e[tag=vindicator,limit=1] 2").await?;
+        lab.s.run_ticks(hit, 20).await?;
         lab.out.push(format!(
-            "{what}: {}",
-            !state.to_ascii_lowercase().contains("failed")
+            "bar packets at the {hit} hit: {}",
+            bar_packets(lab, mark)
         ));
     }
+    let mark = received(lab);
+    lab.cmd("kill @e[tag=joiner]").await?;
+    lab.s.run_ticks("deaths", 30).await?;
+    lab.out.push(format!(
+        "bar packets at the deaths: {}",
+        bar_packets(lab, mark)
+    ));
+    show(lab);
     Ok(())
 }
