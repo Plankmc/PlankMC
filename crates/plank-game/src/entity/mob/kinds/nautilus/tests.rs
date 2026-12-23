@@ -906,3 +906,52 @@ fn the_rider_effect_is_ambient() {
     assert!(instance.show_icon, "show icon");
     assert_eq!(instance.duration, 60);
 }
+
+/// `ChargeAttack.dealDamageToTarget` runs the post-attack effects: Thorns on the victim hurts
+/// the nautilus.
+#[test]
+fn a_charge_into_thorns_hurts_the_nautilus() {
+    use crate::entity::ai::brain::behaviors::charge::ChargeAttack;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
+    use crate::entity::ai::test_support::Harness;
+    use plank_items::components::equippable::EquipmentSlot;
+
+    for thorns in [false, true] {
+        let mut h = Harness::new("minecraft:nautilus", AT);
+        let victim = h.world.add_mob("minecraft:zombie", AT);
+        let enchantments: &[(&str, i32)] = if thorns { &[("thorns", 10)] } else { &[] };
+        let chestplate = crate::loot::tests::tool("minecraft:diamond_chestplate", enchantments);
+        let Some(EntityKind::Mob(mob)) = h
+            .world
+            .context()
+            .entities
+            .get_mut(victim)
+            .map(|entity| &mut entity.kind)
+        else {
+            panic!("not a mob")
+        };
+        mob.mob.equipment.set(EquipmentSlot::Chest, chestplate);
+        let mut memories = Memories::default();
+        for memory in [MemoryId::AttackTarget, MemoryId::ChargeCooldownTicks] {
+            memories.register(memory);
+        }
+        memories.set(
+            MemoryId::AttackTarget,
+            MemoryValue::Entity(crate::entity::EntityRef::Stored(victim)),
+        );
+        let mut charge = ChargeAttack::new(80, 1.0, 0.5, 12.0, 10.0, "");
+        h.run(|cx| charge.tick(cx, &mut memories, 1));
+        assert!(
+            memories.has(MemoryId::ChargeCooldownTicks),
+            "the charge hit"
+        );
+        let health = |id| match &h.world.context_ref().entities.get(id).unwrap().kind {
+            EntityKind::Mob(mob) => (mob.living.health, mob.living.max_health()),
+            _ => panic!("not a mob"),
+        };
+        let (zombie, zombie_max) = health(victim);
+        assert!(zombie < zombie_max, "the zombie was hurt");
+        let (own, own_max) = health(h.id);
+        assert_eq!(own < own_max, thorns, "thorns {thorns}: {own}");
+    }
+}

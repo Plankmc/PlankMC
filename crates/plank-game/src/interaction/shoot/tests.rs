@@ -118,6 +118,16 @@ impl Body {
         self.run(world, use_state::updating_using_item);
     }
 
+    /// One spin tick with the body's own box as the swept one.
+    fn spin(&mut self, world: &mut MemoryWorld, collided: bool) -> Option<EntityRef> {
+        let Vec3 { x, y, z } = self.feet;
+        let swept = [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+        self.run(world, |state, ctx| {
+            spin_attack_tick(state, ctx, &swept, collided)
+        })
+        .0
+    }
+
     /// Releases after `ticks` use ticks (the use state's remaining time set directly).
     fn release_after(&mut self, world: &mut MemoryWorld, ticks: i32) -> Vec<LivingEvent> {
         self.state.use_state.remaining = LONG_USE - ticks;
@@ -1435,11 +1445,13 @@ fn riptide_flags_pose_sound_no_entity() {
     );
     assert!(records(&world).is_empty());
     assert_eq!(body.main.damage(), 1);
+    assert!(!body.state.spin_attack_item.is_empty());
     for _ in 0..19 {
-        body.run(&mut world, spin_attack_tick);
+        assert_eq!(body.spin(&mut world, false), None);
         assert_eq!(body.state.use_state.living_flags(), SPIN_FLAG);
     }
-    body.run(&mut world, spin_attack_tick);
+    body.spin(&mut world, false);
+    assert!(body.state.spin_attack_item.is_empty());
     assert_eq!(body.state.spin_attack_ticks, 0);
     assert_eq!(body.state.use_state.take_flags_change(), Some(0));
 }
@@ -1486,44 +1498,47 @@ fn riptide_needs_water_or_rain() {
     assert_eq!(body.start(&mut world), UseStart::Started);
 }
 
-/// B36 (`checkAutoSpinAttack`): a spinning player whose box touches another player's hurts
-/// it once (`player_attack`, 8, the spinner as both entities) and the spin ends with the
-/// flag; out of reach the spin only counts down.
+/// B36 (`checkAutoSpinAttack`): a spin returns the first living entity in the swept box, a
+/// player or a mob, and ends on it with the flag left for the attack; out of reach it only
+/// counts down.
 #[test]
-fn spin_attack_hits_player() {
+fn spin_attack_meets_living_entities() {
+    for mob in [false, true] {
+        let mut world = world();
+        let target = if mob {
+            EntityRef::Stored(world.add_mob("minecraft:zombie", Vec3::new(5.5, 64.0, 0.5)))
+        } else {
+            world.add_player(PlayerFacts::standing(2, Vec3::new(5.5, 64.0, 0.5)));
+            EntityRef::Player(2)
+        };
+        let mut body = Body::new(ItemStack::EMPTY);
+        body.state.spin_attack_ticks = RIPTIDE_TICKS;
+        body.state.use_state.flags = SPIN_FLAG;
+        assert_eq!(body.spin(&mut world, false), None);
+        assert_eq!(body.state.spin_attack_ticks, RIPTIDE_TICKS - 1);
+
+        // The box of the travel reaches it.
+        body.feet = Vec3::new(5.0, 64.0, 0.5);
+        assert_eq!(body.spin(&mut world, false), Some(target), "mob {mob}");
+        assert_eq!(body.state.spin_attack_ticks, 0);
+        assert_eq!(body.state.use_state.living_flags(), SPIN_FLAG);
+        finish_spin(&mut body.state);
+        assert_eq!(body.state.use_state.living_flags(), 0);
+        // No spin: nothing.
+        assert_eq!(body.spin(&mut world, false), None);
+    }
+}
+
+/// A wall ends a spin that met nothing.
+#[test]
+fn spin_attack_ends_on_a_wall() {
     let mut world = world();
-    world.add_player(PlayerFacts::standing(2, Vec3::new(5.5, 64.0, 0.5)));
     let mut body = Body::new(ItemStack::EMPTY);
     body.state.spin_attack_ticks = RIPTIDE_TICKS;
     body.state.use_state.flags = SPIN_FLAG;
-    body.run(&mut world, spin_attack_tick);
-    assert_eq!(body.state.spin_attack_ticks, RIPTIDE_TICKS - 1);
-    assert!(world.context().events.entities.take().is_empty());
-
-    world.add_player(PlayerFacts::standing(2, Vec3::new(1.0, 64.0, 0.5)));
-    body.run(&mut world, spin_attack_tick);
+    assert_eq!(body.spin(&mut world, true), None);
     assert_eq!(body.state.spin_attack_ticks, 0);
     assert_eq!(body.state.use_state.living_flags(), 0);
-    let events = world.context().events.entities.take();
-    match events.as_slice() {
-        [
-            EntityEvent::PlayerHurt {
-                target,
-                source,
-                amount,
-            },
-        ] => {
-            assert_eq!(*target, 2);
-            assert_eq!(*amount, SPIN_ATTACK_DAMAGE);
-            assert_eq!(source.kind, "minecraft:player_attack");
-            assert_eq!(source.causing, Some(EntityRef::Player(ID)));
-            assert_eq!(source.direct, Some(EntityRef::Player(ID)));
-        }
-        other => panic!("{other:?}"),
-    }
-    // No spin: nothing.
-    body.run(&mut world, spin_attack_tick);
-    assert!(world.context().events.entities.take().is_empty());
 }
 
 /// Item-use boundary vibrations: a started shield use posts `item_interact_start` at the

@@ -74,6 +74,7 @@ use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InteractEntity, PlayerRef};
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{distance_to_box_squared, within_world_border};
+use plank_game::interaction::shoot::SPIN_ATTACK_DAMAGE;
 use plank_game::interaction::use_on::{InteractionResult, SwingSource};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
@@ -290,6 +291,25 @@ impl ServerState {
         }
         self.attack_target(connection, target);
         self.detect_equipment_updates(connection);
+    }
+
+    /// `Player.doAutoAttackOnTouch`: `attack` on what the Riptide spin ran into, without the
+    /// attack packet's reach and charge checks.
+    pub(in crate::game) fn spin_attack_touch(
+        &mut self,
+        connection: ConnectionId,
+        victim: EntityRef,
+    ) {
+        let Some(target) = self.combat_target(victim.id()) else {
+            return;
+        };
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let creative = player.game_mode() == GameMode::Creative;
+        let attack_speed = player.living().attributes.value(names::ATTACK_SPEED);
+        let ticker = self.tracking.attack_strength(connection);
+        self.perform_attack(connection, &target, ticker, attack_speed, creative);
     }
 
     /// The checks of `attack` after the self kick, then the attack itself.
@@ -509,12 +529,21 @@ impl ServerState {
         );
         let living = player.living();
         let attributes = &living.attributes;
+        // `Player.attack` during a Riptide spin: its damage and its trident.
+        let attack_damage = if player.is_auto_spin_attack() {
+            f64::from(SPIN_ATTACK_DAMAGE)
+        } else {
+            attributes.value(names::ATTACK_DAMAGE)
+        };
+        let weapon = player.weapon_stack();
+        let main_hand = Some(player.main_hand_stack()).filter(|held| *held != weapon);
         Some(AttackerSnapshot {
             id: player.entity_id(),
             pos: player.pos(),
             yaw: player.yaw(),
-            weapon: player.main_hand_stack(),
-            attack_damage: attributes.value(names::ATTACK_DAMAGE),
+            weapon,
+            main_hand,
+            attack_damage,
             attack_knockback: attributes.value(names::ATTACK_KNOCKBACK),
             strength,
             fall_distance: living.fall_distance,

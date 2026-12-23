@@ -505,6 +505,24 @@ impl PlayerPort for GamePlayers<'_> {
             .unwrap_or_default()
     }
 
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        self.drain(world);
+        let Some(connection) = self.connection_of(player) else {
+            return 0.0;
+        };
+        self.run_living(world, connection, Knockback::Default, |state, ctx| {
+            plank_game::combat::shield::apply_item_blocking(state, ctx, source, amount)
+        })
+        .flatten()
+        .unwrap_or(0.0)
+    }
+
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         self.drain(world);
         let Some(connection) = self.connection_of(player) else {
@@ -574,6 +592,14 @@ impl PlayerPort for GamePlayers<'_> {
                     self.tracking.sync_arrow_count(connection, count);
                 }
             }
+            PlayerChange::AddStinger => {
+                if let Some(p) = self.players.get_mut(&connection) {
+                    let living = p.living_mut();
+                    living.stinger_count += 1;
+                    let count = living.stinger_count;
+                    self.tracking.sync_stinger_count(connection, count);
+                }
+            }
             PlayerChange::DamageEquipment { slot, amount } => {
                 self.damage_equipment(world, connection, slot, amount);
             }
@@ -638,6 +664,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
         | PlayerChange::DamageEquipment { .. }
+        | PlayerChange::AddStinger
         | PlayerChange::Teleport { .. } => {}
     }
 }

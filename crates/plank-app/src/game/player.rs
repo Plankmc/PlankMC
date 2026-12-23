@@ -1091,6 +1091,19 @@ impl Player {
         self.inventory.items.main_hand_stack()
     }
 
+    /// Whether a Riptide spin is running (living flag bit 4).
+    pub(crate) fn is_auto_spin_attack(&self) -> bool {
+        self.living.use_state.flags & plank_game::interaction::shoot::SPIN_FLAG != 0
+    }
+
+    /// `Player.getWeaponItem`: the trident of a running Riptide spin, else the main hand.
+    pub fn weapon_stack(&self) -> plank_items::ItemStack {
+        if self.is_auto_spin_attack() && !self.living.spin_attack_item.is_empty() {
+            return self.living.spin_attack_item.clone();
+        }
+        self.main_hand_stack()
+    }
+
     /// The off-hand stack for game rules (a locked stack counts as empty).
     pub fn off_hand_stack(&self) -> plank_items::ItemStack {
         self.inventory.items.off_hand_stack()

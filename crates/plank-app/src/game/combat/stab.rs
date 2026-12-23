@@ -28,6 +28,7 @@ use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, StrengthEvent};
 use plank_game::entity::projectile::deflect::{Deflector, deflect_by_attack};
 use plank_game::entity::{EntityKind, EntityRef, mount};
 use plank_game::interaction::clip::view_vector;
+use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::EntityEvent;
@@ -55,7 +56,8 @@ impl ServerState {
         {
             return;
         }
-        let Some(attacker) = self.stab_attacker(connection, ticker.scale(attack_speed, 0.5)) else {
+        let strength = ticker.scale(attack_speed, 0.5);
+        let Some(attacker) = self.stab_attacker(connection, strength, weapon) else {
             return;
         };
         let facts = self.player_facts();
@@ -69,17 +71,27 @@ impl ServerState {
         self.apply_attack(connection, effects);
     }
 
-    /// What the jab reads about `connection`'s player with attack strength `strength`.
-    fn stab_attacker(&mut self, connection: ConnectionId, strength: f32) -> Option<StabAttacker> {
-        let attacker = self.attacker_snapshot(connection, strength)?;
+    /// What a stab with `stack` reads about `connection`'s player with attack strength
+    /// `strength`.
+    fn stab_attacker(
+        &mut self,
+        connection: ConnectionId,
+        strength: f32,
+        stack: ItemStack,
+    ) -> Option<StabAttacker> {
+        let mut attacker = self.attacker_snapshot(connection, strength)?;
         let known_movement = self.known_movement_of(connection);
         let known_speed = self.known_speed_of(connection);
         let player = self.players.get(&connection)?;
         let eyes = self.eye_position(connection, player);
         let living = player.living();
         let using = &living.use_state;
+        // `stabAttack` deals the attribute during a Riptide spin too: only `Player.attack`
+        // takes the spin's damage.
+        attacker.attack_damage = living.attributes.value(names::ATTACK_DAMAGE);
         Some(StabAttacker {
             attacker,
+            stack,
             eyes,
             look: view_vector(player.pitch(), player.yaw()),
             known_movement,
@@ -109,10 +121,9 @@ impl ServerState {
         let (stack, slot) = (living.use_state.item.clone(), living.use_state.slot());
         let base_attack_damage = living.attributes.base(names::ATTACK_DAMAGE);
         let mut memory = std::mem::take(&mut living.weapons.kinetic);
-        let Some(mut stab) = self.stab_attacker(connection, 1.0) else {
+        let Some(mut stab) = self.stab_attacker(connection, 1.0, stack) else {
             return;
         };
-        stab.attacker.weapon = stack;
         stab.using_main_hand = slot == EquipmentSlot::Mainhand;
         let now = self.game_time();
         let attacker = KineticAttacker {
@@ -195,6 +206,7 @@ impl ServerState {
         let Some(player) = self.players.get(&victim) else {
             return false;
         };
+        let stack = self.stabbing_stack(connection, hit.slot);
         let remembered = Hit {
             victim,
             health_before: player.living().health,
@@ -222,7 +234,7 @@ impl ServerState {
             self.animate(connection, hit.target, 2);
         }
         if hurt {
-            self.post_attack(connection, hit.target, &hit.source);
+            self.post_attack(connection, hit.target, &hit.source, &stack);
         }
         if let Some(amount) = hit.weapon_damage {
             self.damage_equipment(connection, hit.slot, amount);
@@ -230,6 +242,16 @@ impl ServerState {
         self.damage_indicators(connection, remembered, mid_height(&hit.target_box));
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
         true
+    }
+
+    /// `getItemBySlot` of a stab's hand, read before the hit's hurt.
+    fn stabbing_stack(&self, connection: ConnectionId, slot: EquipmentSlot) -> ItemStack {
+        self.players
+            .get(&connection)
+            .map_or(ItemStack::EMPTY, |player| match slot {
+                EquipmentSlot::Offhand => player.off_hand_stack(),
+                _ => player.main_hand_stack(),
+            })
     }
 
     /// `stopRiding` of a stabbed passenger ([`spear::can_be_dismounted`]); whether it was
@@ -324,6 +346,7 @@ impl ServerState {
         let Some(health_before) = self.mob_health(id) else {
             return false;
         };
+        let stack = self.stabbing_stack(connection, hit.slot);
         let motion_before = self
             .block_changes
             .context
@@ -353,7 +376,7 @@ impl ServerState {
             self.animate(connection, hit.target, 2);
         }
         if hurt {
-            self.post_attack(connection, hit.target, &hit.source);
+            self.post_attack(connection, hit.target, &hit.source, &stack);
         }
         if let Some(amount) = hit.weapon_damage {
             self.damage_equipment(connection, hit.slot, amount);

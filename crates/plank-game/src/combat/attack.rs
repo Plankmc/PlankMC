@@ -63,8 +63,11 @@ pub struct AttackerSnapshot {
     pub pos: Vec3,
     /// Yaw.
     pub yaw: f32,
-    /// The main-hand stack.
+    /// The weapon (`getWeaponItem`): the main-hand stack, or a Riptide spin's trident.
     pub weapon: ItemStack,
+    /// The main-hand stack when it is not the weapon (a spin with an off-hand trident): the
+    /// sweep still asks the main hand for a sword.
+    pub main_hand: Option<ItemStack>,
     /// `attack_damage`.
     pub attack_damage: f64,
     /// `attack_knockback`.
@@ -417,7 +420,10 @@ pub fn sweeps(attacker: &AttackerSnapshot) -> bool {
     let speed = f64::from(attacker.movement_speed as f32) * 2.5;
     attacker.on_ground
         && attacker.known_lateral_speed_sqr < speed * speed
-        && in_item_tag(&attacker.weapon, "minecraft:swords")
+        && in_item_tag(
+            attacker.main_hand.as_ref().unwrap_or(&attacker.weapon),
+            "minecraft:swords",
+        )
 }
 
 /// Whether `stack`'s item is in the item tag `tag`.

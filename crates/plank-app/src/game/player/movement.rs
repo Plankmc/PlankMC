@@ -34,6 +34,7 @@ use plank_game::entity::EntityRef;
 use plank_game::entity::physics::fluid;
 use plank_game::entity::physics::shapes::CollisionContext;
 use plank_game::fluids::state::fluid_state;
+use plank_game::interaction::shoot;
 use plank_game::world::{BlockWorld, PlayerFacts};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
@@ -143,6 +144,8 @@ pub(super) struct Movement {
     /// `verticalCollisionBelow` (M10 D42): the last move with a vertical part (the client's or
     /// the server-side travel's) was stopped from below; "stands on something".
     vertical_collision_below: bool,
+    /// `horizontalCollision` after the last server-side travel (a wall ends a Riptide spin).
+    horizontal_collision: bool,
     /// `lastSupportedBlocksSend`: the listener tick of the last support-block resend.
     last_supported_blocks_send: i32,
     /// The ground state the server-side travel left (`onGround` between packets); `None`
@@ -269,6 +272,7 @@ impl Movement {
             vitals: super::living::Vitals::default(),
             runs_normally: true,
             vertical_collision_below: false,
+            horizontal_collision: false,
             last_supported_blocks_send: 0,
             travel_on_ground: None,
             travel_due: 0,
@@ -1123,6 +1127,7 @@ impl Player {
         body.stuck_speed = state.stuck;
         self.movement.travel_on_ground = Some(state.on_ground);
         self.movement.vertical_collision_below = state.below;
+        self.movement.horizontal_collision = state.horizontal;
         moved_to
     }
 
@@ -2179,6 +2184,18 @@ fn snap_vehicle(world: &mut dyn BlockWorld, root: i32, pos: Vec3, yaw: f32, pitc
     world.context().entities.moved(root);
 }
 
+/// `AABB.minmax`: the smallest box holding both.
+fn swept_box(from: &Aabb, to: &Aabb) -> Aabb {
+    [
+        from[0].min(to[0]),
+        from[1].min(to[1]),
+        from[2].min(to[2]),
+        from[3].max(to[3]),
+        from[4].max(to[4]),
+        from[5].max(to[5]),
+    ]
+}
+
 /// Whether `state` is powder snow (`isStateClimbable` counts it).
 fn is_powder_snow(state: u16) -> bool {
     blocks::block_of_state(state).is_some_and(|block| block.name == "minecraft:powder_snow")
@@ -2205,9 +2222,15 @@ impl ServerState {
                 continue;
             }
             player.set_movement_pose(shift_key_down, sprinting);
+            let before = player.pose_box(player.pos());
             let moved_to = player.server_travel(&self.world.chunks);
+            // `aiStep`'s Riptide check, between the travel and `pushEntities`.
+            self.spin_attack(connection, &facts, &before, moved_to);
             // M10b FX2: `aiStep`'s `pushEntities` after the travel, from where the travel's
             // move left the player (D24 pushes between players, now at the moved box).
+            let Some(player) = self.players.get_mut(&connection) else {
+                continue;
+            };
             if player.is_spectator() || player.body_removed() {
                 continue;
             }
@@ -2255,21 +2278,7 @@ impl ServerState {
         // entity phase marked, as Paper's next tracker pass sends it.
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
-        for &connection in &connections {
-            let sounds = match self.players.get_mut(&connection) {
-                Some(player) => player.take_step_sounds(),
-                None => continue,
-            };
-            for step in sounds {
-                self.send_sound_near(
-                    Some(connection),
-                    step.sound,
-                    step.pos,
-                    step.volume,
-                    step.pitch,
-                );
-            }
-        }
+        self.send_travel_step_sounds(&connections);
         // The travels' movement game events (the level's listeners are outside the travel's
         // read-only blocks view, so the moves queue them).
         for &connection in &connections {
@@ -2296,6 +2305,65 @@ impl ServerState {
         for (id, damage) in walls {
             self.apply_wall_damage(id, damage);
         }
+    }
+
+    /// The step sounds of the travels, to the other players.
+    fn send_travel_step_sounds(&mut self, connections: &[ConnectionId]) {
+        for &connection in connections {
+            let sounds = match self.players.get_mut(&connection) {
+                Some(player) => player.take_step_sounds(),
+                None => continue,
+            };
+            for step in sounds {
+                self.send_sound_near(
+                    Some(connection),
+                    step.sound,
+                    step.pos,
+                    step.volume,
+                    step.pitch,
+                );
+            }
+        }
+    }
+
+    /// One tick of `connection`'s Riptide spin over the box its travel from `before` to
+    /// `moved_to` swept: a living entity there is attacked, and the server-side motion turns
+    /// back.
+    fn spin_attack(
+        &mut self,
+        connection: ConnectionId,
+        facts: &[PlayerFacts],
+        before: &Aabb,
+        moved_to: Vec3,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.body_removed() || player.living.spin_attack_ticks <= 0 {
+            return;
+        }
+        let swept = swept_box(before, &player.pose_box(moved_to));
+        let collided = player.movement.horizontal_collision;
+        let Some((victim, events)) = self.with_player_living(connection, facts, |state, _, ctx| {
+            shoot::spin_attack_tick(state, ctx, &swept, collided)
+        }) else {
+            return;
+        };
+        self.apply_living_events(connection, events);
+        if let Some(victim) = victim {
+            self.spin_attack_touch(connection, victim);
+            if let Some(player) = self.players.get_mut(&connection) {
+                let body = &mut player.movement.vitals.body;
+                body.motion = Vec3::new(
+                    body.motion.x * -0.2,
+                    body.motion.y * -0.2,
+                    body.motion.z * -0.2,
+                );
+                shoot::finish_spin(&mut player.living);
+            }
+            self.detect_equipment_updates(connection);
+        }
+        self.sync_use_flags(connection);
     }
 
     /// `Entity.push(Entity)` between players (M10 D24, D42): each pushed player (entity id,
