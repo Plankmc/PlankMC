@@ -1223,8 +1223,12 @@ fn riptide(scene: &mut Scene, hand: play::InteractionHand) {
 }
 
 fn summon_husk(scene: &mut Scene, x: f64) -> i32 {
+    summon_husk_at(scene, x, -60.0)
+}
+
+fn summon_husk_at(scene: &mut Scene, x: f64, y: f64) -> i32 {
     scene.console(&format!(
-        "summon minecraft:husk {x} -60 0.5 {{NoAI:1b,NoGravity:1b,Silent:1b}}"
+        "summon minecraft:husk {x} {y} 0.5 {{NoAI:1b,NoGravity:1b,Silent:1b}}"
     ));
     let husk = i32::from(entity_type_id("minecraft:husk").unwrap());
     scene
@@ -1299,6 +1303,12 @@ fn a_riptide_spin_attacks_a_player() {
     assert_eq!(scene.state.players[&1].living().spin_attack_ticks, 0);
 }
 
+/// A husk ahead of Alpha at its own height (a release on the ground lifts the player).
+fn husk_ahead(scene: &mut Scene) -> i32 {
+    let y = scene.state.players[&1].pos().y;
+    summon_husk_at(scene, 3.5, y)
+}
+
 /// Switches Alpha to a `spear` in the second hotbar slot.
 fn switch_to_spear(scene: &mut Scene, spear: &str) {
     scene.console(&format!(
@@ -1331,7 +1341,7 @@ fn a_jab_during_a_riptide_spin_uses_the_spear() {
              {\"minecraft:fire_aspect\":1,\"minecraft:sharpness\":5}]",
         );
         scene.ticks(14);
-        let husk = summon_husk(&mut scene, 3.5);
+        let husk = husk_ahead(&mut scene);
         assert_eq!(scene.state.players[&1].is_auto_spin_attack(), spinning);
         scene.send(
             1,
@@ -1363,7 +1373,7 @@ fn charge_into_a_husk(scene: &mut Scene, hand: play::InteractionHand) -> i32 {
             pitch: 0.0,
         }),
     );
-    let husk = summon_husk(scene, 3.5);
+    let husk = husk_ahead(scene);
     let player = scene.state.players.get_mut(&1).unwrap();
     assert!(player.living().use_state.is_using(), "the spear is in use");
     player.vitals_mut().known_movement = Vec3::new(0.8, 0.0, 0.0);
