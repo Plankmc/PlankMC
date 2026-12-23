@@ -187,6 +187,21 @@ struct DataView {
     jukebox: Option<(BlockPos, u64)>,
 }
 
+/// A saddle or body armour that a mount screen's operation replaced on its mount.
+#[derive(Debug)]
+struct EquipmentChange {
+    mount: i32,
+    slot: EquipmentSlot,
+    old: ItemStack,
+    new: ItemStack,
+}
+
+/// The mount screen's two equipment slots: menu slot and equipment slot.
+const MOUNT_EQUIPMENT: [(usize, EquipmentSlot); 2] = [
+    (SLOT_SADDLE, EquipmentSlot::Saddle),
+    (SLOT_BODY_ARMOR, EquipmentSlot::Body),
+];
+
 /// The mount whose screen a player has open (M11d HA): the menu's id, the mount and its
 /// chest columns.
 #[derive(Debug, Clone, Copy)]
@@ -209,6 +224,9 @@ pub(crate) struct Containers {
     data_views: FxHashMap<ConnectionId, DataView>,
     /// The mount screens among them.
     mounts: FxHashMap<ConnectionId, MountView>,
+    /// What the last menu operation changed of a mount's saddle or body armour, until the
+    /// click that made it announces it.
+    mount_changes: Vec<EquipmentChange>,
     /// The workstation menus (v1 menus: anvil, enchanting table, ...).
     pub(crate) stations: FxHashMap<ConnectionId, super::workstations::Station>,
     /// The merchant menus among them (M11e ME).
@@ -505,6 +523,71 @@ fn put_vehicle_container(changes: &mut BlockChanges, id: i32, container: Contain
     }
 }
 
+/// Puts the mount's saddle and body armour, as they are now, into the open menu of `view`.
+/// Returns them; `None` (the menu keeps what it showed) when the mount left the level.
+fn show_mount_equipment(
+    changes: &BlockChanges,
+    menus: &mut PlayerMenus,
+    view: MountView,
+) -> Option<[ItemStack; 2]> {
+    let EntityKind::Mob(mob) = &changes.context.entities.get(view.mount)?.kind else {
+        return None;
+    };
+    let menu = menus.open_menu_mut()?;
+    let worn = MOUNT_EQUIPMENT.map(|(_, slot)| mob.mob.equipment.get(slot).clone());
+    for ((index, _), stack) in MOUNT_EQUIPMENT.iter().zip(&worn) {
+        menu.local[*index] = ItemSlot::from_stack(stack.clone());
+    }
+    Some(worn)
+}
+
+/// Gives the mount the equipment slots of its open menu that the operation changed from
+/// `shown` (`createEquipmentSlotContainer`'s `setTheItem`: a stack put on is a guaranteed
+/// drop and makes the mob persist). A closed menu changes nothing.
+fn put_mount_equipment(
+    changes: &mut BlockChanges,
+    menus: &PlayerMenus,
+    view: MountView,
+    shown: [ItemStack; 2],
+) -> Vec<EquipmentChange> {
+    let mut changed = Vec::new();
+    let Some(menu) = menus
+        .open_menu()
+        .filter(|menu| menu.container_id() == view.container_id)
+    else {
+        return changed;
+    };
+    let Some(EntityKind::Mob(mob)) = changes
+        .context
+        .entities
+        .get_mut(view.mount)
+        .map(|entity| &mut entity.kind)
+    else {
+        return changed;
+    };
+    for ((index, slot), old) in MOUNT_EQUIPMENT.into_iter().zip(shown) {
+        let new = menu.local[index].stack().cloned().unwrap_or_default();
+        if new == old {
+            continue;
+        }
+        mob.mob.equipment.set(slot, new.clone());
+        if !new.is_empty() {
+            mob.mob.drop_chances.set(slot, GUARANTEED_DROP_CHANCE);
+            mob.mob.persistence_required = true;
+        }
+        changed.push(EquipmentChange {
+            mount: view.mount,
+            slot,
+            old,
+            new,
+        });
+    }
+    changed
+}
+
+/// `Mob.setGuaranteedDrop`'s drop chance.
+const GUARANTEED_DROP_CHANCE: f32 = 2.0;
+
 /// The chest slots of mount `mount` for a menu of `columns` chest columns.
 fn mount_chest(state: &mut ServerState, mount: i32, columns: usize) -> Vec<ItemSlot> {
     mount_chest_in(&mut state.block_changes, mount, columns)
@@ -553,7 +636,8 @@ fn commit(state: &mut ServerState, positions: &[BlockPos]) {
 
 /// `stillValid` of the player's open menu when it is a container's: every block's live entry
 /// is still the one it opened and within `block_interaction_range + 4` of the eyes. A mount
-/// screen's menu is valid while its mount is alive and within `entity_interaction_range + 4`.
+/// screen's menu is valid while its mount is alive, still has the chest columns it was opened
+/// with (`hasInventoryChanged`) and is within `entity_interaction_range + 4`.
 /// Menus that are neither (window 0, crafting) are valid here.
 fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     let Some(player) = state.players.get(&connection) else {
@@ -565,7 +649,13 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
         let Some(entity) = state.block_changes.context.entities.get(mount.mount) else {
             return false;
         };
-        if !entity.base.is_alive() || entity.base.removal.is_some() {
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return false;
+        };
+        if !entity.base.is_alive()
+            || mob.living.health <= 0.0
+            || plank_game::entity::mob::kinds::horse::mount_columns(mob) != mount.columns
+        {
             return false;
         }
         let range = player
@@ -674,6 +764,8 @@ pub(crate) fn with_menus_random<R>(
     } = state;
     let player = players.get_mut(&connection)?;
     let inv = player.inventory_mut();
+    // The mount's equipment and chest are its own: the menu reads them for each operation.
+    let shown = mount.and_then(|mount| show_mount_equipment(block_changes, &mut inv.menus, mount));
     let mut chest = mount.map_or_else(Vec::new, |mount| {
         mount_chest_in(block_changes, mount.mount, mount.columns)
     });
@@ -686,6 +778,10 @@ pub(crate) fn with_menus_random<R>(
     );
     if let Some(mount) = mount {
         put_mount_chest_in(block_changes, mount.mount, mount.columns, &chest);
+        if valid && let Some(shown) = shown {
+            let changes = put_mount_equipment(block_changes, &inv.menus, mount, shown);
+            state.containers.mount_changes.extend(changes);
+        }
     }
     commit(state, &positions);
     super::workstations::drain(state, connection);
@@ -1216,8 +1312,6 @@ pub(crate) fn close_previous_menu(
     connection: ConnectionId,
     out: &mut MenuOutput,
 ) {
-    // An open mount menu writes its saddle and armour back before it closes.
-    sync_mount_equipment(state, connection, ClickInput::Pickup);
     state.containers.mounts.remove(&connection);
     let Some(player) = state.players.get(&connection) else {
         return;
@@ -1614,23 +1708,20 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
     deliver_now(state, connection, out);
 }
 
-/// Writes the saddle and body armour of an open mount menu back into the mount's equipment
-/// (the menu's local slots are its own copy).
-pub(crate) fn sync_mount_equipment(
-    state: &mut ServerState,
-    connection: ConnectionId,
-    input: ClickInput,
-) {
-    let Some(view) = state.containers.mounts.get(&connection).copied() else {
-        return;
-    };
-    let Some(player) = state.players.get(&connection) else {
-        return;
-    };
-    let Some(slots) = mount_equipment(player, view) else {
-        return;
-    };
-    write_mount_equipment(state, view, slots, removal_posts(input));
+/// Announces the equipment the click `input` changed through a mount screen.
+pub(crate) fn announce_mount_equipment(state: &mut ServerState, input: ClickInput) {
+    for change in std::mem::take(&mut state.containers.mount_changes) {
+        let EquipmentChange {
+            mount,
+            slot,
+            old,
+            new,
+        } = change;
+        if !old.is_same_item_same_components(&new) {
+            let mut world = state.level_blocks();
+            announce_screen_change(&mut world, mount, slot, &old, &new, removal_posts(input));
+        }
+    }
 }
 
 /// How often a saddle or armour taken out of a mount screen by `input` is announced. A shift
@@ -1641,54 +1732,6 @@ const fn removal_posts(input: ClickInput) -> u8 {
         ClickInput::QuickMove => 0,
         ClickInput::Swap => 2,
         _ => 1,
-    }
-}
-
-/// The saddle and body armour in `player`'s open mount menu, when it is `view`'s.
-fn mount_equipment(player: &Player, view: MountView) -> Option<(ItemStack, ItemStack)> {
-    let menu = player
-        .inventory()
-        .menus
-        .open_menu()
-        .filter(|menu| menu.container_id() == view.container_id)?;
-    Some((
-        menu.local[SLOT_SADDLE].stack().cloned().unwrap_or_default(),
-        menu.local[SLOT_BODY_ARMOR]
-            .stack()
-            .cloned()
-            .unwrap_or_default(),
-    ))
-}
-
-/// Sets the mount's saddle and body armour equipment and announces a changed slot, an emptied
-/// one `removals` times.
-fn write_mount_equipment(
-    state: &mut ServerState,
-    view: MountView,
-    (saddle, body): (ItemStack, ItemStack),
-    removals: u8,
-) {
-    let Some(EntityKind::Mob(mob)) = state
-        .block_changes
-        .context
-        .entities
-        .get_mut(view.mount)
-        .map(|entity| &mut entity.kind)
-    else {
-        return;
-    };
-    let old_saddle = mob.mob.equipment.set(EquipmentSlot::Saddle, saddle.clone());
-    let old_body = mob.mob.equipment.set(EquipmentSlot::Body, body.clone());
-    let changed = [
-        (EquipmentSlot::Saddle, old_saddle, saddle),
-        (EquipmentSlot::Body, old_body, body),
-    ];
-    for (slot, old, new) in &changed {
-        // Every menu action writes both slots: build a world view only for a change.
-        if !old.is_same_item_same_components(new) {
-            let mut world = state.level_blocks();
-            announce_screen_change(&mut world, view.mount, *slot, old, new, removals);
-        }
     }
 }
 
@@ -1953,11 +1996,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
     state.containers.data_views.remove(&connection);
     state.containers.stations.remove(&connection);
     super::village::merchant::player_left(state, connection, player);
-    if let Some(view) = state.containers.mounts.remove(&connection)
-        && let Some(slots) = mount_equipment(player, view)
-    {
-        write_mount_equipment(state, view, slots, 1);
-    }
+    state.containers.mounts.remove(&connection);
     let Some(viewing) = state.containers.viewers.remove(&connection) else {
         return;
     };
@@ -2028,6 +2067,33 @@ pub(crate) fn viewer_snapshot(
     viewers.into_iter().map(|(_, viewer)| viewer).collect()
 }
 
+/// Closes the mount screens whose `stillValid` no longer holds, after the menu broadcasts.
+fn close_invalid_mount_menus(state: &mut ServerState) {
+    let mut connections: Vec<ConnectionId> = state
+        .containers
+        .mounts
+        .keys()
+        .copied()
+        .filter(|connection| !state.is_parked(*connection))
+        .collect();
+    connections.sort_unstable();
+    for connection in connections {
+        if still_valid(state, connection) {
+            continue;
+        }
+        let Some(player) = state.players.get(&connection) else {
+            continue;
+        };
+        let menu_state = player_state(player);
+        let mut out = MenuOutput::default();
+        with_menus(state, connection, |menus, items, external, _| {
+            menus.close_open(items, external, &menu_state, &mut out);
+        });
+        deliver_now(state, connection, out);
+        state.containers.mounts.remove(&connection);
+    }
+}
+
 /// D7 step 6b, after the menu broadcasts; see the module documentation. Then releases the
 /// store's detached entries and logs what the store could not do quietly.
 pub(crate) fn tick(state: &mut ServerState) {
@@ -2061,6 +2127,7 @@ pub(crate) fn tick(state: &mut ServerState) {
         deliver_now(state, connection, out);
         reconcile(state, connection);
     }
+    close_invalid_mount_menus(state);
     // The merchant menus: replaced sessions are forgotten, invalid ones closed (M11e ME).
     super::village::merchant::tick(state);
     super::workstations::tick(state);
