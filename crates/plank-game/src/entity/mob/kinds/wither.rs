@@ -162,11 +162,11 @@ const HEAD_TARGET_KEYS: [&str; 3] = ["DATA_TARGET_A", "DATA_TARGET_B", "DATA_TAR
 pub fn sync_data(type_id: i32, data: &WitherData, synched: &mut SynchedData) {
     for (head, key) in HEAD_TARGET_KEYS.iter().enumerate() {
         if let Some(slot) = index(type_id, key) {
-            synched.set(slot, DataValue::Int(data.head_targets[head]));
+            synched.set_typed(type_id, slot, DataValue::Int(data.head_targets[head]));
         }
     }
     if let Some(slot) = index(type_id, "DATA_ID_INV") {
-        synched.set(slot, DataValue::Int(data.invulnerable_ticks));
+        synched.set_typed(type_id, slot, DataValue::Int(data.invulnerable_ticks));
     }
 }
 
@@ -1043,8 +1043,12 @@ fn set_no_gravity(world: &mut dyn BlockWorld, id: i32, no_gravity: bool) {
         return;
     };
     entity.base.no_gravity = no_gravity;
-    if let Some(slot) = index(entity.base.type_id, "DATA_NO_GRAVITY") {
-        entity.base.data.set(slot, DataValue::Boolean(no_gravity));
+    let type_id = entity.base.type_id;
+    if let Some(slot) = index(type_id, "DATA_NO_GRAVITY") {
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(no_gravity));
     }
 }
 

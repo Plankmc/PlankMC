@@ -1152,3 +1152,20 @@ fn wither_yaw_follows_the_official_float_order() {
         float_order(crate::util::mth::atan2(z, x))
     );
 }
+
+/// The head targets and the no-gravity flag at their defaults are never sent.
+#[test]
+fn wither_defaults_are_not_synched() {
+    let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+    h.world.step(2);
+    let base = &h.world.context_ref().entities.get(h.id).unwrap().base;
+    for name in [
+        "DATA_TARGET_A",
+        "DATA_TARGET_B",
+        "DATA_TARGET_C",
+        "DATA_NO_GRAVITY",
+    ] {
+        let slot = crate::entity::data::index(base.type_id, name).unwrap();
+        assert_eq!(base.data.get(slot), None, "{name}");
+    }
+}
