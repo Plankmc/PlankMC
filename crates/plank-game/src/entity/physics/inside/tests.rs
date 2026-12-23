@@ -1077,3 +1077,17 @@ fn lava_fall_after_one_and_three_ticks() {
     assert_eq!(run(GameVersion::V26_4, 1), 5.0);
     assert_eq!(run(GameVersion::V26_4, 3), 2.75);
 }
+
+/// A silent player: the sounds of `Entity.playSound(sound, volume, pitch)` are heard (the
+/// player's override does not read the flag), the lava burn is not (`lavaHurt` reads it).
+#[test]
+fn a_silent_players_contact_sounds() {
+    let mut world = MemoryWorld::new();
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.silent = true;
+    let sound = "minecraft:entity.player.splash";
+    play_entity_sound(&mut world, &body, sound, 1.0, 1.0);
+    assert_eq!(world.context().events.entities.len(), 1);
+    play_sound(&mut world, &body, BURN_SOUND, 0.4, 2.0);
+    assert_eq!(world.context().events.entities.len(), 1);
+}

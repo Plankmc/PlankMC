@@ -422,6 +422,7 @@ mod use_start_tests {
         world: MemoryWorld,
         main: ItemStack,
         events: LivingEvents,
+        silent: bool,
     }
 
     impl LivingCtx for Ctx {
@@ -448,10 +449,39 @@ mod use_start_tests {
         fn events(&mut self) -> &mut LivingEvents {
             &mut self.events
         }
+
+        fn is_silent(&self) -> bool {
+            self.silent
+        }
     }
 
     fn stack(name: &str) -> ItemStack {
         ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), 1)
+    }
+
+    /// A silent player's spyglass: 26.3 plays it through `Player.playSound`, which does not
+    /// read the flag; 26.4 goes through `Entity.playSound(sound)`, which does.
+    #[test]
+    fn a_silent_players_spyglass_by_version() {
+        use plank_data::{GameVersion, game_data};
+
+        for (version, heard) in [(GameVersion::V26_3, 2), (GameVersion::V26_4, 0)] {
+            game_data::with_version(version, || {
+                let mut ctx = Ctx {
+                    world: MemoryWorld::new(),
+                    main: ItemStack::EMPTY,
+                    events: LivingEvents::default(),
+                    silent: true,
+                };
+                play_use_sound(
+                    &mut ctx,
+                    "minecraft:item.spyglass.use",
+                    SoundSource::Players,
+                );
+                stop_spyglass(&mut ctx);
+                assert_eq!(ctx.events.take().len(), heard, "{version:?}");
+            });
+        }
     }
 
     #[test]
@@ -466,6 +496,7 @@ mod use_start_tests {
             world,
             main: ItemStack::EMPTY,
             events: LivingEvents::default(),
+            silent: false,
         };
         let logged = |awards: &crate::award::RecordingAwards| awards.log.lock().unwrap().clone();
 

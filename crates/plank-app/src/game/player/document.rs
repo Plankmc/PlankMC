@@ -12,10 +12,23 @@ use plank_ports::ConnectionId;
 use super::super::ServerState;
 use super::pearls::{PlayerPearls, write_pearls};
 
+#[cfg(test)]
+thread_local! {
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many documents this thread has built (the tests of what a command builds).
+#[cfg(test)]
+pub(in crate::game) fn document_builds() -> usize {
+    BUILDS.get()
+}
+
 impl ServerState {
     /// `Entity.saveWithoutId` of the player on `connection`; `None` when there is none.
     pub(in crate::game) fn player_document(&self, connection: ConnectionId) -> Option<Compound> {
         let player = self.players.get(&connection)?;
+        #[cfg(test)]
+        BUILDS.set(BUILDS.get() + 1);
         let mut save = player.document_request(self.world_uuid_of(player.level()));
         let mut raw = save.raw.take().map_or_default(Arc::unwrap_or_clone);
         let store = self

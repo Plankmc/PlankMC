@@ -727,17 +727,17 @@ fn food_sounds_follow_the_users_silence_only_in_26_4() {
         assert!(events.iter().any(|event| matches!(event,
             LivingEvent::LevelSound { sound, .. } if *sound == burp)));
     }
-    // 26.4: the user's own source; a silent user plays neither sound.
-    let events = run(GameVersion::V26_4, false);
-    assert_eq!(eat_sound(&events), Some((eat, "Players".to_owned())));
-    let events = run(GameVersion::V26_4, true);
-    assert!(eat_sound(&events).is_none(), "silent 26.4 eat: {events:?}");
-    assert!(
-        !events.iter().any(|event| matches!(event,
-            LivingEvent::Sound { sound, .. } | LivingEvent::LevelSound { sound, .. }
-                if *sound == burp)),
-        "silent 26.4 burp: {events:?}"
-    );
+    // 26.4: the user's own source. `Player.playSound` does not read the silent flag, so a
+    // silent player is heard like any other.
+    for silent in [false, true] {
+        let events = run(GameVersion::V26_4, silent);
+        assert_eq!(eat_sound(&events), Some((eat, "Players".to_owned())));
+        assert!(
+            events.iter().any(|event| matches!(event,
+                LivingEvent::Sound { sound, .. } if *sound == burp)),
+            "26.4 burp, silent {silent}: {events:?}"
+        );
+    }
 }
 
 /// `Consumable.emitParticlesAndSounds`: the wandering trader's drink sounds override the

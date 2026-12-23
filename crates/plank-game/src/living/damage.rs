@@ -3369,4 +3369,31 @@ mod tests {
         assert_eq!(state.health, 18.5);
         assert_eq!(state.last_hurt, 1.5);
     }
+
+    /// A silent player's landing: the block's fall sound is muted in both versions; the
+    /// hurt-by-fall sound goes through `Player.playSound` in 26.3 and through
+    /// `Entity.playSound(sound)`, which reads the flag, in 26.4.
+    #[test]
+    fn a_silent_players_fall_sounds_by_version() {
+        use plank_data::{GameVersion, game_data};
+
+        for (version, heard) in [(GameVersion::V26_3, 1), (GameVersion::V26_4, 0)] {
+            game_data::with_version(version, || {
+                let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+                let mut ctx = TestCtx::new();
+                ctx.silent = true;
+                ctx.world.put(plank_types::BlockPos::new(0, -1, 0), stone);
+                let mut state = LivingState::new_player();
+                let mut fall = crate::living::tick::FallDamage::plain(10.0);
+                crate::living::tick::cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
+                let others = ctx
+                    .events
+                    .take()
+                    .into_iter()
+                    .filter(|e| matches!(e, LivingEvent::OthersSound { .. }))
+                    .count();
+                assert_eq!(others, heard, "{version:?}");
+            });
+        }
+    }
 }

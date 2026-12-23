@@ -47,6 +47,8 @@ mod death;
 // M12 (T2): changing level, the API cross-level `/tp` and the portals call.
 mod dimension;
 mod document;
+#[cfg(test)]
+pub(in crate::game) use document::document_builds;
 mod experience;
 mod fall;
 mod flags;
