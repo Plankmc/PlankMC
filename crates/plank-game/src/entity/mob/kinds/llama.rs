@@ -508,6 +508,7 @@ pub fn interact_with(
         if !llama_of(cx.mob()).is_some_and(|data| data.chested) && item.name() == "minecraft:chest"
         {
             equip_chest(cx);
+            cx.consume_held();
             return InteractionResult::Success(SwingSource::Server);
         }
     }
@@ -517,10 +518,15 @@ pub fn interact_with(
         && item != ItemId::AIR
         && !baby
         && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
-        && equippable_in_body(item)
+        && crate::menu::slot::is_equippable_on(
+            &cx.held_stack(player, hand),
+            EquipmentSlot::Body,
+            cx.type_id(),
+        )
         && tamed
     {
-        equip_carpet(cx, item);
+        let carpet = cx.take_held(player, hand);
+        equip_carpet(cx, &carpet);
         return InteractionResult::Success(SwingSource::Client);
     }
     if can_ride {
@@ -529,21 +535,16 @@ pub fn interact_with(
     InteractionResult::Success(SwingSource::Client)
 }
 
-/// Whether `item` equips in the body slot of a mount (a carpet on a llama).
-fn equippable_in_body(item: ItemId) -> bool {
-    crate::menu::slot::is_equippable_in_mount(&ItemStack::of(item, 1), EquipmentSlot::Body)
-}
-
 /// `equipBodyArmor`: the carpet (its dye colour is the stack's own) into the body slot, then
 /// `onEquipItem`'s sound: the equippable's (`entity.llama.swag`) at 1.0/1.0, its seeded sound
 /// drawing one `E.nextLong` when the llama is not silent.
-fn equip_carpet(cx: &mut MobCtx<'_>, item: ItemId) {
-    let stack = ItemStack::of(item, 1);
+fn equip_carpet(cx: &mut MobCtx<'_>, stack: &ItemStack) {
     super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack.clone());
+    cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     if cx.base().silent {
         return;
     }
-    if let Some(equippable) = crate::menu::slot::equippable(&stack)
+    if let Some(equippable) = crate::menu::slot::equippable(stack)
         && let Some(holder) = equippable.equip_sound.as_ref()
     {
         let _seed = cx.e().next_long();
@@ -613,13 +614,14 @@ fn equip_chest(cx: &mut MobCtx<'_>) {
     refresh(cx);
 }
 
-/// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// `fedFood`: eats the item.
 /// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
 /// official chain returns `fedFood`'s result directly, so the shared `Animal` path
 /// never runs (wheat does not breed the llama), but the caller still sees a plain
 /// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
+        cx.consume_held();
         InteractionResult::Success(SwingSource::Server)
     } else {
         InteractionResult::PassNoSuper

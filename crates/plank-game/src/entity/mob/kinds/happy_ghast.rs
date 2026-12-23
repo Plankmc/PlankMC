@@ -610,10 +610,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     let wearing_harness = !cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty();
     if item != ItemId::AIR
         && !wearing_harness
-        && can_equip_harness(item)
+        && is_harness(&cx.held_stack(player, hand))
         && cx.entity().is_some_and(|entity| entity.base.is_alive())
     {
-        equip_harness(cx, item);
+        let harness = cx.split_held(player, hand);
+        equip_harness(cx, &harness);
         return InteractionResult::Success(SwingSource::Client);
     }
     let sneaking = crate::entity::mob::steer::player_facts(cx.world.as_dyn(), player)
@@ -638,6 +639,7 @@ fn baby_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionRes
         return InteractionResult::Pass;
     };
     if is_food(item) && crate::entity::mob::breeding::can_age_up(cx.mob()) {
+        cx.use_player_item();
         let age = crate::entity::mob::breeding::age(cx.mob());
         crate::entity::mob::breeding::age_up(
             cx,
@@ -652,8 +654,12 @@ fn baby_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionRes
 /// Whether the item is a harness that may equip on the happy ghast: a body-slot equippable,
 /// usable on interact, whose allowed entities include the happy ghast.
 pub fn can_equip_harness(item: ItemId) -> bool {
-    let stack = plank_items::ItemStack::of(item, 1);
-    let Some(equippable) = crate::menu::slot::equippable(&stack) else {
+    is_harness(&plank_items::ItemStack::of(item, 1))
+}
+
+/// [`can_equip_harness`] of a stack with its own components.
+fn is_harness(stack: &plank_items::ItemStack) -> bool {
+    let Some(equippable) = crate::menu::slot::equippable(stack) else {
         return false;
     };
     if equippable.slot != EquipmentSlot::Body || !equippable.equip_on_interact {
@@ -684,14 +690,13 @@ fn allowed_entity(
 
 /// `Equippable.equipOnTarget` for the harness: the body slot, the guaranteed drop, and the
 /// equippable's sound (one `E.nextLong` seeds it when the ghast is not silent).
-fn equip_harness(cx: &mut MobCtx<'_>, item: ItemId) {
-    let stack = plank_items::ItemStack::of(item, 1);
+fn equip_harness(cx: &mut MobCtx<'_>, stack: &plank_items::ItemStack) {
     super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack.clone());
     cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     if cx.base().silent {
         return;
     }
-    if let Some(equippable) = crate::menu::slot::equippable(&stack)
+    if let Some(equippable) = crate::menu::slot::equippable(stack)
         && let Some(holder) = equippable.equip_sound.as_ref()
     {
         let _seed = cx.e().next_long();

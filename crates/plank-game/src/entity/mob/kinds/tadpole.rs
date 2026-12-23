@@ -259,6 +259,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     let ticks_left = (TICKS_TO_BE_FROG - age).max(0);
     let seconds = super::super::breeding::speed_up_seconds_when_feeding(ticks_left);
+    cx.consume_held();
     set_age(cx, age + seconds * 20);
     InteractionResult::Success(SwingSource::Server)
 }

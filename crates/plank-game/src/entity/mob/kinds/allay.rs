@@ -514,10 +514,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         if let Some(sound) = sound_id("minecraft:block.amethyst_block.chime") {
             cx.sound(sound, 2.0, 1.0);
         }
-        return InteractionResult::Success(SwingSource::Server);
+        cx.consume_held();
+        return InteractionResult::Success(SwingSource::Client);
     }
     if held.is_empty() && interaction_item != ItemId::AIR {
-        set_main_hand(cx, ItemStack::of(interaction_item, 1));
+        let given = cx.held_stack(player, hand).copy_with_count(1);
+        set_main_hand(cx, given);
+        cx.consume_held();
         if let Some(sound) = sound_id("minecraft:entity.allay.item_given") {
             cx.sound(sound, 2.0, 1.0);
         }
@@ -526,26 +529,59 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             MemoryValue::Uuid(facts.uuid),
             None,
         ));
-        return InteractionResult::Success(SwingSource::Server);
+        return InteractionResult::Success(SwingSource::Client);
     }
     if !held.is_empty() && hand == H::Main && interaction_item == ItemId::AIR {
         set_main_hand(cx, ItemStack::EMPTY);
         if let Some(sound) = sound_id("minecraft:entity.allay.item_taken") {
             cx.sound(sound, 2.0, 1.0);
         }
+        swing_hand(cx, &held);
         let pos = cx.base().pos;
-        if let Some(stack) = allay.inventory.clone() {
+        if let Species::Allay(data) = &mut cx.mob_mut().species
+            && let Some(stack) = data.inventory.take()
+        {
             throw_out(cx, pos, stack);
         }
         cx.mob_mut()
             .mob
             .ai_inbox
             .push(AiNote::EraseMemory(MemoryId::LikedPlayer));
-        // `player.addItem` has no port: the stack drops at the player.
-        throw_out(cx, facts.feet, held);
-        return InteractionResult::Success(SwingSource::Server);
+        cx.add_to_player(held);
+        return InteractionResult::Success(SwingSource::Client);
     }
     super::super::breeding::interact(cx, player, hand)
+}
+
+/// `swing(MAIN_HAND, itemInHand.getInteractAnimation())`: the allay's arm, for its viewers.
+fn swing_hand(cx: &mut MobCtx<'_>, held: &ItemStack) {
+    let effects = &cx.mob().living.effects;
+    let amplifier = |name: &str| {
+        plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
+    };
+    let swing = crate::combat::strength::swing_of(
+        held,
+        crate::combat::strength::SwingUse::Interact,
+        amplifier("minecraft:haste"),
+        amplifier("minecraft:conduit_power"),
+        amplifier("minecraft:mining_fatigue"),
+    );
+    let started = cx
+        .world
+        .context()
+        .entities
+        .get_mut(cx.id)
+        .is_some_and(|entity| crate::entity::start_swing(&mut entity.base, swing.duration));
+    if started {
+        cx.world.context().events.entities.push(
+            crate::entity::events::EntityEvent::SwingAnimation {
+                id: cx.id,
+                hand: 0,
+                kind: swing.kind,
+                duration: swing.duration,
+            },
+        );
+    }
 }
 
 /// Whether the item id is in the item tag `tag`.

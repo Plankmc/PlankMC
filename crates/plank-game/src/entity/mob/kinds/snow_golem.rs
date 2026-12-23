@@ -322,6 +322,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     shear_with(cx, crate::world::events::SoundSource::Players, drops);
     cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
+    cx.wear_held(1);
     InteractionResult::Success(SwingSource::Server)
 }
 

@@ -162,22 +162,28 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     if item != ItemId::AIR {
         if !tame && item_tagged(item, "minecraft:nautilus_taming_items") {
+            cx.use_player_item();
             try_to_tame(cx, player);
             return InteractionResult::Success(SwingSource::Server);
         }
         if is_food_for(cx.mob(), item) && cx.mob().living.health < cx.mob().living.max_health() {
+            cx.use_player_item();
             feed(cx, item);
             return InteractionResult::Success(SwingSource::Server);
         }
-        if item.name() == "minecraft:saddle" && saddle::equip_saddle(cx) {
+        if saddle::try_equip_from_use(cx, player, hand) {
             return InteractionResult::Success(SwingSource::Client);
         }
-        if equippable_in_body(item, cx.type_id())
-            && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
+        if crate::menu::slot::is_equippable_on(
+            &cx.held_stack(player, hand),
+            EquipmentSlot::Body,
+            cx.type_id(),
+        ) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
             && tame
         {
-            let armor = ItemStack::of(item, 1);
+            let armor = cx.split_held(player, hand);
             set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
+            cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
             return InteractionResult::Success(SwingSource::Client);
         }
     }
@@ -270,35 +276,6 @@ fn do_player_ride(cx: &mut MobCtx<'_>, player: i32) {
     }
     if cx.base().passenger_ids.is_empty() {
         cx.mob_mut().mob.home = None;
-    }
-}
-
-/// Whether `item` equips in the body slot of the nautilus type `type_id`: the item's
-/// `equippable` component names the body slot and allows that type.
-fn equippable_in_body(item: ItemId, type_id: i32) -> bool {
-    use plank_items::registry::{EntityTypes, HolderSet, Ref};
-    let stack = ItemStack::of(item, 1);
-    let Some(equippable) = crate::menu::slot::equippable(&stack) else {
-        return false;
-    };
-    if equippable.slot != EquipmentSlot::Body {
-        return false;
-    }
-    let Some(set) = &equippable.allowed_entities else {
-        return true;
-    };
-    let Some(id) = crate::entity::types::type_name(type_id)
-        .and_then(Ref::<EntityTypes>::from_name)
-        .map(Ref::id)
-    else {
-        return false;
-    };
-    match set {
-        HolderSet::Direct(_) => set.contains_direct(id),
-        HolderSet::Tag(tag) => {
-            plank_data::tags::registry_tag("minecraft:entity_type", tag.as_str())
-                .is_some_and(|tag| tag.contains(id))
-        }
     }
 }
 

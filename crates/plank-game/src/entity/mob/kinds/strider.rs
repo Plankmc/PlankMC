@@ -718,7 +718,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     if super::super::saddle::try_equip_from_use(cx, player, hand) {
-        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
     InteractionResult::Pass
 }

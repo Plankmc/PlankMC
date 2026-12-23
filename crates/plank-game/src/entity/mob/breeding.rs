@@ -353,11 +353,13 @@ fn feeding_outcome(
     current_age: i32,
 ) -> Option<InteractionResult> {
     if current_age == 0 && super::kinds::can_fall_in_love(cx.mob()) {
+        cx.use_player_item();
         set_in_love(cx, Some(player_id));
         super::kinds::play_eating_sound(cx);
         return Some(InteractionResult::Success(SwingSource::Server));
     }
     if can_age_up(cx.mob()) {
+        cx.use_player_item();
         age_up(cx, speed_up_seconds_when_feeding(-current_age), true);
         super::kinds::play_eating_sound(cx);
         return Some(InteractionResult::Success(SwingSource::Client));
@@ -416,6 +418,7 @@ fn toggle_age_lock(cx: &mut MobCtx<'_>, player: i32) -> InteractionResult {
     if let Some(ageable) = ageable_mut(cx.world, cx.id) {
         ageable.age_locked = !locked;
     }
+    cx.consume_held();
     set_age(cx.world, cx.id, BABY_START_AGE);
     if let Some(ageable) = ageable_mut(cx.world, cx.id) {
         ageable.age_lock_cooldown = AGE_LOCK_COOLDOWN;

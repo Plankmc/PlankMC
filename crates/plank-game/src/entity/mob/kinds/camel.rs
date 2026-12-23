@@ -1054,10 +1054,12 @@ pub fn interact(
     use crate::interaction::use_on::{InteractionResult, SwingSource};
     let held = super::super::steer::held_item(cx.world.as_dyn(), player, hand);
     if super::super::saddle::try_equip_from_use(cx, player, hand) {
-        return InteractionResult::Success(SwingSource::Server);
+        return InteractionResult::Success(SwingSource::Client);
     }
-    if is_food(held) {
+    // `isFood` is the kind's own: a camel husk eats other things.
+    if super::is_food_for_mob(cx.mob(), cx.type_id(), held) {
         return if handle_eating(cx, player) {
+            cx.consume_held();
             InteractionResult::Success(SwingSource::Server)
         } else {
             InteractionResult::PassNoSuper

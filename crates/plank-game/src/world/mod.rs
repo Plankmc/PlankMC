@@ -251,6 +251,9 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The hand of the player using an item on a mob: lent by the application for one
+    /// interaction, `None` otherwise.
+    pub held_use: Option<crate::entity::mob::held::HeldUse>,
     /// The plain-text name of the player placing a block in progress, as a structure block
     /// reads it for its `author` (`StructureBlock.setPlacedBy`'s `createdBy`): lent by the
     /// application for one use, `None` otherwise.
@@ -483,6 +486,7 @@ impl WorldContext {
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            held_use: None,
             placer_name: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
             optional_success: OptionalSuccessFlags::default(),

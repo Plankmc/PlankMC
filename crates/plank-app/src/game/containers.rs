@@ -1566,7 +1566,12 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
         };
         let columns = plank_game::entity::mob::kinds::horse::mount_columns(mob);
         (
-            plank_game::entity::mob::kinds::horse::mount_menu(mob, container_id, columns),
+            plank_game::entity::mob::kinds::horse::mount_menu(
+                mob,
+                entity.base.type_id,
+                container_id,
+                columns,
+            ),
             columns,
         )
     };

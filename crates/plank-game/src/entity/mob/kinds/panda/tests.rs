@@ -1444,7 +1444,7 @@ fn m11d_pn_offering_food_to_a_panda_on_its_back_only_stands_it_up() {
         };
         assert_eq!(
             interact(&mut cx, PLAYER, Hand::Main),
-            InteractionResult::SuccessWithoutItem(SwingSource::Client),
+            InteractionResult::Success(SwingSource::Client),
             "waking a panda on its back does not use the offered item"
         );
     }

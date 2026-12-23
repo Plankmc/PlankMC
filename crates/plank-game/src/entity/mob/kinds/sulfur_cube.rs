@@ -1582,6 +1582,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     if cx.mob().is_baby() {
         if item_tagged(item, FOOD) && super::super::breeding::can_age_up(cx.mob()) {
+            cx.use_player_item();
             let current = super::super::breeding::age(cx.mob());
             super::super::breeding::age_up(
                 cx,
@@ -1604,10 +1605,16 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     let igniter = name == "minecraft:flint_and_steel" || name == "minecraft:fire_charge";
     if !(can_explode_now && igniter) {
         if name == "minecraft:shears" && has_body {
-            return shear(cx, player, hand);
+            let sheared = shear(cx, player, hand);
+            if sheared.consumes_action() {
+                cx.wear_held(1);
+            }
+            return sheared;
         }
         if is_swallowable(item) {
-            return if equip_item(cx, ItemStack::of(item, 1)) {
+            let offered = cx.held_stack(player, hand).copy_with_count(1);
+            return if equip_item(cx, offered) {
+                cx.consume_held();
                 cx.game_event(GameEvent::ENTITY_INTERACT);
                 InteractionResult::Success(SwingSource::Server)
             } else {
@@ -1620,6 +1627,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     prime_time(cx, false);
+    if name == "minecraft:flint_and_steel" {
+        cx.wear_held(1);
+    } else {
+        cx.consume_held();
+    }
     // `player.awardStat(Stats.ITEM_USED.get(heldItem.getItem()))` after priming.
     cx.world
         .context()
@@ -1631,8 +1643,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// `Shearable.shear` of the cube in `cx` with the player `player`'s shears: Paper's
 /// `player.shear_entity` hook (a cancel passes), then the body item drops at the cube (a
 /// block above its feet... at its passenger attachment, taken as its height), the slot
-/// empties, the eject sound plays and the pickup timer becomes 100. A client swing; the shears'
-/// durability is the caller's.
+/// empties, the eject sound plays and the pickup timer becomes 100. A client swing.
 fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let event = ShearEntity {
         player: player_ref(cx, player),
@@ -1740,7 +1751,7 @@ pub fn equip_item(cx: &mut MobCtx<'_>, held: ItemStack) -> bool {
 // =============================================================================================
 
 /// `Bucketable.bucketMobPickup` for an empty bucket (see the module documentation), after
-/// Paper's `player.bucket_entity` hook (a cancel fails). The application swaps the hand for
+/// Paper's `player.bucket_entity` hook (a cancel fails). The hand takes
 /// [`bucket_stack`].
 fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> InteractionResult {
     if item.name() != BUCKET || !cx.is_alive() {
@@ -1772,11 +1783,13 @@ fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> 
         hooks.ask(|hooks| hooks.bucket_entity(scope, &event)),
         Decision::Cancel
     ) {
+        cx.refuse_held_bucket();
         return InteractionResult::Fail;
     }
     if let Some(sound) = sound_id("minecraft:item.bucket.fill_sulfur_cube") {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.fill_bucket_with_mob(bucket);
     super::super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
 }
@@ -1820,6 +1833,7 @@ pub fn bucket_stack(entity: &Entity) -> Option<ItemStack> {
         ComponentType::BUCKET_ENTITY_DATA,
         ComponentValue::Nbt(Arc::new(CustomData(saved_tag))),
     );
+    super::super::bucket::name_bucket(&mut bucket, entity);
     let filling = holder.mob.equipment.get(EquipmentSlot::Body);
     if !filling.is_empty() {
         bucket.set(
