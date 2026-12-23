@@ -5891,3 +5891,25 @@ against S2, four rotated rounds, cold builds: CPU per chunk +0.08 % in 26.3 (12.
 12.71 ms) and -0.27 % in 26.4 (12.71 and 12.68 ms), with identical decompressed chunk
 payloads in every round of both modes. Resident memory at the end of those runs was 6 to 8
 % lower with S2.
+
+## 2026-12-23 - Fresh start: no second generator for the placeholder spawn height
+
+Creating a noise world built a biome source, a generator and the terrain of one chunk for
+a placeholder spawn height that the spawn search then replaced. The world is now created
+with the official noise spawn height, 64. Fresh start without players, a 6-vCPU cloud VM,
+4 server CPUs, cold builds, eight rotated rounds; medians, paired against the base, with
+noise from a duplicate base:
+
+| | 26.3 base | 26.3 change | 26.4 base | 26.4 change |
+|---|---:|---:|---:|---:|
+| CPU to Done | 4.37 s | -1.14 % (noise 0.23 %) | 4.31 s | -0.81 % (noise 0.35 %) |
+| wall to Done | 2.15 s | +0.35 % (noise 0.47 %) | 2.07 s | -0.08 % (noise 0.28 %) |
+| RSS at Done | 96.7 MiB | -2.09 % (noise 0.12 %) | 97.6 MiB | -1.55 % (noise 0.32 %) |
+| RSS 8 s later | 98.9 MiB | -2.33 % (noise 0.12 %) | 99.8 MiB | -1.68 % (noise 0.30 %) |
+
+The gain is CPU and memory; the wall time does not change. Every finished start stores the
+same spawn as before. With one pregeneration thread the pregenerated chunks are identical
+with and without the removed work; with several threads they already vary from run to run.
+A start killed before the spawn search has finished now keeps (0, 64, 0) instead of the
+surface height at (0, 0), and until the next level save `level.dat_old` holds that value
+too.
