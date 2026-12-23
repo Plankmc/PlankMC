@@ -1291,3 +1291,85 @@ fn m11e_me_disconnect_returns_the_payment_and_stops_the_trade() {
         });
     assert!(queued || spawned, "the payment was dropped into the world");
 }
+
+/// A villager selling 3 bread for 2 emeralds, `uses` times, with `emeralds` chosen.
+fn bread_stall(game: &mut Game, emeralds: i32, uses: i32) -> i32 {
+    let id = open_villager(
+        game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            uses,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", emeralds));
+    game.select(0);
+    game.take();
+    id
+}
+
+fn bread_crafted(game: &Game) -> i32 {
+    game.state.players[&ALEX]
+        .stats()
+        .get(&plank_game::stat::StatKey::new(
+            plank_game::stat::StatKind::Crafted,
+            "minecraft:bread",
+        ))
+}
+
+fn click_button(game: &mut Game, button: i8, input: play::inventory::ClickType) {
+    let packet = ContainerClick {
+        container_id: VarInt(game.open_id()),
+        state_id: VarInt(game.state_id()),
+        slot: 2,
+        button,
+        input,
+        changed_slots: Vec::new(),
+        carried: HashedStack::EMPTY,
+    };
+    game.packet(play::Serverbound::ContainerClick(packet));
+}
+
+fn bread_on_the_ground(game: &Game) -> (usize, i32) {
+    let counts: Vec<i32> = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            plank_game::entity::EntityKind::Item(item)
+                if item.stack().item().name() == "minecraft:bread" =>
+            {
+                Some(item.stack().count())
+            }
+            _ => None,
+        })
+        .collect();
+    (counts.len(), counts.iter().sum())
+}
+
+/// `MerchantResultSlot` counts `minecraft:crafted` by what a removal asked for or a quick
+/// move moved; a number key counts nothing (`onSwapCraft` is not overridden).
+#[test]
+fn a_trade_counts_the_crafted_statistic_as_the_result_slot_does() {
+    use play::inventory::ClickType;
+
+    for (label, button, input, crafted) in [
+        ("left click", 0, ClickType::Pickup, 3),
+        ("right click", 1, ClickType::Pickup, 2),
+        ("drop key", 0, ClickType::Throw, 1),
+        ("number key", 0, ClickType::Swap, 0),
+    ] {
+        let mut game = Game::new();
+        bread_stall(&mut game, 2, 4);
+        click_button(&mut game, button, input);
+        assert_eq!(game.count("minecraft:emerald"), 0, "{label}: traded");
+        assert_eq!(bread_crafted(&game), crafted, "{label}");
+    }
+    let mut game = Game::new();
+    bread_stall(&mut game, 4, 4);
+    game.quick_click(2);
+    assert_eq!(bread_crafted(&game), 6);
+}

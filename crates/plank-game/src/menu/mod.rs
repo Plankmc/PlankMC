@@ -354,6 +354,9 @@ pub enum TakeCraft {
     /// The take came through `Slot.remove` (`tryRemove`): the taken stack's count.
     #[default]
     Removed,
+    /// The take came through `Slot.remove` of a result slot, which gives the whole stack
+    /// but adds only the amount asked for to `removeCount`.
+    Asked(i32),
     /// A number-key swap take: `onSwapCraft(count)` (only the empty-source branch passes the
     /// target's count; the other swap branches pass 0).
     Swap(i32),

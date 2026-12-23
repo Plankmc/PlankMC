@@ -66,7 +66,7 @@ impl CraftingLogic {
         // took, the swap count, or what a quick move moved. The slot itself was emptied by
         // the take, so it cannot be read here.
         let count = match std::mem::take(&mut access.take_craft) {
-            TakeCraft::Removed => taken.count(),
+            TakeCraft::Removed | TakeCraft::Asked(_) => taken.count(),
             TakeCraft::Swap(count) | TakeCraft::Quick(count) => count,
         };
         if count > 0 && !taken.is_empty() {

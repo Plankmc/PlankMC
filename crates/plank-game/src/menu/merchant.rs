@@ -30,7 +30,7 @@ use plank_items::{ItemSlot, ItemStack};
 use super::chest::menu_type_id as registry_menu_type;
 use super::quick_move::move_item_stack_to;
 use super::slot::{Slot, SlotKind, Source};
-use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState};
+use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState, TakeCraft};
 use crate::village::offers::{MerchantOffers, Offer};
 
 /// The first input slot (`MerchantMenu.SLOT_PAYMENT_1`).
@@ -75,6 +75,8 @@ pub struct PendingTrade {
     /// The click was a quick move of the result: the result stack is still in its slot and
     /// belongs in the player's inventory once the trade is applied.
     pub quick_move: bool,
+    /// The slot's `removeCount`: what the take adds to the `minecraft:crafted` statistic.
+    pub crafted: i32,
 }
 
 /// What a completed trade did, for the application's entity updates.
@@ -485,6 +487,7 @@ impl MenuLogic for MerchantMenu {
             self.pending = Some(PendingTrade {
                 offer,
                 quick_move: true,
+                crafted: clicked.count(),
             });
             return ItemStack::EMPTY;
         }
@@ -542,15 +545,22 @@ impl MenuLogic for MerchantMenu {
         core: &mut MenuCore,
         access: &mut Access<'_>,
         index: usize,
-        _taken: &ItemStack,
+        taken: &ItemStack,
         _out: &mut MenuOutput,
     ) {
         if index == SLOT_RESULT {
+            // `onSwapCraft` is not overridden: a number-key take counts nothing.
+            let crafted = match std::mem::take(&mut access.take_craft) {
+                TakeCraft::Removed => taken.count(),
+                TakeCraft::Asked(count) | TakeCraft::Quick(count) => count,
+                TakeCraft::Swap(_) => 0,
+            };
             // The application fires the trade event and then completes or cancels it.
             if let Some(offer) = self.active_offer {
                 self.pending = Some(PendingTrade {
                     offer,
                     quick_move: false,
+                    crafted,
                 });
             }
             return;

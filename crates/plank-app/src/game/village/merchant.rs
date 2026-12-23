@@ -1012,6 +1012,17 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     // `notifyTrade` resets the ambient timer before the experience is rewarded.
     notify_trade(state, session.merchant);
     let level_up = apply_trade(state, connection, session.merchant, &completed);
+    // `MerchantResultSlot.checkTakeAchievements`: the result as the slot showed it.
+    if pending.crafted > 0 {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Crafted,
+                offer.result.item().name(),
+            ),
+            pending.crafted,
+        );
+    }
     // `AbstractVillager.notifyTrade`: the traded-with-villager statistic and the trigger.
     state.award_stat(
         connection,
@@ -1148,6 +1159,7 @@ fn repeat_quick_move(
             merchant.set_pending(PendingTrade {
                 offer: completed.offer,
                 quick_move: true,
+                crafted: completed.result.count(),
             });
         }
         Some(same)
