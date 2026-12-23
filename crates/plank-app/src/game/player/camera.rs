@@ -39,7 +39,11 @@ impl ServerState {
     /// Where the alive entity `id` of the level is and looks.
     fn living_camera_target(&self, id: i32) -> Option<(Vec3, f32, f32)> {
         if let Some(player) = self.players.values().find(|p| p.entity_id() == id) {
-            let alive = !player.is_disconnected() && !player.body_removed() && !player.is_dead();
+            // A target whose exit from the end waits for chunks is alive: its watchers stay
+            // with it and go where it arrives.
+            let alive = !player.is_disconnected()
+                && (!player.body_removed() || player.awaiting_exit())
+                && !player.is_dead();
             return alive.then(|| (player.pos(), player.yaw(), player.pitch()));
         }
         let entity = self.block_changes.context.entities.get(id)?;

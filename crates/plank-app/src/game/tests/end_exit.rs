@@ -1023,3 +1023,33 @@ fn the_pearls_of_a_waiting_player_through_every_save() {
         assert_eq!(saved_pearls(&game), 2, "after the rejoin");
     }
 }
+
+/// A spectator watching a player keeps its camera while that player waits to leave the end,
+/// and goes where it arrives.
+#[test]
+fn a_spectator_follows_a_player_through_the_wait() {
+    let mut game = game();
+    let bed = BlockPos::new(FAR, -60, FAR);
+    far_bed(&mut game, bed);
+    game.1.script_player(uuid_of("Bea"), saved_in(1));
+    let bea = join(&mut game.0, &game.1, &game.2, 2, "Bea");
+    run(&mut game.0, &game.1, &game.2, 8);
+    set_respawn(&mut game.0, 1, "minecraft:overworld", bed, false);
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex), (2, &bea)]);
+    game.0.console_command("gamemode spectator Bea");
+    let target = game.0.players[&1].entity_id();
+    let pos = game.0.players[&1].pos();
+    game.0.in_level(LevelId::END, false, |state| {
+        state.watch_entity(2, target, pos);
+    });
+    open_exit(&mut game.0);
+    for _ in 0..5 {
+        game.0.tick(Instant::now());
+    }
+    assert!(game.0.players[&1].body_removed(), "still waiting");
+    assert_eq!(game.0.players[&2].camera(), Some(target));
+    travel(&mut game);
+    run(&mut game.0, &game.1, &game.2, 5);
+    assert_eq!(game.0.player_level(2), Some(LevelId::OVERWORLD));
+}
