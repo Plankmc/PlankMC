@@ -805,7 +805,9 @@ fn tick_air(
 
 /// `decreaseAirSupply`: `oxygen_bonus` (Respiration) skips the decrement when
 /// `nextInt(bonus + 1) > 0` on the entity random.
-fn decrease_air_supply(state: &LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+fn decrease_air_supply(state: &mut LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+    // `getAttribute` creates the instance, which the player then keeps.
+    state.attributes.touch("minecraft:oxygen_bonus");
     #[allow(
         clippy::cast_possible_truncation,
         reason = "vanilla's `(int)` of the attribute value"
