@@ -1346,11 +1346,21 @@ fn open_and_pregenerate(
     }))
 }
 
-/// Whether this start searches the world spawn: a world it created, or one whose earlier
-/// start ended before the search stored its result. An uninitialised overworld whose spawn
-/// is in another level (an imported world) keeps that spawn.
-fn needs_spawn_search(info: &WorldInfo) -> bool {
-    info.created || (!info.initialized && info.spawn.level == LevelId::OVERWORLD)
+/// Whether this start searches the world spawn: a world it created, or one that is not
+/// initialised and still holds a spawn nobody has set or searched. That is `(0, y, 0)` in the
+/// overworld with `y` as a creation writes it: 0 (the official server and Paper) or Plank's
+/// placeholder for the generator. Any other spawn may be in use and is never moved, even
+/// where the official server would search again.
+fn needs_spawn_search(info: &WorldInfo, overworld: &'static DimensionType) -> bool {
+    if info.created {
+        return true;
+    }
+    let spawn = info.spawn;
+    !info.initialized
+        && spawn.level == LevelId::OVERWORLD
+        && (spawn.pos.x, spawn.pos.z) == (0, 0)
+        && (spawn.pos.y == 0
+            || spawn.pos.y == placeholder_spawn_y(Some(info.generator()), info.seed, overworld))
 }
 
 /// Searches the spawn of a world that needs it and stores it, with the world marked
@@ -1363,7 +1373,7 @@ fn search_world_spawn(
     overworld: &'static DimensionType,
     game_mode: GameMode,
 ) {
-    if !needs_spawn_search(info) {
+    if !needs_spawn_search(info, overworld) {
         return;
     }
     if !matches!(info.generator(), StoredGenerator::Debug) {
@@ -1775,14 +1785,24 @@ fn early_ring_prefetch(config: &LaunchConfig) -> Option<(StoredGenerator, Prefet
     Some((stored, prefetched))
 }
 
-/// The Y a new world of `preset` is created with, until the spawn search replaces it: a
-/// flat overworld's spawn height, the debug world's fixed one, and for noise the official
-/// noise spawn height. A noise surface is not looked up: that would take a second generator
-/// and a terrain chunk for a value the search overwrites.
+/// The Y a new world of `preset` is created with, until the spawn search replaces it: the
+/// [`placeholder_spawn_y`] of the overworld its stored generator makes.
 fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static DimensionType) -> i32 {
     let stored = stored_overworld_generator(preset, seed);
+    placeholder_spawn_y(stored.as_ref(), seed, overworld)
+}
+
+/// The unsearched spawn height of an overworld with the `stored` generator: a flat
+/// overworld's spawn height, the debug world's fixed one, and for noise the official noise
+/// spawn height. A noise surface is not looked up: that would take a second generator and a
+/// terrain chunk for a value the search overwrites.
+fn placeholder_spawn_y(
+    stored: Option<&StoredGenerator>,
+    seed: i64,
+    overworld: &'static DimensionType,
+) -> i32 {
     match stored {
-        Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld, seed)
+        Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(flat, overworld, seed)
             .map_or_else(
                 |_| FlatGenerator::classic().spawn_height(overworld),
                 |(generator, _)| generator.spawn_height(overworld),
@@ -2294,39 +2314,188 @@ mod tests {
     }
 
     #[test]
-    fn only_a_world_marked_uninitialized_is_searched_again() {
+    fn only_an_uninitialized_world_with_an_unsearched_spawn_is_searched() {
         plank_mojang::testing::install_templates().expect("official server jar");
-        let dir = tempfile::tempdir().unwrap();
-        let config = spawn_config(
-            dir.path(),
-            plank_data::GameVersion::default(),
-            "minecraft:flat",
-            1,
-        );
-        open_world_info(&config);
-        let by_hand = [5, 90, 5];
-        let kept = BlockPos::new(5, 90, 5);
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let config = spawn_config(dir.path(), version, "minecraft:flat", 1);
+                open_world_info(&config);
+                let start = |initialized: bool, pos: [i32; 3]| {
+                    set_mark!(config.world.dir.join("level.dat"), "Data", initialized, pos);
+                    set_mark!(overrides_path(&config), "data", initialized, pos);
+                    let spawn = open_world_info(&config).spawn.pos;
+                    ([spawn.x, spawn.y, spawn.z], overrides_mark(&config))
+                };
+                let kept = |initialized: bool, pos: [i32; 3]| (pos, (initialized, pos.to_vec()));
+                let searched = ([0, -60, 0], (true, vec![0, -60, 0]));
 
-        set_mark!(config.world.dir.join("level.dat"), "Data", true, by_hand);
-        set_mark!(overrides_path(&config), "data", true, by_hand);
-        assert_eq!(open_world_info(&config).spawn.pos, kept);
+                // Initialised: whatever the spawn.
+                assert_eq!(start(true, [5, 90, 5]), kept(true, [5, 90, 5]));
+                assert_eq!(start(true, [0, 0, 0]), kept(true, [0, 0, 0]));
+                // Not initialised, but a spawn that may be in use (the official server
+                // would search these again; Plank never moves them).
+                for by_hand in [[5, -60, 0], [0, -60, 5], [0, 90, 0]] {
+                    assert_eq!(start(false, by_hand), kept(false, by_hand));
+                }
+                // Not initialised and unsearched: as the official server and Paper write
+                // it, and as Plank does.
+                assert_eq!(start(false, [0, 0, 0]), searched);
+                assert_eq!(start(false, [0, -60, 0]), searched);
+            });
+        }
+    }
 
-        // `level.dat` alone does not decide while the overrides say initialised.
-        set_mark!(config.world.dir.join("level.dat"), "Data", false, by_hand);
-        assert_eq!(open_world_info(&config).spawn.pos, kept);
+    /// Turns a world this test created into a vanilla-layout one: the generator settings at
+    /// the root, no Paper data, and `level.dat` with the given spawn and flag.
+    fn make_vanilla(config: &LaunchConfig, dimension: &str, pos: [i32; 3], initialized: bool) {
+        let world = &config.world.dir;
+        let settings = "data/minecraft/world_gen_settings.dat";
+        std::fs::create_dir_all(world.join("data/minecraft")).unwrap();
+        std::fs::copy(
+            world.join("dimensions/minecraft/overworld").join(settings),
+            world.join(settings),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(world.join("dimensions")).unwrap();
+        let path = world.join("level.dat");
+        let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+            .unwrap()
+            .unwrap();
+        let data = root.compound_entry("Data");
+        // A vanilla world has no key of Paper's; a created Plank world does.
+        data.remove("paperSpawnDimension");
+        data.insert("initialized", initialized);
+        let spawn = data.compound_entry("spawn");
+        spawn.insert("dimension", dimension);
+        spawn.insert("pos", pos.to_vec());
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
 
-        // As the official server: an uninitialised world is searched, over a hand-set spawn.
-        set_mark!(overrides_path(&config), "data", false, by_hand);
-        let searched = open_world_info(&config);
-        assert_eq!(searched.spawn.pos, BlockPos::new(0, -60, 0));
-        assert_eq!(overrides_mark(&config), (true, vec![0, -60, 0]));
+    /// Runs `check` on a new flat world folder turned into a vanilla-layout one, in both
+    /// versions.
+    fn with_vanilla_world(
+        dimension: &str,
+        pos: [i32; 3],
+        initialized: bool,
+        check: impl Fn(&LaunchConfig),
+    ) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let config = spawn_config(dir.path(), version, "minecraft:flat", 1);
+                stop_before_search(&config);
+                make_vanilla(&config, dimension, pos, initialized);
+                check(&config);
+            });
+        }
+    }
 
-        // A spawn in another level is never replaced by an overworld search.
-        let mut info = searched;
-        info.initialized = false;
-        assert!(needs_spawn_search(&info));
-        info.spawn.level = LevelId::NETHER;
-        assert!(!needs_spawn_search(&info));
+    /// Official server and Paper: the server spawn stays in the nether or the end (Paper
+    /// searches the other levels' own spawns, which leaves the server spawn alone). Plank
+    /// searches nothing.
+    ///
+    /// Only the coordinates and the flag are pinned: the level Plank reads for such a spawn
+    /// is a separate, known fault of the import.
+    #[test]
+    fn an_imported_world_with_a_spawn_outside_the_overworld_keeps_it() {
+        for dimension in ["minecraft:the_nether", "minecraft:the_end"] {
+            // The second position is also the value an unsearched flat world holds.
+            for pos in [[10, 70, 10], [0, -60, 0]] {
+                with_vanilla_world(dimension, pos, true, |config| {
+                    for _ in 0..2 {
+                        let spawn = open_world_info(config).spawn.pos;
+                        assert_eq!([spawn.x, spawn.y, spawn.z], pos, "{dimension}");
+                        assert!(!overrides_mark(config).0, "{dimension}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// Starts a server on `config`, runs one console command and stops it.
+    fn run_server_command(mut config: LaunchConfig, command: &str) {
+        let dir = config.admin_dir.clone().unwrap();
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        // `launch` takes the game version from `plank.toml`'s settings.
+        config.plank.world.game_version = config.settings.game_version;
+        config.rcon = Some(RconSettings {
+            bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            password: "pw".to_owned(),
+        });
+        let running = launch(config).expect("launch");
+        let addr = running.rcon_addr().expect("RCON runs");
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        rcon_request(&mut stream, 1, 3, "pw");
+        rcon_request(&mut stream, 2, 2, command);
+        running.shutdown();
+    }
+
+    /// An imported world whose administrator moves the spawn before the second start. The
+    /// flag is still false in `paper/level_overrides`; Paper would have searched at its
+    /// first load only and keeps a later `/setworldspawn`, and so does Plank.
+    /// One version per test: a launched server fixes the process's game version.
+    fn assert_setworldspawn_is_kept(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for admin in [[100, 80, 100], [0, 80, 0]] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let fresh = || spawn_config(dir.path(), version, "minecraft:flat", 1);
+                let config = fresh();
+                stop_before_search(&config);
+                make_vanilla(&config, "minecraft:the_nether", [10, 70, 10], true);
+                let [x, y, z] = admin;
+                run_server_command(fresh(), &format!("setworldspawn {x} {y} {z}"));
+                assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
+
+                let spawn = open_world_info(&config).spawn.pos;
+                assert_eq!([spawn.x, spawn.y, spawn.z], admin);
+                assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
+            });
+        }
+    }
+
+    #[test]
+    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start_in_26_3() {
+        assert_setworldspawn_is_kept(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start_in_26_4() {
+        assert_setworldspawn_is_kept(plank_data::GameVersion::V26_4);
+    }
+
+    /// A world that arrives not initialised but with a real spawn. The official server and
+    /// Paper search it again and replace the spawn; Plank keeps it.
+    #[test]
+    fn an_uninitialized_world_with_a_real_spawn_keeps_it() {
+        with_vanilla_world("minecraft:overworld", [200, 70, -30], false, |config| {
+            let spawn = open_world_info(config).spawn.pos;
+            assert_eq!(spawn, BlockPos::new(200, 70, -30));
+            assert_eq!(overrides_mark(config), (false, vec![200, 70, -30]));
+        });
+    }
+
+    /// A first start of the official server or Paper that never finished: `(0, 0, 0)` and
+    /// false. All three search.
+    #[test]
+    fn a_half_made_vanilla_or_paper_world_is_searched() {
+        with_vanilla_world("minecraft:overworld", [0, 0, 0], false, |config| {
+            let spawn = open_world_info(config).spawn.pos;
+            assert_eq!(spawn, BlockPos::new(0, -60, 0));
+            assert_eq!(overrides_mark(config), (true, vec![0, -60, 0]));
+        });
     }
 
     #[test]
