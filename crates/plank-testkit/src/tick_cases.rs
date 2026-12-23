@@ -3343,7 +3343,8 @@ impl TickScript<'_> {
 /// a tracker sends on its own slot is left out (`motion`, `move`, `rot` and `sync` lines, and
 /// `entity_data` outside a spawn bundle: an item's stack resent with its first update, a moving
 /// TNT's fuse), so what remains (spawn bundles, removals, pickups, explosions, transient blocks,
-/// teleports, entity events, sounds, block lines) is comparable step by step.
+/// teleports, entity events, sounds, block lines) is comparable step by step. Outside a bundle
+/// the values a cleared state sends stay: an empty optional, an enum state and a face.
 pub fn event_lines(lines: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_bundle = false;
@@ -3353,15 +3354,41 @@ pub fn event_lines(lines: &[String]) -> Vec<String> {
             out.push(line.clone());
             continue;
         }
-        let tracker = ["motion ", "move ", "rot ", "sync "]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-            || (!in_bundle && line.starts_with("entity_data "));
-        if !tracker {
+        if !in_bundle && line.starts_with("entity_data ") {
+            out.extend(cleared_values(line));
+        } else if !is_movement_line(line) {
             out.push(line.clone());
         }
     }
     out
+}
+
+/// An `entity_data` line with only its empty optionals (`-`), enum states and faces; `None`
+/// when it has none.
+fn cleared_values(line: &str) -> Option<String> {
+    let (head, list) = line.split_once(" [")?;
+    let list = list.strip_suffix(']')?;
+    let (mut depth, mut start) = (0_i32, 0);
+    let mut entries = Vec::new();
+    // A value may hold a comma of its own, inside brackets.
+    for (i, c) in list.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                entries.push(list[start..i].trim_start());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(list[start..].trim_start());
+    entries.retain(|entry| {
+        entry.split_once('=').is_some_and(|(_, value)| {
+            value == "-" || value.starts_with("Enum ") || value.starts_with("Direction(")
+        })
+    });
+    (!entries.is_empty()).then(|| format!("{head} [{}]", entries.join(", ")))
 }
 
 /// Whether a rendered line is a tracker update of an entity: movement (`motion`, `move`,
@@ -4228,6 +4255,28 @@ mod tests {
             RenderOptions::default(),
             RenderExtras::default()
         ));
+    }
+
+    #[test]
+    fn event_lines_keep_a_value_cleared_outside_a_bundle() {
+        let lines: Vec<String> = [
+            "entity_data E1 [8=1 stone]",
+            "entity_data E1 [8=20]",
+            "entity_data E2 [6=pose 1, 16=-]",
+            "entity_data E3 [18=Enum { serializer: 35, id: 0 }, 9=1f]",
+            "entity_data E4 [16=Direction(0)]",
+            "motion E1 (0.1000, 0.0000, 0.0000)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            event_lines(&lines),
+            [
+                "entity_data E2 [16=-]",
+                "entity_data E3 [18=Enum { serializer: 35, id: 0 }]",
+                "entity_data E4 [16=Direction(0)]",
+            ]
+        );
     }
 
     #[test]
