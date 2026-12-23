@@ -628,6 +628,16 @@ async fn mount_screens(s: &mut Script<'_>) -> Result<()> {
     s.quietly("tp Alpha 0.5 -60 0.5 0 0").await?;
     let owner = crate::differential_mobs::uuid_ints(offline_uuid("Alpha"));
     let still = "NoAI:1b,Silent:1b,PersistenceRequired:1b";
+    // The game runs: nothing that is printed may follow the wall clock.
+    // A nautilus out of water loses one air every tick, NoAI or not: its cell is a walled
+    // water column. A horse on grass may start grazing by a random draw: it stands on stone.
+    for command in [
+        "fill -1 -60 1 1 -59 3 minecraft:glass",
+        "fill 0 -60 2 0 -59 2 minecraft:water",
+        "fill 1 -61 -1 3 -61 1 minecraft:stone",
+    ] {
+        s.quietly(command).await?;
+    }
     for (kind, at, extra) in [
         ("horse", "2.5 -60 0.5", "Tame:1b,Variant:0".to_owned()),
         ("nautilus", "0.5 -60 2.5", format!("Owner:{owner}")),
