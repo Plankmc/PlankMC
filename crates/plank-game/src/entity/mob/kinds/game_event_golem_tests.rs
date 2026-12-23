@@ -10,11 +10,12 @@ use plank_types::{BlockPos, Vec3};
 
 use super::{evoker, fox, ravager, shulker, snow_golem, wandering_trader};
 use crate::entity::ai::test_support::Harness;
+use crate::entity::mob::kinds::cow::DispenserShear;
 use crate::entity::mob::species::Species;
 use crate::entity::mob::{Mob, death, pickup, saddle};
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::recording::{Answer, RecordingHooks};
-use crate::hooks::{HookId, TargetReason};
+use crate::hooks::{HookId, ItemRef, TargetReason};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::DamageSource;
@@ -105,7 +106,14 @@ fn a_sheared_snow_golem_posts_shear_with_the_player() {
 
     // The dispenser posts its own event: the golem's part posts none.
     let mut h = listening("minecraft:snow_golem");
-    assert!(h.mob(snow_golem::shear_for_dispenser));
+    let by = DispenserShear {
+        block: BlockPos::new(0, 63, 0),
+        item: ItemRef {
+            item: "minecraft:shears",
+            count: 1,
+        },
+    };
+    assert!(h.mob(|cx| snow_golem::shear_for_dispenser(cx, by)));
     assert_eq!(seen(&mut h.world), []);
 
     // A cancelled shear keeps the pumpkin and posts nothing.

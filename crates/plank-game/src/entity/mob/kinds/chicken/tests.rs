@@ -263,3 +263,30 @@ fn egg_time_counts_down_in_the_mob_tick() {
     h.world.step(3);
     assert_eq!(chicken(&mut h).egg_time, before - 3);
 }
+
+/// The jar's `gameplay/chicken_lay` picks the egg by the chicken's variant, and a single
+/// item of a single pool draws nothing from the table's sequence.
+#[test]
+fn the_gift_table_lays_the_egg_of_each_variant_without_drawing() {
+    for (variant, egg) in [
+        ("minecraft:temperate", "minecraft:egg"),
+        ("minecraft:warm", "minecraft:brown_egg"),
+        ("minecraft:cold", "minecraft:blue_egg"),
+    ] {
+        let mut h = harness();
+        chicken(&mut h).variant = variant;
+        chicken(&mut h).egg_time = 1;
+        h.mob(ai_step);
+        let laid: Vec<&str> = items(&h).iter().map(|(name, _)| *name).collect();
+        assert_eq!(laid, [egg], "{variant}");
+        let sequence = "minecraft:gameplay/chicken_lay";
+        let mut untouched = crate::loot::random::RandomSequences::new(
+            h.world.context().loot_sequences.world_seed(),
+        );
+        assert_eq!(
+            h.world.context().loot_sequences.get(sequence).clone(),
+            untouched.get(sequence).clone(),
+            "{variant}: the roll drew"
+        );
+    }
+}

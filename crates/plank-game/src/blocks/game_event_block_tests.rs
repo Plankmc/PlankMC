@@ -71,7 +71,6 @@ fn statue_use(world: &mut MemoryWorld, item: &str) {
         signs: &mut signs,
         random: &mut random,
         containers: &mut hook,
-        sequences: None,
         hotbar: None,
         fall_flying: false,
     };

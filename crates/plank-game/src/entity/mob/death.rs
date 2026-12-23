@@ -102,7 +102,9 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         Some(crate::entity::EntityRef::Stored(killer)) if killer != id => Some(killer),
         _ => None,
     };
-    let skull = killer.and_then(|k| super::kinds::creeper::charged_skull(world.as_dyn(), k, id));
+    let skulls = killer.map_or_else(Vec::new, |k| {
+        super::kinds::creeper::charged_skulls(world, k, id, source)
+    });
     // `getKillCredit`, read as vanilla does before the death changes anything.
     let withered = credited_to_a_wither(world.as_dyn(), id);
     let weapon = killer_weapon(world.as_dyn(), source);
@@ -110,9 +112,8 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     let emptied = worn(world.as_dyn(), id, &captured.cleared);
     super::drops::clear_slots(world, id, &captured.cleared);
     let mut drops = captured.items;
-    if let Some(skull) = &skull {
-        drops.insert(0, skull.clone());
-    }
+    let dropped_skulls = !skulls.is_empty();
+    drops.splice(0..0, skulls);
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch_of(
@@ -267,7 +268,9 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     // (7) The queue: the orbs, then the items (Paper's post-death-event tasks: the creeper's
     // `droppedSkulls` first).
     if drop_loot {
-        if let (Some(killer), Some(_)) = (killer, &skull) {
+        if let Some(killer) = killer
+            && dropped_skulls
+        {
             super::kinds::creeper::mark_dropped_skulls(world, killer);
         }
         if experience > 0 {

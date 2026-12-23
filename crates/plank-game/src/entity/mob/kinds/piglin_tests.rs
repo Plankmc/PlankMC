@@ -468,6 +468,7 @@ fn m11c1_pg_barter_lines_match_the_oracle() {
                 direct_attacker: None,
                 source: None,
                 killed_by_player: false,
+                attacking_player: None,
             };
             let ctx = crate::loot::eval::LootContext {
                 world: &world,

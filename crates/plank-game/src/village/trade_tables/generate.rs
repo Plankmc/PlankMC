@@ -55,13 +55,15 @@ pub fn trade_set_random<'a>(
     sequences: &'a mut RandomSequences,
     level_random: &'a mut dyn RandomSource,
 ) -> &'a mut dyn RandomSource {
-    match trade_data()
-        .trade_set(set_id)
-        .and_then(|set| set.random_sequence.as_deref())
-    {
+    match trade_set_sequence(set_id) {
         Some(sequence) => sequences.get(sequence),
         None => level_random,
     }
+}
+
+/// The random sequence the trade set `set_id` names, if any.
+pub fn trade_set_sequence(set_id: &str) -> Option<&'static str> {
+    trade_data().trade_set(set_id)?.random_sequence.as_deref()
 }
 
 /// [`add_offers_from_trade_set`] against any decoded data (tests build small documents).
@@ -163,7 +165,9 @@ pub fn create_offer(
     }
     let mut stack = trade.gives.create();
     for modifier in &trade.modifiers {
-        if functions::apply(modifier, &mut stack, random, maps, info.origin) == Outcome::Discard {
+        // A trade offer allows `additional_cost_component`.
+        let outcome = functions::apply(modifier, &mut stack, random, maps, info.origin, true);
+        if outcome == Outcome::Discard {
             return None;
         }
     }

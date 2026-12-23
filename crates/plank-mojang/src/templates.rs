@@ -38,13 +38,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write as _};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use plank_nbt::{Compound, Tag};
 use serde_json::{Map, Value, json};
 
-use crate::cache::Assets;
+use crate::cache::{Assets, sha1_hex, write_atomic_with};
 
 /// The structure folder of the server jar.
 pub const STRUCTURE_DIR: &str = "data/minecraft/structure/";
@@ -68,6 +69,13 @@ const LEGACY_FOLDERS: [&str; 7] = [
 /// Printable ASCII without `"` and `\`; the first character is "no block".
 const ALPHABET: &[u8] =
     b" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+/// The format of the converted templates, part of the cached table's file name. Raise it
+/// whenever the converter's output changes, so a table from an older converter is not used.
+const TEMPLATE_FORMAT: u32 = 1;
+
+/// The length of the checksum line that starts a cached table: a SHA-1 in hex.
+const CHECKSUM_LEN: usize = 40;
 
 /// The most palette states a one-character cell can name (the alphabet minus the reserved one).
 const ONE_CHAR_STATES: usize = ALPHABET.len() - 1;
@@ -98,10 +106,12 @@ pub fn family(id: &str) -> &str {
 }
 
 impl Assets {
-    /// Reads and converts every template the world generation data names, sorted by id.
+    /// Reads and converts every template the world generation data names, sorted by id, under
+    /// the release of this jar, whichever one the calling thread has selected.
     ///
-    /// The converted table is cached next to the verified jar (keyed by its SHA-1), so a host
-    /// converts the templates once and every later process only parses the cached JSON.
+    /// The converted table is cached beside the jars, named by the inner jar's pin and the
+    /// converter's format, with a checksum of its content, so a host converts the templates
+    /// once and every later process only parses the cached JSON.
     ///
     /// Each template is read from the jar once: pool discovery converts the templates it scans
     /// instead of reading them again afterwards, and the remaining templates are converted
@@ -109,28 +119,14 @@ impl Assets {
     /// processors (start-up work only); the result is ordered by id whatever the thread
     /// count, so the table and the cache file are byte-identical to a sequential conversion.
     pub fn templates(&self, selection: &TemplateSelection<'_>) -> Result<Vec<(String, String)>> {
+        let release = plank_data::GameVersion::parse(self.version().id)
+            .with_context(|| format!("{} is not a supported release", self.version().id))?;
         let cache = self.derived_templates_path();
-        if let Ok(bytes) = fs::read(&cache)
-            && let Ok(cached) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
-        {
-            tracing::debug!(
-                "using the cached structure templates in {}",
-                cache.display()
-            );
-            return Ok(cached.into_iter().collect());
+        if let Some(cached) = read_derived(&cache) {
+            return Ok(cached);
         }
-        let file = fs::File::open(self.server_jar())
-            .with_context(|| format!("opening {}", self.server_jar().display()))?;
-        let mut archive = zip::ZipArchive::new(file)?;
-        let version = plank_data::game_data::current();
-        let out: Vec<(String, String)> = collect_and_convert(&mut archive, selection, version)?
-            .into_iter()
-            .collect();
-        let table: BTreeMap<&String, &String> = out.iter().map(|(id, entry)| (id, entry)).collect();
-        if let Ok(bytes) = serde_json::to_vec(&table) {
-            // Best effort: a read-only cache still serves the templates, just slower.
-            let _ = crate::cache::write_atomic(&cache, &bytes);
-        }
+        let out = self.convert(selection, release)?;
+        write_derived(&cache, &out);
         tracing::debug!(
             "read {} structure templates from {}",
             out.len(),
@@ -139,13 +135,66 @@ impl Assets {
         Ok(out)
     }
 
-    /// Where the converted template table is cached: beside the jar, keyed by its SHA-1.
-    fn derived_templates_path(&self) -> std::path::PathBuf {
-        let sha1 = &self.version().server_sha1[..12.min(self.version().server_sha1.len())];
-        self.outer_jar().with_file_name(format!(
-            "mojang_{}-{sha1}.templates.json",
+    /// Converts the selected templates of the inner jar under `release`, which every
+    /// converting thread selects.
+    fn convert(
+        &self,
+        selection: &TemplateSelection<'_>,
+        release: plank_data::GameVersion,
+    ) -> Result<Vec<(String, String)>> {
+        let file = fs::File::open(self.server_jar())
+            .with_context(|| format!("opening {}", self.server_jar().display()))?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        let out = collect_and_convert(&mut archive, selection, release)?
+            .into_iter()
+            .collect();
+        Ok(out)
+    }
+
+    /// Where the converted template table is cached: beside the jars, named by the inner
+    /// jar's pin and the converter's format.
+    fn derived_templates_path(&self) -> PathBuf {
+        let sha1 = &self.version().inner_sha1[..12.min(self.version().inner_sha1.len())];
+        self.server_jar().with_file_name(format!(
+            "mojang_{}-{sha1}-f{TEMPLATE_FORMAT}.templates.json",
             self.version().id
         ))
+    }
+}
+
+/// The cached table at `path`: the checksum of the JSON on the first line, then the JSON.
+/// `None` when there is none, or when it is damaged.
+fn read_derived(path: &Path) -> Option<Vec<(String, String)>> {
+    let bytes = fs::read(path).ok()?;
+    let table = bytes
+        .split_at_checked(CHECKSUM_LEN)
+        .and_then(|(checksum, rest)| {
+            let json = rest.strip_prefix(b"\n")?;
+            (checksum == sha1_hex(json).as_bytes()).then_some(json)
+        })
+        .and_then(|json| serde_json::from_slice::<BTreeMap<String, String>>(json).ok());
+    if table.is_none() {
+        tracing::debug!(
+            "the cached structure templates in {} are damaged; converting them again",
+            path.display()
+        );
+    } else {
+        tracing::debug!("using the cached structure templates in {}", path.display());
+    }
+    Some(table?.into_iter().collect())
+}
+
+/// Caches the converted table at `path` in the form [`read_derived`] reads.
+fn write_derived(path: &Path, templates: &[(String, String)]) {
+    let table: BTreeMap<&String, &String> =
+        templates.iter().map(|(id, entry)| (id, entry)).collect();
+    if let Ok(json) = serde_json::to_vec(&table) {
+        // Best effort: a read-only cache still serves the templates, just slower.
+        let _ = write_atomic_with(path, |file| {
+            writeln!(file, "{}", sha1_hex(&json))?;
+            file.write_all(&json)?;
+            Ok(())
+        });
     }
 }
 
@@ -700,6 +749,7 @@ fn tag_json(tag: &Tag) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::version::GameVersion;
 
     fn template(size: [i32; 3], palette: Vec<Tag>, blocks: Vec<Tag>) -> Compound {
         Compound::new()
@@ -840,17 +890,6 @@ mod tests {
         assert_eq!(table_get(&table, "c"), None);
     }
 
-    /// SHA-1 hex of `bytes`.
-    fn sha1_hex(bytes: &[u8]) -> String {
-        use sha1::Digest as _;
-        let mut hex = String::with_capacity(40);
-        for byte in sha1::Sha1::digest(bytes) {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{byte:02x}");
-        }
-        hex
-    }
-
     /// SHA-1 of a template table in entry order.
     fn table_hash(entries: &[(String, String)]) -> String {
         use sha1::Digest as _;
@@ -902,11 +941,6 @@ mod tests {
             let cache_dir = dir.path().join("cache");
             fs::create_dir_all(&cache_dir).expect("cache dir");
             fs::copy(
-                shared.outer_jar(),
-                cache_dir.join(format!("mojang_{id}.jar")),
-            )
-            .expect("copy the outer jar");
-            fs::copy(
                 shared.server_jar(),
                 cache_dir.join(format!("mojang_{id}.server.jar")),
             )
@@ -923,7 +957,12 @@ mod tests {
                     .expect("converted templates");
             let cache_path = assets.derived_templates_path();
             let cache_bytes = fs::read(&cache_path).expect("the cache file written");
-            let cache_hash = sha1_hex(&cache_bytes);
+            // The file is the checksum of the table, a newline, then the table: the pin
+            // is the table's.
+            let (checksum, rest) = cache_bytes.split_at(CHECKSUM_LEN);
+            let json = rest.strip_prefix(b"\n").expect("a checksum line");
+            assert_eq!(checksum, sha1_hex(json).as_bytes(), "{id} checksum line");
+            let cache_hash = sha1_hex(json);
             let first_hash = table_hash(&first);
             assert_eq!(first_hash, pinned_table, "{id} template table");
             assert_eq!(cache_hash, pinned_cache, "{id} template cache file");
@@ -953,10 +992,176 @@ mod tests {
                     .expect("templates from the cache");
             assert_eq!(second, first, "{id} cached table");
             assert_eq!(
-                sha1_hex(&fs::read(&cache_path).expect("the cache file")),
-                cache_hash,
+                fs::read(&cache_path).expect("the cache file"),
+                cache_bytes,
                 "{id} cache file after the second start"
             );
         }
+    }
+
+    const INNER_NAME: &str = "META-INF/versions/invented/server.jar";
+    const ID: &str = "minecraft:igloo/top";
+
+    /// An invented release `id` with one legacy-folder template, in its own cache folder.
+    struct Jar {
+        dir: tempfile::TempDir,
+        assets: Assets,
+    }
+
+    impl Jar {
+        fn new(id: &'static str, palette_entry: Compound) -> Self {
+            Self::with_templates(id, palette_entry, &["top"])
+        }
+
+        /// The release `id` holding one such template under each name of the folder.
+        fn with_templates(id: &'static str, palette_entry: Compound, names: &[&str]) -> Self {
+            let root = template(
+                [1, 1, 1],
+                vec![Tag::Compound(palette_entry)],
+                vec![block([0, 0, 0], 0)],
+            );
+            let mut network = Vec::new();
+            plank_nbt::write_network(&Tag::Compound(root), &mut network).unwrap();
+            // The file form names its root compound (with the empty name).
+            network.splice(1..1, [0, 0]);
+            let mut gzip =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gzip.write_all(&network).unwrap();
+            let bytes = gzip.finish().unwrap();
+            let entries: Vec<(String, &[u8])> = names
+                .iter()
+                .map(|name| {
+                    (
+                        format!("data/minecraft/structure/igloo/{name}.nbt"),
+                        bytes.as_slice(),
+                    )
+                })
+                .collect();
+            let inner = zip_of(&entries);
+            let outer = zip_of(&[(INNER_NAME.to_owned(), inner.as_slice())]);
+            let version = Box::leak(Box::new(GameVersion {
+                id,
+                server_sha1: sha1_hex(&outer).leak(),
+                inner_sha1: sha1_hex(&inner).leak(),
+                inner_jar: INNER_NAME,
+            }));
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(format!("mojang_{id}.jar")), outer).unwrap();
+            let assets = Assets::cached(version, dir.path()).unwrap();
+            Self { dir, assets }
+        }
+
+        fn stone() -> Self {
+            Self::new(
+                "26.3",
+                Compound::new().with("Name", Tag::String("minecraft:stone".into())),
+            )
+        }
+
+        fn templates(&self) -> Vec<(String, String)> {
+            self.assets
+                .templates(&TemplateSelection {
+                    features: &[],
+                    template_pools: &[],
+                    structures: &[],
+                })
+                .unwrap()
+        }
+
+        /// Where the table converted before the inner pin named it was cached.
+        fn old_name(&self) -> PathBuf {
+            let version = self.assets.version();
+            self.dir.path().join(format!(
+                "mojang_{}-{}.templates.json",
+                version.id,
+                &version.server_sha1[..12]
+            ))
+        }
+
+        fn converted(&self) -> PathBuf {
+            fs::read_dir(self.dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.to_string_lossy().ends_with(".templates.json"))
+                .expect("the converted table is cached")
+        }
+    }
+
+    fn zip_of(entries: &[(String, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// A damaged cached table is converted again and written again.
+    fn assert_converted_again(damage: impl Fn(String) -> String) {
+        let jar = Jar::stone();
+        let right = jar.templates();
+        assert_eq!(right[0].0, ID);
+        assert!(right[0].1.contains("minecraft:stone"), "{right:?}");
+        let path = jar.converted();
+        let written = fs::read_to_string(&path).unwrap();
+        let damaged = damage(written.clone());
+        assert_ne!(damaged, written);
+        fs::write(&path, damaged).unwrap();
+        assert_eq!(jar.templates(), right);
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn an_edited_cached_table_that_still_parses_is_converted_again() {
+        assert_converted_again(|text| text.replace("minecraft:stone", "minecraft:gravel"));
+    }
+
+    #[test]
+    fn a_cut_cached_table_is_converted_again() {
+        assert_converted_again(|text| text[..text.len() / 2].to_owned());
+    }
+
+    #[test]
+    fn a_table_under_the_outer_pin_is_not_read_and_stays() {
+        let jar = Jar::stone();
+        let old = r#"{"minecraft:igloo/top":"{\"missing\":true}"}"#;
+        fs::write(jar.old_name(), old).unwrap();
+        assert!(jar.templates()[0].1.contains("minecraft:stone"));
+        assert_eq!(fs::read_to_string(jar.old_name()).unwrap(), old);
+    }
+
+    /// The release of the jar decides which properties its templates keep, whatever the
+    /// thread has selected.
+    #[test]
+    fn a_jar_is_converted_under_its_own_release() {
+        let names: Vec<String> = (0..32).map(|n| format!("room_{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let jar = Jar::with_templates(
+            "26.4",
+            Compound::new()
+                .with("Name", Tag::String("minecraft:jukebox".into()))
+                .with(
+                    "Properties",
+                    Tag::Compound(
+                        Compound::new().with("playlist_mode", Tag::String("false".into())),
+                    ),
+                ),
+            &names,
+        );
+        let templates =
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || jar.templates());
+        assert_eq!(templates.len(), names.len());
+        assert!(
+            template_threads(templates.len()) > 1,
+            "the conversion must use more than one thread"
+        );
+        assert!(
+            templates
+                .iter()
+                .all(|(_, entry)| entry.contains("playlist_mode")),
+            "{templates:?}"
+        );
     }
 }

@@ -11,8 +11,8 @@
 //!   the data probe's entity tables (M10 D12, D44).
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
-//!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
-//!   and entity loot tables). JSON has no comments, so these copies carry no header.
+//!   (`plank-items`: item component defaults). JSON has no comments, so these copies carry no
+//!   header.
 //!
 //! Tables are plain static arrays (table-driven) rather than one enum variant per entry, which
 //! keeps compile times low. With `--check`, nothing is written and any drift is an error.
@@ -123,27 +123,16 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
     let tag = version.replace('.', "_");
     let data_out = root.join("crates/plank-data/src/generated");
     let items_out = root.join("crates/plank-items/src/generated");
-    let game_out = root.join("crates/plank-game/src/generated");
     let registries = read(&data, "registries.json")?;
     let mut files = vec![(
         data_out.join(format!("registries_{tag}.rs")),
         gen_static_registries(&registries, version)?,
     )];
-    for (out, name) in [
-        (&items_out, "item_components.json"),
-        (&game_out, "recipes.json"),
-        (&game_out, "recipe_unlocks.json"),
-        (&game_out, "loot_blocks.json"),
-        (&game_out, "loot_entities.json"),
-        (&game_out, "advancements.json"),
-        (&game_out, "loot_chests.json"),
-    ] {
-        let stem = name.trim_end_matches(".json");
-        files.push((
-            out.join(format!("{stem}_{tag}.json")),
-            minified(&read(&data, name)?)?,
-        ));
-    }
+    let name = "item_components.json";
+    files.push((
+        items_out.join(format!("item_components_{tag}.json")),
+        minified(&read(&data, name)?)?,
+    ));
     Ok(files)
 }
 

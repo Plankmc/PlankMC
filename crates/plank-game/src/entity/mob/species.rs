@@ -506,12 +506,16 @@ impl Species {
     }
 
     /// Whether fluids push it (`Entity.isPushedByFluid`): false for the nautilus family
-    /// (M11d NT) and the turtle (M11d TT), true otherwise (the water animals are handled by
-    /// their own rule).
+    /// (M11d NT), the turtle (M11d TT), the axolotl and the frog, true otherwise (the water
+    /// animals are handled by their own rule).
     pub const fn is_pushed_by_fluid(&self) -> bool {
         !matches!(
             self,
-            Self::Nautilus(_) | Self::ZombieNautilus(_) | Self::Turtle(_)
+            Self::Nautilus(_)
+                | Self::ZombieNautilus(_)
+                | Self::Turtle(_)
+                | Self::Axolotl(_)
+                | Self::Frog(_)
         )
     }
 

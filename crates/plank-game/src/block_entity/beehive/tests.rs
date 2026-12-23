@@ -955,7 +955,7 @@ fn only_some_block_breaks_release_the_bees() {
             id,
             crate::world::flags::UPDATE_LIMIT,
         ));
-        resolve_drop_resources(&mut world, &mut DropRandom::new(1, 1), true);
+        resolve_drop_resources(&mut world, &mut DropRandom::new(1), true);
         assert_eq!(bee_count(&world), bees, "{breaker:?}");
     }
 }

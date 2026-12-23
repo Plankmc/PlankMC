@@ -54,7 +54,7 @@ const MAINHAND_BREAK_EVENT: i8 = 47;
 pub(crate) struct InteractionState {
     /// Digging state per player, created on first use.
     digs: FxHashMap<ConnectionId, DigState>,
-    /// The level's random and loot sequences.
+    /// The level's random.
     random: DropRandom,
     /// Paper's `use_item_on`/`use_item` spam limiter per player (M7 W4-L).
     place_limits: FxHashMap<ConnectionId, limits::PlaceLimiter>,
@@ -69,7 +69,7 @@ impl InteractionState {
         let level_seed = world_seed ^ 0x2545_F491_4F6C_DD1D;
         Self {
             digs: FxHashMap::default(),
-            random: DropRandom::new(world_seed, level_seed),
+            random: DropRandom::new(level_seed),
             place_limits: FxHashMap::default(),
             signs: plank_game::blocks::sign::SignEditors::new(),
         }

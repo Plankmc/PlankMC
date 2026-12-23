@@ -15,7 +15,7 @@
 //!
 //! **Attack** ([`perform_ranged_attack`]): a snowball thrown at the target, then the shoot
 //! sound at a drawn pitch.
-use plank_items::ItemStack;
+use super::cow::DispenserShear;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
@@ -29,7 +29,7 @@ use crate::entity::ai::goal::ranged::RangedAttackGoal;
 use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::hooks::{ItemRef, ShearEntity, SpawnReason};
+use crate::hooks::SpawnReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::DamageSource;
@@ -315,46 +315,47 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if item.name() != "minecraft:shears" || !has_pumpkin(cx.mob()) {
         return InteractionResult::Pass;
     }
-    if !player_may_shear(cx, player, hand) {
+    // Paper rolls the table (`generateDefaultDrops`), then asks the hook.
+    let drops = shearing_drops(cx);
+    if !super::cow::may_shear(cx, player, hand) {
         return InteractionResult::Pass;
     }
-    shear(cx, crate::world::events::SoundSource::Players);
+    shear_with(cx, crate::world::events::SoundSource::Players, drops);
     cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
     InteractionResult::Success(SwingSource::Server)
 }
 
-/// Paper's `player.shear_entity` hook for the golem in `cx`: whether the shears held by
-/// `player` in `hand` may take effect.
-pub(super) fn player_may_shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
-    let event = ShearEntity {
-        player: super::cow::player_ref(cx, player),
-        entity: cx.id,
-        item: ItemRef {
-            item: "minecraft:shears",
-            count: 1,
-        },
-        main_hand: hand == Hand::Main,
-    };
-    let hooks = cx.hooks();
-    let scope = cx.world.context_ref().hook_scope();
-    !hooks
-        .ask(|hooks| hooks.shear_entity(scope, &event))
-        .is_cancelled()
-}
-
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the
 /// pumpkin comes off. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !has_pumpkin(cx.mob()) {
         return false;
     }
-    shear(cx, crate::world::events::SoundSource::Blocks);
+    let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
+    shear_with(cx, crate::world::events::SoundSource::Blocks, drops);
     true
 }
 
 /// `SnowGolem.shear(level, source, tool)`: the shear sound, the pumpkin off and
 /// dropped at the eye height.
 pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
+    // Paper rolls the table before the golem changes (`generateDefaultDrops`).
+    let drops = shearing_drops(cx);
+    shear_with(cx, source, drops);
+}
+
+fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<plank_items::ItemStack> {
+    crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/snow_golem", cx.id)
+}
+
+fn shear_with(
+    cx: &mut MobCtx<'_>,
+    source: crate::world::events::SoundSource,
+    drops: Vec<plank_items::ItemStack>,
+) {
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.snow_golem.shear") {
         let entity = cx.id;
         cx.world
@@ -372,12 +373,8 @@ pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
     }
     set_pumpkin(cx, false);
     let eye = cx.eye_pos();
-    if let Some(pumpkin) = plank_items::ItemId::from_name("minecraft:carved_pumpkin") {
-        crate::entity::mob::death::spawn_at_location(
-            cx.world,
-            [eye.x, eye.y, eye.z],
-            ItemStack::of(pumpkin, 1),
-        );
+    for stack in drops {
+        crate::entity::mob::death::spawn_at_location(cx.world, [eye.x, eye.y, eye.z], stack);
     }
 }
 
@@ -504,5 +501,31 @@ mod tests {
             assert_eq!(second.get(name), Some(value), "{name}");
         }
         assert_eq!(second.get("minecraft:ice_caves"), Some(&false));
+    }
+
+    /// Paper asks `PlayerShearEntityEvent` after `generateDefaultDrops`; a cancel passes, so
+    /// the pumpkin stays on and nothing drops.
+    #[test]
+    fn a_cancelled_shear_leaves_the_pumpkin_on() {
+        use crate::entity::ai::test_support::Harness;
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+        use crate::world::{BlockWorld as _, PlayerFacts};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let mut h = Harness::new("minecraft:snow_golem", Vec3::new(0.5, 64.0, 0.5));
+        let hooks = std::sync::Arc::new(RecordingHooks::new());
+        h.world.context().hooks = hooks.clone();
+        hooks.answer(HookId::ShearEntity, Answer::Cancel);
+        let mut facts = PlayerFacts::standing(900, Vec3::new(2.5, 64.0, 0.5));
+        facts.hands[0] = plank_items::ItemId::from_name("minecraft:shears").unwrap();
+        h.world.set_players(vec![facts]);
+        assert_eq!(
+            h.mob(|cx| interact(cx, 900, Hand::Main)),
+            InteractionResult::Pass
+        );
+        assert_eq!(hooks.calls_of(HookId::ShearEntity).len(), 1);
+        assert!(h.mob(|cx| has_pumpkin(cx.mob())));
+        assert_eq!(h.world.context_ref().entities.iter().count(), 1);
     }
 }

@@ -55,6 +55,8 @@ pub(super) const SCOREBOARD: &str = "minecraft:scoreboard";
 pub(super) const CUSTOM_BOSS_EVENTS: &str = "minecraft:custom_boss_events";
 /// The server's stopwatches (`data/minecraft/stopwatches.dat` at the world root).
 pub(super) const STOPWATCHES: &str = "minecraft:stopwatches";
+/// The loot random sequences (`data/minecraft/random_sequences.dat` at the world root).
+pub(super) const RANDOM_SEQUENCES: &str = "minecraft:random_sequences";
 /// The map id counter (`MapIndex`): `maps/last_id`.
 pub(super) const MAPS_INDEX: &str = "minecraft:maps/last_id";
 /// Paper's world UUID.

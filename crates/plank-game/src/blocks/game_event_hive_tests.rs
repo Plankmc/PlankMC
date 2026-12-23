@@ -82,7 +82,6 @@ fn click_hive(world: &mut MemoryWorld, pos: BlockPos, held: &mut ItemStack, snea
         signs: &mut signs,
         random: &mut random,
         containers,
-        sequences: None,
         hotbar: None,
     };
     let hit = Hit {

@@ -216,6 +216,20 @@ pub(crate) fn try_use_on_a_stick(
     )
 }
 
+/// `stopRiding` of the player on `connection`: the exit events can refuse it.
+pub(crate) fn stop_riding(state: &mut ServerState, connection: ConnectionId) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    if player.vehicle().is_none() {
+        return;
+    }
+    let id = player.entity_id();
+    let (mut world, mut players) = state.entity_phase_parts();
+    plank_game::entity::mount::dismount_player(&mut world, &mut players, id);
+    state.refresh_store_records();
+}
+
 /// `set_passengers` of `vehicle` to its trackers at once (a mount or dismount
 /// just made between ticks, as the tracker pass of the same tick sends it in
 /// vanilla), with the tracker diff marked sent so it does not repeat it.
@@ -244,20 +258,6 @@ pub(crate) fn announce_passengers(state: &mut ServerState, vehicle: i32) {
             .send_to_entity_viewers(vehicle, &bytes, &mut state.players);
     }
     state.tracking.note_passengers_sent(vehicle, &passengers);
-}
-
-/// `stopRiding` of the player on `connection`: the exit events can refuse it.
-pub(crate) fn stop_riding(state: &mut ServerState, connection: ConnectionId) {
-    let Some(player) = state.players.get(&connection) else {
-        return;
-    };
-    if player.vehicle().is_none() {
-        return;
-    }
-    let id = player.entity_id();
-    let (mut world, mut players) = state.entity_phase_parts();
-    plank_game::entity::mount::dismount_player(&mut world, &mut players, id);
-    state.refresh_store_records();
 }
 
 /// A forced dismount of the player on `connection` (death, dimension change): the exit

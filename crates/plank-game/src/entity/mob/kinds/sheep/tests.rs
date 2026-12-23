@@ -521,6 +521,7 @@ fn death_loot_by_colour() {
             direct_attacker: None,
             source: None,
             killed_by_player: false,
+            attacking_player: None,
         };
         crate::loot::entity::roll(
             &mut h.world,

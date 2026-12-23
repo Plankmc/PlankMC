@@ -318,6 +318,7 @@ pub fn age_boundary_reached(world: &mut dyn BlockWorld, id: i32) {
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     };
     let origin = crate::enchant::condition::block_containing(pos);
     let stacks = crate::loot::entity::roll(world, TURTLE_GROW, 0, &params, origin, 0.0);

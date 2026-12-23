@@ -1291,6 +1291,7 @@ fn predicate_condition(context: &Context, exec: &mut Exec<'_>) -> Result<bool, C
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     });
     let loot = LootContext {
         world: &world,

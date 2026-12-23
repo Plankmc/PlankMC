@@ -748,31 +748,27 @@ pub fn capture_carried_drops(world: &mut dyn BlockWorld, id: i32, items: &mut Ve
         return;
     };
     let tool = silk_touch_axe();
-    // The sequences and the level random live in the context the roll reads: take them out.
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut level = std::mem::replace(
-        &mut world.context().random,
-        crate::loot::random::LegacyRandom::new(0),
-    );
-    let ctx = crate::loot::eval::LootContext {
-        world: world.as_dyn(),
-        pos: origin,
-        state,
-        block_entity: None,
-        tool: Some(&tool),
-        entity_present: true,
-        luck: 0.0,
-        maps: world.exploration_maps(),
+    let run = |world: &dyn BlockWorld, random: &mut dyn crate::loot::random::RandomSource| {
+        let ctx = crate::loot::eval::LootContext {
+            world,
+            pos: origin,
+            state,
+            block_entity: None,
+            tool: Some(&tool),
+            entity_present: true,
+            luck: 0.0,
+            maps: world.exploration_maps(),
+        };
+        crate::loot::eval::generate(table, &ctx, random)
     };
-    let stacks = match &table.random_sequence {
-        Some(id) => crate::loot::eval::generate(table, &ctx, sequences.get(id)),
-        None => crate::loot::eval::generate(table, &ctx, &mut level),
+    let stacks = if let Some(id) = &table.random_sequence {
+        crate::loot::with_sequence(world, id, run)
+    } else {
+        let mut level = world.context().random.clone();
+        let stacks = run(world.as_dyn(), &mut level);
+        world.context().random = level;
+        stacks
     };
-    world.context().loot_sequences = sequences;
-    world.context().random = level;
     items.extend(stacks);
 }
 

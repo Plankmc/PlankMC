@@ -100,6 +100,10 @@ pub struct EntityFacts {
     pub raider: Option<(bool, bool)>,
     /// A frog's `minecraft:frog/variant` registry key (M11d FR).
     pub frog_variant: Option<&'static str>,
+    /// A chicken's `minecraft:chicken/variant` registry key (the egg it lays).
+    pub chicken_variant: Option<&'static str>,
+    /// A mooshroom's `minecraft:mooshroom/variant` (the mushrooms it is sheared for).
+    pub mooshroom_variant: Option<&'static str>,
 }
 
 impl EntityFacts {
@@ -135,6 +139,8 @@ impl EntityFacts {
             fishing_open_water: None,
             raider: None,
             frog_variant: None,
+            chicken_variant: None,
+            mooshroom_variant: None,
         }
     }
 
@@ -466,8 +472,18 @@ pub fn entity_matches(
     {
         return false;
     }
+    if let Some(expected) = &predicate.mooshroom_variant
+        && entity.mooshroom_variant != Some(expected.as_str())
+    {
+        return false;
+    }
     if let Some(expected) = &predicate.frog_variant
         && entity.frog_variant != Some(expected.as_str())
+    {
+        return false;
+    }
+    if let Some(expected) = &predicate.chicken_variant
+        && entity.chicken_variant != Some(expected.as_str())
     {
         return false;
     }

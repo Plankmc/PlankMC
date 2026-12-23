@@ -731,7 +731,11 @@ fn elder_takes_a_home_and_drops_a_wet_sponge() {
         mob(&mut h.world, h.id).mob.home,
         Some((BlockPos::new(0, 64, 0), 16))
     );
-    // Its death drops a wet sponge when a player killed it.
+    // Its death drops a wet sponge when a player killed it: one the server still has
+    // (`getLastHurtByPlayer`).
+    let mut killer = crate::world::PlayerFacts::standing(900, AT);
+    killer.uuid = 1;
+    h.world.add_player(killer);
     mob(&mut h.world, h.id).mob.last_hurt_by_player = Some((1, 900, 100));
     let drops = crate::entity::mob::drops::capture_death_drops(
         &mut h.world,

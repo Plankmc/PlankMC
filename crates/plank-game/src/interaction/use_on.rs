@@ -65,7 +65,7 @@ use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::blocks::{composter, shelf};
 use crate::entity::EntityRef;
 use crate::entity::mob::leash;
-use crate::loot::random::{RandomSequences, RandomSource};
+use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, SourceFlags, block_center};
@@ -242,7 +242,7 @@ pub type ContainerUse<'h> =
     dyn FnMut(&mut dyn BlockWorld, &Placer, BlockPos, u16) -> Option<InteractionResult> + 'h;
 
 /// The user's side of one use: their hands, the sign editors, the level random (sound
-/// pitches), the container hook, the loot random sequences, the hotbar and their luck.
+/// pitches), the container hook, the hotbar and their luck.
 pub struct UseContext<'a, 'h> {
     /// The player.
     pub placer: &'a Placer,
@@ -252,10 +252,6 @@ pub struct UseContext<'a, 'h> {
     pub random: &'a mut dyn RandomSource,
     /// Containers (package M).
     pub containers: &'a mut ContainerUse<'h>,
-    /// The level's loot random sequences (block-interaction loot tables such as the sweet
-    /// berry harvest draw from theirs); `None` when the caller has none, the draws then come
-    /// from [`UseContext::random`].
-    pub sequences: Option<&'a mut RandomSequences>,
     /// The player's hotbar (inventory slots 0–8), which a powered shelf swaps with
     /// ([`crate::blocks::shelf::swap_hotbar`]); `None` when the caller cannot lend it, the
     /// powered shelf then only consumes the click.
@@ -265,17 +261,6 @@ pub struct UseContext<'a, 'h> {
     pub fall_flying: bool,
     /// The player's `luck` attribute (`Player.getLuck`): a vault's key roll reads it.
     pub luck: f32,
-}
-
-impl UseContext<'_, '_> {
-    /// The random of the loot random sequence `id` (`RandomSequences.get`), or the level
-    /// random when the context carries no sequences.
-    pub fn sequence(&mut self, id: &str) -> &mut dyn RandomSource {
-        match self.sequences.as_deref_mut() {
-            Some(sequences) => sequences.get(id),
-            None => &mut *self.random,
-        }
-    }
 }
 
 /// The game event context of the player using an item: the source with the spectator and
@@ -1448,7 +1433,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         f(&mut context)
@@ -2465,7 +2449,9 @@ mod tests {
             (at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] + 0.15).abs() < 1e-9,
             "{at:?}"
         );
-        assert_eq!(drops[0].3, 10);
+        // `PumpkinBlock.useItemOn` adds a plain item entity: `setDefaultPickUpDelay` is never
+        // called.
+        assert_eq!(drops[0].3, 0);
         let motion = drops[0].2.expect("a thrown item");
         assert_eq!(motion[1], 0.05);
         assert!((0.0..0.02).contains(&motion[0]), "{motion:?}");

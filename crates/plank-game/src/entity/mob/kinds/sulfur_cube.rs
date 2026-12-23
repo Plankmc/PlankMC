@@ -50,6 +50,7 @@ mod archetype;
 #[cfg(test)]
 mod cu_tests;
 
+use super::cow::DispenserShear;
 use std::sync::Arc;
 
 use plank_items::components::equippable::EquipmentSlot;
@@ -1669,8 +1670,11 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
 /// no `player_sheared_equipment` trigger): the body item ejects. Whether the
 /// cube held one (`readyForShearing`).
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
+        return false;
+    }
+    if !super::cow::may_dispense_shear(cx, by) {
         return false;
     }
     eject_body_item(cx);

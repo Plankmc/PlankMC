@@ -648,10 +648,10 @@ fn the_viewers_view_distance_limits_the_range() {
     assert_eq!(game.state.tracking.viewers(2), vec![1]);
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
 
-    // Bravo walks away; past 48 blocks (send distance 3 = client 2 + 1,
-    // capped by the server's 10) Alpha gets `remove_entities`.
+    // Bravo walks away; past 48 blocks (send distance 3 = client 2 + 1, capped by the
+    // server's 10) Alpha gets `remove_entities`.
     let mark = packets(&alpha).len();
-    for x in [40.5, 48.5, 56.5, 60.5] {
+    for x in [34.5, 38.5, 42.5, 46.5, 50.5, 54.5, 58.5] {
         game.walk(2, Vec3::new(x, -60.0, 8.5), true);
         game.tick();
     }

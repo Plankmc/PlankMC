@@ -1078,9 +1078,9 @@ impl Player {
     /// distance is itself clamped to at least 3 (`SpigotWorldConfig`
     /// `Math.max(Math.min(viewDistance, 32), 3)`) and the chunk source runs
     /// at that value, so a server configured with 2 still caps visibility
-    /// at send 3 here. Chunk sending keeps its own radius (`view_for`: the
-    /// asked distance plus one, capped at the configured server's, without
-    /// the floor of 3).
+    /// at send 3 here. Chunk sending keeps its own radius (`view_for`: one
+    /// more than asked, capped at the configured server distance), so the two
+    /// differ only on a server configured below 3.
     pub fn send_view_distance(&self, server_view_distance: i32) -> i32 {
         let server = server_view_distance.clamp(3, 32);
         server.min(i32::from(self.client_view_distance) + 1)

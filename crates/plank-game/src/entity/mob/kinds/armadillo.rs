@@ -340,7 +340,7 @@ fn scute_step(cx: &mut MobCtx<'_>) {
     if data.scute_time > 0 || !should_drop {
         return;
     }
-    if super::chicken::drop_gift(cx, "minecraft:gameplay/armadillo_shed", None) {
+    if super::chicken::drop_gift(cx, "minecraft:gameplay/armadillo_shed") {
         super::chicken::play_with_pitch(cx, "minecraft:entity.armadillo.scute_drop");
         cx.game_event(GameEvent::ENTITY_PLACE);
     }
@@ -424,7 +424,7 @@ pub fn brush_off_scute(cx: &mut MobCtx<'_>) -> bool {
     if cx.mob().is_baby() {
         return false;
     }
-    super::chicken::drop_gift(cx, "minecraft:brush/armadillo", None);
+    super::chicken::drop_gift(cx, "minecraft:brush/armadillo");
     play_sound(cx, "minecraft:entity.armadillo.brush");
     let pos = cx.base().pos;
     cx.world.post_game_event(

@@ -153,9 +153,6 @@ const WAX_ON: i32 = 3003;
 const DISPENSE_SCALE: f64 = 0.7;
 /// The honey level at which a beehive can be harvested.
 const FULL_HONEY: i32 = 5;
-/// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
-const HARVEST_HONEYCOMB: i32 = 3;
-
 /// `neighborChanged` (dispensers and droppers); see the module documentation.
 pub fn neighbor_changed(
     world: &mut dyn BlockWorld,
@@ -1054,7 +1051,8 @@ fn execute_unit(
             Chain::Success(stack)
         }
         DispenseBehaviorKind::Shear => {
-            let worked = shear_beehive(world, target) || shear_entity_in_front(world, target);
+            let worked = shear_beehive(world, target, &stack)
+                || shear_entity_in_front(world, source.pos, target, &stack);
             if worked {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
                 Chain::Success(stack)
@@ -1802,7 +1800,8 @@ fn execute(
             // a full beehive first, then the entities in front; one damage on any
             // success. A refusal in 26.4 is the exhausted chain.
             let pos = source.target();
-            let worked = shear_beehive(world, pos) || shear_entity_in_front(world, pos);
+            let worked = shear_beehive(world, pos, &stack)
+                || shear_entity_in_front(world, source.pos, pos, &stack);
             if worked {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
@@ -2484,18 +2483,25 @@ fn reset_honey_level(world: &mut dyn BlockWorld, pos: BlockPos, hive: u16) {
 
 /// `ShearsDispenseItemBehavior.tryShearBeehive`: the shear sound, three honeycomb popped from
 /// the hive, the honey level reset.
-fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos, tool: &ItemStack) -> bool {
     let hive = world.state(pos);
     if !full_beehive(hive) {
         return false;
     }
     play_block_sound(world, pos, "minecraft:block.beehive.shear");
-    let mut honeycomb = item("honeycomb");
-    honeycomb.set_count(HARVEST_HONEYCOMB);
+    let honeycomb = crate::loot::interact::roll_block_interact(
+        world,
+        crate::blocks::beehive::HARVEST_TABLE,
+        pos,
+        hive,
+        Some(tool),
+    );
     let block_drops = world.context_ref().rules.block_drops;
-    let random = &mut world.context().random;
-    if let Some(event) = crate::loot::drops::pop_resource(random, pos, honeycomb, block_drops) {
-        world.context().events.push(event);
+    for drop in honeycomb {
+        let random = &mut world.context().random;
+        if let Some(event) = crate::loot::drops::pop_resource(random, pos, drop, block_drops) {
+            world.context().events.push(event);
+        }
     }
     reset_honey_level(world, pos, hive);
     world.post_game_event(
@@ -2513,7 +2519,16 @@ fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
 /// event posts at the block in front. The generic equipment shearing of the
 /// player interaction does not run here (officially); the sulfur cube's and
 /// the copper golem's own shears take their worn items off.
-fn shear_entity_in_front(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+fn shear_entity_in_front(
+    world: &mut dyn BlockWorld,
+    dispenser: BlockPos,
+    pos: BlockPos,
+    tool: &ItemStack,
+) -> bool {
+    let by = crate::entity::mob::kinds::cow::DispenserShear {
+        block: dispenser,
+        item: crate::hooks::ItemRef::of(tool),
+    };
     let aabb = [
         f64::from(pos.x),
         f64::from(pos.y),
@@ -2548,7 +2563,7 @@ fn shear_entity_in_front(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
                 seen.push(id);
                 if crate::entity::mob::leash::shear_off_all_leash_connections(world, id) {
                     true
-                } else if crate::entity::mob::kinds::shear_for_dispenser(world, id) {
+                } else if crate::entity::mob::kinds::shear_for_dispenser(world, id, by) {
                     world.post_game_event(
                         GameEvent::SHEAR,
                         block_center(pos),
@@ -3398,6 +3413,50 @@ mod tests {
             assert_eq!(events(&world), vec![FAIL, SMOKE]);
             assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
         });
+    }
+
+    /// Paper asks `BlockShearEntityEvent` for each mob a dispenser would shear, after its
+    /// drops are rolled: a cancel leaves the mob and the shears as they are.
+    #[test]
+    fn a_dispenser_asks_before_it_shears() {
+        use crate::entity::EntityKind;
+        use crate::entity::mob::species::Species;
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, Call, RecordingHooks};
+
+        for kind in [
+            "minecraft:sheep",
+            "minecraft:mooshroom",
+            "minecraft:snow_golem",
+            "minecraft:bogged",
+        ] {
+            let mut world = MemoryWorld::new();
+            let hooks = std::sync::Arc::new(RecordingHooks::new());
+            world.context().hooks = hooks.clone();
+            hooks.answer(HookId::BlockShearEntity, Answer::Cancel);
+            dispenser(&mut world, "north", &[(0, stack("shears", 1))]);
+            let mob = world.add_mob(kind, Vec3::new(0.5, 64.0, -0.5));
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE], "{kind}");
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
+            let calls = hooks.calls_of(HookId::BlockShearEntity);
+            let [Call::BlockShearEntity(_, event)] = calls.as_slice() else {
+                panic!("{kind}: {calls:?}");
+            };
+            assert_eq!((event.block, event.entity), (P, mob), "{kind}");
+            assert_eq!(event.item.item, "minecraft:shears");
+            // Nothing dropped, and the mob is as it was.
+            assert_eq!(world.context_ref().entities.iter().count(), 1, "{kind}");
+            let entity = world.context_ref().entities.get(mob).expect("kept");
+            let EntityKind::Mob(mob) = &entity.kind else {
+                panic!("a mob");
+            };
+            assert!(
+                !matches!(&mob.species, Species::Sheep(data) if data.sheared),
+                "{kind}"
+            );
+        }
     }
 
     /// B103 item 7 (26.3): shears shear a shearable entity in front

@@ -1595,33 +1595,14 @@ impl EatBerriesGoal {
     /// `pickGlowBerry` (`CaveVines.use`): the vine loses its berries, the loot drops, the
     /// pick sound plays with a random pitch.
     fn pick_glow_berry(&mut self, cx: &mut AiCx<'_, '_>, block: u16) {
+        // `CaveVines.use(fox, ...)`, with the level random.
         let pos = self.block_pos;
-        let stack = ItemStack::of(
-            ItemId::from_name("minecraft:glow_berries").unwrap_or(ItemId::AIR),
-            1,
-        );
-        crate::entity::mob::kinds::chicken::spawn_at(
-            cx.mob,
-            stack,
-            Vec3::new(
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            ),
-        );
-        let pitch = 0.8 + cx.mob.l().next_float() * 0.4;
-        if let Some(sound) =
-            crate::entity::mob::sounds::sound_id("minecraft:block.cave_vines.pick_berries")
-        {
-            cx.mob.sound(sound, 1.0, pitch);
-        }
-        let new = crate::blocks::families::state::with(block, "berries", "false");
-        cx.mob
-            .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
-        let context = GameEventContext::of_entity_and_state(EntityRef::Stored(cx.mob.id), new);
-        cx.mob
-            .world
-            .post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
+        let picker = crate::entity::EntityRef::Stored(cx.mob.id);
+        let mut random = cx.mob.world.context().random.clone();
+        crate::growth::growing::drop_glow_berries(cx.mob.world, &mut random, pos, block);
+        // Written back before the block changes, whose updates draw from the same random.
+        cx.mob.world.context().random = random;
+        crate::growth::growing::clear_glow_berries(cx.mob.world, pos, block, picker);
     }
 }
 

@@ -11,6 +11,7 @@
 //! The mob is an `AbstractSkeleton`: the goals, `reassessWeaponGoal`, the bow shot and the
 //! finalize are [`super::skeleton`]'s; this file holds what the kind adds.
 
+use super::cow::DispenserShear;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
@@ -36,7 +37,6 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::interaction::use_on::SwingSource;
 use crate::living::damage::{DamageSource, HurtOutcome};
-use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
@@ -326,11 +326,14 @@ pub const SHEARING_SEQUENCE: &str = "minecraft:shearing/bogged";
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
 /// no `player.shear_entity` hook): the shear sound in the blocks category, the
 /// mushrooms at its height, the sheared flag. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if sheared(cx) {
         return false;
     }
     let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
     if let Some(sound) = sound_id("minecraft:entity.bogged.shear") {
         let entity = cx.id;
         cx.world
@@ -369,20 +372,9 @@ fn sheared(cx: &MobCtx<'_>) -> bool {
     matches!(&cx.mob().species, Species::Bogged(data) if data.sheared)
 }
 
-/// The shearing drops (the `shearing/bogged` table): two rolls of a pool of a brown and a red
-/// mushroom (weight 1 each, one item each), `nextInt(2)` of the table's sequence per roll.
+/// The shearing drops (the `shearing/bogged` table).
 pub fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
-    let sequence = cx.world.context().loot_sequences.get(SHEARING_SEQUENCE);
-    (0..2)
-        .filter_map(|_| {
-            let name = if sequence.next_int_bounded(2) == 0 {
-                "minecraft:brown_mushroom"
-            } else {
-                "minecraft:red_mushroom"
-            };
-            ItemId::from_name(name).map(|item| ItemStack::of(item, 1))
-        })
-        .collect()
+    crate::loot::interact::roll_shearing(cx.world, SHEARING_SEQUENCE, cx.id)
 }
 
 /// `spawnAtLocation(stack, getBbHeight())` with Paper's `entity.drop_item` hook: a new item

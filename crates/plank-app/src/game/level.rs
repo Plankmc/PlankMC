@@ -342,6 +342,7 @@ impl LevelState {
             scoreboard: None,
             custom_boss_events: None,
             stopwatches: None,
+            random_sequences: None,
             poi_ticket_repair_done: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
             // the other levels).
@@ -374,6 +375,7 @@ impl LevelState {
             scoreboard: None,
             custom_boss_events: None,
             stopwatches: None,
+            random_sequences: None,
             poi_ticket_repair_done: None,
             level,
             game_time: self.game_time,

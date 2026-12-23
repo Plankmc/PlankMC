@@ -1094,7 +1094,9 @@ impl TravelBody for MobTravelBody<'_> {
         MoveResult {
             movement: outcome.movement,
             horizontal: base.horizontal_collision,
-            vertical: Some((base.vertical_collision, base.vertical_collision_below)),
+            // A cancelled move reports no collision: the travel keeps its ground flag.
+            vertical: (!outcome.cancelled)
+                .then_some((base.vertical_collision, base.vertical_collision_below)),
             bounced: outcome.bounced,
         }
     }

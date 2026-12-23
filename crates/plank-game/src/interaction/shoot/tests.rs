@@ -300,7 +300,6 @@ fn use_in_air(
         signs: &mut signs,
         random: &mut random,
         containers,
-        sequences: None,
         hotbar: None,
     };
     let mut item_use = ItemUse {
@@ -1320,7 +1319,6 @@ fn firework_while_gliding_or_on_a_block() {
         signs: &mut signs,
         random: &mut random,
         containers,
-        sequences: None,
         hotbar: None,
     };
     let hit = crate::interaction::place_context::Hit {

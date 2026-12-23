@@ -26,7 +26,7 @@
 //!   world side effects and the entity outbox, [`ServerState::drain_entity_events`]).
 //! * Step 6b″: the players' living ticks at the end (vanilla's `doTick`
 //!   place), with the player's touch of items ([`ServerState::touch_items`]) inside
-//!   them; the picked-up items' `remove_entities` go out after the next menu step
+//!   them; the picked-up items' `remove_entities` go out after the menu step
 //!   ([`ServerState::sync_items`]). On 26.4 the tracker sends are deferred to
 //!   after the block-entity tickers (vanilla's `sendEntityChanges`).
 //! * The entity outbox: spawns pair at once (`add_entity` bundle inside the spawning tick),
@@ -489,8 +489,6 @@ pub(crate) struct Entities {
     /// knockback event turns an explosion's recorded knockback `k` into `(v + k) − v` with the
     /// player's velocity `v` (so a `−0` becomes `0`), which the `explode` packet carries.
     pub(super) motion_before_push: rustc_hash::FxHashMap<i32, Vec3>,
-    /// M11a (design D6): the level's entity loot sequences were seeded with the world seed.
-    pub(in crate::game) loot_sequences_seeded: bool,
 }
 
 impl Entities {
@@ -966,14 +964,7 @@ impl ServerState {
         // server state): the map stack, the frame's block, marker rotation and entity id.
         // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
         // built from the vehicle, so it names every passenger, not only the rider).
-        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = self
-            .block_changes
-            .context
-            .entities
-            .iter()
-            .filter(|entity| !entity.base.passenger_ids.is_empty())
-            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
-            .collect();
+        let passenger_lists = self.vehicle_passenger_lists();
         for id in ids {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;

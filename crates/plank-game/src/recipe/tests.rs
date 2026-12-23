@@ -4,6 +4,7 @@ use plank_items::components::scalar::DyeColor;
 use plank_items::ops::JsonOps;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
+use sha2::{Digest, Sha256};
 
 use super::book::{RecipeBook, TypeSettings};
 use super::ingredient::Ingredient;
@@ -138,6 +139,207 @@ fn registry_order_is_java_identifier_order() {
         .filter(|r| r.is_special())
         .count();
     assert_eq!(special, 24 + 279);
+}
+
+/// The managers decode from the installed jar recipes: both releases' counts,
+/// registry order and spot values. (The committed document this compared against
+/// left the repository with the switch to reading the jar; the counts and spots
+/// here are the jar's own figures, never a copy of that document.)
+#[test]
+fn jar_recipes_build_both_managers_in_registry_order() {
+    for version in plank_data::game_version::ALL {
+        let manager = super::manager_of(version);
+        let (recipes, learnable, stonecutter) = match version {
+            plank_data::GameVersion::V26_3 => (2042, 1739, 351),
+            plank_data::GameVersion::V26_4 => (2107, 1791, 382),
+        };
+        assert_eq!(manager.recipes().len(), recipes, "{version}");
+        assert_eq!(manager.learnable().len(), learnable, "{version}");
+        assert_eq!(manager.stonecutter().len(), stonecutter, "{version}");
+        let ids: Vec<&str> = manager.recipes().iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "{version} order");
+        let brewing = ids
+            .iter()
+            .rposition(|i| i.starts_with("minecraft:brewing/"))
+            .unwrap();
+        let stand = ids
+            .iter()
+            .position(|i| *i == "minecraft:brewing_stand")
+            .unwrap();
+        assert!(brewing < stand, "{version}");
+        // Spot values: the stick recipe makes four sticks, and the 26.4-only
+        // calcite pillar and ice-ball brewing recipes exist only in 26.4.
+        let stick = manager
+            .get(manager.by_id("minecraft:stick").unwrap())
+            .unwrap();
+        let super::RecipeKind::Shaped(shaped) = &stick.kind else {
+            panic!("the stick recipe is shaped")
+        };
+        assert_eq!(shaped.result.item.name(), "minecraft:stick");
+        assert_eq!(shaped.result.count, 4);
+        let calcite = manager.by_id("minecraft:calcite_pillar").is_some();
+        let ice_ball = manager
+            .by_id("minecraft:brewing/potion_awkward_ice_ball")
+            .is_some();
+        assert_eq!(
+            calcite,
+            version == plank_data::GameVersion::V26_4,
+            "{version}"
+        );
+        assert_eq!(
+            ice_ball,
+            version == plank_data::GameVersion::V26_4,
+            "{version}"
+        );
+    }
+}
+
+/// Concurrent first use decodes each manager once: every thread released
+/// together at the barrier gets the very same manager for both releases, and
+/// none loses the hand-over race to a "read before it was installed" panic.
+/// Under nextest this test runs in its own process, so the managers really are
+/// undecoded when the threads start; nothing here may decode one before the
+/// barrier (installing the texts is fine, and is what lets the threads meet in
+/// the decode itself).
+#[test]
+fn concurrent_first_use_decodes_one_manager_per_version() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    let barrier = std::sync::Barrier::new(8);
+    let results: Vec<[&'static super::RecipeManager; 2]> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    [
+                        super::manager_of(plank_data::GameVersion::V26_3),
+                        super::manager_of(plank_data::GameVersion::V26_4),
+                    ]
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a decoding thread panicked"))
+            .collect()
+    });
+    for version in 0..2 {
+        for result in &results[1..] {
+            assert!(
+                std::ptr::eq(results[0][version], result[version]),
+                "version index {version}: threads got different managers"
+            );
+        }
+    }
+    assert!(!std::ptr::eq(results[0][0], results[0][1]));
+}
+
+/// The start-up validation proves every installed recipe decodes without
+/// building (or keeping) a manager: after it, no manager stands yet, and the
+/// first use builds it from the same compact block.
+#[test]
+fn start_validation_decodes_without_building_a_manager() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    for version in plank_data::game_version::ALL {
+        super::validate_recipes(version).unwrap();
+        assert!(
+            super::manager_slot(version).get().is_none(),
+            "{version}: validation must not build the manager"
+        );
+        let manager = super::manager_of(version);
+        assert!(manager.by_id("minecraft:stick").is_some(), "{version}");
+        assert!(
+            super::manager_slot(version).get().is_some(),
+            "{version}: first use builds the manager"
+        );
+    }
+}
+
+/// A recipe that does not decode fails the validation with an error naming it.
+/// (Own process under nextest, so no manager stands for the version yet.)
+#[test]
+fn start_validation_names_the_recipe_that_does_not_decode() {
+    let bad = vec![(
+        "minecraft:bad_recipe".to_owned(),
+        "{\"type\":\"minecraft:crafting_shaped\",\"key\":{\"#\":\"minecraft:stick\"},\
+         \"pattern\":[\"#\"]}"
+            .to_owned(),
+    )];
+    assert!(plank_data::recipes::install_recipes(
+        plank_data::GameVersion::V26_3,
+        bad
+    ));
+    let error = super::validate_recipes(plank_data::GameVersion::V26_3).unwrap_err();
+    assert!(error.contains("minecraft:bad_recipe"), "{error}");
+}
+
+/// The start-up validation waits for a first decode that is running for another server
+/// of the same process. In the middle of that decode the block is already taken and no
+/// manager stands yet; a validation that looked then would find neither. Here the decode
+/// is held at exactly that point, and the validation must come out with the manager the
+/// decode published, without asking for the recipes again. (Own process under nextest.)
+#[test]
+fn start_validation_waits_for_a_running_first_decode() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    let version = plank_data::GameVersion::V26_3;
+    let decoding = super::build_lock(version).lock().unwrap();
+    let block = plank_data::recipes::take_recipes(version).expect("installed");
+    std::thread::scope(|scope| {
+        let (entering, entered) = std::sync::mpsc::channel();
+        let validation = scope.spawn(move || {
+            entering.send(()).unwrap();
+            super::validate_recipes(version)
+        });
+        entered.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let built = plank_data::game_data::with_version(version, || {
+            super::RecipeManager::from_entries(plank_data::packed::unpack_entries(&block))
+        })
+        .unwrap();
+        assert!(super::manager_slot(version).set(built).is_ok());
+        drop(decoding);
+        validation.join().unwrap().unwrap();
+    });
+    assert!(
+        !plank_data::recipes::recipes_installed(version),
+        "the validation looked for the recipes while they were being decoded"
+    );
+}
+
+/// Every recipe's id and content, in manager order, through one digest per release. The
+/// expected digests were computed from the recipe tables that were committed before the
+/// recipes were read from the server jar, not from what the loader gives.
+#[test]
+fn recipes_keep_the_ids_content_and_order_of_the_former_tables() {
+    for (version, count, expected) in [
+        (
+            plank_data::GameVersion::V26_3,
+            2042,
+            "84dd0af20aa55ecef3930f579590da800789de6db2cd31b22c1056451aa621c1",
+        ),
+        (
+            plank_data::GameVersion::V26_4,
+            2107,
+            "6053348ff89bac8b8cec9eb441bffd9f8334aa45a6fd4acdbe8bc9ac37181949",
+        ),
+    ] {
+        let release = plank_mojang::game_version(version.name()).expect("a listed release");
+        let texts: std::collections::HashMap<String, String> =
+            plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data")
+                .recipes
+                .into_iter()
+                .collect();
+        let recipes = super::manager_of(version).recipes();
+        assert_eq!(recipes.len(), count, "{version}");
+        assert_eq!(texts.len(), count, "{version}");
+        let mut hash = Sha256::new();
+        for recipe in recipes {
+            hash.update(format!("{}\n{}\n", recipe.id, texts[&recipe.id]));
+        }
+        assert_eq!(format!("{:x}", hash.finalize()), expected, "{version}");
+    }
 }
 
 #[test]

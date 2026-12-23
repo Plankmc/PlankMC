@@ -28,7 +28,7 @@ use plank_world::BlockEntity;
 
 use super::components::{block_entity_components, slots_of};
 use super::eval::{LootContext, generate};
-use super::random::{LegacyRandom, RandomSequences, RandomSource};
+use super::random::{LegacyRandom, RandomSource};
 use super::{LootTable, block_table};
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
@@ -39,22 +39,19 @@ pub const ITEM_SIZE: f64 = 0.25;
 /// `ItemEntity.setDefaultPickUpDelay`.
 pub const DEFAULT_PICKUP_DELAY: i32 = 10;
 
-/// The random state drops draw from: the level's random and its loot random sequences.
+/// The level random drops draw from. Loot rolls from the table's random sequence in the
+/// server's one store ([`crate::world::WorldContext::loot_sequences`]).
 #[derive(Debug, Clone)]
 pub struct DropRandom {
     /// The level's random (`Level.random`).
     pub level: LegacyRandom,
-    /// The random sequences of loot tables.
-    pub sequences: RandomSequences,
 }
 
 impl DropRandom {
-    /// Random state for a world with `world_seed`; `level_seed` seeds the level's random
-    /// (vanilla seeds it from the clock).
-    pub fn new(world_seed: i64, level_seed: i64) -> Self {
+    /// `level_seed` seeds the level's random (vanilla seeds it from the clock).
+    pub fn new(level_seed: i64) -> Self {
         Self {
             level: LegacyRandom::new(level_seed),
-            sequences: RandomSequences::new(world_seed),
         }
     }
 }
@@ -78,7 +75,7 @@ impl Breaker<'_> {
 
 /// `Block.getDrops`: the stacks the loot table of `state` gives.
 pub fn block_drops(
-    world: &dyn BlockWorld,
+    world: &mut dyn BlockWorld,
     random: &mut DropRandom,
     pos: BlockPos,
     state: u16,
@@ -88,13 +85,19 @@ pub fn block_drops(
     let Some(table) = block_table(state) else {
         return Vec::new();
     };
-    roll(table, world, random, pos, state, block_entity, breaker)
+    let run = |world: &dyn BlockWorld, random: &mut dyn RandomSource| {
+        roll(table, world, random, pos, state, block_entity, breaker)
+    };
+    match &table.random_sequence {
+        Some(id) => super::with_sequence(world, id, run),
+        None => run(world.as_dyn(), &mut random.level),
+    }
 }
 
 fn roll(
     table: &LootTable,
     world: &dyn BlockWorld,
-    random: &mut DropRandom,
+    random: &mut dyn RandomSource,
     pos: BlockPos,
     state: u16,
     block_entity: Option<&BlockEntity>,
@@ -110,10 +113,7 @@ fn roll(
         luck: 0.0,
         maps: world.exploration_maps(),
     };
-    match &table.random_sequence {
-        Some(id) => generate(table, &ctx, random.sequences.get(id)),
-        None => generate(table, &ctx, &mut random.level),
-    }
+    generate(table, &ctx, random)
 }
 
 /// `Block.dropResources(state, level, pos, blockEntity, breaker, tool)`: the drops, each
@@ -133,7 +133,7 @@ pub fn drop_resources(
     let sampled = breaker
         .entity
         .map(|_| block_experience(&mut random.level, state, breaker.tool));
-    let stacks = block_drops(world.as_dyn(), random, pos, state, block_entity, breaker);
+    let stacks = block_drops(world, random, pos, state, block_entity, breaker);
     for stack in stacks {
         if let Some(event) = pop_resource(&mut random.level, pos, stack, block_drops_rule) {
             world.context().events.push(event);
@@ -550,7 +550,7 @@ pub fn resolve_drop_resources(
             out.extend(world.context().events.drain());
         }
         let stacks = block_drops(
-            world.as_dyn(),
+            world,
             random,
             pos,
             state,
@@ -654,7 +654,7 @@ mod experience_tests {
         // the item goes to the outbox, the award after it.
         for seed in 0..20 {
             let mut world = MemoryWorld::new();
-            let mut random = DropRandom::new(5, seed);
+            let mut random = DropRandom::new(seed);
             let expected = 3 + random.level.clone().next_int_bounded(5);
             let breaker = Breaker {
                 entity: Some(1),
@@ -675,7 +675,7 @@ mod experience_tests {
                 block_entity: None,
                 breaker: None,
             });
-            let mut random = DropRandom::new(5, seed);
+            let mut random = DropRandom::new(seed);
             let mut level = random.level.clone();
             let diamond = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 1);
             let _ = pop_resource(&mut level, pos, diamond, true);
@@ -690,7 +690,7 @@ mod experience_tests {
         }
         // `block_drops` off: neither items nor orbs; a block without a provider: no draw.
         let mut world = MemoryWorld::new();
-        let mut random = DropRandom::new(5, 1);
+        let mut random = DropRandom::new(1);
         let breaker = Breaker {
             entity: Some(1),
             tool: &pickaxe,
@@ -739,7 +739,7 @@ mod experience_tests {
         }
         // A silk-touch break pops the ore itself and no orb.
         let mut world = MemoryWorld::new();
-        let mut random = DropRandom::new(5, 3);
+        let mut random = DropRandom::new(3);
         let breaker = Breaker {
             entity: Some(1),
             tool: &silk,

@@ -413,7 +413,6 @@ impl ServerState {
                 signs: &mut interaction.signs,
                 random: &mut interaction.random.level,
                 containers: &mut hook,
-                sequences: Some(&mut interaction.random.sequences),
                 hotbar: hotbar.as_mut(),
             };
             f(&mut world, &mut context)

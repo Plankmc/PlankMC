@@ -136,7 +136,7 @@ impl BlockChanges {
 
     /// Hands what the levels share to `incoming`, the level the game is about to work on
     /// (`game::levels`): the game-rule snapshot, the crossbow sound flags, the statistics
-    /// port, the acknowledgements waiting for the end of the tick and the debug audience (the
+    /// port, the loot random sequences, the acknowledgements waiting for the end of the tick and the debug audience (the
     /// test probe too).
     pub fn hand_over_shared(&mut self, incoming: &mut Self) {
         let (from, to) = (&mut self.context, &mut incoming.context);
@@ -147,6 +147,9 @@ impl BlockChanges {
         );
         std::mem::swap(&mut from.crossbow_sounds, &mut to.crossbow_sounds);
         std::mem::swap(&mut from.award, &mut to.award);
+        // `MinecraftServer.randomSequences`: one store for every level. Levels tick one after
+        // the other on the game thread, so the level worked on has it.
+        std::mem::swap(&mut from.loot_sequences, &mut to.loot_sequences);
         std::mem::swap(&mut self.acks, &mut incoming.acks);
         std::mem::swap(&mut self.debug_audience, &mut incoming.debug_audience);
         #[cfg(test)]
@@ -897,6 +900,63 @@ impl ServerState {
         self.level_inputs_inner(true)
     }
 
+    /// Brings [`plank_game::world::WorldContext::away_players`] in step with the players of
+    /// the other levels (`PlayerList.getPlayer` finds a player in any level, parked ones too).
+    /// It runs for every level view, so no death can read an earlier state of them: the
+    /// entries are written over in place, and a main-hand stack is cloned only when it
+    /// differs from the entry's.
+    fn sync_away_players(&mut self) {
+        let level = self.world.level;
+        let away = &mut self.block_changes.context.away_players;
+        let mut count = 0;
+        for (connection, player) in self.players.iter().chain(self.levels.away.iter()) {
+            if player.level() == level || player.is_disconnected() {
+                continue;
+            }
+            let sneaking = self.tracking.is_crouching(*connection);
+            let height = if player.in_low_pose() {
+                LOW_HEIGHT
+            } else if sneaking {
+                CROUCHING_HEIGHT
+            } else {
+                PLAYER_HEIGHT
+            };
+            let game_mode = player.game_mode();
+            let hand = player.inventory().items.main_hand().stack();
+            let same_hand = away.get(count).is_some_and(|entry| {
+                hand.map_or_else(
+                    || entry.main_hand.is_empty(),
+                    |hand| *hand == entry.main_hand,
+                )
+            });
+            let main_hand = if same_hand {
+                std::mem::take(&mut away[count].main_hand)
+            } else {
+                hand.cloned().unwrap_or_default()
+            };
+            let entry = plank_game::world::AwayPlayer {
+                uuid: player.uuid().as_u128(),
+                entity_id: player.entity_id(),
+                luck: player.living().luck(),
+                feet: player.pos(),
+                half_width: PLAYER_HALF_WIDTH,
+                height,
+                on_ground: player.facts_on_ground(),
+                sneaking,
+                creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
+                game_mode,
+                input: player.ride_input(),
+                main_hand,
+            };
+            match away.get_mut(count) {
+                Some(slot) => *slot = entry,
+                None => away.push(entry),
+            }
+            count += 1;
+        }
+        away.truncate(count);
+    }
+
     /// [`ServerState::level_inputs`], building the players' facts only when
     /// `rebuild_players`: the living tick hands its own facts to the view
     /// ([`ServerState::level_blocks_with_players`]) and discards this snapshot's, so
@@ -907,6 +967,7 @@ impl ServerState {
         self.refresh_difficulty();
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
+        self.sync_away_players();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
         let players = if rebuild_players {
             self.refresh_spawn_protections_cache();
@@ -1064,6 +1125,7 @@ fn player_snapshot(
                         .living()
                         .attributes
                         .value("minecraft:block_interaction_range"),
+                    luck: player.living().luck(),
                     team: teams.member_id(player.name()),
                     entity_id: player.entity_id(),
                     view_distance: player.view().radius,
@@ -1155,6 +1217,7 @@ pub(crate) fn player_snapshot_full(
                     .living()
                     .attributes
                     .value("minecraft:block_interaction_range"),
+                luck: player.living().luck(),
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
                 view_distance: player.view().radius,

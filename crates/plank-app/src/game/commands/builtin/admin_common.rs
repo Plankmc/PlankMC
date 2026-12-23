@@ -190,6 +190,12 @@ pub(crate) fn level_names() -> Vec<String> {
     })
 }
 
+/// Whether the command is being parsed for tab completion (inside
+/// [`with_suggestion_data`]).
+pub(crate) fn suggesting() -> bool {
+    SUGGESTION_DATA.with(|slot| slot.borrow().is_some())
+}
+
 /// The random sequence ids of the current suggestion snapshot (none outside
 /// [`with_suggestion_data`]): what `/random` sequence arguments suggest.
 pub(crate) fn random_sequence_names() -> Vec<String> {

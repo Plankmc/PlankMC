@@ -32,6 +32,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::moving::MovingPiston;
 use crate::blocks::families::state::{get_dir, name, with_bool, with_dir};
+use crate::entity::activation::SLIME_KEEP_ALIVE;
 use crate::entity::events::EntityEvent;
 use crate::entity::index::IndexEntry;
 use crate::entity::physics::collide::strict_intersects;
@@ -383,6 +384,11 @@ pub fn move_collided_entities(
                     _ => motion.z = f64::from(s[2]),
                 }
             }
+            world
+                .context()
+                .entities
+                .activation
+                .keep_alive_for(id, SLIME_KEEP_ALIVE);
         }
         let Some(entity_box) = box_of(world.as_dyn(), entry) else {
             continue;
@@ -686,6 +692,20 @@ mod tests {
         assert!((moved.x - 5.5).abs() < 1e-9, "{moved:?}");
         assert!((moved.y - 64.0).abs() < 1e-9, "{moved:?}");
         assert!((moved.z - 0.5).abs() < 1e-9, "{moved:?}");
+    }
+
+    /// A slime block moving near an entity keeps it active for 10 ticks, push or no push.
+    #[test]
+    fn a_slime_launch_keeps_the_entity_active() {
+        let mut world = MemoryWorld::new();
+        let (pos, piston) = moving(&mut world, s("slime_block"), Direction::East);
+        // In the moving block's area, behind its leading face.
+        let item = item_at(&mut world, Vec3::new(0.5, 64.0, 0.5));
+        world.context().entities.activation.set_server_tick(40);
+        move_collided_entities(&mut world, pos, 0.5, &piston);
+        let kept = world.context_ref().entities.activation.entity(item);
+        assert!(kept.immunity_tick >= 50, "{kept:?}");
+        assert!(kept.activated_tick >= 50, "{kept:?}");
     }
 
     /// D40: a moving slime block sets the motion on its axis (not for players); a moving honey
