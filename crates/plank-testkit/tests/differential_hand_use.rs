@@ -30,7 +30,7 @@ use plank_testkit::interaction::face_centre;
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup,
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup, without_data_entry,
 };
 
 /// `Direction` ids of the wire.
@@ -42,10 +42,14 @@ const NORTH: u8 = 2;
 const GROUND: BlockPos = BlockPos::new(10, -61, 8);
 
 /// A line of the trace: sounds lose their drawn pitch, spawns their drawn position; motion
-/// is left out.
+/// is left out, and what a random decides of a fish from a bucket (its splash, and the
+/// left hand of its mob flags).
 fn line(l: &str) -> Option<String> {
-    if is_pickup(l) {
+    if is_pickup(l) || l.starts_with("sound entity.generic.splash ambient ") {
         return None;
+    }
+    if l.starts_with("entity_data ") {
+        return Some(without_data_entry(l, "15"));
     }
     if let Some(rest) = l.strip_prefix("sound ") {
         let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
@@ -92,18 +96,16 @@ async fn use_air(lab: &mut Lab<'_>, label: &str, pitch: f32) -> Result<()> {
     lab.steps(label, 3).await
 }
 
-/// A right click on a block: the click on it, then the use of the item.
+/// A right click on a block: the click on it, then the use of the item, each in a record of
+/// its own so that the second answer cannot fall on either side of the first one's end.
 async fn click(lab: &mut Lab<'_>, label: &str, pos: BlockPos, face: u8, pitch: f32) -> Result<()> {
     let marks = lab.s.begin();
-    let session = lab.s.session(ALPHA)?;
-    session
+    lab.s
+        .session(ALPHA)?
         .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
         .await?;
-    session
-        .use_item(InteractionHand::MainHand, 0.0, pitch)
-        .await?;
     lab.s.end(label, &marks).await?;
-    lab.steps(label, 3).await
+    use_air(lab, label, pitch).await
 }
 
 /// Adds the answer of a command to the compared lines.
@@ -168,7 +170,8 @@ async fn boats(lab: &mut Lab<'_>) -> Result<()> {
     click(lab, "a raft", GROUND, UP, 35.0).await?;
     let from = part(lab, "raft", from).await?;
 
-    lab.cmd("summon minecraft:cow 10.5 -60 8.8 {NoAI:1b,Silent:1b}")
+    // Labelled, so that its packets do not depend on the entity ids.
+    lab.summon("cow", "cow", [10.5, -60.0, 8.8], "{NoAI:1b,Silent:1b}")
         .await?;
     hold(lab, "oak_boat").await?;
     click(lab, "into a cow", GROUND, UP, 35.0).await?;
@@ -228,6 +231,8 @@ async fn items(lab: &mut Lab<'_>) -> Result<()> {
         hold(lab, bucket).await?;
         click(lab, "pour", wall, NORTH, 35.0).await?;
         lab.cmd("kill @e[type=!minecraft:player]").await?;
+        // A killed fish still flops while it dies.
+        lab.steps("gone", 25).await?;
         hold(lab, "bucket").await?;
         use_air(lab, "take back", 35.0).await?;
         lab.cmd("setblock 10 -61 8 minecraft:air").await?;
