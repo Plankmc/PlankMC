@@ -65,6 +65,7 @@ mod differential_save;
 mod differential_sculk;
 mod differential_signed_chat;
 mod differential_sleep;
+mod differential_spawn_dimension;
 mod differential_spawning;
 mod differential_statics;
 mod differential_statistics;
