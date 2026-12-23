@@ -1,19 +1,20 @@
 //! Tridents (M10b design B36; X1 S14): the start refusal, the throw, Riptide and its spin.
 
+use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
 use super::bow::store_weapon;
 use super::{Archer, EYE_OFFSET, enchantment_level, fresh_projectile, kind_mut, sound_on_entity};
-use crate::entity::EntityRef;
-use crate::entity::events::EntityEvent;
+use crate::entity::index::IndexEntry;
 use crate::entity::physics::collide::floor;
 use crate::entity::projectile::shoot::{shoot_from_rotation, spawn_projectile};
 use crate::entity::projectile::{Pickup, ProjectileKind};
+use crate::entity::static_entity::armor_stand;
+use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::item_use::LONG_USE;
 use crate::interaction::place_context::{mth_cos, mth_sin};
 use crate::inventory::durability::is_damageable;
-use crate::living::damage::DamageSource;
 use crate::living::{LivingCtx, LivingState};
 use crate::world::BlockWorld;
 
@@ -140,6 +141,7 @@ pub(super) fn release(
     hurt_without_breaking(&mut weapon, archer.infinite, ctx.world());
     if spin > 0.0 {
         state.spin_attack_ticks = RIPTIDE_TICKS;
+        state.spin_attack_item = weapon.clone();
         state.use_state.flags |= SPIN_FLAG;
         // `player.push(xd, yd, zd)`: the look scaled to the spin strength.
         let push = riptide_push(archer.yaw, archer.pitch, spin);
@@ -226,51 +228,56 @@ fn riptide_push(yaw: f32, pitch: f32, strength: f32) -> Vec3 {
     )
 }
 
-/// See [`super::spin_attack_tick`]: the countdown; the first other living player (alive, no
-/// spectator) whose box touches the spinning player's box takes a `player_attack` of 8 and
-/// ends the spin; at the end, living flag bit 4 is cleared.
-pub(super) fn spin_attack_tick(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+/// See [`super::spin_attack_tick`].
+pub(super) fn spin_attack_tick(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    swept: &Aabb,
+    horizontal_collision: bool,
+) -> Option<EntityRef> {
     if state.spin_attack_ticks <= 0 {
-        return;
+        return None;
     }
     state.spin_attack_ticks -= 1;
-    let id = ctx.entity_id();
+    let own = ctx.entity_id();
     let world = ctx.world();
     let players = world.players();
-    let own = players
-        .iter()
-        .find(|p| p.entity_id == id)
-        .map(|p| p.bounding_box);
-    let victim = own.and_then(|own| {
-        players
-            .iter()
-            .filter(|p| p.entity_id != id && p.alive && !p.spectator)
-            .find(|p| intersects(&own, &p.bounding_box))
-            .map(|p| p.entity_id)
-    });
-    if let Some(target) = victim {
-        let source = DamageSource {
-            direct: Some(EntityRef::Player(id)),
-            causing: Some(EntityRef::Player(id)),
-            ..DamageSource::of("minecraft:player_attack")
-        };
-        world
-            .context()
-            .events
+    // `getEntities(this, box)`: everything but the spinner and spectators, in query order.
+    let found = world
+        .context_ref()
+        .entities
+        .query(swept, |entry| match entry {
+            IndexEntry::Player(id) => {
+                id != own && !players.iter().any(|p| p.entity_id == id && p.spectator)
+            }
+            IndexEntry::Entity(_) => true,
+        });
+    let living = found.iter().find_map(|entry| match *entry {
+        IndexEntry::Player(id) => Some(EntityRef::Player(id)),
+        IndexEntry::Entity(id) => world
+            .context_ref()
             .entities
-            .push(EntityEvent::PlayerHurt {
-                target,
-                source,
-                amount: SPIN_ATTACK_DAMAGE,
-            });
+            .get(id)
+            .filter(|e| matches!(e.kind, EntityKind::Mob(_)) || armor_stand::is_armor_stand(e))
+            .map(|_| EntityRef::Stored(id)),
+    });
+    if living.is_some() {
+        state.spin_attack_ticks = 0;
+        return living;
+    }
+    // A wall only ends a spin that met nothing at all.
+    if found.is_empty() && horizontal_collision {
         state.spin_attack_ticks = 0;
     }
-    if state.spin_attack_ticks <= 0 {
-        state.use_state.flags &= !SPIN_FLAG;
-    }
+    finish_spin(state);
+    None
 }
 
-/// `AABB.intersects`.
-fn intersects(a: &[f64; 6], b: &[f64; 6]) -> bool {
-    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+/// The end of `checkAutoSpinAttack`: a spin with no ticks left clears living flag bit 4 and
+/// gives the trident up as the weapon.
+pub(super) fn finish_spin(state: &mut LivingState) {
+    if state.spin_attack_ticks <= 0 {
+        state.use_state.flags &= !SPIN_FLAG;
+        state.spin_attack_item = ItemStack::EMPTY;
+    }
 }

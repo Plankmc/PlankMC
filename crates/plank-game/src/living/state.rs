@@ -128,6 +128,9 @@ pub struct LivingState {
     pub impulse: ImpulseContext,
     /// `autoSpinAttackTicks`: the Riptide spin left (M10b B36; living flag bit 4, pose 4).
     pub spin_attack_ticks: i32,
+    /// `autoSpinAttackItemStack`: the trident of the spin, the player's weapon until it ends
+    /// (empty without a spin; not saved).
+    pub spin_attack_item: plank_items::ItemStack,
     /// The weapons' memory: Wind Burst's queued bursts, the kinetic charge's contacts (M10b
     /// B44, B46; not saved).
     pub weapons: crate::combat::attack::WeaponMemory,
@@ -204,11 +207,12 @@ impl LivingState {
             experience: Experience::default(),
             respawn: RespawnData::default(),
             arrow_count: 0,
+            stinger_count: 0,
+            remove_stinger_time: 0,
             remove_arrow_time: 0,
             impulse: ImpulseContext::default(),
             spin_attack_ticks: 0,
-            stinger_count: 0,
-            remove_stinger_time: 0,
+            spin_attack_item: plank_items::ItemStack::EMPTY,
             weapons: crate::combat::attack::WeaponMemory::default(),
             fall_flying: false,
             fall_fly_ticks: 0,

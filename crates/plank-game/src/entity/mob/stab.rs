@@ -96,6 +96,7 @@ fn kinetic_attacker(cx: &MobCtx<'_>) -> KineticAttacker {
         known_lateral_speed_sqr: 0.0,
         movement_speed: attributes.value(names::MOVEMENT_SPEED),
         fall_flying: false,
+        main_hand: None,
     };
     KineticAttacker {
         stab: StabAttacker {

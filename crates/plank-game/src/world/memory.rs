@@ -985,6 +985,7 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per player change")]
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         let Some(target) = self.players.get_mut(&player) else {
             return;
@@ -998,6 +999,7 @@ impl PlayerPort for MemoryPlayers {
                 crate::living::tick::ignite_for_ticks(&mut target.state, ticks);
             }
             PlayerChange::AddArrow => target.state.arrow_count += 1,
+            PlayerChange::AddStinger => target.state.stinger_count += 1,
             PlayerChange::AddEffect { effect, source } => {
                 add_effect_to(target, world, player, effect, source);
             }
@@ -1010,7 +1012,6 @@ impl PlayerPort for MemoryPlayers {
             } => {
                 let damage = source
                     .map(|direct| crate::entity::potion_targets::indirect_magic(direct, owner));
-    #[allow(clippy::too_many_lines, reason = "one arm per player change")]
                 let mut ctx = MemoryLivingCtx {
                     world,
                     id: player,
@@ -1024,7 +1025,6 @@ impl PlayerPort for MemoryPlayers {
                 };
                 crate::living::effects::behaviour::apply_instant_from(
                     &mut target.state,
-            PlayerChange::AddStinger => target.state.stinger_count += 1,
                     &mut ctx,
                     effect,
                     amplifier,

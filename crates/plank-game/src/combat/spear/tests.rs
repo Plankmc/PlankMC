@@ -40,6 +40,7 @@ fn jabber(weapon: ItemStack) -> StabAttacker {
             known_lateral_speed_sqr: 0.0,
             movement_speed: 0.1,
             fall_flying: false,
+            main_hand: None,
         },
         eyes: Vec3::new(0.5, Y + 1.62, 0.5),
         look: view_vector(0.0, -90.0),

@@ -1179,3 +1179,122 @@ fn damage_dealt_reaches_its_objective() {
         ));
     assert_eq!(used, 1, "the weapon's use");
 }
+
+/// A scene where Alpha stands in water, facing east, ready to release a Riptide I trident
+/// held in `slot`.
+fn riptide_scene(slot: &str) -> Scene {
+    let mut scene = Scene::new(30.5);
+    scene.console("setblock 0 -60 0 minecraft:water");
+    scene.console(&format!(
+        "item replace entity Alpha {slot} with \
+         minecraft:trident[minecraft:enchantments={{\"minecraft:riptide\":1}}]"
+    ));
+    scene.charge(30);
+    scene
+}
+
+/// Uses the trident for twelve ticks, releases it and runs the release's tick.
+fn riptide(scene: &mut Scene, hand: play::InteractionHand) {
+    scene.send(
+        1,
+        play::Serverbound::UseItem(play::UseItem {
+            hand,
+            sequence: VarInt(1),
+            yaw: -90.0,
+            pitch: 0.0,
+        }),
+    );
+    scene.ticks(12);
+    scene.send(
+        1,
+        play::Serverbound::PlayerAction(play::PlayerAction {
+            action: play::PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(2),
+        }),
+    );
+    assert_eq!(
+        scene.state.players[&1].living().spin_attack_ticks,
+        20,
+        "the spin started"
+    );
+    scene.ticks(1);
+}
+
+fn summon_husk(scene: &mut Scene, x: f64) -> i32 {
+    scene.console(&format!(
+        "summon minecraft:husk {x} -60 0.5 {{NoAI:1b,NoGravity:1b,Silent:1b}}"
+    ));
+    let husk = i32::from(entity_type_id("minecraft:husk").unwrap());
+    scene
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == husk)
+        .unwrap()
+        .base
+        .id
+}
+
+/// `LivingEntity.checkAutoSpinAttack` with `Player.attack`: the spin hits a mob for 8 (less
+/// the husk's armour), ends, turns the motion back and wears the trident.
+#[test]
+fn a_riptide_spin_attacks_a_mob() {
+    for (slot, hand) in [
+        ("weapon.mainhand", play::InteractionHand::MainHand),
+        ("weapon.offhand", play::InteractionHand::OffHand),
+    ] {
+        let mut scene = riptide_scene(slot);
+        if hand == play::InteractionHand::OffHand {
+            scene.hold(1, stack("minecraft:iron_sword"));
+            scene.charge(30);
+        }
+        let husk = summon_husk(&mut scene, 2.0);
+        riptide(&mut scene, hand);
+        let health = scene.state.mob_health(husk).unwrap();
+        assert!(health > 12.0 && health < 12.3, "{slot}: {health}");
+        let player = &scene.state.players[&1];
+        assert_eq!(player.living().spin_attack_ticks, 0, "{slot}");
+        assert!(!player.is_auto_spin_attack(), "{slot}");
+        assert!(player.vitals().body.motion.x < 0.0, "{slot}");
+        let trident = if hand == play::InteractionHand::OffHand {
+            assert_eq!(player.main_hand_stack().damage(), 0, "the sword is unused");
+            player.off_hand_stack()
+        } else {
+            player.main_hand_stack()
+        };
+        // One point for the release, one for the hit.
+        assert_eq!(trident.damage(), 2, "{slot}");
+    }
+}
+
+/// Out of the travel's box a mob is not touched and the spin goes on; a wall ends it.
+#[test]
+fn a_riptide_spin_misses_a_far_mob_and_stops_on_a_wall() {
+    let mut scene = riptide_scene("weapon.mainhand");
+    let husk = summon_husk(&mut scene, 9.0);
+    riptide(&mut scene, play::InteractionHand::MainHand);
+    assert_eq!(scene.state.mob_health(husk), Some(20.0));
+    assert_eq!(scene.state.players[&1].living().spin_attack_ticks, 19);
+
+    let mut scene = riptide_scene("weapon.mainhand");
+    scene.console("fill 1 -60 0 1 -59 0 minecraft:stone");
+    riptide(&mut scene, play::InteractionHand::MainHand);
+    let player = &scene.state.players[&1];
+    assert_eq!(player.living().spin_attack_ticks, 0);
+    assert!(!player.is_auto_spin_attack());
+}
+
+/// The same attack on a player.
+#[test]
+fn a_riptide_spin_attacks_a_player() {
+    let mut scene = riptide_scene("weapon.mainhand");
+    scene.console("tp Bravo 2.0 -60 0.5");
+    riptide(&mut scene, play::InteractionHand::MainHand);
+    let health = scene.state.players[&2].living().health;
+    assert!(health > 11.9 && health < 12.1, "{health}");
+    assert_eq!(scene.state.players[&1].living().spin_attack_ticks, 0);
+}

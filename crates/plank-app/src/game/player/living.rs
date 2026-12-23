@@ -20,9 +20,10 @@
 //! rules the player's UUID, pitch, eyes, known movement and inventory (ammunition); the living
 //! events of shields, spears and the mace become packets (an item cooldown, a stopped use, a
 //! sound to the others, a motion to the trackers only); the touch takes arrows after the orbs
-//! (`entities::arrows`); the living tick counts down the impulse grace and runs the Riptide
-//! spin; the synched values carry the stuck arrows (index 12); the impulse context's keys are
-//! the living state's; the save document gets the player's pearls (`player/pearls.rs`).
+//! (`entities::arrows`); the living tick counts down the impulse grace (the Riptide spin runs
+//! after the server travel, `player/movement.rs`); the synched values carry the stuck arrows
+//! and stingers (indices 12 and 13); the impulse context's keys are the living state's; the
+//! save document gets the player's pearls (`player/pearls.rs`).
 
 use crate::game::levels::holding_player;
 use std::sync::Arc;
@@ -651,8 +652,8 @@ impl Player {
         let effects = self.living.effects.data();
         LivingData {
             arrow_count: self.living.arrow_count,
-            health: self.living.health,
             stinger_count: self.living.stinger_count,
+            health: self.living.health,
             absorption: self.living.absorption,
             air: self.living.air,
             ticks_frozen: self.living.ticks_frozen,
@@ -1078,9 +1079,8 @@ impl ServerState {
         let mark = self.outbox_len();
         let outcome = self.with_player_living(connection, facts, |state, body, ctx| {
             let report = tick::player_tick(state, body, ctx, &input);
-            // M10b (B29, B36): the impulse grace and the Riptide spin.
+            // M10b (B29): the impulse grace. The Riptide spin runs after the server travel.
             state.impulse.tick();
-            plank_game::interaction::shoot::spin_attack_tick(state, ctx);
             // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
             plank_game::combat::mace::explode_pending(state, ctx);
             report

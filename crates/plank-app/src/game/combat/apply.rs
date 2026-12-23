@@ -198,15 +198,10 @@ impl ServerState {
             }
             AttackEffect::WeaponDamage { amount } => {
                 // `ItemStack.hurtEnemy`: the weapon's use, then its durability.
-                let used = self.players.get(&connection).map(|player| {
-                    player
-                        .inventory()
-                        .items
-                        .main_hand_stack()
-                        .item()
-                        .name()
-                        .to_owned()
-                });
+                let used = self
+                    .players
+                    .get(&connection)
+                    .map(|player| player.weapon_stack().item().name().to_owned());
                 if let Some(item) = used {
                     self.award_stat(
                         connection,
@@ -214,7 +209,7 @@ impl ServerState {
                         1,
                     );
                 }
-                self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
+                self.wear_weapon(connection, amount);
             }
             AttackEffect::DamageIndicators { pos, .. } => match hit {
                 Hurt::Through(hit) => self.damage_indicators(connection, hit, pos),
@@ -311,6 +306,53 @@ impl ServerState {
             AttackEffect::Impulse(impulse) => self.attacker_impulse(connection, impulse),
             AttackEffect::StabSwing => self.tracking.swing_attack(connection, &mut self.players),
         }
+    }
+
+    /// `itemAttackInteraction`'s wear of the attack's weapon: the main hand, or a Riptide
+    /// spin's trident wherever it is now. The spin keeps the worn trident as its weapon.
+    fn wear_weapon(&mut self, connection: ConnectionId, amount: i32) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if !player.is_auto_spin_attack() {
+            self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
+            return;
+        }
+        let weapon = player.weapon_stack();
+        let hand = if weapon == player.main_hand_stack() {
+            Some(EquipmentSlot::Mainhand)
+        } else if weapon == player.off_hand_stack() {
+            Some(EquipmentSlot::Offhand)
+        } else {
+            None
+        };
+        if let Some(slot) = hand {
+            self.damage_equipment(connection, slot, amount);
+            if let Some(player) = self.players.get_mut(&connection) {
+                let worn = if slot == EquipmentSlot::Offhand {
+                    player.off_hand_stack()
+                } else {
+                    player.main_hand_stack()
+                };
+                player.living_mut().spin_attack_item = worn;
+            }
+            return;
+        }
+        // The trident left both hands during the spin.
+        let infinite = player.game_mode() == GameMode::Creative;
+        let random = self.interaction.level_random();
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let items = &mut player.inventory_mut().items;
+        let Some(index) = (0..36).find(|&i| items.stack(i).is_some_and(|stack| stack == weapon))
+        else {
+            return;
+        };
+        let mut worn = weapon;
+        plank_game::inventory::durability::hurt_and_break(&mut worn, amount, infinite, random);
+        items.set_stack(index, worn.clone());
+        player.living_mut().spin_attack_item = worn;
     }
 
     /// `animate` of `target` (1 critical, 2 magic) to the attacker and its trackers.
@@ -748,7 +790,7 @@ impl ServerState {
             return;
         };
         let attacker_id = attacker.entity_id();
-        let weapon = attacker.main_hand_stack();
+        let weapon = attacker.weapon_stack();
         #[allow(
             clippy::cast_possible_truncation,
             reason = "vanilla reads the ratio as a float"
@@ -1014,7 +1056,7 @@ impl ServerState {
             return;
         };
         let attacker_id = attacker.entity_id();
-        let weapon = attacker.main_hand_stack();
+        let weapon = attacker.weapon_stack();
         let victim_pos = facts.pos;
         // M10b B44: Wind Burst reads the attacker's fall distance and flight.
         let mut attacker_facts = EntityFacts::at(EntityRef::Player(attacker_id), attacker.pos());
