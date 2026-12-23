@@ -29,6 +29,7 @@ mod eggs;
 mod food;
 /// The table of the other items.
 mod items;
+mod more;
 mod obstruction;
 mod reach;
 mod scaffolding;

@@ -626,7 +626,7 @@ impl ServerState {
             uuid: uuid.as_u128(),
             mode: player.game_mode(),
             main_hand,
-            secondary_use: player.shift_key_down(),
+            secondary_use: self.tracking.is_holding_shift(connection),
             conditions: DigConditions {
                 attributes: MiningAttributes {
                     // `getAttributeValue` of the live map: `/attribute` writes it, and the

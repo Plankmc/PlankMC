@@ -1180,7 +1180,8 @@ impl Player {
         if self.movement.move_dist <= self.movement.next_step || blocks::is_air(supporting_state) {
             return;
         }
-        let crouching_still = self.crouching() && moved.y == 0.0;
+        // `isCrouching`: the pose, not the key.
+        let crouching_still = self.movement.pose == physics::Pose::Crouching && moved.y == 0.0;
         let swimming = self.movement.swimming;
         let steps_on = |state: u16| {
             !blocks::is_air(state)
@@ -1768,7 +1769,6 @@ impl Player {
 
     /// The player as the fluid scan sees it.
     fn movement_facts(&self, pos: Vec3) -> PlayerFacts {
-        let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
             known_movement: self.movement.vitals.known_movement,
@@ -1795,7 +1795,8 @@ impl Player {
             game_mode: self.game_mode,
             alive: !self.living.is_dead_or_dying(),
             invulnerable_time: self.living.invulnerable_time,
-            sneaking: crouching,
+            // `isShiftKeyDown`, whatever the pose or flight.
+            sneaking: self.movement.shift_key_down,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.facts_on_ground(),
@@ -2188,7 +2189,7 @@ impl ServerState {
         connections.sort_unstable();
         let mut pushed_mobs = false;
         for &connection in &connections {
-            let crouching = self.tracking.is_crouching(connection);
+            let shift_key_down = self.tracking.is_holding_shift(connection);
             let sprinting = self.tracking.is_sprinting(connection);
             let Some(player) = self.players.get_mut(&connection) else {
                 continue;
@@ -2196,7 +2197,7 @@ impl ServerState {
             if player.disconnected {
                 continue;
             }
-            player.set_movement_pose(crouching, sprinting);
+            player.set_movement_pose(shift_key_down, sprinting);
             let moved_to = player.server_travel(&self.world.chunks);
             // M10b FX2: `aiStep`'s `pushEntities` after the travel, from where the travel's
             // move left the player (D24 pushes between players, now at the moved box).

@@ -40,6 +40,7 @@
 
 use plank_game::hooks::InteractAction;
 use plank_game::interaction::clip::{self, ClipFluid};
+use plank_game::interaction::ender_eye;
 use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::{Hand, Placer};
 use plank_game::interaction::rules::SpawnProtection;
@@ -153,6 +154,14 @@ impl ServerState {
             luck: self.luck_of(connection),
             ..ItemUse::new(range)
         };
+        // `EnderEyeItem.use` starts using the eye before it looks for a stronghold, unless
+        // the ray ends on a portal frame.
+        let eye_use = placer.mode != GameMode::Spectator
+            && before.item().name() == "minecraft:ender_eye"
+            && !ender_eye::aims_at_frame(&self.level_blocks(), &placer, range);
+        if eye_use {
+            self.start_item_use(connection, hand, 0);
+        }
         // An item used without a block target never reaches a block's menu.
         let (mut outcome, _) = self.run_use(connection, &placer, |world, context| {
             use_on::use_item_with(world, context, hand, &mut stack, &mut item_use)
@@ -179,7 +188,10 @@ impl ServerState {
         }
         if stack != before {
             self.store_hand_stack(connection, hand, stack);
-            self.sync_inventory_after_use(connection, &placer, hand, &before);
+            // A player who is using the item gets the slot with the next inventory tick.
+            if !eye_use {
+                self.sync_inventory_after_use(connection, &placer, hand, &before);
+            }
         }
         // `success.shouldSwing()`: a predicted swing goes to the trackers only.
         self.swing(connection, hand, outcome.result.swing());

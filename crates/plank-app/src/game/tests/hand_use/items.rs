@@ -481,7 +481,11 @@ fn fluid_cases() -> Vec<Case> {
             "salmon_bucket",
             nothing,
             click_and_use,
-            &[Entities("minecraft:salmon", 1), Held("minecraft:bucket", 1)],
+            &[
+                Entities("minecraft:salmon", 1),
+                Held("minecraft:bucket", 1),
+                Used(1),
+            ],
         ),
         case(
             "pufferfish_bucket",
@@ -490,6 +494,7 @@ fn fluid_cases() -> Vec<Case> {
             &[
                 Entities("minecraft:pufferfish", 1),
                 Held("minecraft:bucket", 1),
+                Used(1),
             ],
         ),
         case(
@@ -499,6 +504,7 @@ fn fluid_cases() -> Vec<Case> {
             &[
                 Entities("minecraft:tropical_fish", 1),
                 Held("minecraft:bucket", 1),
+                Used(1),
             ],
         ),
         case(
@@ -508,6 +514,7 @@ fn fluid_cases() -> Vec<Case> {
             &[
                 Entities("minecraft:axolotl", 1),
                 Held("minecraft:bucket", 1),
+                Used(1),
             ],
         ),
         case(
@@ -517,6 +524,7 @@ fn fluid_cases() -> Vec<Case> {
             &[
                 Entities("minecraft:tadpole", 1),
                 Held("minecraft:bucket", 1),
+                Used(1),
             ],
         ),
         case(
@@ -526,6 +534,7 @@ fn fluid_cases() -> Vec<Case> {
             &[
                 Entities("minecraft:sulfur_cube", 1),
                 Held("minecraft:bucket", 1),
+                Used(1),
             ],
         ),
         case(

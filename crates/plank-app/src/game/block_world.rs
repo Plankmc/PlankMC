@@ -913,10 +913,11 @@ impl ServerState {
             if player.level() == level || player.is_disconnected() {
                 continue;
             }
-            let sneaking = self.tracking.is_crouching(*connection);
+            let crouching = self.tracking.is_crouching(*connection);
+            let sneaking = self.tracking.is_holding_shift(*connection);
             let height = if player.in_low_pose() {
                 LOW_HEIGHT
-            } else if sneaking {
+            } else if crouching {
                 CROUCHING_HEIGHT
             } else {
                 PLAYER_HEIGHT
@@ -1143,7 +1144,7 @@ fn player_snapshot(
                     // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                     alive: !player.is_dead(),
                     invulnerable_time: player.living().invulnerable_time,
-                    sneaking: crouching,
+                    sneaking: tracking.is_holding_shift(connection),
                     creative_flying: game_mode == plank_types::GameMode::Creative
                         && player.is_flying(),
                     spectator: player.is_spectator(),
@@ -1235,7 +1236,7 @@ pub(crate) fn player_snapshot_full(
                 // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                 alive: !player.is_dead(),
                 invulnerable_time: player.living().invulnerable_time,
-                sneaking: crouching,
+                sneaking: tracking.is_holding_shift(connection),
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.facts_on_ground(),

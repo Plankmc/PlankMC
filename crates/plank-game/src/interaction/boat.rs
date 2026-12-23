@@ -22,13 +22,15 @@ use plank_types::Vec3;
 use super::clip::{self, ClipFluid};
 use super::place_context::Placer;
 use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome, player_event_context};
+use crate::entity::collider::collidable;
 use crate::entity::index::IndexEntry;
-use crate::entity::mob::species::Species;
+use crate::entity::mob::push::record_pushable;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::projectile::ProjectileKind;
 use crate::entity::static_entity::{StaticKind, armor_stand};
 use crate::entity::vehicle::record::VehicleKind;
-use crate::entity::{Entity, EntityKind, EntityRef};
+use crate::entity::{Entity, EntityKind};
+use crate::living::travel::on_climbable;
 use crate::world::BlockWorld;
 use crate::world::game_event::GameEvent;
 
@@ -163,21 +165,37 @@ fn entity_in_the_box(world: &dyn BlockWorld, box_: &Aabb) -> bool {
                 && box_[axis + 3] > other[axis] + COLLISION_EPSILON
         })
     };
-    let player_in_it = world
-        .players()
-        .iter()
-        .any(|p| p.alive && !p.spectator && intersects(&p.bounding_box));
+    let player_in_it = world.players().iter().any(|p| {
+        p.alive && !p.spectator && !on_climbable(world, p.feet) && intersects(&p.bounding_box)
+    });
     player_in_it
         || !world
             .context_ref()
             .entities
             .entities_in(box_, |entity| {
-                crate::entity::vehicle::minecart::is_pushable(entity)
-                    && !matches!(&entity.kind, EntityKind::Mob(mob)
-                        if matches!(mob.species, Species::Bat(_)))
-                    && intersects(&entity.bounding_box())
+                stops_a_boat(world, entity) && intersects(&entity.bounding_box())
             })
             .is_empty()
+}
+
+/// `AbstractBoat.canVehicleCollide` of a new boat (which rides nothing) with a stored entity:
+/// it can be collided with (boats, shulkers) or it is pushable: vehicles, and living entities
+/// but a bat, a frozen creaking, a digging or emerging warden, a ridden horse or camel and
+/// one on a climbable block.
+fn stops_a_boat(world: &dyn BlockWorld, entity: &Entity) -> bool {
+    if !entity.base.is_alive() {
+        return false;
+    }
+    if collidable(entity) {
+        return true;
+    }
+    match &entity.kind {
+        EntityKind::Vehicle(_) => true,
+        EntityKind::Mob(mob) => {
+            !mob.is_digging_or_emerging() && record_pushable(world, entity).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// `AABB.contains(Vec3)`: the half-open box test.
