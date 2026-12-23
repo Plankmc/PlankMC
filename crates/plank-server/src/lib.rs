@@ -1237,8 +1237,8 @@ fn open_and_pregenerate(
     let settings = &config.settings;
     let created = !world.dir.join("level.dat").exists();
     let parsed = parse_level_type_for(&world.level_type, &world.generator_settings, created);
-    // A placeholder for a new world: the surface at (0, 0). The spawn search below replaces it
-    // once the generator exists (generators that serve empty chunks keep it).
+    // A placeholder for a new world, written before its generator exists. The spawn search
+    // below replaces it (generators that serve empty chunks keep it).
     let spawn_y = if created {
         new_world_spawn_y(&parsed.preset, settings.seed, overworld)
     } else {
@@ -1636,16 +1636,17 @@ fn noise_generator(
     };
     let generator = NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())?;
     #[cfg(test)]
-    LAST_BUILT_BIOMES.set(Some(generator.biome_source().clone()));
+    BUILT_BIOMES.with_borrow_mut(|built| built.push(generator.biome_source().clone()));
     Ok(generator)
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The biome source of the generator [`noise_generator`] built last on this thread:
-    /// the chosen generator is a trait object that does not give it out.
-    static LAST_BUILT_BIOMES: std::cell::RefCell<Option<BiomeSource>> =
-        const { std::cell::RefCell::new(None) };
+    /// The biome sources of the generators [`noise_generator`] built on this thread, in
+    /// order: it counts them, and the chosen generator is a trait object that does not
+    /// give its source out.
+    static BUILT_BIOMES: std::cell::RefCell<Vec<BiomeSource>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The default game mode a new world saves: spectator in a debug world (vanilla's
@@ -1707,8 +1708,10 @@ fn early_ring_prefetch(config: &LaunchConfig) -> Option<(StoredGenerator, Prefet
     Some((stored, prefetched))
 }
 
-/// The Y of the spawn block of a new world of `preset`: the surface at (0, 0) of the
-/// overworld its stored generator makes, or the debug world's fixed spawn height.
+/// The Y a new world of `preset` is created with, until the spawn search replaces it: a
+/// flat overworld's spawn height, the debug world's fixed one, and for noise the official
+/// noise spawn height. A noise surface is not looked up: that would take a second generator
+/// and a terrain chunk for a value the search overwrites.
 fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static DimensionType) -> i32 {
     let stored = stored_overworld_generator(preset, seed);
     match stored {
@@ -1717,12 +1720,7 @@ fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static Dimens
                 |_| FlatGenerator::classic().spawn_height(overworld),
                 |(generator, _)| generator.spawn_height(overworld),
             ),
-        Some(StoredGenerator::Noise {
-            settings,
-            biome_source,
-            ..
-        }) => noise_generator(seed, settings.as_deref(), &biome_source, overworld, None)
-            .map_or(64, |generator| generator.surface_spawn_height(overworld)),
+        Some(StoredGenerator::Noise { .. }) => NOISE_SPAWN_HEIGHT,
         Some(StoredGenerator::Debug) => DebugGenerator::new().spawn_height(overworld),
         _ => FlatGenerator::classic().spawn_height(overworld),
     }
@@ -1907,6 +1905,107 @@ mod tests {
         let flat = tempfile::tempdir().unwrap();
         let flat = open_world_info(&super::tests::config(flat.path()));
         assert_eq!(flat.spawn.pos, BlockPos::new(0, -60, 0));
+    }
+
+    /// The spawn a finished start of a new world stores: in the values the server starts
+    /// with, in `level.dat`, and as a second start reads it back.
+    fn stored_spawn(version: plank_data::GameVersion, level_type: &str, seed: i64) -> [i32; 3] {
+        plank_data::game_data::with_version(version, || {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = config(dir.path());
+            config.settings.game_version = version;
+            config.settings.seed = seed;
+            config.world.level_type = level_type.to_owned();
+            let created = open_world_info(&config);
+            assert!(created.created);
+            let pos = created.spawn.pos;
+            let level = plank_anvil::nbt_file::read_gzip_nbt(&config.world.dir.join("level.dat"))
+                .unwrap()
+                .unwrap();
+            let stored = level
+                .compound("Data")
+                .and_then(|data| data.compound("spawn"))
+                .and_then(|spawn| spawn.int_array("pos"))
+                .expect("a stored spawn");
+            assert_eq!(stored, [pos.x, pos.y, pos.z], "{level_type} {seed}");
+            let reopened = open_world_info(&config);
+            assert!(!reopened.created);
+            assert_eq!(reopened.spawn.pos, pos, "{level_type} {seed}");
+            [pos.x, pos.y, pos.z]
+        })
+    }
+
+    /// Every preset's stored spawn for seeds 0, 1234567890 and -777, the same in both
+    /// versions. The values were recorded from the server that built a throwaway generator
+    /// for the placeholder height.
+    fn assert_stored_spawns(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let actual: Vec<_> = [
+            "minecraft:normal",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:single_biome_surface",
+            "minecraft:flat",
+            "minecraft:flat_all_dimensions",
+            "minecraft:debug_all_block_states",
+        ]
+        .into_iter()
+        .map(|level_type| {
+            let spawns =
+                [0, 1_234_567_890, -777].map(|seed| stored_spawn(version, level_type, seed));
+            (level_type, spawns)
+        })
+        .collect();
+        let flat = [[0, -60, 0]; 3];
+        let expected = [
+            ("minecraft:normal", [[-32, 69, 0], [0, 71, 0], [0, 81, 16]]),
+            (
+                "minecraft:large_biomes",
+                [[-112, 73, -1040], [0, 125, 0], [0, 73, 0]],
+            ),
+            (
+                "minecraft:amplified",
+                [[-32, 72, 0], [11, 70, 15], [0, 90, 16]],
+            ),
+            (
+                "minecraft:single_biome_surface",
+                [[-32, 65, 0], [0, 64, 0], [0, 72, 16]],
+            ),
+            ("minecraft:flat", flat),
+            ("minecraft:flat_all_dimensions", [[0, 4, 0]; 3]),
+            ("minecraft:debug_all_block_states", [[0, 80, 0]; 3]),
+        ];
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn new_worlds_store_the_same_spawn_in_26_3() {
+        assert_stored_spawns(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn new_worlds_store_the_same_spawn_in_26_4() {
+        assert_stored_spawns(plank_data::GameVersion::V26_4);
+    }
+
+    /// A new noise world builds one generator per dimension and none for the placeholder.
+    #[test]
+    fn a_new_noise_world_builds_no_second_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for level_type in [
+            "minecraft:normal",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:single_biome_surface",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = config(dir.path());
+            config.world.level_type = level_type.to_owned();
+            BUILT_BIOMES.take();
+            open_world_info(&config);
+            // The overworld, the nether and the end.
+            assert_eq!(BUILT_BIOMES.take().len(), 3, "{level_type}");
+        }
     }
 
     #[test]
@@ -3036,7 +3135,7 @@ permissions-level = 1
         cfg.world.level_type = "minecraft:normal".to_owned();
         let (stored, prefetched) = early_ring_prefetch(&cfg).expect("fresh noise world");
         let source = prefetched.biome_source().clone();
-        LAST_BUILT_BIOMES.take();
+        BUILT_BIOMES.take();
         choose_generator_with_prefetched(
             &stored,
             overworld(),
@@ -3044,7 +3143,7 @@ permissions-level = 1
             0,
             Some(prefetched),
         );
-        let chosen = LAST_BUILT_BIOMES.take().expect("a noise generator");
+        let chosen = BUILT_BIOMES.take().pop().expect("a noise generator");
         assert!(chosen.shares_tables_with(&source));
     }
 
@@ -3062,6 +3161,7 @@ permissions-level = 1
             new_world_spawn_y(&WorldPreset::FlatAllDimensions, 0, overworld),
             4
         );
+        // Noise presets no longer compute a surface height: the spawn search stores it.
         for preset in [
             WorldPreset::Normal,
             WorldPreset::Amplified,
@@ -3069,7 +3169,7 @@ permissions-level = 1
             WorldPreset::SingleBiomeSurface,
         ] {
             let y = new_world_spawn_y(&preset, 1_234_567_890, overworld);
-            assert!((-64..320).contains(&y), "{preset:?}: {y}");
+            assert_eq!(y, 64, "{preset:?}");
         }
     }
 
