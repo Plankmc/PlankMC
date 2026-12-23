@@ -84,6 +84,10 @@ fn worn(game: &Game) -> Vec<f64> {
 }
 
 fn respawn(game: &mut Game) {
+    // The player comes back where it died: it must not collect its own drops again, so that
+    // what it has afterwards is what the server kept.
+    run(game, "kill @e[type=minecraft:item]");
+    run(game, "kill @e[type=minecraft:experience_orb]");
     game.0.handle(
         Inbound::Packet {
             connection: 1,
