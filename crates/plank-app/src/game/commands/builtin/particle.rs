@@ -203,6 +203,40 @@ mod tests {
     use super::super::kill::tests::{decoded, two};
     use super::super::setblock::test_support::{args, key, server};
 
+    /// An item particle reaches a 26.3 session with the item's 26.3 id.
+    #[test]
+    fn an_item_particle_keeps_its_item_on_26_3() {
+        use plank_data::GameVersion;
+        use plank_protocol::types::VarInt;
+        use plank_protocol::{Decode, Packet};
+
+        let (mut server, _bravo) = two();
+        crate::install_protocol_hooks();
+        server.run("particle minecraft:item{item:\"minecraft:armadillo_scute\"} ~ ~ ~");
+        let body = super::super::kill::tests::packets(&server.alex)
+            .into_iter()
+            .find_map(|(id, body)| (id == LevelParticles::ID).then_some(body))
+            .expect("the particle packet");
+        let mut packet = Vec::new();
+        plank_protocol::Encode::encode(&VarInt(LevelParticles::ID), &mut packet).unwrap();
+        packet.extend(body);
+        let adapter = plank_protocol::version::VersionAdapter::new(GameVersion::V26_3);
+        let sent = adapter
+            .clientbound(plank_protocol::State::Play, &packet)
+            .unwrap();
+        let (_, mut body) = plank_protocol::frame::split_packet_id(&sent).unwrap();
+        let _particle_type = VarInt::decode(&mut body).unwrap();
+        let item = VarInt::decode(&mut body).unwrap().0;
+        let scute = |version| {
+            plank_data::registry::static_registry_for(version, "minecraft:item")
+                .and_then(|registry| registry.id_of("minecraft:armadillo_scute"))
+                .and_then(|id| i32::try_from(id).ok())
+                .unwrap()
+        };
+        assert_ne!(scute(GameVersion::V26_3), scute(GameVersion::V26_4));
+        assert_eq!(item, scute(GameVersion::V26_3));
+    }
+
     /// The default position and viewers: the source sees its own particle; a far-away
     /// only viewer is the failure, and `force` reaches him.
     #[test]

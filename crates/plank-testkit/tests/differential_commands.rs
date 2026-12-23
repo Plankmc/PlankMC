@@ -2652,7 +2652,7 @@ async fn commands_1_script(server: &Server) -> Report {
     for command in [
         "particle minecraft:smoke",
         "particle minecraft:dust{color:16711680,scale:2} 0 -60 0 0 0 0 5",
-        "particle minecraft:item{item:\"minecraft:stone\"} 0 -60 0 0 0 0 1",
+        "particle minecraft:item{item:\"minecraft:armadillo_scute\"} 0 -60 0 0 0 0 1",
         "particle minecraft:smoke 0 -60 0 0 0 0 1 normal Bravo",
         "particle minecraft:nope",
         "particle minecraft:dust{scale:2}",
