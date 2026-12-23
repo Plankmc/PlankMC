@@ -1116,8 +1116,8 @@ pub fn mount_menu(
     menu
 }
 
-/// The horse screen's menu: the saddle and body armour of the mob in the menu's local slots
-/// (the app writes them back after each operation) over the chest columns of a chested horse
+/// The horse screen's menu: the saddle and body armour of the mob (shown in the menu's local
+/// slots, see [`crate::menu::horse`]) over the chest columns of a chested horse
 /// (0 for the plain horse, whose inventory is empty). The caller lends the mob's inventory as
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {

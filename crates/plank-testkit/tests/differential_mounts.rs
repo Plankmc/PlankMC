@@ -6,6 +6,9 @@
 //! Alpha received, normalised), and the texts must be equal. Anything a random decides is
 //! masked.
 //!
+//! * [`mount_screen_two_viewers`]: two players hold a horse's screen open; one takes the armour
+//!   out, leaves and shears the saddle off while the other's screen stays open, clicks and
+//!   closes. The equipment, both inventories and the ground must agree.
 //! * [`mount_pig`]: a saddled pig entered, boosted with a carrot on a stick, left by teleport.
 //! * [`mount_horse_jump`]: a saddled horse entered, its jump bar charged and released.
 //! * [`mount_throw_down`]: a snowball thrown from a horse passes the horse.
@@ -36,12 +39,14 @@ use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
 use plank_nbt::Compound;
 use plank_protocol::packets::play::block::InteractionHand;
+use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
-    ClientTickEnd, MovePlayerPos, UseItem, input_flags, move_flags, player_command_action,
+    ClientTickEnd, ContainerClick, Interact, MovePlayerPos, ServerboundContainerClose, UseItem,
+    input_flags, move_flags, player_command_action,
 };
-use plank_protocol::types::VarInt;
-use plank_testkit::tick_cases::{Kind, TickScript, TickServer};
-use plank_types::{ChunkPos, offline_uuid};
+use plank_protocol::types::{HashedStack, LpVec3, VarInt};
+use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer};
+use plank_types::{ChunkPos, Vec3, offline_uuid};
 
 use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
@@ -187,6 +192,132 @@ async fn saddle_shear_body(lab: &mut Lab<'_>) -> Result<()> {
         Style::QUIET,
         &saddle_shear_line,
     );
+    Ok(())
+}
+
+/// Bravo uses the main hand on `target`, recorded as an action.
+async fn bravo_interact(lab: &mut Lab<'_>, label: &str, target: &str, sneak: bool) -> Result<()> {
+    let id = lab.entity_id(target)?;
+    let marks = lab.s.begin();
+    lab.s
+        .session(BRAVO)?
+        .send(&Interact {
+            entity_id: VarInt(id),
+            hand: InteractionHand::MainHand,
+            location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+            using_secondary_action: sneak,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// `name` clicks slot `slot` of the first container window. The state id is stale on purpose:
+/// both servers then answer with the whole menu.
+async fn click_mount_slot(
+    lab: &mut Lab<'_>,
+    name: &str,
+    label: &str,
+    slot: i16,
+    input: ClickType,
+) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(name)?
+        .send(&ContainerClick {
+            container_id: VarInt(1),
+            state_id: VarInt(0),
+            slot,
+            button: 0,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+async fn close_mount_screen(lab: &mut Lab<'_>, name: &str, label: &str) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(name)?
+        .send(&ServerboundContainerClose {
+            container_id: VarInt(1),
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The lines of a mount screen: its slots, the carried stack and its closing.
+fn mount_menu_line(l: &str) -> Option<String> {
+    ["content w1", "slot w1", "close w1", "cursor "]
+        .iter()
+        .any(|start| l.starts_with(start))
+        .then(|| l.to_owned())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_screen_two_viewers() {
+    differential_two_players("mounts_screen_two_viewers", |lab| {
+        Box::pin(screen_two_viewers_body(lab))
+    });
+}
+
+async fn screen_two_viewers_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.s.set_extras(RenderExtras::MENUS);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 2.5 -60 2.5 180 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let horse = lab
+        .summon(
+            "horse",
+            "horse",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Tame:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1},body:{id:\"minecraft:iron_horse_armor\",count:1}}}",
+        )
+        .await?;
+    lab.cmd("give Bravo minecraft:shears 1").await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact_sneak("alpha opens", &horse).await?;
+    bravo_interact(lab, "bravo opens", &horse, true).await?;
+    lab.steps("both open", 2).await?;
+    click_mount_slot(
+        lab,
+        BRAVO,
+        "bravo takes the armour",
+        1,
+        ClickType::QuickMove,
+    )
+    .await?;
+    lab.steps("armour taken", 2).await?;
+    close_mount_screen(lab, BRAVO, "bravo closes").await?;
+    bravo_interact(lab, "bravo shears", &horse, false).await?;
+    lab.steps("saddle sheared", 3).await?;
+    click_mount_slot(lab, ALPHA, "alpha clicks the saddle", 0, ClickType::Pickup).await?;
+    click_mount_slot(lab, ALPHA, "alpha shift-clicks", 0, ClickType::QuickMove).await?;
+    close_mount_screen(lab, ALPHA, "alpha closes").await?;
+    lab.steps("closed", 3).await?;
+    lab.window("Alpha's screen", from, Style::QUIET, &mount_menu_line);
+    for command in [
+        "data get entity @e[tag=m,limit=1] equipment",
+        "data get entity Alpha Inventory",
+        "data get entity Bravo Inventory",
+        "execute if entity @e[type=item]",
+    ] {
+        let answer = lab.cmd(command).await?;
+        lab.out.push(format!("{command} -> {answer}"));
+    }
     Ok(())
 }
 

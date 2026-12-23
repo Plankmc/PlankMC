@@ -1,5 +1,5 @@
 //! The horse inventory menu (`HorseInventoryMenu`, M11d HA): the saddle and body-armour
-//! slots over the menu's own local slots, the chest slots of a chested horse or llama over
+//! slots over the mount's equipment, the chest slots of a chested horse or llama over
 //! the lent `MobInventory`, and the player's inventory.
 //!
 //! | Menu slot | Content |
@@ -10,9 +10,9 @@
 //! | then | main inventory (inventory 9–35) |
 //! | then | hotbar (inventory 0–8) |
 //!
-//! The menu's local slots hold the saddle and armour stacks: the caller writes the mob's
-//! equipment in when it opens the menu and reads them back after each operation (the app
-//! owns that packet wiring). The quick move is vanilla's: container slots to the player
+//! The saddle and armour belong to the mob's equipment. The menu's local slots only show it:
+//! before each operation the caller puts the worn stacks in them, and after it gives the mob
+//! the slots that the operation changed. The quick move is vanilla's: container slots to the player
 //! backwards, then armour, then saddle, then the chest, then the player's main inventory and
 //! hotbar.
 
