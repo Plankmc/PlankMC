@@ -1,6 +1,7 @@
 //! The mount screen works on the mount's own equipment: two viewers, shears, dispensers, the
-//! mount's death and removal. After each case the item exists exactly once, counted in the
-//! mount, the inventories, the carried stacks, the dispenser and on the ground.
+//! mount's death and removal. The cases count the item in the mount, the inventories, the
+//! carried stacks, the dispenser and on the ground: clicks move it and never change how many
+//! there are, apart from the creative copy.
 
 use plank_game::entity::mob::Mob;
 use plank_game::entity::mob::kinds::abstract_horse::with_horse_mut;
@@ -600,8 +601,9 @@ fn putting_on_an_equal_stack_makes_it_a_guaranteed_drop() {
     }
 }
 
-/// A double click collects the worn stack with the others, and a middle click in creative
-/// mode copies it without taking it; the other viewer's screen follows.
+/// A double click collects the worn stack with the others (the carpet count stays two, now on
+/// the cursor), and a middle click in creative mode copies the worn stack to the cursor
+/// without taking it; the other viewer's screen follows.
 #[test]
 fn collecting_and_cloning_act_on_the_worn_stack() {
     for (mode, input, stays) in [
@@ -627,13 +629,34 @@ fn collecting_and_cloning_act_on_the_worn_stack() {
             game.click(BOB, hotbar, 0, ClickType::Pickup);
             game.click(BOB, hotbar, 0, input);
         }
+        let cursor = game.state.players[&BOB]
+            .inventory()
+            .menus
+            .open_menu()
+            .unwrap()
+            .core
+            .carried
+            .clone();
+        let copy = stack(CARPET, stack(CARPET, 1).max_stack_size());
+        assert_eq!(
+            cursor,
+            if stays { copy } else { stack(CARPET, 2) },
+            "{mode:?}"
+        );
+        assert_eq!(
+            worn(&mut game, llama, EquipmentSlot::Body).is_empty(),
+            !stays,
+            "{mode:?}"
+        );
+        // Alex's screen showed the carpet before; the click finds what is worn now.
         game.click(ALEX, ARMOR_SLOT, 0, ClickType::QuickMove);
-        game.close(ALEX);
-        game.close(BOB);
-        game.ticks(2);
         assert!(
             worn(&mut game, llama, EquipmentSlot::Body).is_empty(),
             "{mode:?}"
         );
+        assert_eq!(held(&game, ALEX, CARPET), i32::from(stays), "{mode:?}");
+        if !stays {
+            assert_eq!(total(&mut game, llama, CARPET), 2, "{mode:?}");
+        }
     }
 }
