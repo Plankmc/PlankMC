@@ -39,6 +39,7 @@ mod auth;
 mod entities;
 mod packet_limiter;
 mod player_data;
+mod player_document;
 mod plugins;
 mod proxy;
 mod storage;
@@ -61,6 +62,7 @@ pub use player_data::{
     PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, SideFiles,
     StoredAbilities, StoredPlayer,
 };
+pub use player_document::player_document;
 pub use plugins::{ChannelHandler, ChannelMessage, NoPlugins, PluginHost};
 pub use proxy::{ForwardedPlayer, ForwardingError, ProxyForwarding};
 pub use storage::{
