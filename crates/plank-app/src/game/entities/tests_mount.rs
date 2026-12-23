@@ -397,6 +397,14 @@ fn a_sneaking_interact_dismounts_the_rider() {
         None,
         "the sneaking interact dismounted the rider"
     );
+    // Paper clears the shift key after that dismount (`Player.rideTick`), so the player
+    // stands again although no `player_input` packet said so.
+    assert!(!state.players[&1].ride_input().sneak);
+    state.tick(Instant::now());
+    assert_eq!(
+        state.players[&1].eye_height().to_bits(),
+        f64::from(1.62_f32).to_bits()
+    );
 }
 
 #[test]

@@ -269,6 +269,11 @@ pub trait PlayerPort {
     fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
         let _ = (player, input);
     }
+    /// Paper's `Player.rideTick` after a sneaking rider got off: the shift key is released
+    /// (`setShiftKeyDown(false)`) until the next packet sets it. Does nothing by default.
+    fn release_sneak(&mut self, player: i32) {
+        let _ = player;
+    }
     /// The player's `boardingCooldown` (ticks until it may board a vehicle
     /// without force again; `Entity.removePassenger` sets 60 on every
     /// passenger, players included). 0 by default.

@@ -873,8 +873,11 @@ fn tick_passenger(
         if players.vehicle(rider) != Some(vehicle) {
             drop_passenger(world, vehicle, rider);
         } else if players.ride_input(rider).sneak {
-            // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
-            dismount_player(world, players, rider);
+            // `Player.rideTick`: a sneaking rider stops riding (the dismount places it) and,
+            // once off, lets go of the shift key (Paper), so it stands up.
+            if dismount_player(world, players, rider) {
+                players.release_sneak(rider);
+            }
         } else if carries(world.as_dyn(), vehicle, rider) {
             // `rideTick`: the reset, then `positionRider` (no packet: the client predicts it).
             players.ride_tick(rider);

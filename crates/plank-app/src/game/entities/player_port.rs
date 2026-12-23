@@ -215,6 +215,17 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn release_sneak(&mut self, player: i32) {
+        if let Some((connection, p)) = self
+            .players
+            .iter_mut()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_ride_sneak(false);
+            self.tracking.set_shift_key(*connection, false);
+        }
+    }
+
     fn boarding_cooldown(&self, player: i32) -> i32 {
         self.players
             .values()
