@@ -97,6 +97,14 @@ in its scene with the exact line, so any other difference still fails the suite.
 | Equipment of a summoned mob sent again | A summoned mob's equipment goes out twice with its spawn and not again in its first tick | The second time comes with the first tick; a player sees nothing | Open |
 | Skeleton freezing time | A skeleton in powder snow turns into a stray after 443 ticks | After 441 ticks | Open |
 | Silverfish out of infested stone | The silverfish spawns with yaw and head yaw 0 | Both are one angle step (1.40625 degrees) off; not noticeable | Open |
+| Health before entity data of a hit player | 26.3 sends the player's `set_health` before the synched health of the hit players: the tracker pass runs before the entities | The synched health goes out first; nothing noticeable | Open |
+| Poses of the warden | An emerging warden is sent its pose with its health, and the standing pose when it has emerged | No pose is sent: the client does not play the emerge animation | Open |
+| Team created by command | A new team is sent as an add packet and then once more as a change with the same values | One add packet | Open |
+| `/rotate` with a pitch beyond 90 | The pitch is clamped to 90 before it is wrapped: a mob rotated to 400 looks straight down (and a player who spectated it keeps 90) | It is wrapped first: 40 | Open |
+| Name of an empty stack in a feedback | The feedback of `/item replace` and `/item modify` names an empty stack `block.minecraft.air` | The name is empty | Open |
+| Error text of an inline loot table | The text behind `argument.resource_or_id.failed_to_parse` is the official decoder's | The key is the same, the text behind it is Plank's own | Open |
+| Players in an OnGround selector | A player who never moved is on the ground for `@e[nbt={OnGround:1b}]`: the server's own movement writes the flag too | It is not: only the client's moves set the value the selector reads | Open |
+| Locator bar after a teleport onto a slab | The viewer also gets the removal of the player's waypoint | No removal is sent | Open |
 
 ## Commands
 

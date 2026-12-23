@@ -1255,6 +1255,18 @@ enum Filter {
     },
     /// The arguments of the message with this translation key are a random draw.
     ArgsOf(&'static str),
+    /// An open difference: lines only Paper sends, each named by its texts (exactly one line
+    /// must hold all of them). The rest is compared, as a multiset when `unordered`.
+    PaperOnly {
+        lines: &'static [&'static [&'static str]],
+        unordered: bool,
+    },
+    /// An open difference inside a line: each side holds its text exactly once, and Plank's
+    /// is read as Paper's. Everything around it is compared.
+    Fragment {
+        paper: &'static str,
+        plank: &'static str,
+    },
 }
 
 /// A narrow exception for one row: the rest of it is compared exactly.
@@ -1326,6 +1338,33 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             if a == b {
                 return Err(format!("pin no longer needed: both show {a}"));
             }
+        }
+        Filter::PaperOnly { lines, unordered } => {
+            for parts in lines {
+                take_line(&mut paper, parts)
+                    .map_err(|e| format!("pin no longer needed or changed, Paper: {e}"))?;
+            }
+            if unordered {
+                paper.sort();
+                plank.sort();
+            }
+        }
+        Filter::Fragment {
+            paper: in_paper,
+            plank: in_plank,
+        } => {
+            let joined = join_lines(&plank);
+            let (a, b) = (
+                join_lines(&paper).matches(in_paper).count(),
+                joined.matches(in_plank).count(),
+            );
+            if (a, b) != (1, 1) {
+                return Err(format!(
+                    "pin no longer needed or changed: Paper holds {in_paper:?} {a} times, \
+                     Plank {in_plank:?} {b} times"
+                ));
+            }
+            plank = split_lines(&joined.replacen(in_plank, in_paper, 1));
         }
         Filter::ArgsOf(key) => {
             for line in paper.iter_mut().chain(plank.iter_mut()) {
@@ -3032,6 +3071,31 @@ async fn commands_1_script(server: &Server) -> Report {
     s.finish().await
 }
 
+/// The second packet Paper sends for a team it has just created, with the values of the
+/// first (known-differences: `Team created by command`).
+const RED_SENT_AGAIN: &str = "set_player_team Change red params display \"red\" ff true see true \
+    tag always coll always color None prefix \"\" suffix \"\" players None";
+const BLUE_SENT_AGAIN: &str = "set_player_team Change blue params display \"blue\" ff true see \
+    true tag always coll always color None prefix \"\" suffix \"\" players None";
+/// The row of a `team add` for each player.
+const TEAM_ADDED: Filter = Filter::PaperOnly {
+    lines: &[&[RED_SENT_AGAIN]],
+    unordered: false,
+};
+/// The rows that create the teams red and blue.
+const TEAMS_ADDED: Filter = Filter::PaperOnly {
+    lines: &[&[RED_SENT_AGAIN], &[BLUE_SENT_AGAIN]],
+    unordered: false,
+};
+const TEAM_WHY: &str = "known-differences: `Team created by command`";
+/// The pitch of the cow that `/rotate` turned to 400, which the spectator copies
+/// (known-differences: `` `/rotate` with a pitch beyond 90 ``).
+const SPECTATE_PITCH: Filter = Filter::Fragment {
+    paper: "rot 0 90 relative 0x0",
+    plank: "rot 0 40 relative 0x0",
+};
+const SPECTATE_WHY: &str = "known-differences: `` `/rotate` with a pitch beyond 90 ``";
+
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
@@ -3057,6 +3121,34 @@ const KNOWN_1: &[Known] = &[
 
 /// Narrow exceptions of [`commands_1_differential`].
 const RULES_1: &[Rule] = &[
+    Rule {
+        label: "Alpha: /team add red @Alpha",
+        filter: TEAM_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
+        label: "Alpha: /team add red @Bravo",
+        filter: TEAM_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
+        label: "Alpha: /spectate @Alpha",
+        filter: SPECTATE_PITCH,
+        why: SPECTATE_WHY,
+    },
+    Rule {
+        label: "Alpha: /gamemode survival Bravo @Bravo",
+        filter: SPECTATE_PITCH,
+        why: SPECTATE_WHY,
+    },
+    Rule {
+        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha #2",
+        filter: Filter::Fragment {
+            paper: "{extra: [{translate: \"block.minecraft.air\"}], text: \"\"}",
+            plank: "{extra: [\"\"], text: \"\"}",
+        },
+        why: "known-differences: `Name of an empty stack in a feedback`",
+    },
     Rule {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
         filter: Filter::Unordered,
@@ -3916,6 +4008,14 @@ async fn commands_3_script(server: &Server) -> Report {
 /// Narrow exceptions of [`commands_3_differential`].
 const RULES_3: &[Rule] = &[
     Rule {
+        label: "Alpha: /loot give @s loot {pools:\"x\"} @Alpha",
+        filter: Filter::Fragment {
+            paper: "with: [\"Not a list: \\\"x\\\"\"]",
+            plank: "with: [\"pools: expected a list\"]",
+        },
+        why: "known-differences: `Error text of an inline loot table`",
+    },
+    Rule {
         label: "rcon: op Alpha @Alpha",
         filter: OP_ROW,
         why: OP_ORDER,
@@ -4538,16 +4638,45 @@ fn locator_bar_apart(all: Vec<Row>) -> Vec<Row> {
 /// Narrow exceptions of [`scoreboard_differential`].
 const RULES_SB: &[Rule] = &[
     Rule {
+        label: "rcon: execute as @a[team=red] run say team-red @Alpha",
+        filter: TEAMS_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
+        label: "rcon: execute as @a[team=red] run say team-red @Bravo",
+        filter: TEAMS_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
         label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Alpha",
-        filter: Filter::Unordered,
-        why: "one line per grounded entity, in the entity lookup's order",
+        filter: GROUNDED,
+        why: GROUNDED_WHY,
     },
     Rule {
         label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Bravo",
-        filter: Filter::Unordered,
-        why: "as above, on Bravo",
+        filter: GROUNDED,
+        why: GROUNDED_WHY,
+    },
+    Rule {
+        label: "rcon: execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone @Bravo",
+        filter: Filter::PaperOnly {
+            lines: &[&["waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2)"]],
+            unordered: false,
+        },
+        why: "known-differences: `Locator bar after a teleport onto a slab`",
     },
 ];
+
+/// One line per grounded entity, in the entity lookup's order; Plank does not find the two
+/// players (known-differences: `Players in an OnGround selector`).
+const GROUNDED: Filter = Filter::PaperOnly {
+    lines: &[
+        &["disguised_chat", "\"grounded\"", "/tell Alpha "],
+        &["disguised_chat", "\"grounded\"", "/tell Bravo "],
+    ],
+    unordered: true,
+};
+const GROUNDED_WHY: &str = "known-differences: `Players in an OnGround selector`";
 
 /// Paper and Plank differences of [`scoreboard_differential`].
 const KNOWN_SB: &[Known] = &[
@@ -5163,6 +5292,27 @@ fn a_pin_whose_sides_agree_is_reported() {
     );
     let stale = problems(&row("x", "x"), &known, &[]);
     assert!(stale[0].starts_with("pin no longer needed r"), "{stale:?}");
+}
+
+#[test]
+fn the_open_rules_keep_everything_else_of_a_row() {
+    let extra = Filter::PaperOnly {
+        lines: &[&["x", "y"]],
+        unordered: false,
+    };
+    assert!(with_rule(extra, "a | x y | b", "a | b").is_empty());
+    // Gone, sent by Plank too, or another line differing.
+    assert!(!with_rule(extra, "a | b", "a | b").is_empty());
+    assert!(!with_rule(extra, "a | x y | b", "a | x y | b").is_empty());
+    assert!(!with_rule(extra, "a | x y | b", "b | a").is_empty());
+    let text = Filter::Fragment {
+        paper: "90",
+        plank: "40",
+    };
+    assert!(with_rule(text, "rot 90 | a", "rot 40 | a").is_empty());
+    assert!(!with_rule(text, "rot 90 | a", "rot 40 | b").is_empty());
+    assert!(!with_rule(text, "rot 90 | a", "rot 90 | a").is_empty());
+    assert!(!with_rule(text, "rot 90", "rot 41").is_empty());
 }
 
 #[test]
