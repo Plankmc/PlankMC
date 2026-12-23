@@ -2639,3 +2639,36 @@ fn random_sequences_are_written_as_root_saved_data() {
     let (_, info) = world.read();
     assert_eq!(info.random_sequences, Some(data));
 }
+
+#[test]
+fn a_save_repairs_a_level_dat_left_uninitialized_by_a_death_between_the_files() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::empty();
+    create_world(&world.paths, "world", &new_world_options()).unwrap();
+    edit_doc(&world.overworld(saved_data::LEVEL_OVERRIDES), |root| {
+        root.compound_entry("data").insert("initialized", true);
+    });
+    let (mut documents, info) = world.read();
+    assert!(info.initialized);
+    documents.apply_save(&save(1), 5);
+    documents.write_level(LevelId::OVERWORLD).unwrap();
+    assert_eq!(level_mark(&world.paths.level_dat()).0, Some(true));
+}
+
+#[test]
+fn a_completed_level_takes_the_initialized_value_of_level_dat() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    for (stored, expected) in [(Some(false), false), (Some(true), true), (None, true)] {
+        let mut level_data = Compound::new();
+        if let Some(stored) = stored {
+            level_data.insert("initialized", stored);
+        }
+        with_version(GameVersion::V26_4, || {
+            let mut data = Compound::new();
+            OtherLevelDocuments::complete_level_overrides(&mut data, &level_data);
+            assert_eq!(data.boolean("initialized"), Some(expected), "{stored:?}");
+        });
+    }
+}

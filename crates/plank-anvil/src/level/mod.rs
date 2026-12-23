@@ -908,6 +908,14 @@ impl LevelDocuments {
         if let Some(initialized) = save.initialized {
             data.insert("initialized", initialized);
         }
+        // A process that died between the two files of the search's save left `level.dat`
+        // false: the next save repairs it, so no other level copies the stale value.
+        if data.boolean("initialized") == Some(true) {
+            let level = self.level_dat.compound_entry("Data");
+            if level.boolean("initialized") == Some(false) {
+                level.insert("initialized", true);
+            }
+        }
     }
 
     /// Writes the documents in the order `level_overrides`, `world_clocks`, `game_rules`,
@@ -1341,11 +1349,14 @@ pub(crate) fn read_level(
         dimensions,
         levels,
         spawn: spawn(override_data, level_data, &others),
-        // As Paper, the overworld's overrides decide; `level.dat` only without them.
-        initialized: override_data
-            .and_then(|o| o.boolean("initialized"))
-            .or_else(|| level_data.boolean("initialized"))
-            .unwrap_or(true),
+        // As Paper, the overworld's overrides decide; `level.dat` only without them. A
+        // world whose `level.dat` puts the spawn in another level counts as initialised:
+        // its import left the overrides false with that level's coordinates in them.
+        initialized: spawn_is_elsewhere(level_data)
+            || override_data
+                .and_then(|o| o.boolean("initialized"))
+                .or_else(|| level_data.boolean("initialized"))
+                .unwrap_or(true),
         game_time: override_data
             .and_then(|o| o.long("game_time"))
             .or_else(|| level_data.long("Time"))
@@ -1485,6 +1496,14 @@ fn writable(found: SavedDoc) -> Option<Compound> {
         SavedDoc::Absent => Some(saved_data::wrap(Compound::new())),
         SavedDoc::Refused(_) | SavedDoc::Unreadable(_) => None,
     }
+}
+
+/// Whether `level.dat`'s `spawn` names a level other than the overworld.
+fn spawn_is_elsewhere(level_data: &Compound) -> bool {
+    level_data
+        .compound("spawn")
+        .and_then(saved_data::spawn_dimension)
+        .is_some_and(|dimension| Some(dimension.as_str()) != LevelId::OVERWORLD.name())
 }
 
 /// The spawn (R53): `level_overrides.spawn`, else `level.dat`'s `spawn`, else the origin.
