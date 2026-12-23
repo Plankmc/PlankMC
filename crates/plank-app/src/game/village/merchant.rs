@@ -343,6 +343,9 @@ pub(crate) fn update_special_prices(
     {
         for offer in offers.offers_mut() {
             offer.special_price_diff = 0;
+            if offer.ignore_discounts {
+                continue;
+            }
             if reputation != 0 {
                 #[allow(
                     clippy::cast_precision_loss,

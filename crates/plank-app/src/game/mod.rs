@@ -279,6 +279,7 @@ impl GameLoop {
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
+        let _unwind = FailOnUnwind::of(&self.state);
         // The watchdog (vanilla's `ServerWatchdog`): it watches the next scheduled tick
         // published below and halts the process when a tick hangs past `max-tick-time`.
         let watchdog = watchdog::Watchdog::new(origin);
@@ -384,6 +385,31 @@ impl GameLoop {
             self.state
                 .tick_samples
                 .record(self.state.tick_count, elapsed);
+        }
+    }
+}
+
+/// Ends the process when a panic outside the guarded paths unwinds the game thread: what was
+/// queued is written first, then the stop is asked for with a failure.
+struct FailOnUnwind {
+    shared: Arc<SharedState>,
+    storage: Arc<dyn WorldStorage>,
+}
+
+impl FailOnUnwind {
+    fn of(state: &ServerState) -> Self {
+        Self {
+            shared: Arc::clone(&state.shared),
+            storage: Arc::clone(&state.storage),
+        }
+    }
+}
+
+impl Drop for FailOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.storage.shutdown();
+            self.shared.fail();
         }
     }
 }
@@ -2009,6 +2035,10 @@ impl ServerState {
 
         // 4b–6d. Every level's phases.
         for level in self.level_ids() {
+            // Records that moved or spawned where nothing loads, in an idle level too.
+            if self.has_strays(level) {
+                self.in_level(level, true, Self::settle_strays);
+            }
             let idle = level != LevelId::OVERWORLD
                 && self
                     .level_world(level)
@@ -2063,15 +2093,7 @@ impl ServerState {
 
         // 7. Rolling player saves (R66), each stamped with its level's world UUID.
         for connection in self.player_saves.due(self.tick_count) {
-            let Some(level) = self.player_level(connection) else {
-                continue;
-            };
-            // M10b (B22): the pearls are saved with the player.
-            self.in_level(level, false, |state| state.save_pearls(connection));
-            let world_uuid = self.world_uuid_of(level);
-            if let Some(player) = self.players.get(&connection) {
-                save_player(self.storage.as_ref(), world_uuid, player);
-            }
+            self.save_in_place(connection);
         }
 
         // 8. Level autosave (R76).
@@ -2087,6 +2109,19 @@ impl ServerState {
         for player in self.players.values_mut() {
             player.flush();
         }
+    }
+
+    /// Saves a player who stays in the game: their pearls (M10b B22) and the stack they ride
+    /// go with their data.
+    pub(crate) fn save_in_place(&mut self, connection: ConnectionId) {
+        let Some(level) = self.player_level(connection) else {
+            return;
+        };
+        let world_uuid = self.world_uuid_of(level);
+        self.in_level(level, false, |state| {
+            state.save_pearls(connection);
+            riding::save_player_riding(state, connection, world_uuid);
+        });
     }
 
     /// The players' tracker tick (step 6b's tracking half): team colours first, then
@@ -2152,6 +2187,7 @@ impl ServerState {
             entities: Some(&self.block_changes.context.entities),
         };
         self.world.chunks.tick(self.tick_count, &ctx);
+        self.drop_unloaded_records();
 
         // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
         // ticking-level update always, then random ticks.
@@ -2601,7 +2637,11 @@ impl ServerState {
         }));
         if stopped.is_err() {
             error!("The shutdown after the panic failed as well; storage reports what was lost");
+            // What was queued before that reaches the disk before the process ends.
+            let _ = self.storage.shutdown();
         }
+        // Nothing ticks any more: the process ends, so a supervisor can restart it.
+        self.shared.fail();
     }
 }
 

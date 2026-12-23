@@ -233,6 +233,7 @@ fn mount_player_impl(
         .first()
         .is_some_and(|id| players.living(*id).is_some());
     let previous = players.vehicle(player);
+    world.context().entities.note_player(player);
     let Some(ridden) = world.context().entities.get_mut(vehicle) else {
         return false;
     };

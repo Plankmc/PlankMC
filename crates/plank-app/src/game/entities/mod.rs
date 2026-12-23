@@ -63,6 +63,7 @@ mod player_port;
 mod projectile_view;
 mod pufferfish;
 pub(super) mod static_view;
+mod strays;
 mod summon;
 mod vehicle_view;
 
@@ -314,6 +315,7 @@ impl ItemStore {
                 .into_iter()
                 .flatten()
                 .filter_map(|&id| store.get(id))
+                .filter(|entity| !store.travels_with_player(entity))
             {
                 match nbt::encode_root(entity, &|id| store.get(id)) {
                     Some(compound) => out.push(compound),
@@ -417,7 +419,7 @@ fn disk_map(
     let mut map: FxHashMap<ChunkPos, Vec<Compound>> = FxHashMap::default();
     for entity in store.iter() {
         let chunk = chunk_of(entity);
-        if skip.contains(&chunk) {
+        if skip.contains(&chunk) || store.travels_with_player(entity) {
             continue;
         }
         // M11b (design D11): a vehicle carries its stored passengers; a passenger is not saved
@@ -1240,10 +1242,9 @@ impl ServerState {
         }
     }
 
-    /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
-    /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
-    /// `Ready` join it with fresh entity ids and pair at once (D9).
-    fn entity_lifecycle(&mut self) {
+    /// The records of the chunks that unloaded leave the store and are unpaired; called
+    /// right after the unloads, before a move can put another record into those chunks.
+    pub(in crate::game) fn drop_unloaded_records(&mut self) {
         let mut unloaded = FxHashSet::default();
         for pos in std::mem::take(&mut self.world.chunks.items.unloaded_chunks) {
             let store = &mut self.block_changes.context.entities;
@@ -1265,6 +1266,13 @@ impl ServerState {
                 &unloaded,
             );
         }
+    }
+
+    /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
+    /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
+    /// `Ready` join it with fresh entity ids and pair at once (D9).
+    fn entity_lifecycle(&mut self) {
+        self.drop_unloaded_records();
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
             let record = self.redecode_mob(record);
             let mob = matches!(record.kind, EntityKind::Mob(_));

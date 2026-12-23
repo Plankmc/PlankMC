@@ -42,6 +42,7 @@ fn encode_value(codec: MemoryCodec, value: &MemoryValue) -> Option<Tag> {
         (MemoryCodec::Long, MemoryValue::Long(v)) => Tag::Long(*v),
         (MemoryCodec::Unit, _) => Tag::Compound(Compound::new()),
         (MemoryCodec::Uuid, MemoryValue::Uuid(uuid)) => crate::entity::item::uuid_tag(*uuid),
+        (MemoryCodec::BlockPos, MemoryValue::Pos(pos)) => Tag::IntArray(vec![pos.x, pos.y, pos.z]),
         (MemoryCodec::GlobalPos, MemoryValue::GlobalPos { dimension, pos }) => Tag::Compound(
             Compound::new()
                 .with("dimension", Tag::String(dimension.clone()))
@@ -82,31 +83,31 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
         let value = match memory.codec() {
             MemoryCodec::Transient => return false,
             MemoryCodec::Bool => match value.to_bool() {
-                Some(v) => Some(MemoryValue::Bool(v)),
+                Some(v) => MemoryValue::Bool(v),
                 None => return false,
             },
             MemoryCodec::Int => match value.to_int() {
-                Some(v) => Some(MemoryValue::Int(v)),
+                Some(v) => MemoryValue::Int(v),
                 None => return false,
             },
             MemoryCodec::Long => match value.to_long() {
-                Some(v) => Some(MemoryValue::Long(v)),
+                Some(v) => MemoryValue::Long(v),
                 None => return false,
             },
             MemoryCodec::Unit => match value {
-                Tag::Compound(_) => Some(MemoryValue::Bool(true)),
+                Tag::Compound(_) => MemoryValue::Bool(true),
                 _ => return false,
             },
             MemoryCodec::Uuid => match value {
                 Tag::IntArray(parts) if parts.len() == 4 => {
-                    Some(MemoryValue::Uuid(parts.iter().fold(0u128, |acc, part| {
+                    MemoryValue::Uuid(parts.iter().fold(0u128, |acc, part| {
                         (acc << 32) | u128::from(part.cast_unsigned())
-                    })))
+                    }))
                 }
                 _ => return false,
             },
             MemoryCodec::GlobalPos => match read_global_pos(value) {
-                Some(value) => Some(value),
+                Some(value) => value,
                 None => return false,
             },
             MemoryCodec::GlobalPositions => match value {
@@ -120,19 +121,22 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
                             _ => return false,
                         }
                     }
-                    Some(MemoryValue::GlobalPositions(list))
+                    MemoryValue::GlobalPositions(list)
                 }
                 _ => return false,
             },
-            MemoryCodec::Other => None,
+            MemoryCodec::BlockPos => match value {
+                Tag::IntArray(parts) => match parts[..] {
+                    [x, y, z] => MemoryValue::Pos(plank_types::BlockPos::new(x, y, z)),
+                    _ => return false,
+                },
+                _ => return false,
+            },
         };
         let ttl = entry.get("ttl").and_then(Tag::to_long);
         values.push((memory, value, ttl));
     }
     for (memory, value, ttl) in values {
-        let Some(value) = value else {
-            continue;
-        };
         match ttl {
             Some(ttl) => brain.memories.set_with_expiry(memory, value, ttl),
             None => brain.memories.set(memory, value),

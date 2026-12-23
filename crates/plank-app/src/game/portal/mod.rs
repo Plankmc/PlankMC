@@ -1416,6 +1416,7 @@ impl ServerState {
                             .is_some_and(|first| {
                                 state.players.values().any(|p| p.entity_id() == first)
                             });
+                        state.block_changes.context.entities.note_player(entity_id);
                         if let Some(vehicle) = state.block_changes.context.entities.get_mut(new_id)
                             && !vehicle.base.passenger_ids.contains(&entity_id)
                         {

@@ -11,6 +11,7 @@ use plank_game::hooks::{Decision, GameHooks, TradeChange};
 use plank_game::menu::merchant::{SLOT_INPUT_1, SLOT_RESULT};
 use plank_game::village::offers::{ItemCost, MerchantOffers, Offer};
 use plank_items::{ItemId, ItemStack};
+use plank_nbt::{Compound, Tag};
 use plank_ports::{ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
 use plank_protocol::Decode;
 use plank_protocol::ids::play::clientbound as cb;
@@ -637,6 +638,52 @@ fn m11e_me_hero_of_the_village_discounts_the_offers() {
         sent[0].offers[0].special_price_diff, -3,
         "the packet carries the discounted price"
     );
+}
+
+/// A stored offer with `Paper.IgnoreDiscounts` keeps its price under the hero effect and
+/// keeps the key when it is saved; the offer beside it is discounted as usual.
+#[test]
+fn an_offer_that_ignores_discounts_keeps_its_price_and_its_key() {
+    let mut game = Game::new();
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .living_mut()
+        .effects
+        .add(MobEffectInstance::new(
+            effect_id("minecraft:hero_of_the_village"),
+            200,
+            0,
+        ));
+    let plain = offer(("minecraft:emerald", 10), ("minecraft:bread", 1), 4, 1);
+    let fixed = plain.to_nbt().unwrap().with("Paper.IgnoreDiscounts", true);
+    let stored = Compound::new().with(
+        "Offers",
+        Compound::new().with(
+            "Recipes",
+            Tag::List(vec![
+                Tag::Compound(fixed),
+                Tag::Compound(plain.to_nbt().unwrap()),
+            ]),
+        ),
+    );
+    let id = open_villager(&mut game, MerchantOffers::from_nbt(&stored).unwrap());
+    let villager = villager_state(&mut game.state, id).unwrap();
+    let list = villager.offers.as_ref().unwrap();
+    let prices: Vec<i32> = list.offers().map(|o| o.special_price_diff).collect();
+    assert_eq!(prices, [0, -3]);
+    let mut saved = Compound::new();
+    list.write(&mut saved);
+    let recipes = saved.compound("Offers").unwrap().list("Recipes").unwrap();
+    let flags: Vec<Option<bool>> = recipes
+        .iter()
+        .map(|r| {
+            r.as_compound()
+                .and_then(|r| r.boolean("Paper.IgnoreDiscounts"))
+        })
+        .collect();
+    assert_eq!(flags, [Some(true), None]);
 }
 
 #[test]

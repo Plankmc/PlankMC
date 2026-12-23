@@ -21,7 +21,7 @@ use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, TextComponent};
 
 use super::super::chunks::{ChunkCtx, EntitySlot};
-use super::super::tests::{Channel, Recorder, pump, state_with};
+use super::super::tests::{Channel, Recorder, pump, restarted, state_with};
 use super::super::{Inbound, ServerState};
 use super::drops::{CreativeDropThrottle, DropRate};
 use super::item::item_entity_type;
@@ -1879,4 +1879,314 @@ fn a_command_block_runs_at_gamemaster_level() {
         1,
         "level 2 runs"
     );
+}
+
+/// Live changes to a vehicle's common keys reach its saved compound: the tags of a command,
+/// on a vehicle loaded from disk and on a new one, and the name a minecart item gives.
+#[test]
+fn a_vehicle_saves_its_live_tags_and_name() {
+    use plank_items::ComponentType;
+    use plank_items::components::ComponentValue;
+    use plank_items::components::text::Text;
+
+    let home = ChunkPos::new(0, 0);
+    let stored = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with("Pos", doubles([2.5, -60.0, 2.5]))
+        .with("NoGravity", true)
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("CustomName", Tag::String("Kept".to_owned()))
+        .with("Tags", Tag::List(vec![Tag::String("old".to_owned())]));
+    let (mut state, storage, _channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            key(home),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: vec![stored.clone()],
+                raw: Arc::new(Compound::new()),
+            })),
+        );
+    });
+    state
+        .summon_entity(
+            "minecraft:oak_chest_boat",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:hopper_minecart").unwrap(), 1);
+    stack.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::literal("Sorter"))),
+    );
+    plank_game::entity::vehicle::minecart::spawn_from_stack(
+        &mut state.level_blocks(),
+        plank_game::entity::vehicle::record::MinecartKind::Hopper,
+        plank_types::Vec3::new(4.5, -60.0, 4.5),
+        plank_types::Vec3::ZERO,
+        &stack,
+    )
+    .unwrap();
+    for line in [
+        "tag @e[type=minecraft:oak_boat] remove old",
+        "tag @e[type=minecraft:oak_boat] add shop",
+        "tag @e[type=minecraft:oak_chest_boat] add shop",
+    ] {
+        state.handle(
+            Inbound::Console {
+                line: line.to_owned(),
+            },
+            Instant::now(),
+        );
+    }
+    state.refresh_store_records();
+    save_and_write(&mut state, &storage);
+    let saved = storage.entities(key(home)).unwrap().entities;
+    let by_id = |id: &str| {
+        saved
+            .iter()
+            .find(|e| e.string("id") == Some(id))
+            .unwrap_or_else(|| panic!("{id} in {saved:?}"))
+    };
+    let shop = Tag::List(vec![Tag::String("shop".to_owned())]);
+    assert_eq!(by_id("minecraft:oak_boat").get("Tags"), Some(&shop));
+    assert_eq!(
+        by_id("minecraft:oak_boat").get("CustomName"),
+        Some(&Tag::String("Kept".to_owned()))
+    );
+    assert_eq!(by_id("minecraft:oak_chest_boat").get("Tags"), Some(&shop));
+    assert_eq!(
+        by_id("minecraft:hopper_minecart").get("CustomName"),
+        Some(&Tag::String("Sorter".to_owned()))
+    );
+}
+
+/// Where the moved pig goes: chunk [6, -2], outside the player's view.
+const AWAY: &str = "100.5 70 -30.5";
+const STILL: &str = "{NoGravity:1b,NoAI:1b}";
+
+fn console(state: &mut ServerState, line: &str) {
+    state.handle(
+        Inbound::Console {
+            line: line.to_owned(),
+        },
+        Instant::now(),
+    );
+}
+
+fn settle(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
+    for _ in 0..4 {
+        state.tick(Instant::now());
+        pump(state, storage, channel);
+    }
+}
+
+/// The ids of what the chunk's stored entity slot holds.
+fn on_disk(storage: &MemoryStorage, key: ChunkKey) -> Vec<String> {
+    storage.entities(key).map_or_else(Vec::new, |save| {
+        save.entities
+            .iter()
+            .filter_map(|e| e.string("id").map(str::to_owned))
+            .collect()
+    })
+}
+
+fn home() -> ChunkKey {
+    key(ChunkPos::new(0, 0))
+}
+
+fn away() -> ChunkKey {
+    key(ChunkPos::new(6, -2))
+}
+
+/// A server whose chunk [0, 0] holds a saved, unmoving pig, and whose chunk [6, -2], not
+/// loaded, already holds another entity.
+fn pig_at_home() -> (ServerState, Arc<MemoryStorage>, Channel) {
+    let (mut state, storage, channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            away(),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: vec![opaque("minecraft:elsewhere", 100.5)],
+                raw: Arc::new(Compound::new()),
+            })),
+        );
+    });
+    console(
+        &mut state,
+        &format!("summon minecraft:pig 0.5 -60 0.5 {STILL}"),
+    );
+    console(&mut state, "save-all");
+    pump(&mut state, &storage, &channel);
+    assert_eq!(on_disk(&storage, home()), ["minecraft:pig"]);
+    storage.clear_requests();
+    (state, storage, channel)
+}
+
+/// `/tp` into a chunk nothing loads: the chunk's slot is read once and written with the pig
+/// beside what it held, and the chunk left behind is written without it. A kill before that
+/// leaves the pig where it was, a kill after it leaves it only where it went.
+#[test]
+fn an_entity_moved_into_an_unloaded_chunk_is_saved_there() {
+    let (mut state, storage, channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    // A kill now: still one pig on disk.
+    assert_eq!(on_disk(&storage, home()), ["minecraft:pig"]);
+    assert!(storage.entities(away()).is_none());
+
+    settle(&mut state, &storage, &channel);
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+    assert_eq!(state.block_changes.context.entities.iter().count(), 0);
+    assert_eq!(
+        count_loads(&storage, away()),
+        1,
+        "read once, not every tick"
+    );
+
+    // The reload: a player at the destination finds the one pig.
+    drop(state);
+    let mut state = restarted(&storage, info(), &[]);
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 7,
+            profile: GameProfile::offline("Bea"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &channel);
+    console(&mut state, &format!("tp Bea {AWAY}"));
+    settle(&mut state, &storage, &channel);
+    let pig_type = plank_game::entity::types::type_id("minecraft:pig").unwrap();
+    let pigs = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|e| e.base.type_id == pig_type)
+        .count();
+    assert_eq!(pigs, 1);
+}
+
+fn count_loads(storage: &MemoryStorage, wanted: ChunkKey) -> usize {
+    storage
+        .requests()
+        .iter()
+        .filter(|r| **r == Request::LoadChunk(wanted))
+        .count()
+}
+
+/// A stop before any tick writes the destination from the stop itself.
+#[test]
+fn a_stop_right_after_a_move_saves_the_entity_where_it_went() {
+    let (mut state, storage, _channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    state.shutdown();
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+}
+
+/// What `/save-all` reports saved is on disk: an entity moved just before into a chunk
+/// nothing loads is there once, also with no tick in between (a paused server).
+#[test]
+fn save_all_right_after_a_move_saves_the_entity_where_it_went() {
+    let (mut state, storage, channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    console(&mut state, "save-all flush");
+    pump(&mut state, &storage, &channel);
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+    assert_eq!(state.block_changes.context.entities.iter().count(), 0);
+}
+
+/// The same while the destination is on its way: being read for the pig, or wanted and not
+/// read, being read, or being generated. No state ends with a second pig or none.
+#[test]
+fn save_all_while_the_destination_loads_keeps_one_entity() {
+    // Whether the chunk is force loaded, whether its load was issued, and delivered.
+    for case @ (wanted, issued, delivered) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let (mut state, storage, channel) = pig_at_home();
+        let teleport = format!("tp @e[type=minecraft:pig] {AWAY}");
+        console(
+            &mut state,
+            if wanted {
+                "forceload add 100 -30"
+            } else {
+                &teleport
+            },
+        );
+        if issued {
+            state.tick(Instant::now());
+        }
+        if delivered {
+            pump(&mut state, &storage, &channel);
+        }
+        if wanted {
+            console(&mut state, &teleport);
+        }
+        console(&mut state, "save-all");
+        // Storage writes, and answers the load that was in flight.
+        pump(&mut state, &storage, &channel);
+        assert!(on_disk(&storage, home()).is_empty(), "{case:?}");
+        assert_eq!(
+            on_disk(&storage, away()),
+            ["minecraft:elsewhere", "minecraft:pig"],
+            "{case:?}"
+        );
+
+        settle(&mut state, &storage, &channel);
+        console(&mut state, "save-all");
+        pump(&mut state, &storage, &channel);
+        assert!(on_disk(&storage, home()).is_empty(), "{case:?}");
+        assert_eq!(
+            on_disk(&storage, away()),
+            ["minecraft:elsewhere", "minecraft:pig"],
+            "{case:?}"
+        );
+        assert_eq!(
+            state.block_changes.context.entities.iter().count(),
+            usize::from(wanted),
+            "{case:?}"
+        );
+    }
+}
+
+/// An entity summoned where nothing loads is saved there, also in a level with no player.
+#[test]
+fn an_entity_summoned_into_an_unloaded_chunk_is_saved() {
+    use super::super::tests::levels::{run, state_with_levels, three_levels};
+    let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    console(
+        &mut state,
+        &format!("execute in minecraft:the_nether run summon minecraft:pig 1000 64 1000 {STILL}"),
+    );
+    console(
+        &mut state,
+        &format!("summon minecraft:pig 1000 64 1000 {STILL}"),
+    );
+    run(&mut state, &storage, &channel, 4);
+    let at = ChunkPos::new(62, 62);
+    for level in [LevelId::OVERWORLD, LevelId::NETHER] {
+        assert_eq!(
+            on_disk(&storage, ChunkKey::new(level, at)),
+            ["minecraft:pig"],
+            "{level:?}"
+        );
+    }
 }

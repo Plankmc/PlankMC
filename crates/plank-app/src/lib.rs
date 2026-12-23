@@ -129,12 +129,21 @@ pub struct SharedState {
     /// What the watchdog calls when a tick is declared hung; uninstalled, the watchdog
     /// exits the process, as vanilla halts.
     pub watchdog_halt: StopHandler,
+    /// Set when the game loop ended on an internal error: the process then exits with a
+    /// failure status.
+    pub failed: Arc<AtomicBool>,
 }
 
 impl SharedState {
     /// Asks the composition root to stop the server; `false` if no handler is installed.
     pub fn request_stop(&self) -> bool {
         self.stop_handler.call()
+    }
+
+    /// The game loop cannot go on: marks the failure, then asks for the stop.
+    pub(crate) fn fail(&self) {
+        self.failed.store(true, Ordering::SeqCst);
+        self.request_stop();
     }
 }
 
@@ -303,6 +312,15 @@ impl Server {
     /// RCON): the composition root then stops like for a console `stop`.
     pub fn on_stop_request(&self, handler: impl Fn() + Send + 'static) {
         self.shared.stop_handler.set(handler);
+        // A failure from before there was a handler is not lost.
+        if self.shared.failed.load(Ordering::SeqCst) {
+            self.shared.request_stop();
+        }
+    }
+
+    /// The flag of [`SharedState::failed`]; it stays readable after the server is gone.
+    pub fn failure_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shared.failed)
     }
 
     /// Installs what runs when the watchdog declares a tick hung. Without a handler the

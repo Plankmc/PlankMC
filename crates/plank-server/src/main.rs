@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io::BufRead;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -66,7 +67,7 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
      --nogui (also -nogui); plus --dir, --game-version and --world-copy";
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args = parse_args();
     std::fs::create_dir_all(&args.dir)?;
     let _log_guard = logging::init(&args.dir)?;
@@ -99,7 +100,7 @@ fn main() -> Result<()> {
     // unaccepted EULA stops the start here, before any world copy could run. The launch
     // path checks again for library callers.
     if !plank_server::eula::check(&args.dir) {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // Before the console reader starts (it would compete for stdin): refuse a world
@@ -122,11 +123,11 @@ fn main() -> Result<()> {
         Ok(Some(server)) => server,
         Ok(None) => {
             info!("Stopped during pregeneration");
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         // The official server returns from `main` (a normal exit) when the EULA is not
         // accepted; the gate has already logged its message.
-        Err(e) if plank_server::eula::not_accepted(&e) => return Ok(()),
+        Err(e) if plank_server::eula::not_accepted(&e) => return Ok(ExitCode::SUCCESS),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -138,15 +139,27 @@ fn main() -> Result<()> {
     if let Ok(mut relay) = console.lock() {
         relay.connect(server.server().console_input());
     }
+    let failed = server.server().failure_flag();
+    let failure = Arc::clone(&failed);
     server.server().on_stop_request(move || {
-        let _ = stop_tx.send("stop command");
+        let reason = if failure.load(Ordering::SeqCst) {
+            "internal error"
+        } else {
+            "stop command"
+        };
+        let _ = stop_tx.send(reason);
     });
 
     let reason = stop_rx.recv().unwrap_or("console");
     info!("Stopping the server ({reason})");
+    // Returns once the game loop ended and storage wrote everything.
     server.shutdown();
+    if failed.load(Ordering::SeqCst) {
+        error!("The server stopped after an internal error");
+        return Ok(ExitCode::FAILURE);
+    }
     info!("Goodbye");
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Parses the command line; an argument error is printed with a hint and exits the process.
