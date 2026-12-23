@@ -175,18 +175,21 @@ const FILE_KEYS: &[&str] = &[
 ];
 
 /// The saved attribute list without the instances of the "Keys a saved player carries" row of `docs/known-differences.md`.
-fn without_carried_instances(key: &str, tag: &Tag) -> Tag {
+fn without_carried_instances(scene: &str, key: &str, tag: &Tag) -> Tag {
     let Tag::List(list) = tag else {
         return tag.clone();
     };
     if key != "attributes" {
         return tag.clone();
     }
+    // The row names `attack_damage` for the spectator and the creative player only.
+    let other_mode = matches!(scene, "spectator" | "creative");
     let carried = |entry: &Tag| {
-        matches!(entry, Tag::Compound(c) if matches!(
-            c.string("id"),
-            Some("minecraft:waypoint_transmit_range" | "minecraft:attack_damage")
-        ))
+        matches!(entry, Tag::Compound(c) if match c.string("id") {
+            Some("minecraft:waypoint_transmit_range") => true,
+            Some("minecraft:attack_damage") => other_mode,
+            _ => false,
+        })
     };
     Tag::List(list.iter().filter(|e| !carried(e)).cloned().collect())
 }
@@ -1125,7 +1128,7 @@ fn file_rows(world: &std::path::Path) -> Rows {
                         Tag::Double(v) => Some(v.to_string()),
                         _ => None,
                     };
-                    let tag = &without_carried_instances(key, tag);
+                    let tag = &without_carried_instances(scene, key, tag);
                     simple.map_or_else(|| canon(key, tag), |s| class(key, &s))
                 },
             );

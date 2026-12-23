@@ -72,3 +72,20 @@ pub fn reset_body_after_death(body: &mut PlayerBody) {
     body.needs_sync_before_phase = false;
     body.extinguish_sound_cooldown = 0;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interaction::shoot::SPIN_FLAG;
+
+    /// Paper's reset only ends the item use: a Riptide spin keeps its flag with its ticks.
+    #[test]
+    fn a_reset_keeps_the_spin_flag_with_its_ticks() {
+        let mut state = LivingState::new_player();
+        state.use_state.flags = SPIN_FLAG | 1;
+        state.spin_attack_ticks = 10;
+        reset_after_death(&mut state, false);
+        assert_eq!(state.use_state.flags, SPIN_FLAG);
+        assert_eq!(state.spin_attack_ticks, 10);
+    }
+}

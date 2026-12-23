@@ -2,6 +2,10 @@
 //! the player and resets a short list, as measured against Paper
 //! (`plank-testkit`'s `differential_respawn`).
 
+use plank_game::hooks::DeathChange;
+use plank_game::hooks::HookId;
+use plank_game::hooks::recording::{Answer, RecordingHooks};
+use plank_game::stat::{StatKey, custom};
 use plank_protocol::packets::play::{
     ClientCommand, ClientCommandAction, PlayerCommand, PlayerLoaded, Serverbound,
     player_command_action,
@@ -259,23 +263,51 @@ fn a_death_keeps_score_modifiers_cooldowns_impulse_and_sprinting() {
     assert!(game.0.tracking.is_sprinting(1), "flag");
 }
 
+/// The statistics `doTick` awards, which Paper does not run for a player out of its level.
+const TIME_STATISTICS: [&str; 5] = [
+    custom::PLAY_TIME,
+    custom::TOTAL_WORLD_TIME,
+    custom::TIME_SINCE_DEATH,
+    custom::TIME_SINCE_REST,
+    plank_game::award::stat::SNEAK_TIME,
+];
+
+fn time_statistics(game: &Game) -> Vec<i32> {
+    TIME_STATISTICS
+        .iter()
+        .map(|id| game.0.players[&1].stats().get(&StatKey::custom(id)))
+        .chain([game.0.players[&1].time_since_rest()])
+        .collect()
+}
+
+/// One common tick of a sneaking player: the statistics it adds.
+fn sneaking_tick(game: &mut Game) -> Vec<i32> {
+    let before = time_statistics(game);
+    game.0
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .set_movement_pose(true, false);
+    game.0.players_common_tick();
+    time_statistics(game)
+        .iter()
+        .zip(before)
+        .map(|(after, before)| after - before)
+        .collect()
+}
+
 #[test]
-fn the_since_statistics_stand_still_while_the_player_is_out_of_the_level() {
+fn the_time_statistics_stand_still_while_the_player_is_out_of_the_level() {
     for credits in [false, true] {
         let mut game = game();
+        assert_eq!(sneaking_tick(&mut game), [1; 6], "in the level");
         if credits {
             game.0.players.get_mut(&1).unwrap().start_credits();
         } else {
             run(&mut game, "kill Alex");
             ticks(&mut game, 25);
         }
-        let rest = game.0.players[&1].time_since_rest();
-        ticks(&mut game, 20);
-        assert_eq!(
-            game.0.players[&1].time_since_rest(),
-            rest,
-            "credits: {credits}"
-        );
+        assert_eq!(sneaking_tick(&mut game), [0; 6], "credits: {credits}");
     }
 }
 
@@ -296,4 +328,136 @@ fn a_death_removes_the_powder_snow_slowdown() {
         .instance("minecraft:movement_speed")
         .unwrap();
     assert!(speed.modifier("minecraft:powder_snow").is_none());
+}
+
+/// What the player carries: `(slot, item, count)`.
+fn carried(game: &Game) -> Vec<(usize, String, i32)> {
+    (0..=42)
+        .filter_map(|slot| {
+            let stack = game.0.players[&1].inventory().items.stack(slot)?;
+            (!stack.is_empty()).then(|| (slot, stack.item().name().to_owned(), stack.count()))
+        })
+        .collect()
+}
+
+/// A player with three diamonds and ten levels, the rule as `keep`.
+fn carrying(keep: bool) -> Game {
+    let mut game = game();
+    run(&mut game, &format!("gamerule keep_inventory {keep}"));
+    equip(&mut game, &["hotbar.0 with minecraft:diamond 3"]);
+    run(&mut game, "xp add Alex 10 levels");
+    ticks(&mut game, 5);
+    game
+}
+
+/// Alex leaves on the death screen, joins again from what was saved and respawns.
+fn rejoin_dead_and_respawn(game: &mut Game) {
+    game.0
+        .handle(Inbound::Leave { connection: 1 }, Instant::now());
+    ticks(game, 5);
+    game.1.complete_all();
+    game.3 = join(&mut game.0, &game.1, &game.2, 1, "Alex");
+    ticks(game, 8);
+    loaded(game);
+    assert!(game.0.players[&1].is_dead(), "joins on the death screen");
+    respawn(game);
+    ticks(game, 5);
+}
+
+/// Paper decides at the death and drops there: the respawn reads no rule and empties nothing.
+#[test]
+fn the_death_decides_what_the_respawn_keeps() {
+    for (at_death, at_respawn) in [(true, false), (false, true)] {
+        let mut game = carrying(at_death);
+        let before = carried(&game);
+        run(&mut game, "kill Alex");
+        ticks(&mut game, 30);
+        run(&mut game, &format!("gamerule keep_inventory {at_respawn}"));
+        respawn(&mut game);
+        ticks(&mut game, 5);
+        let (items, level) = if at_death {
+            (before, 10)
+        } else {
+            (Vec::new(), 0)
+        };
+        assert_eq!(carried(&game), items, "kept at the death: {at_death}");
+        assert_eq!(living(&game).experience.level, level, "kept: {at_death}");
+    }
+}
+
+#[test]
+fn a_switch_to_spectator_on_the_death_screen_keeps_nothing_more() {
+    let mut game = carrying(false);
+    run(&mut game, "kill Alex");
+    ticks(&mut game, 30);
+    run(&mut game, "gamemode spectator Alex");
+    respawn(&mut game);
+    ticks(&mut game, 5);
+    assert_eq!(carried(&game), Vec::new());
+    assert_eq!(living(&game).experience.level, 0);
+}
+
+#[test]
+fn items_given_on_the_death_screen_stay() {
+    let mut game = carrying(false);
+    run(&mut game, "kill Alex");
+    ticks(&mut game, 30);
+    equip(&mut game, &["hotbar.1 with minecraft:emerald 2", CHEST]);
+    respawn(&mut game);
+    ticks(&mut game, 5);
+    let names: Vec<String> = carried(&game)
+        .into_iter()
+        .map(|(_, name, _)| name)
+        .collect();
+    assert_eq!(names, ["minecraft:emerald", "minecraft:diamond_chestplate"]);
+    assert_eq!(living(&game).attributes.value("minecraft:armor"), 8.0);
+}
+
+/// A death hook that keeps the inventory keeps the items; the level follows the rule, as
+/// Paper's `setKeepInventory` leaves `keepLevel` alone.
+#[test]
+fn a_death_hook_that_keeps_the_inventory_keeps_the_items() {
+    let mut game = carrying(false);
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(
+        HookId::Death,
+        Answer::Death(DeathChange {
+            message: None,
+            keep_inventory: true,
+            experience: 0,
+        }),
+    );
+    install_hooks(&mut game.0, hooks);
+    equip(&mut game, &[CHEST]);
+    ticks(&mut game, 5);
+    let before = carried(&game);
+    die_and_respawn(&mut game);
+    assert_eq!(carried(&game), before);
+    assert_eq!(living(&game).attributes.value("minecraft:armor"), 8.0);
+    assert_eq!(living(&game).experience.level, 0);
+}
+
+#[test]
+fn quitting_on_the_death_screen_loses_and_doubles_nothing() {
+    for keep in [true, false] {
+        let mut game = carrying(keep);
+        equip(&mut game, &[CHEST]);
+        ticks(&mut game, 5);
+        let before = carried(&game);
+        run(&mut game, "kill Alex");
+        ticks(&mut game, 30);
+        rejoin_dead_and_respawn(&mut game);
+        let (items, level, armor) = if keep {
+            (before, 10, 8.0)
+        } else {
+            (Vec::new(), 0, 0.0)
+        };
+        assert_eq!(carried(&game), items, "keep: {keep}");
+        assert_eq!(living(&game).experience.level, level, "keep: {keep}");
+        assert_eq!(
+            living(&game).attributes.value("minecraft:armor"),
+            armor,
+            "keep: {keep}"
+        );
+    }
 }
