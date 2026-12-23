@@ -17,7 +17,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use plank_config::PlankConfig;
+use plank_config::{EffectiveSettings, PlankConfig, ignored_settings};
+use plank_data::game_version::GameVersion;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::login::clientbound as login_cb;
 use plank_protocol::packets::login;
@@ -26,9 +27,12 @@ use plank_testkit::client::{
     proxy_v2_local_header,
 };
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_with,
+    PAPER_26_4_CONTAINER, PlankUnderTest, TempWorld, ensure_paper, ensure_paper_26_4,
+    reference_settings, reference_world, start_plank_with,
 };
-use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
+use plank_testkit::paper::{
+    PaperProps, REFERENCE_CONTAINER, ThrowawayExtras, ThrowawayPaper, docker,
+};
 use plank_types::{GameProfile, ProfileProperty, offline_uuid};
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
@@ -731,4 +735,54 @@ fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
         .finish();
     let out = tracing::subscriber::with_default(subscriber, f);
     (out, logs.text())
+}
+
+/// The files a fresh Paper writes are all defaults, so the start reports nothing about them,
+/// save the connection throttle the reference containers switch off.
+#[test]
+fn the_files_a_fresh_paper_writes_report_only_the_throttle() {
+    ensure_paper().unwrap();
+    ensure_paper_26_4().unwrap();
+    let world = "world/dimensions/minecraft/overworld/paper-world.yml";
+    for (version, container, files, throttle) in [
+        (
+            GameVersion::V26_3,
+            REFERENCE_CONTAINER,
+            &["config", "spigot.yml", "bukkit.yml", world][..],
+            ("bukkit.yml", "settings.connection-throttle"),
+        ),
+        (
+            GameVersion::V26_4,
+            PAPER_26_4_CONTAINER,
+            &["config", world][..],
+            ("config/paper-global.yml", "misc.connection-throttle"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            let target = dir.path().join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let source = format!("{container}:/data/{file}");
+            docker(["cp", &source, target.to_str().unwrap()]).unwrap();
+        }
+        let config = PlankConfig::load_for(dir.path(), Some(version), |_| None).unwrap();
+        let report = ignored_settings(
+            dir.path(),
+            &dir.path().join("world"),
+            &config,
+            &EffectiveSettings {
+                allow_nether: true,
+                allow_end: true,
+                view_distance: 10,
+                simulation_distance: 10,
+            },
+        );
+        assert!(report.unread.is_empty(), "{:?}", report.unread);
+        let listed: Vec<(String, &str)> = report
+            .settings
+            .iter()
+            .map(|setting| (setting.file.replace('\\', "/"), setting.key.as_str()))
+            .collect();
+        assert_eq!(listed, [(throttle.0.to_owned(), throttle.1)], "{version:?}");
+    }
 }

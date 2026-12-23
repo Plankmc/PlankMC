@@ -1,0 +1,190 @@
+# The settings and default values of the files that Paper 26.3 (build 259) and 26.4
+# (build 67) write at their first start. Where the two releases differ, the 26.4 value
+# is kept. The proxy settings, which Plank applies, and the file versions are left out.
+anticheat:
+  obfuscation:
+    items:
+      all-models:
+        also-obfuscate: []
+        dont-obfuscate:
+        - minecraft:lodestone_tracker
+        sanitize-count: true
+      enable-item-obfuscation: false
+      model-overrides:
+        minecraft:elytra:
+          also-obfuscate: []
+          dont-obfuscate:
+          - minecraft:damage
+          sanitize-count: true
+  moved-too-quickly-multiplier: 10.0
+  moved-wrongly-threshold: 0.0625
+block-updates:
+  disable-chorus-plant-updates: false
+  disable-mushroom-block-updates: false
+  disable-noteblock-updates: false
+  disable-tripwire-updates: false
+chunk-loading-advanced:
+  auto-config-send-distance: true
+  player-max-concurrent-chunk-generates: 0
+  player-max-concurrent-chunk-loads: 0
+chunk-loading-basic:
+  player-max-chunk-generate-rate: -1.0
+  player-max-chunk-load-rate: 100.0
+  player-max-chunk-send-rate: 75.0
+chunk-system:
+  io-threads: -1
+  worker-threads: -1
+  plugin-loaded-chunk-timeout: 600
+collisions:
+  enable-player-collisions: true
+  send-full-pos-for-hard-colliding-entities: true
+commands:
+  ride-command-allow-player-as-vehicle: false
+  server-side-dimension-suggestions: true
+  suggest-player-names-when-null-tab-completions: true
+  send-namespaced-commands: true
+  silent-command-block-console: false
+  tab-completion: true
+console:
+  enable-brigadier-completions: true
+  enable-brigadier-highlighting: true
+  has-all-permissions: false
+item-validation:
+  book:
+    author: 8192
+    page: 16384
+    title: 8192
+  book-size:
+    page-max: 2560
+    total-multiplier: 0.98
+  display-name: 8192
+  lore-line: 8192
+  resolve-selectors-in-books: false
+messages:
+  kick:
+    authentication-servers-down: <lang:multiplayer.disconnect.authservers_down>
+    connection-throttle: Connection throttled! Please wait before reconnecting.
+    flying-player: <lang:multiplayer.disconnect.flying>
+    flying-vehicle: <lang:multiplayer.disconnect.flying>
+    outdated-client: <lang:multiplayer.disconnect.outdated_client>
+    outdated-server: <lang:multiplayer.disconnect.outdated_server>
+    restart: Server is restarting
+    server-full: <lang:multiplayer.disconnect.server_full>
+    shutdown: <lang:multiplayer.disconnect.server_shutdown>
+    whitelist: <lang:multiplayer.disconnect.not_whitelisted>
+  no-permission: <red>I'm sorry, but you do not have permission to perform this command. Please contact the server administrators if you believe that this is in error.
+  use-display-name-in-quit-message: false
+  send-command-parse-failure-message: true
+misc:
+  catchup-ticks: default
+  chat-threads:
+    chat-executor-core-size: -1
+    chat-executor-max-size: -1
+  client-interaction-leniency-distance: default
+  compression-level: default
+  enable-nether: true
+  load-permissions-yml-before-plugins: true
+  max-joins-per-tick: 5
+  max-tracking-combat-entries: 10240
+  prevent-negative-villager-demand: false
+  region-file-cache-size: 256
+  strict-advancement-dimension-check: false
+  use-alternative-luck-formula: false
+  use-dimension-type-for-custom-spawners: false
+  xp-orb-groups-per-area: default
+  auto-save-interval: 6000
+  below-zero-generation-in-existing-chunks: true
+  connection-throttle: 4000
+  deprecated-verbose: default
+  enable-end: true
+  minimum-api: none
+  netty-threads: 4
+  permissions-file: permissions.yml
+  query-plugins: true
+  update-folder: update
+  use-map-color-cache: true
+  world-container: .
+packet-limiter:
+  all-packets:
+    action: KICK
+    interval: 7.0
+    max-packet-rate: 500.0
+  kick-message: <red><lang:disconnect.exceeded_packet_rate>
+  overrides:
+    minecraft:place_recipe:
+      action: DROP
+      interval: 4.0
+      max-packet-rate: 5.0
+player-auto-save:
+  max-per-tick: -1
+  rate: -1
+scoreboards:
+  save-empty-scoreboard-teams: true
+  track-plugin-scoreboards: false
+spam-limiter:
+  incoming-packet-threshold: 300
+  recipe-spam-increment: 1
+  recipe-spam-limit: 20
+  tab-spam-increment: 1
+  tab-spam-limit: 500
+  commands:
+    enabled: false
+    exclusions:
+    - /skill
+spark:
+  enable-immediately: false
+  enabled: true
+time:
+  affects-all-worlds: false
+unsupported-settings:
+  allow-headless-pistons: false
+  allow-permanent-block-break-exploits: false
+  allow-piston-duplication: false
+  allow-unsafe-end-portal-teleportation: false
+  oversized-item-component-sanitizer:
+    dont-sanitize: []
+  perform-username-validation: true
+  skip-tripwire-hook-placement-validation: false
+  skip-vanilla-damage-tick-when-shield-blocked: false
+  update-equipment-on-player-actions: true
+update-checker:
+  enabled: true
+watchdog:
+  early-warning-delay: 10000
+  early-warning-every: 5000
+  restart-on-crash: true
+  restart-script: ./start.sh
+  timeout-seconds: 60
+advancements:
+  disable-saving: false
+  disabled:
+  - minecraft:story/disabled
+  strict-dimension-check: false
+attributes:
+  overrides:
+    minecraft:attack_damage:
+      max: 2048.0
+    minecraft:max_absorption:
+      max: 2048.0
+    minecraft:max_health:
+      max: 1024.0
+    minecraft:movement_speed:
+      max: 1024.0
+logging:
+  command-execution: true
+  debug: false
+  named-living-entity-deaths: true
+  villager-deaths: true
+players:
+  auto-save:
+    max-per-tick: -1
+    rate: -1
+  connection-shuffle-interval: 0
+  disable-saving: false
+  sample-count: 12
+  save-user-cache-on-stop-only: false
+  user-cache-size: 1000
+stats:
+  disable-saving: false
+  forced-custom-stat-values: {}
+world-generators: {}

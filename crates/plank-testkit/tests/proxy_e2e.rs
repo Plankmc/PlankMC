@@ -19,12 +19,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Result;
 use plank_config::PlankConfig;
+use plank_data::GameVersion;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::login::clientbound as login_cb;
 use plank_protocol::packets::login;
+use plank_server::LaunchConfig;
 use plank_testkit::client::{JoinTrace, LoginOptions, TestClient, VelocityAnswer, decode};
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_with,
+    PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_launch,
+    start_plank_with,
 };
 use plank_types::{GameProfile, ProfileProperty, offline_uuid};
 use tracing_subscriber::fmt::MakeWriter;
@@ -369,6 +372,168 @@ fn bungee_offline_flag_skips_hello_validation() {
     // BungeeCord takes the name from hello; the forwarded UUID is still applied.
     assert_eq!(profile.id, bungee_uuid());
     assert_eq!(profile.name, "Bad-Name");
+}
+
+// -------------------------------------------------------------------------------------------------
+// The files of a Paper server, loaded the way the binary loads them
+// -------------------------------------------------------------------------------------------------
+
+const BOTH: [GameVersion; 2] = [GameVersion::V26_3, GameVersion::V26_4];
+const BUNGEE_REQUIRED: &str =
+    "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!";
+const VELOCITY_REQUIRED: &str = "This server requires you to connect with Velocity.";
+
+fn velocity_yml() -> String {
+    format!(
+        "_version: 31\nproxies:\n  bungee-cord:\n    online-mode: true\n  proxy-protocol: false\n  \
+         velocity:\n    enabled: true\n    online-mode: true\n    secret: {VELOCITY_SECRET}\n"
+    )
+}
+
+/// An offline server folder for `version` holding `files`.
+fn server_folder(version: GameVersion, files: &[(&str, &str)]) -> TempWorld {
+    let world = TempWorld::empty().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = world.server_dir().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "server.properties",
+        "online-mode=false\nenforce-secure-profile=false\nwhite-list=false\n\
+         level-type=minecraft\\:flat\nview-distance=2\nsimulation-distance=2\n",
+    );
+    for (name, text) in files {
+        write(name, text);
+    }
+    if version == GameVersion::V26_4 && !files.iter().any(|(name, _)| *name == "plank.toml") {
+        write("plank.toml", "[world]\ngame-version = \"26.4\"\n");
+    }
+    world
+}
+
+/// Starts the server folder as `plank --dir` does, on a free port.
+fn boot(world: TempWorld) -> PlankUnderTest {
+    let mut config = LaunchConfig::load(world.server_dir()).unwrap();
+    config.net.bind = "127.0.0.1:0".parse().unwrap();
+    config.mojang_cache = Some(plank_mojang::testing::cache_dir());
+    start_plank_launch(world, config).unwrap()
+}
+
+fn join(server: &PlankUnderTest, version: GameVersion, login: &LoginOptions) -> Result<JoinTrace> {
+    let login = login.clone().with_version(version);
+    let addr = server.local_addr();
+    runtime().block_on(TestClient::join_login(addr, BUNGEE_HELLO, 0, &login))
+}
+
+fn direct() -> LoginOptions {
+    LoginOptions::offline("play.example.org")
+}
+
+fn signed_velocity() -> LoginOptions {
+    velocity_login(VelocityAnswer::Payload(VELOCITY_V4_PAYLOAD.to_vec()))
+}
+
+#[test]
+fn a_direct_join_works_without_paper_files() {
+    for version in BOTH {
+        let server = boot(server_folder(version, &[]));
+        let trace = join(&server, version, &direct()).expect("no proxy configured");
+        assert_eq!(trace.uuid, Some(offline_uuid(BUNGEE_HELLO)));
+        server.shutdown();
+    }
+}
+
+#[test]
+fn a_paper_velocity_server_stays_behind_velocity_on_every_start() {
+    for version in BOTH {
+        let global = velocity_yml();
+        let ((), logs) = capture(|| {
+            let mut world = server_folder(version, &[("config/paper-global.yml", &global)]);
+            for _start in 0..2 {
+                let server = boot(world);
+                expect_kick(join(&server, version, &direct()), VELOCITY_REQUIRED);
+                let trace =
+                    join(&server, version, &signed_velocity()).expect("signed by the proxy");
+                assert_eq!(trace.uuid, Some(velocity_uuid()));
+                world = server.shutdown();
+            }
+            let kept = world.server_dir().join("config/paper-global.yml");
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), global);
+        });
+        assert!(
+            logs.contains(
+                "Proxy forwarding settings read from config/paper-global.yml: Velocity on, \
+                 BungeeCord off"
+            ),
+            "{logs}"
+        );
+        assert!(!logs.contains(VELOCITY_SECRET), "the log shows the secret");
+    }
+}
+
+#[test]
+fn a_paper_bungeecord_server_stays_behind_bungeecord() {
+    let spigot = "config-version: 12\nsettings:\n  bungeecord: true\n";
+    let moved = "_version: 32\nproxies:\n  bungee-cord:\n    enabled: true\n";
+    let cases = [
+        (GameVersion::V26_3, "spigot.yml", spigot),
+        (GameVersion::V26_4, "spigot.yml", spigot),
+        (GameVersion::V26_4, "config/paper-global.yml", moved),
+    ];
+    for (version, file, text) in cases {
+        let mut world = server_folder(version, &[(file, text)]);
+        for _start in 0..2 {
+            let server = boot(world);
+            expect_kick(join(&server, version, &direct()), BUNGEE_REQUIRED);
+            let trace = join(&server, version, &bungee_login()).expect("forwarded by the proxy");
+            assert_eq!(trace.uuid, Some(bungee_uuid()), "{file}");
+            world = server.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_key_written_in_plank_toml_wins_and_the_difference_is_reported() {
+    let global = velocity_yml();
+    let toml = "[proxies.velocity]\nenabled = false\n";
+    let ((), logs) = capture(|| {
+        let files = [
+            ("config/paper-global.yml", global.as_str()),
+            ("plank.toml", toml),
+        ];
+        let server = boot(server_folder(GameVersion::V26_3, &files));
+        join(&server, GameVersion::V26_3, &direct()).expect("plank.toml switched Velocity off");
+        server.shutdown();
+    });
+    assert!(
+        logs.contains("plank.toml and the Paper files disagree; plank.toml is used for"),
+        "{logs}"
+    );
+    assert!(logs.contains("proxies.velocity.enabled"), "{logs}");
+    assert!(!logs.contains(VELOCITY_SECRET), "the log shows the secret");
+}
+
+#[test]
+fn with_both_forwardings_each_release_does_what_paper_does() {
+    let global = velocity_yml();
+    let spigot = "config-version: 12\nsettings:\n  bungeecord: true\n";
+    let files = [
+        ("config/paper-global.yml", global.as_str()),
+        ("spigot.yml", spigot),
+    ];
+    // 26.3 asks for both: a login Velocity signed still needs the BungeeCord handshake.
+    let server = boot(server_folder(GameVersion::V26_3, &files));
+    expect_kick(
+        join(&server, GameVersion::V26_3, &signed_velocity()),
+        BUNGEE_REQUIRED,
+    );
+    server.shutdown();
+    // 26.4 keeps only Velocity.
+    let server = boot(server_folder(GameVersion::V26_4, &files));
+    let trace = join(&server, GameVersion::V26_4, &signed_velocity()).expect("Velocity only");
+    assert_eq!(trace.uuid, Some(velocity_uuid()));
+    server.shutdown();
 }
 
 // -------------------------------------------------------------------------------------------------
