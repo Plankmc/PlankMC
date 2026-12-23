@@ -3,8 +3,8 @@
 
 use plank_ports::LevelId;
 use plank_protocol::packets::play::{
-    PlayerInfoUpdate, PlayerLoaded, Serverbound, SetObjective, SystemChat, TickingState,
-    player_info_action,
+    ChangeDifficulty, LockDifficulty, PlayerInfoUpdate, PlayerLoaded, Serverbound, SetObjective,
+    SystemChat, TickingState, player_info_action,
 };
 use plank_types::GameMode;
 use plank_types::text::Content;
@@ -15,6 +15,7 @@ use super::*;
 use crate::Inbound;
 use crate::game::advancements::TriggerEvent;
 use crate::game::chat::ChatVisibility;
+use plank_ports::NameAndId;
 
 fn send(state: &mut ServerState, connection: ConnectionId, packet: Serverbound) {
     state.handle(Inbound::Packet { connection, packet }, Instant::now());
@@ -125,4 +126,35 @@ fn scoreboard_and_tick_state_changes_reach_every_level() {
     run(&mut state, &storage, &rx, 1);
     assert_eq!(all::<SetObjective>(&bravo).len(), 1);
     assert_eq!(all::<TickingState>(&bravo).len(), 1);
+}
+
+/// The difficulty lock is the server's: every level takes it, and every player is told with
+/// the difficulty of their own level, whatever level the sender is in.
+#[test]
+fn the_difficulty_lock_reaches_every_level_with_its_own_difficulty() {
+    for sender in [1, 2] {
+        let (mut state, storage, rx, alex, bravo) = two_levels(false);
+        state.console_command("difficulty normal");
+        state.console_command("execute in minecraft:the_nether run difficulty easy");
+        for name in ["Alex", "Bravo"] {
+            assert!(state.admin.op(NameAndId::of(&GameProfile::offline(name))));
+        }
+        run(&mut state, &storage, &rx, 1);
+        clear(&alex);
+        clear(&bravo);
+        send(
+            &mut state,
+            sender,
+            Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+        );
+        run(&mut state, &storage, &rx, 1);
+        for (client, level) in [(&alex, LevelId::OVERWORLD), (&bravo, LevelId::NETHER)] {
+            let own = state.level_state(level).unwrap();
+            assert!(own.difficulty_locked(), "{level:?}");
+            let packets = all::<ChangeDifficulty>(client);
+            assert_eq!(packets.len(), 1, "sender {sender}, {level:?}");
+            assert!(packets[0].locked);
+            assert_eq!(packets[0].difficulty.0, i32::from(own.difficulty().id()));
+        }
+    }
 }

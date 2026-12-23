@@ -4,16 +4,18 @@
 //! runs before and after each command, so a command that leaves the chain in a bad state shows.
 
 use plank_data::GameVersion;
-use plank_game::hooks::{Command, Decision, GameHooks, Scope};
+use plank_game::hooks::{Command, Decision, GameHooks, Observed, Scope};
 use plank_ports::NameAndId;
 use plank_protocol::crypto::PlayerKey;
 use plank_protocol::packets::play::{
-    ChatCommand, DisguisedChat, PackedSignature, PlayerChat, PlayerInfoUpdate, Serverbound,
+    ChatCommand, DisguisedChat, FilterMask, PackedSignature, PlayerChat, PlayerInfoUpdate,
+    Serverbound,
 };
 
 use super::super::super::chat::{ChatVisibility, chat_type_id, display_name};
 use super::super::super::scoreboard::{apply_team_format, team_for_holder};
 use super::super::super::secure_chat::SignatureCache;
+use super::super::commands_players::with_logs;
 use super::*;
 
 /// The sender's session as a receiver knows it, with the receiver's verdict on its chain.
@@ -21,8 +23,37 @@ struct KnownSender {
     session_id: Uuid,
     key: PlayerKey,
     expires_at: i64,
-    last: Option<PlayerChat>,
+    last: Option<SignedMessage>,
     broken: bool,
+}
+
+/// Everything a client compares when it gets a message again: the link, the signature, the
+/// signed body, the unsigned content and the filter.
+#[derive(PartialEq)]
+struct SignedMessage {
+    index: i32,
+    signature: Option<MessageSignature>,
+    content: String,
+    timestamp: i64,
+    salt: i64,
+    last_seen: Vec<MessageSignature>,
+    unsigned_content: Option<TextComponent>,
+    filter_mask: FilterMask,
+}
+
+impl SignedMessage {
+    fn of(chat: &PlayerChat, last_seen: &[MessageSignature]) -> Self {
+        Self {
+            index: chat.index.0,
+            signature: chat.signature.clone(),
+            content: chat.body.content.clone(),
+            timestamp: chat.body.timestamp,
+            salt: chat.body.salt,
+            last_seen: last_seen.to_vec(),
+            unsigned_content: chat.unsigned_content.clone(),
+            filter_mask: chat.filter_mask.clone(),
+        }
+    }
 }
 
 /// The receiving side of one connection: the sessions it was told about, its signature cache
@@ -116,7 +147,7 @@ impl Client {
                 known.broken = true;
                 return Err("a sender with a session must send a valid signed chain");
             }
-            known.last = Some(chat.clone());
+            known.last = Some(SignedMessage::of(chat, &last_seen));
         }
         if let Some(signature) = &chat.signature {
             self.cache.push(&last_seen, signature.clone());
@@ -152,7 +183,9 @@ impl Client {
         }
         match &known.last {
             // The same message again (several targets) is fine; otherwise the index rises.
-            Some(last) if last.signature != chat.signature && chat.index.0 <= last.index.0 => {
+            Some(last)
+                if *last != SignedMessage::of(chat, last_seen) && chat.index.0 <= last.index =>
+            {
                 Err("index not after the last one")
             }
             _ => Ok(()),
@@ -798,4 +831,131 @@ fn a_hook_that_changes_or_cancels_a_signed_command_keeps_the_chain() {
         assert!(table.bravo.read().is_empty());
         table.talk(ALPHA, "Alpha", 2);
     });
+}
+
+#[test]
+fn a_signed_command_succeeds_under_enforcement() {
+    both_versions(|| {
+        let mut table = Table::new(Setup {
+            enforce: true,
+            sessions: true,
+        });
+        table.talk(ALPHA, "Alpha", 0);
+        let signature = table.command(ALPHA, "Alpha", "me waves", ("action", "waves"), 1);
+        assert_eq!(table.alpha.read().len(), 1);
+        let other = table.bravo.read();
+        assert_eq!(other.len(), 1);
+        assert_signed(&other[0], "minecraft:emote_command", 1, "waves", &signature);
+        table.talk(ALPHA, "Alpha", 2);
+        assert!(reds(&table.alpha.recorder).is_empty());
+    });
+}
+
+#[test]
+fn a_signed_command_on_a_broken_chain_is_refused() {
+    both_versions(|| {
+        for enforce in [false, true] {
+            let mut table = Table::new(Setup {
+                enforce,
+                sessions: true,
+            });
+            let timestamp = now_ms();
+            let wrong = sign("Alpha", 0, "something else", timestamp, &[]);
+            table.command_packet(
+                ALPHA,
+                "me waves",
+                timestamp,
+                vec![("action", wrong)],
+                LastSeenUpdate::default(),
+            );
+            assert_refused(&mut table, "chat.disabled.invalid_signature");
+            table.command(ALPHA, "Alpha", "me again", ("action", "again"), 0);
+            assert_refused(&mut table, "chat.disabled.chain_broken");
+        }
+    });
+}
+
+/// A plugin that records the command lines it is asked about and the ones that ran, and
+/// rewrites one.
+#[derive(Debug, Default)]
+struct Watch {
+    seen: Mutex<Vec<String>>,
+}
+
+impl Watch {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.seen.lock().unwrap())
+    }
+
+    fn push(&self, line: String) {
+        self.seen.lock().unwrap().push(line);
+    }
+}
+
+impl GameHooks for Watch {
+    fn observes(&self) -> bool {
+        true
+    }
+
+    fn observe(&self, _scope: Scope, event: &Observed) {
+        if let Observed::CommandRun { command, .. } = event {
+            self.push(format!("ran {command}"));
+        }
+    }
+
+    fn command(&self, _scope: Scope, event: &Command) -> Decision<String> {
+        self.push(format!("asked {}", event.command));
+        if event.command == "me original" {
+            Decision::Modify("me changed".to_owned())
+        } else {
+            Decision::Allow
+        }
+    }
+}
+
+fn watched(setup: Setup) -> (Table, Arc<Watch>) {
+    let watch = Arc::new(Watch::default());
+    let hooks = Arc::clone(&watch);
+    let table = Table::with_ports(setup, |ports| ports.hooks = hooks);
+    watch.take();
+    (table, watch)
+}
+
+fn assert_logged(logs: &[String], command: &str) {
+    let line = format!("Alpha issued server command: /{command}");
+    assert!(logs.iter().any(|logged| *logged == line), "{logs:?}");
+}
+
+/// The log line and the hook come before the signatures are checked, with the line as the
+/// client sent it.
+#[test]
+fn a_signed_command_is_logged_and_shown_to_the_hook_before_it_is_verified() {
+    let (mut table, watch) = watched(SIGNED);
+    let logs = with_logs(|| {
+        table.command(ALPHA, "Alpha", "me waves", ("message", "waves"), 0);
+    });
+    assert_refused(&mut table, "chat.disabled.invalid_command_signature");
+    assert_eq!(watch.take(), ["asked me waves"]);
+    assert_logged(&logs, "me waves");
+
+    let (mut table, watch) = watched(SIGNED);
+    let logs = with_logs(|| {
+        table.command(ALPHA, "Alpha", "me original", ("action", "original"), 0);
+    });
+    assert_eq!(watch.take(), ["asked me original", "ran me changed"]);
+    assert_logged(&logs, "me original");
+}
+
+#[test]
+fn a_refused_unsigned_command_is_asked_about_but_did_not_run() {
+    let (mut table, watch) = watched(Setup {
+        enforce: true,
+        sessions: true,
+    });
+    let logs = with_logs(|| table.unsigned_command(ALPHA, "me waves"));
+    assert_refused(&mut table, "chat.disabled.invalid_command_signature");
+    assert_eq!(watch.take(), ["asked me waves"]);
+    assert_logged(&logs, "me waves");
+    table.unsigned_command(ALPHA, "list");
+    assert_eq!(watch.take(), ["asked list", "ran list"]);
 }

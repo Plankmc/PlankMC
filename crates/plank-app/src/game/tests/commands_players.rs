@@ -224,7 +224,7 @@ impl<'a> MakeWriter<'a> for Logs {
 }
 
 /// Runs `body` capturing the console lines it logs.
-fn with_logs(body: impl FnOnce()) -> Vec<String> {
+pub(super) fn with_logs(body: impl FnOnce()) -> Vec<String> {
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())

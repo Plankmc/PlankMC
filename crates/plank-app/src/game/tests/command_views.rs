@@ -497,3 +497,34 @@ fn consecutive_command_blocks_share_one_view() {
     assert_eq!(scene.state.command_views - views, 1);
     assert_eq!(all::<SystemChat>(scene.cara.as_ref().unwrap()).len(), 4);
 }
+
+/// A level change the level's tick queued earlier (an ender pearl whose owner is in another
+/// level) happens before a later command's move of the same player, which therefore stays.
+#[test]
+fn a_commands_move_comes_after_a_level_change_queued_before_it() {
+    for command in [
+        "execute in minecraft:the_nether run tp Bea 5.5 70 5.5",
+        "execute in minecraft:overworld run tp Bea 5.5 -50 5.5",
+    ] {
+        let mut scene = Scene::new(false);
+        scene.move_to(BEA, NETHER);
+        let uuid = uuid_of("Bea").as_u128();
+        scene
+            .state
+            .in_level(OVERWORLD, true, |state| {
+                state.pearl_owner_travel(uuid, Vec3::new(0.5, -60.0, 0.5), false);
+                state.console_command(command);
+            })
+            .unwrap();
+        scene.state.run_queued_level_work();
+        scene.run(4);
+        let player = &scene.state.players[&BEA];
+        let level = if command.contains("the_nether") {
+            NETHER
+        } else {
+            OVERWORLD
+        };
+        assert_eq!(player.level(), level, "{command}");
+        assert_eq!((player.pos().x, player.pos().z), (5.5, 5.5), "{command}");
+    }
+}
