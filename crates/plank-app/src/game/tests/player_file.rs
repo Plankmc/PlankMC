@@ -226,3 +226,23 @@ fn a_team_that_does_not_exist_keeps_its_key() {
     join_with_raw(&mut state, &storage, &rx, 1, "Alex", raw);
     assert_eq!(player_data(&mut state, 1).string("Team"), Some("gone"));
 }
+
+#[test]
+fn a_spectator_carries_the_invisible_flag() {
+    let (mut state, storage, rx) = state(2);
+    let alex = join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
+    console(&mut state, "gamemode spectator Alex");
+    for _ in 0..2 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    let id = state.players[&1].entity_id();
+    let flags = decoded::<SetEntityData>(&alex)
+        .into_iter()
+        .filter(|data| data.entity_id.0 == id)
+        .flat_map(|data| data.items)
+        .filter(|item| item.index == 0)
+        .map(|item| format!("{:?}", item.value))
+        .next_back();
+    assert_eq!(flags.as_deref(), Some("Byte(32)"));
+}

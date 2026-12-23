@@ -697,7 +697,8 @@ impl Player {
                 .flags
                 .visual_fire
                 .unwrap_or(self.living.fire_ticks > i32::from(self.abilities.invulnerable)),
-            invisible: effects.invisible || self.flags.invisible,
+            // `ServerPlayer.updateInvisibilityStatus`: a spectator is always invisible.
+            invisible: effects.invisible || self.flags.invisible || self.is_spectator(),
             glowing: effects.glowing || self.flags.glowing,
             score: self.living.experience.score,
         }
