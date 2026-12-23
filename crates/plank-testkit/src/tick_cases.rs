@@ -2657,6 +2657,14 @@ impl<'a> TickScript<'a> {
         Ok(self.push(label, StepKind::Action, players))
     }
 
+    /// Settles, then records what every player received since `marks` without reporting it:
+    /// for a stretch that is no behaviour of the scene, whose spawns must still name the
+    /// entities and be followed by the filters ([`EventFilter`]) of later records.
+    pub async fn end_unreported(&mut self, marks: &Marks) -> Result<()> {
+        self.end(SAVE_LABEL, marks).await?;
+        Ok(())
+    }
+
     /// Sends `debug_subscription_request` for `name` with these registry ids (for example
     /// `debug_subscription::NEIGHBOR_UPDATES`), lets [`SUBSCRIBE_WAIT`] of frozen ticks pass so
     /// the server starts serving it, then settles. Nothing is recorded.
@@ -3781,6 +3789,42 @@ mod tests {
             ),
             "0.500"
         );
+    }
+
+    #[test]
+    fn a_fuse_of_a_tnt_spawned_in_an_unreported_record_is_no_event_line() {
+        let record = |label: &str, lines: &[&str]| StepRecord {
+            label: label.to_owned(),
+            kind: StepKind::Action,
+            index: 0,
+            players: vec![PlayerStep {
+                name: "A".to_owned(),
+                start: 0,
+                delimiter: None,
+                end: 0,
+                early: Vec::new(),
+                lines: lines.iter().map(|&l| l.to_owned()).collect(),
+            }],
+        };
+        let spawn = record(
+            SAVE_LABEL,
+            &[
+                "bundle",
+                "add_entity E8 tnt at (140.5, -60, 136.5) data 0",
+                "entity_data E8 [8=31997]",
+                "bundle",
+            ],
+        );
+        let step = record("step", &["entity_data E8 [8=31996]"]);
+        let report = |records: &[StepRecord]| {
+            let mut filter = EventFilter::default();
+            report_records(records, &[], |_, lines| filter.event_lines(lines)).rows
+        };
+        let row = |value: &str| vec![("step @A".to_owned(), value.to_owned())];
+        assert_eq!(report(&[spawn, step]), row("-"));
+        // Without the spawn the filter cannot know the entity is primed TNT.
+        let step = record("step", &["entity_data #11 [8=31996]"]);
+        assert_eq!(report(&[step]), row("entity_data #11 [8=31996]"));
     }
 
     #[test]
