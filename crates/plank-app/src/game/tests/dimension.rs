@@ -629,7 +629,8 @@ fn anchors_in_the_nether_hold_the_respawn() {
     });
     run(&mut state, &storage, &rx, 1);
     send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
-    run(&mut state, &storage, &rx, 1);
+    // The player keeps its hurt window over the respawn: `/kill` waits it out.
+    run(&mut state, &storage, &rx, 20);
     kill_in_nether(&mut state);
     run(&mut state, &storage, &rx, 1);
     clear(&alex);

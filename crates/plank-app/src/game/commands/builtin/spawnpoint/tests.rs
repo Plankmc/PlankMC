@@ -24,6 +24,10 @@ fn position(server: &Server) -> Vec3 {
 
 /// Kills Alex, lets one tick pass and clears both recordings.
 fn die(server: &mut Server, bravo: &crate::game::tests::Recorder) {
+    // A player keeps its hurt window over a respawn: `/kill` waits it out.
+    for _ in 0..20 {
+        tick(server);
+    }
     server.run("kill Alex");
     tick(server);
     clear(&server.alex);

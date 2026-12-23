@@ -19,10 +19,12 @@
 //!    (`removePlayerImmediately`, `game::player::dimension`). The respawn first waits, on the
 //!    death screen, until the chunks it reads are loaded (M12 SP, `player::respawn_hold`:
 //!    vanilla loads them on the spot; an exit from the end waits out of the level);
-//! 3. `restoreFrom`: a fresh living state (full health, new food, no effects) keeping the
-//!    attribute base values, the respawn data and last death location and the enchantment
-//!    seed; the inventory, experience and score only with `keep_inventory` (or for a
-//!    spectator); the ender chest and the recipe book stay with the player;
+//! 3. `restoreFrom` and `reset`: the player is the same, and only what
+//!    [`plank_game::living::restore`] lists is reset (health, food, effects, air, fire and
+//!    so on). Whether the inventory dropped and whether the level stays were decided at the
+//!    death (`player::death`): the respawn reads no rule and empties nothing;
+//!    everything else — score, attributes and their modifiers, cooldowns, the ender chest,
+//!    the recipe book — stays in any case;
 //! 4. the packets of S9: abilities, Paper's `max_health` snapshot, `respawn` (keep nothing,
 //!    the last death location), the position, the default spawn position (always the world
 //!    spawn), difficulty, experience, the level info (border, time, spawn, weather, chunk
@@ -47,15 +49,14 @@
 use crate::game::levels::holding_player;
 use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
-use plank_game::living::LivingState;
 use plank_game::living::respawn::{
     RespawnConfig, RespawnTarget, find_respawn_with, fixup_spawn_height, spawn_radius_for_border,
     world_spawn_position,
 };
-use plank_game::living::tick::{HealthSync, PlayerBody};
+use plank_game::living::restore;
+use plank_game::living::tick::HealthSync;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::events::SoundSource;
-use plank_items::ItemStack;
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::{EntityEvent, entity_event};
@@ -71,6 +72,7 @@ use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
 
 use super::super::ServerState;
 use super::super::chunk_view::ChunkTracker;
+use super::super::inventory::equipment::forget_worn;
 use super::super::world::World;
 use super::dimension::QueuedLevelWork;
 use super::living::max_health_snapshot;
@@ -84,10 +86,6 @@ const NO_RESPAWN_BLOCK_AVAILABLE: u8 = 0;
 const REDUCED_DEBUG_INFO_ON: i8 = 22;
 /// Entity event 23: reduced debug info off.
 const REDUCED_DEBUG_INFO_OFF: i8 = 23;
-/// The inventory indices a respawn without `keep_inventory` empties (the 36 slots and the
-/// equipment).
-const INVENTORY_SLOTS: std::ops::RangeInclusive<usize> = 0..=42;
-
 /// How the world-spawn respawn finds its position (`PlayerSpawnFinder.findSpawn`): with an
 /// adventure default game type there is no walk, only the height fix-up at the spawn; with
 /// a spectator default game type there is none since 26.4 either — the spawn block's bottom
@@ -106,8 +104,8 @@ pub(super) enum SpawnWalk {
 /// What a respawn keeps of the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Keep {
-    /// A respawn after death: the inventory, experience and score with `keep_inventory`.
-    Inventory(bool),
+    /// A respawn after death: what the death left.
+    Death,
     /// The respawn after the end credits (`keepAllPlayerData`): everything.
     All,
 }
@@ -161,7 +159,6 @@ impl ServerState {
             }
         });
         let rules = self.world.level_state.rules();
-        let keep_inventory = rules.get_bool("keep_inventory");
         let immediate = rules.get_bool("immediate_respawn");
         let radius = rules.get_int("respawn_radius").unwrap_or(10);
         let destination = self.respawn_destination(connection, radius, !won, first);
@@ -171,11 +168,7 @@ impl ServerState {
                 player.set_level(destination.level);
             }
         }
-        let keep = if won {
-            Keep::All
-        } else {
-            Keep::Inventory(keep_inventory)
-        };
+        let keep = if won { Keep::All } else { Keep::Death };
         self.in_level(destination.level, true, |state| {
             state.finish_respawn(connection, &destination, keep, immediate);
         });
@@ -218,9 +211,8 @@ impl ServerState {
             player,
             |s, player| {
                 match keep {
-                    Keep::Inventory(keep_inventory) => {
-                        let keep = keep_inventory || player.is_spectator();
-                        player.restore_after_death(keep);
+                    Keep::Death => {
+                        player.restore_after_death();
                     }
                     Keep::All => {
                         // Paper reuses the player and `restoreFrom(itself, true)` keeps everything;
@@ -617,63 +609,19 @@ impl ServerState {
 }
 
 impl Player {
-    /// `restoreFrom(old, keepEverything = false)` on the same player: see the module
-    /// documentation. `keep` is `keep_inventory` or a spectator.
-    fn restore_after_death(&mut self, keep: bool) {
-        let old = std::mem::take(&mut self.living);
-        let mut living = LivingState::new_player();
-        // `resetPlayerState`: the air is the player's own maximum.
-        living.max_air = old.max_air;
-        living.air = old.max_air;
-        let bases: Vec<(&'static str, f64)> = old
-            .attributes
-            .instances()
-            .map(|(name, instance)| (name, instance.base))
-            .collect();
-        for (name, base) in bases {
-            // Paper reuses the player: every instance it had stays (so the full attribute
-            // list of the respawn and the observers' pairing list them all).
-            living.attributes.touch(name);
-            #[allow(clippy::float_cmp, reason = "the base value is copied exactly")]
-            let differs = living.attributes.base(name) != base;
-            if living.attributes.has_attribute(name) && differs {
-                living.attributes.set_base(name, base);
-            }
+    /// The respawn after a death, on the same player: everything stays but what
+    /// [`restore`] resets.
+    fn restore_after_death(&mut self) {
+        // The items left the inventory at the death: what they gave goes now, and the same
+        // items worn again count as new.
+        if std::mem::take(&mut self.inventory_dropped) {
+            forget_worn(self);
         }
-        // Nothing is dirty after the rebuild: the respawn sends the whole list itself.
-        living.attributes.take_dirty();
-        living.attributes.take_changed();
-        living.respawn = old.respawn.clone();
-        // `restoreFrom` copies the position where the nether was entered (the
-        // `nether_travel` trigger of a later return trip).
-        living.entered_nether_position = old.entered_nether_position;
-        // It copies the last explosion (its position and cause) and the locator-bar icon too.
-        living.current_explosion_impact_pos = old.current_explosion_impact_pos;
-        living.current_explosion_cause = old.current_explosion_cause;
-        living.waypoint_icon = old.waypoint_icon;
-        if keep {
-            living.experience = old.experience.clone();
-            // `restoreFrom` resets `lastSentExp`: the player tick sends the kept experience
-            // again (S11: twice with `keep_inventory`).
-            living.experience.force_sync();
-        } else {
-            living.experience.seed = old.experience.seed;
-            let items = &mut self.inventory.items;
-            for index in INVENTORY_SLOTS {
-                items.set_stack(index, ItemStack::EMPTY);
-            }
-            // Paper reuses the player: the selected hotbar slot stays.
-        }
-        living.health = living.max_health();
-        self.living = living;
+        let keep_level = std::mem::take(&mut self.keep_level);
+        restore::reset_after_death(&mut self.living, keep_level);
         self.saved_dead = false;
         let vitals = &mut self.movement.vitals;
-        // Paper reuses the entity: a pending motion sync (the killing hurt's) survives and
-        // sends the reset motion, zero (`reset`: SPIGOT-6948).
-        let hurt_marked = vitals.body.hurt_marked;
-        vitals.body = PlayerBody::new_player();
-        vitals.body.motion = Vec3::new(0.0, 0.0, 0.0);
-        vitals.body.hurt_marked = hurt_marked;
+        restore::reset_body_after_death(&mut vitals.body);
         vitals.health_sync = HealthSync::new();
         vitals.movements.clear();
         vitals.fall_moves.clear();
@@ -816,11 +764,26 @@ impl Player {
         all
     }
 
+    /// Whether the player, the same entity over a death or a change of level, still sprints:
+    /// `setSprinting` sets its flag and the speed modifier together, and the modifier stays
+    /// with the player while the trackers start anew.
+    pub(in crate::game) fn sprinting_kept(&self) -> bool {
+        self.living
+            .attributes
+            .instance(names::MOVEMENT_SPEED)
+            .is_some_and(|speed| {
+                speed
+                    .modifier(plank_game::attribute::player::SPRINTING_ID)
+                    .is_some()
+            })
+    }
+
     /// Paper's `refreshEntityData`: every synched data value of the respawned player
     /// (`packAll`, defaults included), in index order.
     pub(super) fn all_entity_data(&self) -> Vec<EntityDataItem> {
         let living = self.living_data();
         let flags = (u8::from(living.on_fire) * SHARED_FLAG_ON_FIRE)
+            | (u8::from(self.sprinting_kept()) * SHARED_FLAG_SPRINTING)
             | (u8::from(living.invisible) * SHARED_FLAG_INVISIBLE)
             | (u8::from(living.glowing) * SHARED_FLAG_GLOWING);
         let effects = self.living.effects.data();
@@ -892,6 +855,8 @@ impl Player {
 
 /// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
 const SHARED_FLAG_ON_FIRE: u8 = 1;
+/// `Entity.FLAG_SPRINTING`.
+const SHARED_FLAG_SPRINTING: u8 = 1 << 3;
 /// Shared flags bit of invisibility (bit 5).
 const SHARED_FLAG_INVISIBLE: u8 = 1 << 5;
 /// Shared flags bit of glowing (bit 6).

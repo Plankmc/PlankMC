@@ -145,6 +145,11 @@ impl Player {
         {
             self.living = LivingState::from_nbt(raw);
             apply_saved_values(&mut self.living, raw, self.abilities.walk_speed);
+            // `CraftPlayer.readExtraData`: a file without it keeps no level.
+            self.keep_level = raw
+                .compound("bukkit")
+                .and_then(|bukkit| bukkit.boolean("keepLevel"))
+                .unwrap_or(false);
             // `Player.readAdditionalSaveData`: a saved player without a seed draws one (a
             // player without a save keeps seed 0 until the first enchantment).
             if self.living.experience.seed == 0 {
@@ -187,6 +192,8 @@ impl Player {
             }
         }
         self.write_official_keys(&mut doc);
+        // A key no version writes any more: Paper drops it when it saves the player again.
+        doc.remove("ignore_fall_damage_from_current_explosion");
         // M10b (B22): the player's ender pearls.
         super::pearls::write_pearls(&self.pearls, &mut doc);
         // M11c2 SC: the warden spawn tracker (its compound, as ServerPlayer saves it).
@@ -731,6 +738,11 @@ impl ServerState {
             }
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
+            // Paper does not run `doTick` for a player out of its level: a removed body or
+            // the end credits.
+            if (player.living.dead && player.body_removed()) || player.won_game() {
+                continue;
+            }
             changes.push((
                 *connection,
                 StatKey::custom(custom::PLAY_TIME),

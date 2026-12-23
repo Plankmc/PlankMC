@@ -159,6 +159,8 @@ impl ServerState {
                 .map(|player| crate::game::chat::display_name(player.name(), player.uuid())),
             _ => None,
         };
+        // Paper records the death location where the player sits, not where it gets off.
+        let died_at = self.players.get(&connection).map(Player::pos);
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);
         {
@@ -214,9 +216,13 @@ impl ServerState {
             keep_inventory || spectator,
             experience,
         );
-        if !self.players.contains_key(&connection) {
+        let Some(player) = self.players.get_mut(&connection) else {
             return;
-        }
+        };
+        // Paper's `keepLevel`: the rule or a spectator, whatever the death event answers about
+        // the inventory. The respawn goes by these two, not by the rule as it is then.
+        player.keep_level = keep_inventory || spectator;
+        player.inventory_dropped = drops;
         // `ServerPlayer.die`'s `entity_die` at the player, itself the source: Paper
         // moves it below its (cancellable) death event, which is Plank's `ask_death`.
         {
@@ -288,6 +294,11 @@ impl ServerState {
         };
         player.living.fire_ticks = 0;
         player.living.ticks_frozen = 0;
+        // Paper's next tick of the dead player removes the slowdown of the frozen ticks.
+        player.living.attributes.remove_modifier(
+            names::MOVEMENT_SPEED,
+            plank_game::living::tick::POWDER_SNOW_MODIFIER_ID,
+        );
         let entity_id = player.entity_id();
         if let Some(bytes) = encode(&EntityEvent {
             entity_id,
@@ -304,11 +315,12 @@ impl ServerState {
                 duration: VarInt(duration),
             });
         }
+        let died_at = died_at.unwrap_or(pos);
         #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
         let block = BlockPos::new(
-            pos.x.floor() as i32,
-            pos.y.floor() as i32,
-            pos.z.floor() as i32,
+            died_at.x.floor() as i32,
+            died_at.y.floor() as i32,
+            died_at.z.floor() as i32,
         );
         // M12: the death location is in the player's level.
         let dimension = player.level().name().unwrap_or(self.world.name());

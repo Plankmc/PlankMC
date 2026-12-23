@@ -825,7 +825,9 @@ fn tick_air(
 
 /// `decreaseAirSupply`: `oxygen_bonus` (Respiration) skips the decrement when
 /// `nextInt(bonus + 1) > 0` on the entity random.
-fn decrease_air_supply(state: &LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+fn decrease_air_supply(state: &mut LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+    // `getAttribute` creates the instance, which the player then keeps.
+    state.attributes.touch("minecraft:oxygen_bonus");
     #[allow(
         clippy::cast_possible_truncation,
         reason = "vanilla's `(int)` of the attribute value"
@@ -904,7 +906,7 @@ pub fn powder_snow_modifier(ticks_frozen: i32) -> AttributeModifier {
         ticks_frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
     AttributeModifier::new(
         POWDER_SNOW_MODIFIER_ID,
-        -0.05 * f64::from(percent),
+        f64::from(-0.05_f32 * percent),
         Operation::AddValue,
     )
 }
