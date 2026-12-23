@@ -43,7 +43,8 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     .await
 }
 
-/// A line of the trace: tick ends are left out and sounds lose their drawn pitch.
+/// A line of the trace: tick ends are left out, sounds lose their drawn pitch and the UUIDs
+/// each server draws are masked.
 fn line(l: &str) -> Option<String> {
     if l == "~tick~" {
         return None;
@@ -52,7 +53,7 @@ fn line(l: &str) -> Option<String> {
         let head = rest.split_once(" at ").map_or(rest, |(head, _)| head);
         return Some(format!("sound {head}"));
     }
-    Some(l.to_owned())
+    Some(masked(l))
 }
 
 /// Whether `text` is a hyphenated UUID.
@@ -166,7 +167,20 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
     ] {
         let command = format!("data merge entity @e[tag=b,limit=1] {{transformation:{matrix}}}");
         traced(lab, title, &command).await?;
-        answer(lab, "data get entity @e[tag=b,limit=1] transformation").await?;
+        // The whole answer is cut short over RCON, so each part is asked for as well.
+        for part in [
+            "",
+            ".translation",
+            ".left_rotation",
+            ".scale",
+            ".right_rotation",
+        ] {
+            answer(
+                lab,
+                &format!("data get entity @e[tag=b,limit=1] transformation{part}"),
+            )
+            .await?;
+        }
     }
     traced(
         lab,
@@ -204,13 +218,14 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
 async fn interaction_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     let from = lab.s.records().len();
-    lab.summon(
-        "box",
-        "interaction",
-        [10.5, -60.0, 7.5],
-        "{width:1.5f,Tags:[\"x\"]}",
-    )
-    .await?;
+    let target = lab
+        .summon(
+            "box",
+            "interaction",
+            [10.5, -60.0, 7.5],
+            "{width:1.5f,Tags:[\"x\"]}",
+        )
+        .await?;
     lab.steps("settle", 3).await?;
     lab.window("spawn", from, Style::QUIET, &line);
     for (title, response) in [("silent", "0b"), ("answering", "1b")] {
@@ -220,8 +235,8 @@ async fn interaction_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
         lab.steps("charge", 30).await?;
         let from = lab.s.records().len();
-        lab.attack(title, "box").await?;
-        lab.interact(title, "box").await?;
+        lab.attack(title, &target).await?;
+        lab.interact(title, &target).await?;
         lab.steps(title, 2).await?;
         lab.window(title, from, Style::QUIET, &line);
         answer(lab, "data get entity @e[tag=x,limit=1] attack.player").await?;
