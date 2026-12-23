@@ -643,6 +643,7 @@ impl Player {
         living.attributes.take_dirty();
         living.attributes.take_changed();
         living.respawn = old.respawn.clone();
+        living.impulse = old.impulse.clone();
         living.cooldowns = old.cooldowns.clone();
         // `restoreFrom` copies the position where the nether was entered (the
         // `nether_travel` trigger of a later return trip).
