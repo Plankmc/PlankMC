@@ -938,6 +938,31 @@ impl PlayerPort for MemoryPlayers {
         self.hurt_with(world, player, &hit.source, hit.amount, hit.knockback)
     }
 
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        let Some(target) = self.players.get_mut(&player) else {
+            return 0.0;
+        };
+        let mut ctx = MemoryLivingCtx {
+            world,
+            id: player,
+            uuid: target.uuid,
+            facts: target.facts,
+            yaw: target.yaw,
+            pitch: target.pitch,
+            motion: &mut target.motion,
+            knockback: HitKnockback::FromSource,
+            events: &mut target.events,
+        };
+        crate::combat::shield::apply_item_blocking(&mut target.state, &mut ctx, source, amount)
+            .unwrap_or(0.0)
+    }
+
     fn set_last_hurt_mob(
         &mut self,
         world: &mut dyn BlockWorld,

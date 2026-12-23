@@ -503,6 +503,24 @@ impl PlayerPort for GamePlayers<'_> {
             .unwrap_or_default()
     }
 
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        self.drain(world);
+        let Some(connection) = self.connection_of(player) else {
+            return 0.0;
+        };
+        self.run_living(world, connection, Knockback::Default, |state, ctx| {
+            plank_game::combat::shield::apply_item_blocking(state, ctx, source, amount)
+        })
+        .flatten()
+        .unwrap_or(0.0)
+    }
+
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         self.drain(world);
         let Some(connection) = self.connection_of(player) else {

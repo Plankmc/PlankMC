@@ -682,3 +682,97 @@ fn heightmap_name(kind: plank_world::HeightmapKind) -> &'static str {
         _ => "MOTION_BLOCKING_NO_LEAVES",
     }
 }
+
+/// Runs one ram tick on a ram target one block away, with `players` as the players.
+fn ram_once(
+    h: &mut crate::entity::ai::test_support::Harness,
+    players: &mut crate::world::memory::MemoryPlayers,
+) {
+    use crate::entity::ai::AiCx;
+    use crate::entity::ai::brain::behaviors::goat::RamTarget;
+    use crate::entity::ai::brain::memory::{Memories, MemoryValue};
+    use crate::entity::mob::MobCtx;
+
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::RamCooldownTicks,
+        MemoryId::RamTarget,
+        MemoryId::WalkTarget,
+    ] {
+        memories.register(memory);
+    }
+    memories.set(
+        MemoryId::RamTarget,
+        MemoryValue::Vec(Vec3::new(8.0, 64.0, 9.0)),
+    );
+    let mut behavior = RamTarget {
+        // The goat rams southwards: `knockback` pushes against this direction.
+        ram_direction: Vec3::new(0.0, 0.0, -1.0),
+    };
+    let mut mob = MobCtx {
+        world: &mut h.world,
+        players,
+        id: h.id,
+    };
+    let mut cx = AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    behavior.tick(&mut cx, &mut memories, 1);
+    assert!(memories.has(MemoryId::RamCooldownTicks), "the ram hit");
+}
+
+/// `RamTarget` hurts with `mob_attack_no_aggro`: the victim does not remember the goat.
+#[test]
+fn a_ram_is_a_no_aggro_hit() {
+    for victim in ["minecraft:iron_golem", "minecraft:zombified_piglin"] {
+        let mut h = crate::entity::ai::test_support::Harness::new("minecraft:goat", AT);
+        let target = h.world.add_mob(victim, AT);
+        ram_once(&mut h, &mut crate::world::memory::MemoryPlayers::new());
+        let crate::entity::EntityKind::Mob(mob) =
+            &h.world.context_ref().entities.get(target).unwrap().kind
+        else {
+            panic!("not a mob")
+        };
+        let (source, _) = mob.living.last_damage.as_ref().unwrap();
+        assert_eq!(source.kind, "minecraft:mob_attack_no_aggro", "{victim}");
+        assert_eq!(mob.mob.last_hurt_by_mob, None, "{victim}");
+    }
+}
+
+/// A player blocking towards the goat is pushed half as far by the ram.
+#[test]
+fn a_blocked_ram_pushes_half_as_far() {
+    use crate::interaction::place_context::Hand;
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryPlayers;
+
+    let pushed = |blocking: bool| {
+        let mut h = crate::entity::ai::test_support::Harness::new("minecraft:goat", AT);
+        h.world.context().environment.difficulty = 2;
+        let facts = PlayerFacts::standing(5, Vec3::new(AT.x, AT.y, AT.z + 0.4));
+        h.world.add_player(facts);
+        let mut players = MemoryPlayers::new();
+        players.add(facts);
+        let player = players.get_mut(5).unwrap();
+        // Facing the goat, which stands to the north.
+        player.yaw = 180.0;
+        if blocking {
+            let shield = plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:shield").unwrap(),
+                1,
+            );
+            player.state.use_state.start(Hand::Main, shield, 72_000);
+            player.state.use_state.remaining -= 10;
+        }
+        ram_once(&mut h, &mut players);
+        let motion = players.get(5).unwrap().motion;
+        motion.x.hypot(motion.z)
+    };
+    let (open, blocked) = (pushed(false), pushed(true));
+    assert!(blocked > 0.0 && blocked < open * 0.5, "{blocked} vs {open}");
+}

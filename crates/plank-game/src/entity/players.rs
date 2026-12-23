@@ -224,6 +224,18 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// `applyItemBlocking(level, source, amount)` of the player now, with the blocking item's
+    /// effects: the damage it takes off. 0 by default and for a missing player.
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        let _ = (world, player, source, amount);
+        0.0
+    }
     /// `setLastHurtMob(target)` on `player` now (an arrow's or wind charge's owner):
     /// a living target is remembered, anything else clears the memory. Does nothing by
     /// default; a port that tracks the memory overrides it.
