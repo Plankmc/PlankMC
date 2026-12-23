@@ -1883,6 +1883,15 @@ fn level_dat_follows_a_world_spawn_set_in_another_level_and_back() {
     assert_eq!(world.read().1.spawn, before.spawn);
 }
 
+/// The fixture is a 26.3 world; a 26.4 server opens it only upgraded.
+fn upgrade_for(world: &World, version: plank_data::GameVersion) {
+    use plank_data::GameVersion;
+
+    if version == GameVersion::V26_4 {
+        crate::upgrade::upgrade_world(world.root(), GameVersion::V26_3, version).unwrap();
+    }
+}
+
 /// Paper's import of a vanilla world, for the level `level`: every field, the spawn of
 /// `level.dat`, and initialised only when that spawn is in this level.
 fn imported_overrides(level_data: &Compound, respawn: bool, game_time: i64) -> Compound {
@@ -1920,6 +1929,7 @@ fn the_other_levels_of_a_vanilla_world_get_papers_documents() {
         for respawn in [LevelId::OVERWORLD, LevelId::NETHER] {
             with_version(version, || {
                 let world = vanilla_layout();
+                upgrade_for(&world, version);
                 world.edit_level_dat(|data| {
                     data.remove("paperSpawnDimension");
                     data.insert("GameType", 0i32);
@@ -1960,6 +1970,7 @@ fn a_level_document_of_paper_keeps_its_values() {
     for version in [GameVersion::V26_3, GameVersion::V26_4] {
         with_version(version, || {
             let world = World::copy_of("flat");
+            upgrade_for(&world, version);
             let path = level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES);
             // Initialised although the world spawn is in the overworld, as Paper has it
             // after its search.
