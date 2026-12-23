@@ -142,6 +142,7 @@ impl WorldInfo {
             stopwatches: None,
             written_by_plank: false,
             poi_ticket_repair_done: false,
+            initialized: true,
         }
     }
 }
