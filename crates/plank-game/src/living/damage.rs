@@ -2471,7 +2471,10 @@ mod tests {
                 state.health.to_bits()
             })
         }
-        for version in [plank_data::GameVersion::V26_3, plank_data::GameVersion::V26_4] {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
             assert_eq!(health_bits(version), 0x419c_c993, "{version:?}");
         }
     }

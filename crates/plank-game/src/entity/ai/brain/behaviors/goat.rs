@@ -488,7 +488,7 @@ fn knock_back(cx: &mut AiCx<'_, '_>, target: EntityRef, strength: f64, x: f64, z
         }
         EntityRef::Stored(id) => {
             crate::entity::mob::living::with_living(&mut *cx.mob.world, id, |state, ctx| {
-                apply_knockback(state, ctx, strength, x, z)
+                apply_knockback(state, ctx, strength, x, z);
             });
         }
     }
