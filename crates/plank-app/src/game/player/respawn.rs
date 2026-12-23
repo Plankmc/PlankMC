@@ -57,7 +57,6 @@ use plank_game::living::restore;
 use plank_game::living::tick::HealthSync;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::events::SoundSource;
-use plank_items::ItemStack;
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::{EntityEvent, entity_event};
