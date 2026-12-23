@@ -227,3 +227,121 @@ fn every_part_of_the_key_counts() {
     other_set.set_index = 2;
     assert_ne!(other_set.digest(), base.digest(), "set index");
 }
+
+/// What the store's owner puts into a key: the running game version, this build and this
+/// Plank version, under each game version.
+#[test]
+fn a_key_is_filled_with_the_versions_and_the_build() {
+    use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+    use plank_data::GameVersion;
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let (_, memory) = memory();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let generator =
+                NoiseChunkGenerator::new(1, GeneratorSpec::overworld().unwrap()).unwrap();
+            let env = generator.structure_env();
+            let inputs = memory.inputs(&env, 5, 7);
+            assert_eq!(inputs.format, FILE_FORMAT);
+            assert_eq!(inputs.plank_version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(inputs.game_version, version.name());
+            assert_eq!(inputs.build, env!("PLANK_RING_SOURCE_HASH"));
+            assert_eq!(inputs.build.len(), 16);
+            assert_eq!((inputs.rings_seed, inputs.set_index), (5, 7));
+            assert_eq!(memory.key(&env, 5, 7), inputs.digest());
+        });
+    }
+}
+
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build_sources.rs"));
+
+/// The files the searches run through, in this crate.
+const SEARCH_CODE: [&str; 8] = [
+    "src/biome.rs",
+    "src/climate.rs",
+    "src/density.rs",
+    "src/density/sampler.rs",
+    "src/noise.rs",
+    "src/random.rs",
+    "src/structure/rings.rs",
+    "src/structure/ring_cache.rs",
+];
+
+/// Crates that code names without the searches running them (chunks and the generator
+/// port, to write what is generated; the game jar, in tests only).
+const NOT_ON_THE_SEARCH_PATH: [&str; 3] = ["world", "ports", "mojang"];
+
+/// The modules of the path starting `rest`, as far as they are module names.
+fn modules(rest: &str) -> Vec<&str> {
+    rest.split("::")
+        .map(|part| {
+            let end = part
+                .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+                .unwrap_or(part.len());
+            &part[..end]
+        })
+        .take_while(|part| !part.is_empty())
+        .collect()
+}
+
+/// Whether the module path `modules` of `plank-<krate>` is fingerprinted.
+fn covered(krate: &str, modules: &[&str]) -> bool {
+    let whole = format!("../plank-{krate}/src");
+    SOURCES.contains(&whole.as_str())
+        || (1..=modules.len()).any(|len| {
+            let file = format!("{whole}/{}.rs", modules[..len].join("/"));
+            SOURCES.contains(&file.as_str())
+        })
+}
+
+/// A search that starts to use code outside the fingerprinted sources would let a
+/// development build read positions of older code.
+#[test]
+fn the_build_hash_covers_what_the_search_code_names() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).expect(file);
+    assert!(SOURCES.contains(&"src"), "this crate");
+    for source in SOURCES {
+        assert!(
+            root.join(source).exists(),
+            "{source} is listed and not there"
+        );
+    }
+    let mut missing = Vec::new();
+    // This crate's search code naming other crates.
+    for file in SEARCH_CODE {
+        for line in read(file).lines() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for (at, _) in line.match_indices("plank_") {
+                let Some((krate, rest)) = line[at + "plank_".len()..].split_once("::") else {
+                    continue;
+                };
+                if krate.chars().all(|c| c.is_ascii_lowercase())
+                    && !NOT_ON_THE_SEARCH_PATH.contains(&krate)
+                    && !covered(krate, &modules(rest))
+                {
+                    missing.push(format!("{file}: {}", line.trim()));
+                }
+            }
+        }
+    }
+    // The single files of other crates naming more of their own crate.
+    for source in SOURCES
+        .iter()
+        .filter(|s| s.starts_with("../plank-game/src/"))
+    {
+        for line in read(source).lines() {
+            if line.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("use crate::")
+                && !covered("game", &modules(rest))
+            {
+                missing.push(format!("{source}: {line}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}

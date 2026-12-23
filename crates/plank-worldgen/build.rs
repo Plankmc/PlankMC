@@ -1,26 +1,22 @@
 //! Fingerprints the sources the stronghold ring search runs, for the stored ring positions
 //! (`structure::ring_cache`): a build whose version number did not change between two commits
-//! must not reuse positions found by older search code. The hash covers this crate, the data
-//! tables, the shared types, the loot random source and the lock file; any change to one of
-//! them gives new keys, and the positions are searched again.
+//! must not reuse positions found by older search code. The hash covers what
+//! `build_sources.rs` lists: this crate, the data tables, the shared types, the noise and
+//! random sources of `plank-game`, the manifests and the lock file. Any change to one of them
+//! gives new keys, and the positions are searched again.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-const SOURCES: [&str; 5] = [
-    "src",
-    "../plank-data/src",
-    "../plank-types/src",
-    "../plank-game/src/loot/random.rs",
-    "../../Cargo.lock",
-];
+include!("build_sources.rs");
 
 fn files(path: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     if path.is_dir() {
         for entry in std::fs::read_dir(path)? {
             files(&entry?.path(), found)?;
         }
-    } else {
+    } else if path.is_file() {
+        // Nothing else is source: an editor's lock is a link to nowhere.
         found.push(path.to_owned());
     }
     Ok(())

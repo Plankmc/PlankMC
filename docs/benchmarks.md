@@ -5872,10 +5872,11 @@ get worse.
 
 A first version also started a second background thread on a new world, to store
 the positions at once. With it the session peak of a new 26.4 world with 10 bots
-was on its high level (323 to 326 MB against 314 to 318) in 7 of 8 runs, against
-2 of 11 for the two BASE copies, so the thread was removed: in a further job with
-five runs per arm the mean peak was 317.7 MB for BASE, 323.0 MB with the thread
-and 317.5 MB without it. The peak of a new world falls on one of two levels about
-8 MB apart, so five runs cannot separate small differences; heap in use and free
-heap were not measured. The bot sessions lasted 80 s, which ends before the first
-autosave.
+was 320 MB or more in 7 of 8 runs; without it in 2 of 5, and in 2 of 11 for the
+two BASE copies, so the thread was removed. In the job with five runs per arm the
+mean peak was 317.7 MB for BASE, 323.0 MB with the thread and 317.5 MB without
+it, with single runs of the adopted code from 306.8 to 323.6 MB: this does not
+show that the peak stays within 1 % of BASE, nor that it does not. Heap in use
+and free heap were not measured. The bot sessions lasted 80 s, which ends before
+the first autosave. A new world writes the file during its setup, on the startup
+thread (the spawn search needs the rings).

@@ -225,6 +225,15 @@ impl RingMemory {
 
     /// The key of set `set_index` of `env` with ring seed `rings_seed`.
     pub(crate) fn key(&self, env: &StructureEnv<'_>, rings_seed: i64, set_index: usize) -> u64 {
+        self.inputs(env, rings_seed, set_index).digest()
+    }
+
+    fn inputs<'a>(
+        &'a self,
+        env: &StructureEnv<'a>,
+        rings_seed: i64,
+        set_index: usize,
+    ) -> KeyInputs<'a> {
         let tables = plank_data::worldgen::current_tables();
         let sets = env
             .registry
@@ -267,7 +276,6 @@ impl RingMemory {
             sets,
             set_index,
         }
-        .digest()
     }
 
     fn entries(&self) -> Vec<Entry> {

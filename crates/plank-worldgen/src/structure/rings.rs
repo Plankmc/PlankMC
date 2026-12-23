@@ -257,7 +257,8 @@ impl RingCache {
             Err(_) => Arc::new(OnceLock::new()),
         };
         // What the cell was just filled with and the store does not hold yet. It is stored
-        // after the cell is filled, so no placement waits for the disk.
+        // after the cell is filled: threads waiting for the cell do not wait for the disk,
+        // the one that filled it does.
         let mut unstored = None;
         let result = cell
             .get_or_init(|| {

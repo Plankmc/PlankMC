@@ -92,6 +92,20 @@ mod tests {
         assert!(!file.reported.load(Ordering::Relaxed));
     }
 
+    /// A write replaces the file as a whole and never writes into the one that is there: a
+    /// second name of the old file still reads the old bytes, as a reader of it would.
+    #[test]
+    fn a_write_does_not_touch_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = RingFile::in_cache(dir.path());
+        file.write(b"first");
+        let old = dir.path().join("old");
+        fs::hard_link(dir.path().join(FILE_NAME), &old).unwrap();
+        file.write(b"second, longer");
+        assert_eq!(fs::read(&old).unwrap(), b"first");
+        assert_eq!(file.read(32).as_deref(), Some(b"second, longer".as_slice()));
+    }
+
     /// A cache folder that cannot be written or read (here: a file stands where the folder
     /// should be, which no permission overrides) is only reported.
     #[test]

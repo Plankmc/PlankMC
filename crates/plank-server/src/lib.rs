@@ -1515,9 +1515,9 @@ fn choose_generator_with_prefetched(
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
             Ok(generator) => {
-                // Prefetched positions are joined where they are first needed, which
-                // also stores them: a thread of its own only to store them earlier
-                // would change what a new world's start allocates.
+                // Prefetched positions are joined where they are first needed: for a new
+                // world the spawn search, on the setup thread, which also stores them. A
+                // thread of its own for that would change what the start allocates.
                 let join_now = prefetched.is_none();
                 let generator = generator
                     .with_structures(*generate_structures)
@@ -1881,6 +1881,77 @@ mod tests {
             .unwrap();
         stop_storage(setup.storage.as_ref());
         setup.info
+    }
+
+    /// The setup of a new world hands the ring file of its cache folder to the generator,
+    /// and the spawn search joins the prefetched positions and stores them: the file is
+    /// there before any game tick or player.
+    #[test]
+    fn a_new_world_stores_its_ring_positions_during_setup() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.mojang_cache = Some(cache.path().to_path_buf());
+        config.world.level_type = "minecraft:single_biome_surface".to_owned();
+        let early_rings = early_ring_prefetch(&config);
+        assert!(early_rings.is_some());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let setup = open_and_pregenerate(&config, Arc::new(DropCompletions), &cancel, early_rings)
+            .unwrap()
+            .unwrap();
+        let stored = cache.path().join("ring_positions.bin").is_file();
+        stop_storage(setup.storage.as_ref());
+        assert!(stored, "no ring file after the world setup");
+    }
+
+    /// A generator given prefetched positions starts no ring thread of its own (the thread
+    /// would hold a second reference to it); without them it starts one, which stores what
+    /// it finds with nothing generated.
+    #[test]
+    fn only_a_generator_without_prefetched_rings_starts_the_ring_thread() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn RingStore> = Arc::new(RingFile::in_cache(dir.path()));
+        let noise = |biome_source| StoredGenerator::Noise {
+            settings: Some("minecraft:overworld".to_owned()),
+            biome_source,
+            generate_structures: true,
+        };
+
+        // The multi-noise search takes long in a test build: a thread joining it would
+        // still be alive when the references are counted.
+        let preset = StoredBiomeSource::MultiNoise {
+            preset: Some("minecraft:overworld".to_owned()),
+        };
+        let biomes = stored_biome_source(&preset).unwrap();
+        let prefetched = prefetch_rings(1, "minecraft:overworld", biomes).unwrap();
+        let generator = choose_generator_with_prefetched(
+            &noise(preset),
+            overworld,
+            1,
+            0,
+            Some(prefetched),
+            Some(Arc::clone(&store)),
+        );
+        assert_eq!(
+            Arc::strong_count(&generator),
+            1,
+            "a ring thread was started"
+        );
+
+        let plains = StoredBiomeSource::Fixed {
+            biome: "minecraft:plains".to_owned(),
+        };
+        let _generator =
+            choose_generator_with_prefetched(&noise(plains), overworld, 1, 0, None, Some(store));
+        let file = dir.path().join("ring_positions.bin");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !file.is_file() {
+            assert!(Instant::now() < deadline, "no ring thread stored the file");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

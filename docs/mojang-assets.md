@@ -66,17 +66,16 @@ again.
 * `mojang_<version>-<sha1>.templates.json`: the converted structure templates.
 * `ring_positions.bin`: the stronghold ring positions of the last world setups, so that a
   restart does not run the biome searches for them again (they cost a few seconds of processor
-  time). A new world writes it when a chunk first needs the rings (a player joining, or
-  pregeneration); one stopped before that searches once more at its next start. It is not
-  Mojang content. It holds at most 8 entries (a few KiB), so worlds that share
-  a cache folder share the file, the ninth setup dropping the oldest; of two servers writing at
-  once one wins, and the other searches once more. An entry is found only under a key made of
-  the seed, the biome source, the noise settings, the ring placement rules, the game and Plank
-  versions, the file format and a fingerprint of the build's sources. A missing, damaged,
-  foreign or unreadable file, or a folder that cannot be written, only means that the positions
-  are searched, as without the file (at most one debug log line). The world folder is not
-  involved. Flat worlds do not use it (their search costs nothing). The layout is described in
-  `plank-worldgen`'s `structure::ring_cache`.
+  time). A new world writes it during its setup, before `Done`: the spawn search generates
+  chunks, which need the rings. It is not Mojang content. It holds at most 8 entries (a few
+  KiB), so worlds that share a cache folder share the file, the ninth setup dropping the
+  oldest; of two servers writing at once one wins, and the other searches once more. An entry
+  is found only under a key made of the seed, the biome source, the noise settings, the ring
+  placement rules, the game and Plank versions, the file format and a fingerprint of the
+  build's sources. A missing, damaged, foreign or unreadable file, or a folder that cannot be
+  written, only means that the positions are searched, as without the file (at most one debug
+  log line). The world folder is not involved. Flat worlds do not use it (their search costs
+  nothing). The layout is described in `plank-worldgen`'s `structure::ring_cache`.
 
 ## Tests and tools
 
