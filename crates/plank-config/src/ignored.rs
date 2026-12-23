@@ -259,7 +259,7 @@ fn global_checks(config: &PlankConfig, ours: &EffectiveSettings) -> Vec<Check> {
         check(
             "anticheat.obfuscation.items.enable-item-obfuscation",
             fixed(false),
-            "item details are sent to players unchanged",
+            "the extra item obfuscation is not applied",
         ),
         check(
             "anticheat.moved-wrongly-threshold",
