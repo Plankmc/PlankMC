@@ -12,6 +12,7 @@ use plank_nbt::Tag;
 use plank_types::Vec3;
 
 use crate::entity::EntityKind;
+use crate::entity::data::{DataValue, index};
 use crate::world::BlockWorld;
 
 /// `FUEL_TICKS_PER_ITEM`: one coal-like item burns this long.
@@ -83,6 +84,21 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
         set_push(world, id, Vec3::ZERO);
     }
     set_fuel(world, id, fuel);
+    set_has_fuel(world, id, fuel > 0);
+}
+
+/// `setHasFuel`: the synched `DATA_ID_FUEL` the client draws the smoke and the lit furnace
+/// from.
+fn set_has_fuel(world: &mut dyn BlockWorld, id: i32, has_fuel: bool) {
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let Some(slot) = index(entity.base.type_id, "DATA_ID_FUEL")
+    {
+        let type_id = entity.base.type_id;
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(has_fuel));
+    }
 }
 
 /// `getMaxSpeed`'s factor over the shared cap: 0.75 in water, 0.5 otherwise.
@@ -275,5 +291,28 @@ mod tests {
         assert_eq!(fuel(&world, id), FUEL_TICKS_PER_ITEM - 10);
         assert!((max_speed_factor(false) - 0.5).abs() < f64::EPSILON);
         assert!((max_speed_factor(true) - 0.75).abs() < f64::EPSILON);
+    }
+
+    /// `MinecartFurnace.tick` synchs `DATA_ID_FUEL` = fuel left: the client's smoke and lit
+    /// furnace.
+    #[test]
+    fn the_fuel_flag_is_synched_each_tick() {
+        let mut world = MemoryWorld::new();
+        let id = cart(&mut world, Vec3::new(4.5, 64.0, 0.5));
+        assert!(add_fuel(&mut world, id, Vec3::new(2.5, 64.0, 0.5), coal()));
+        let flag = |world: &MemoryWorld| {
+            let base = &world.context_ref().entities.get(id).unwrap().base;
+            let slot = crate::entity::data::index(base.type_id, "DATA_ID_FUEL").unwrap();
+            base.data.get(slot).cloned()
+        };
+        assert_eq!(flag(&world), None);
+        tick(&mut world, id);
+        assert_eq!(
+            flag(&world),
+            Some(crate::entity::data::DataValue::Boolean(true))
+        );
+        set_fuel(&mut world, id, 1);
+        tick(&mut world, id);
+        assert_eq!(flag(&world), None);
     }
 }
