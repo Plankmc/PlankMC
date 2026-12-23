@@ -282,6 +282,17 @@ impl BiomeSource {
         MultiNoiseBiomeSource::from_preset(preset).map(Self::MultiNoise)
     }
 
+    /// Whether both are multi-noise sources that hold the same parameter tables (clones
+    /// of one source).
+    pub fn shares_tables_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::MultiNoise(one), Self::MultiNoise(two)) => {
+                one.parameters.shares_tables_with(&two.parameters)
+            }
+            _ => false,
+        }
+    }
+
     /// A fixed source of the biome named `biome` (`plains` or `minecraft:plains`).
     pub fn fixed(biome: &str) -> Result<Self, BiomeSourceError> {
         biome_id(biome)

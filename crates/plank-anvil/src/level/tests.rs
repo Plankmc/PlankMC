@@ -1167,11 +1167,12 @@ fn a_new_world_has_papers_layout_and_reads_back() {
         doc(&world.overworld(saved_data::WORLD_CLOCKS)),
         doc(&flat.root_copy(saved_data::WORLD_CLOCKS))
     );
-    // level_overrides equals Paper's but for the game time; metadata has its shape.
+    // level_overrides equals Paper's but for the game time and the `initialized` flag (the
+    // fixture's world has run its spawn search, this one has not); metadata has its shape.
     let mut paper_overrides = doc(&flat.overworld(saved_data::LEVEL_OVERRIDES));
-    paper_overrides
-        .compound_entry("data")
-        .insert("game_time", 0i64);
+    let data = paper_overrides.compound_entry("data");
+    data.insert("game_time", 0i64);
+    data.insert("initialized", false);
     assert_eq!(
         doc(&world.overworld(saved_data::LEVEL_OVERRIDES)),
         paper_overrides
@@ -2513,4 +2514,98 @@ fn level_overrides_defaults_are_26_4_only() {
             assert_eq!(data.long("game_time"), Some(5), "{version:?}");
         });
     }
+}
+
+// --- the initialized flag -------------------------------------------------------------------
+
+/// The `initialized` flag and spawn position of `level.dat` (or `level.dat_old`).
+fn level_mark(path: &Path) -> (Option<bool>, Option<Tag>) {
+    let root = doc(path);
+    let data = root.compound("Data").unwrap();
+    let pos = data.compound("spawn").and_then(|spawn| spawn.get("pos"));
+    (data.boolean("initialized"), pos.cloned())
+}
+
+/// The same of the overworld's `paper/level_overrides`.
+fn overrides_mark(world: &World) -> (Option<bool>, Option<Tag>) {
+    let data = data_of(&world.overworld(saved_data::LEVEL_OVERRIDES));
+    let pos = data.compound("spawn").and_then(|spawn| spawn.get("pos"));
+    (data.boolean("initialized"), pos.cloned())
+}
+
+#[test]
+fn a_new_world_is_initialized_only_by_the_save_of_its_spawn() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let placeholder = (Some(false), Some(Tag::IntArray(vec![0, -60, 0])));
+    let searched = (Some(true), Some(Tag::IntArray(vec![3, 70, 4])));
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        with_version(version, || {
+            let world = World::empty();
+            create_world(&world.paths, "world", &new_world_options()).unwrap();
+            assert_eq!(level_mark(&world.paths.level_dat()), placeholder);
+            assert_eq!(overrides_mark(&world), placeholder);
+            let (mut documents, info) = world.read();
+            assert!(!info.initialized, "{version:?}");
+
+            // A save without the flag leaves it.
+            documents.apply_save(&save(1), 5);
+            documents.write_level(LevelId::OVERWORLD).unwrap();
+            assert_eq!(level_mark(&world.paths.level_dat()), placeholder);
+            assert_eq!(overrides_mark(&world), placeholder);
+
+            let found = LevelSave {
+                spawn: Some(SpawnPoint {
+                    pos: BlockPos::new(3, 70, 4),
+                    ..Default::default()
+                }),
+                initialized: Some(true),
+                ..save(2)
+            };
+            documents.apply_save(&found, 6);
+            documents.write_level(LevelId::OVERWORLD).unwrap();
+            assert_eq!(level_mark(&world.paths.level_dat()), searched);
+            assert_eq!(overrides_mark(&world), searched);
+            // The backup is the file before the search: its own pair, never a mix.
+            assert_eq!(level_mark(&world.paths.level_dat_old()), placeholder);
+
+            // Without `level.dat` the backup is read, and the overrides still decide.
+            fs::remove_file(world.paths.level_dat()).unwrap();
+            let (_, info) = world.read();
+            assert!(info.initialized);
+            assert_eq!(info.spawn.pos, BlockPos::new(3, 70, 4));
+        });
+    }
+}
+
+#[test]
+fn the_overrides_decide_the_flag_and_a_world_without_it_is_initialized() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::empty();
+    create_world(&world.paths, "world", &new_world_options()).unwrap();
+    let overrides = world.overworld(saved_data::LEVEL_OVERRIDES);
+    let set_overrides = |value: Option<bool>| {
+        edit_doc(&overrides, |root| {
+            let data = root.compound_entry("data");
+            match value {
+                Some(value) => {
+                    data.insert("initialized", value);
+                }
+                None => {
+                    data.remove("initialized");
+                }
+            }
+        });
+    };
+
+    set_overrides(Some(true));
+    assert!(world.read().1.initialized, "level.dat says false");
+    set_overrides(None);
+    assert!(!world.read().1.initialized, "level.dat says false");
+    edit_doc(&world.paths.level_dat(), |root| {
+        root.compound_entry("Data").remove("initialized");
+    });
+    assert!(world.read().1.initialized, "neither says");
 }

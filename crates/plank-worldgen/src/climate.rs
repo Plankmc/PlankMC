@@ -242,10 +242,11 @@ impl fmt::Display for ClimateError {
 
 impl std::error::Error for ClimateError {}
 
-/// Ordered biome parameters indexed by vanilla's stable 19-way R-tree.
+/// Ordered biome parameters indexed by vanilla's stable 19-way R-tree. The list is never
+/// changed once built and its clones share its tables.
 #[derive(Debug, Clone)]
 pub struct ParameterList<T> {
-    values: Vec<(ParameterPoint, T)>,
+    values: Arc<Vec<(ParameterPoint, T)>>,
     index: RTree,
     cache_id: usize,
 }
@@ -258,7 +259,7 @@ impl<T> ParameterList<T> {
         } else {
             let index = RTree::create(&values);
             Ok(Self {
-                values,
+                values: Arc::new(values),
                 index,
                 cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             })
@@ -292,6 +293,11 @@ impl<T> ParameterList<T> {
         &self.values[index].1
     }
 
+    /// Whether `other` is a clone of this list, holding the same tables.
+    pub fn shares_tables_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.values, &other.values)
+    }
+
     /// Bootstrap entries in insertion order.
     pub fn values(&self) -> &[(ParameterPoint, T)] {
         &self.values
@@ -301,7 +307,7 @@ impl<T> ParameterList<T> {
 #[derive(Debug, Clone)]
 struct RTree {
     root: Arc<RTreeNode>,
-    leaf_spaces: Vec<[Parameter; 7]>,
+    leaf_spaces: Arc<Vec<[Parameter; 7]>>,
     /// The axis order the spaces are stored in, narrowest interval first
     /// ([`RTree::axis_order`]); targets are permuted into it before a search.
     order: [u8; 7],
@@ -343,7 +349,7 @@ impl RTree {
         }
         Self {
             root,
-            leaf_spaces,
+            leaf_spaces: Arc::new(leaf_spaces),
             order,
         }
     }

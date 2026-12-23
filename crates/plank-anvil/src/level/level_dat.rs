@@ -341,7 +341,7 @@ pub(super) fn new_world(level_name: &str, options: &NewWorldOptions, now_ms: i64
     );
     data.insert("difficulty_settings", difficulty.to_compound());
     data.insert("allowCommands", false);
-    data.insert("initialized", true);
+    data.insert("initialized", false);
     data.insert(
         "spawn",
         Compound::new()

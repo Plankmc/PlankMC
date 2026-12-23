@@ -36,11 +36,12 @@
 //! (long), `{"@f": x}` (float), `{"@B": [..]}`, `{"@I": [..]}` and `{"@L": [..]}` (byte, int
 //! and long arrays). A real compound never has a key starting with `@`.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::Read;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use plank_nbt::{Compound, Tag};
 use serde_json::{Map, Value, json};
 
@@ -105,9 +106,8 @@ impl Assets {
     ///
     /// Each template is read from the jar once: pool discovery converts the templates it scans
     /// instead of reading them again afterwards, and the remaining templates are converted
-    /// after discovery. The conversion runs on scoped threads sized to the available
-    /// processors (start-up work only); the result is ordered by id whatever the thread
-    /// count, so the table and the cache file are byte-identical to a sequential conversion.
+    /// after discovery. Everything runs on the calling thread, one template at a time:
+    /// worker threads kept tens of megabytes of freed memory in the process after start-up.
     pub fn templates(&self, selection: &TemplateSelection<'_>) -> Result<Vec<(String, String)>> {
         let cache = self.derived_templates_path();
         if let Ok(bytes) = fs::read(&cache)
@@ -122,8 +122,7 @@ impl Assets {
         let file = fs::File::open(self.server_jar())
             .with_context(|| format!("opening {}", self.server_jar().display()))?;
         let mut archive = zip::ZipArchive::new(file)?;
-        let version = plank_data::game_data::current();
-        let out: Vec<(String, String)> = collect_and_convert(&mut archive, selection, version)?
+        let out: Vec<(String, String)> = collect_and_convert(&mut archive, selection)?
             .into_iter()
             .collect();
         let table: BTreeMap<&String, &String> = out.iter().map(|(id, entry)| (id, entry)).collect();
@@ -248,118 +247,37 @@ pub fn dense_template(root: &Compound) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// The jar entry holding the template `id`.
-fn entry_name(id: &str) -> String {
+/// The template `id` from the jar, or `None` when the jar does not hold it.
+fn read_template(archive: &mut zip::ZipArchive<fs::File>, id: &str) -> Result<Option<Compound>> {
     let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    format!("data/{namespace}/structure/{path}.nbt")
-}
-
-/// The compressed bytes of the template `id` from the jar, or `None` when the jar does not
-/// hold it.
-fn read_entry(archive: &mut zip::ZipArchive<fs::File>, id: &str) -> Result<Option<Vec<u8>>> {
-    let entry = entry_name(id);
+    let entry = format!("data/{namespace}/structure/{path}.nbt");
     let mut compressed = Vec::new();
     match archive.by_name(&entry) {
         Ok(mut file) => file.read_to_end(&mut compressed)?,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("reading {entry}")),
     };
-    Ok(Some(compressed))
-}
-
-/// The decoded template of compressed `entry` bytes.
-fn decode_entry(id: &str, compressed: Option<&[u8]>) -> Result<Option<Compound>> {
-    let Some(compressed) = compressed else {
-        return Ok(None);
-    };
-    let entry = entry_name(id);
     let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(compressed).read_to_end(&mut bytes)?;
+    flate2::read::GzDecoder::new(compressed.as_slice()).read_to_end(&mut bytes)?;
     let (_, root) =
         plank_nbt::from_file_bytes(&bytes).with_context(|| format!("decoding {entry}"))?;
     Ok(Some(root))
 }
 
-/// Decodes one entry and applies `process`, under the served `version` (the dense
-/// conversion reads version-selected block data).
-fn run_one<U, F>(
-    id: &str,
-    compressed: Option<&[u8]>,
-    version: plank_data::GameVersion,
-    process: &F,
-) -> Result<U>
-where
-    F: Fn(&str, Option<Compound>) -> Result<U>,
-{
-    plank_data::game_data::with_version(version, || {
-        decode_entry(id, compressed).and_then(|root| process(id, root))
-    })
-}
-
-/// Applies `process` to the decoded template of every id in `ids`, in input order.
-///
-/// The compressed entries are read first through the one archive; the decoding and the
-/// processing then run on scoped threads sized to the available processors, writing into
-/// indexed slots, so the output order (and the first error reported) does not depend on
-/// the thread count.
-fn process_batch<U, F>(
+/// The cache entry of the template `id`, and the pools its jigsaw blocks name.
+fn convert_template(
     archive: &mut zip::ZipArchive<fs::File>,
-    ids: &[String],
-    version: plank_data::GameVersion,
-    process: F,
-) -> Result<Vec<U>>
-where
-    U: Send,
-    F: Fn(&str, Option<Compound>) -> Result<U> + Sync + Send,
-{
-    let mut compressed: Vec<Option<Vec<u8>>> = Vec::with_capacity(ids.len());
-    for id in ids {
-        compressed.push(read_entry(archive, id)?);
-    }
-    let threads = template_threads(ids.len());
-    if threads <= 1 {
-        let mut out = Vec::with_capacity(ids.len());
-        for (id, entry) in ids.iter().zip(&compressed) {
-            out.push(run_one(id, entry.as_deref(), version, &process)?);
+    id: &str,
+) -> Result<(String, Vec<String>)> {
+    Ok(match read_template(archive, id)? {
+        Some(root) => {
+            let entry = serde_json::to_string(
+                &dense_template(&root).with_context(|| format!("template {id}"))?,
+            )?;
+            (entry, jigsaw_pools(&root))
         }
-        return Ok(out);
-    }
-    let chunk_size = ids.len().div_ceil(threads);
-    let mut slots: Vec<Option<Result<U>>> = (0..ids.len()).map(|_| None).collect();
-    std::thread::scope(|scope| {
-        for ((chunk_ids, chunk_entries), chunk_slots) in ids
-            .chunks(chunk_size)
-            .zip(compressed.chunks(chunk_size))
-            .zip(slots.chunks_mut(chunk_size))
-        {
-            let process = &process;
-            scope.spawn(move || {
-                for ((id, entry), slot) in chunk_ids
-                    .iter()
-                    .zip(chunk_entries)
-                    .zip(chunk_slots.iter_mut())
-                {
-                    *slot = Some(run_one(id, entry.as_deref(), version, process));
-                }
-            });
-        }
-    });
-    let mut out = Vec::with_capacity(ids.len());
-    for slot in slots {
-        out.push(slot.ok_or_else(|| anyhow!("a template worker produced no result"))??);
-    }
-    Ok(out)
-}
-
-/// How many threads convert templates: the available processors, at most 16.
-fn template_threads(count: usize) -> usize {
-    if count <= 1 {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, 16)
-        .min(count)
+        None => (r#"{"missing":true}"#.to_owned(), Vec::new()),
+    })
 }
 
 /// Every template id the configured features name, plus the legacy folders in the jar.
@@ -423,7 +341,6 @@ fn start_pool_queue(
 fn collect_and_convert(
     archive: &mut zip::ZipArchive<fs::File>,
     selection: &TemplateSelection<'_>,
-    version: plank_data::GameVersion,
 ) -> Result<BTreeMap<String, String>> {
     let others = feature_and_legacy_ids(archive, selection)?;
     let (mut queue, aliases) = start_pool_queue(selection)?;
@@ -457,41 +374,19 @@ fn collect_and_convert(
                 }
             }
         }
-        if to_scan.is_empty() {
+        let Some(id) = to_scan.pop_front() else {
             break;
-        }
-        let batch: Vec<String> = to_scan.drain(..).collect();
-        let results = process_batch(archive, &batch, version, |id, root| {
-            Ok(match root {
-                Some(root) => {
-                    let entry = serde_json::to_string(
-                        &dense_template(&root).with_context(|| format!("template {id}"))?,
-                    )?;
-                    (entry, jigsaw_pools(&root))
-                }
-                None => (r#"{"missing":true}"#.to_owned(), Vec::new()),
-            })
-        })?;
-        for (id, (entry, pools)) in batch.into_iter().zip(results) {
-            queue.extend(pools);
-            converted.insert(id, entry);
-        }
+        };
+        let (entry, pools) = convert_template(archive, &id)?;
+        queue.extend(pools);
+        converted.insert(id, entry);
     }
 
-    let remaining: Vec<String> = others
-        .into_iter()
-        .filter(|id| !converted.contains_key(id))
-        .collect();
-    let entries = process_batch(archive, &remaining, version, |id, root| {
-        Ok(match root {
-            Some(root) => serde_json::to_string(
-                &dense_template(&root).with_context(|| format!("template {id}"))?,
-            )?,
-            None => r#"{"missing":true}"#.to_owned(),
-        })
-    })?;
-    for (id, entry) in remaining.into_iter().zip(entries) {
-        converted.insert(id, entry);
+    for id in others {
+        if let Entry::Vacant(slot) = converted.entry(id) {
+            let (entry, _) = convert_template(archive, slot.key())?;
+            slot.insert(entry);
+        }
     }
     Ok(converted)
 }
