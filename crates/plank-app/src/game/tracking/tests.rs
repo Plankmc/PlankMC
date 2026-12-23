@@ -3243,7 +3243,11 @@ fn soul_speed_boots_are_detected_once() {
         "minecraft:movement_speed",
         "minecraft:movement_efficiency",
     ];
-    let mut failures = Vec::new();
+    // One entry per distinct wrong outcome: how often it came and the first round.
+    let mut failures = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    let mut fail = |outcome: String, round: usize| {
+        failures.entry(outcome).or_insert((0, round)).0 += 1;
+    };
     for way in [Equip::Click, Equip::Command, Equip::Dispenser, Equip::Use] {
         let mut worn = 0;
         for round in 0..200 {
@@ -3323,11 +3327,14 @@ fn soul_speed_boots_are_detected_once() {
                         .count()
                 });
                 if counts != [1; 4] || updates.len() != 1 {
-                    failures.push(format!(
-                        "{way:?} round {round} (damage {}) {viewer}: {counts:?} in {} packets",
-                        feet.damage(),
-                        updates.len()
-                    ));
+                    fail(
+                        format!(
+                            "{way:?} worn={} {viewer}: {counts:?} in {} packets",
+                            feet.damage() > 0,
+                            updates.len()
+                        ),
+                        round,
+                    );
                 }
             }
             let equipment = packets(&alpha)
@@ -3335,10 +3342,13 @@ fn soul_speed_boots_are_detected_once() {
                 .filter(|(id, body)| *id == cb::SET_EQUIPMENT && body.starts_with(&varint(entity)))
                 .count();
             if equipment != 1 {
-                failures.push(format!(
-                    "{way:?} round {round} (damage {}): {equipment} set_equipment",
-                    feet.damage()
-                ));
+                fail(
+                    format!(
+                        "{way:?} worn={}: {equipment} set_equipment",
+                        feet.damage() > 0
+                    ),
+                    round,
+                );
             }
         }
         assert!(
@@ -3346,6 +3356,5 @@ fn soul_speed_boots_are_detected_once() {
             "{way:?}: the boots never wore, nothing was proven"
         );
     }
-    failures.truncate(24);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(failures.is_empty(), "(times, first round): {failures:#?}");
 }
