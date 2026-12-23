@@ -97,7 +97,7 @@ says that it has no pin.
 | Wither values sent at their default | Head targets and the no-gravity flag are not sent while they hold their default | Each is sent once with its default; a player sees nothing | Open |
 | Equipment of a summoned mob sent again | A summoned mob's equipment goes out twice with its spawn and not again in its first tick | The second time comes with the first tick; a player sees nothing | Open |
 | Skeleton freezing time | A skeleton in powder snow turns into a stray after 443 ticks | After 441 ticks | Open |
-| Silverfish out of infested stone | The silverfish spawns with yaw and head yaw 0 | Both are one angle step (1.40625 degrees) off; not noticeable | Open |
+| Silverfish out of infested stone | The silverfish spawns with yaw and head yaw 0 | Both keep the angle a new entity draws, up to about 6 degrees; not noticeable. The scene allows exactly the five angles 26.3 can draw, 0 among them, so its pin cannot go stale by itself: the repair takes it out | Open |
 | Health before entity data of a hit player | 26.3 sends the player's `set_health` before the synched health of the hit players: the tracker pass runs before the entities | The synched health goes out first; nothing noticeable | Open |
 | Poses of the warden | An emerging warden is sent its pose with its health, and the standing pose when it has emerged | No pose is sent: the client does not play the emerge animation | Open |
 | Village cats, zombie sieges and patrols | Cats spawn in a village with more than four claimed beds, sieges attack villages at night and patrols do not spawn inside a village | The spawners see no village: no village cat and no zombie siege ever, and patrols can spawn inside villages (the patrols have no scene) | Open |

@@ -1792,34 +1792,50 @@ const KNOWN_BLOCKS: &[Known] = &[
 
 /// The silverfish of the broken infested stone as both clients see it spawn.
 const SILVERFISH_SPAWN: &str = "add_entity e1 silverfish at (7, -60, 5) data 0";
-/// The rotation Plank gives that spawn, one angle step of yaw and head yaw; Paper's is zero
-/// (known-differences: `Silverfish out of infested stone`).
-const SILVERFISH_TURNED: &str = " rot 1.40625 0 head 1.40625";
+/// The rotations Plank's spawn can show; Paper's is zero (known-differences: `Silverfish out of
+/// infested stone`). Plank keeps the yaw every living entity's constructor draws in 26.3, 0 to
+/// 2 pi read as degrees (`LivingEntity`'s constructor), and copies it to the head: one to four
+/// angle steps of the packet, or none, and then both servers are equal by chance.
+const SILVERFISH_TURNED: [&str; 4] = [
+    " rot 1.40625 0 head 1.40625",
+    " rot 2.8125 0 head 2.8125",
+    " rot 4.21875 0 head 4.21875",
+    " rot 5.625 0 head 5.625",
+];
 
-/// Takes the open rotation out of Plank's row when Paper's spawn has none. Returns whether it
-/// did: `false` means the pin is no longer needed.
-fn without_silverfish_rotation(paper: &str, plank: &mut String) -> bool {
-    let turned = format!("{SILVERFISH_SPAWN}{SILVERFISH_TURNED}");
+/// Takes the open rotation out of Plank's row when Paper's spawn has none.
+fn without_silverfish_rotation(paper: &str, plank: &mut String) {
     let has = |row: &str, line: &str| row.split(" | ").any(|l| l == line);
-    if !(has(paper, SILVERFISH_SPAWN) && has(plank, &turned)) {
-        return false;
+    if !has(paper, SILVERFISH_SPAWN) {
+        return;
     }
-    *plank = plank.replacen(&turned, SILVERFISH_SPAWN, 1);
-    true
+    for rotation in SILVERFISH_TURNED {
+        let turned = format!("{SILVERFISH_SPAWN}{rotation}");
+        if has(plank, &turned) {
+            *plank = plank.replacen(&turned, SILVERFISH_SPAWN, 1);
+            return;
+        }
+    }
 }
 
 #[test]
 fn only_the_silverfish_rotation_is_taken_out() {
     let paper = format!("ack 37 | {SILVERFISH_SPAWN} | ack 38");
-    let mut plank = format!("ack 37 | {SILVERFISH_SPAWN}{SILVERFISH_TURNED} | ack 38");
-    assert!(without_silverfish_rotation(&paper, &mut plank));
-    assert_eq!(plank, paper);
-    // Another rotation stays, and equal sides need no pin.
-    let other = format!("{SILVERFISH_SPAWN} rot 90 0 head 90");
-    let mut plank = other.clone();
-    assert!(!without_silverfish_rotation(&paper, &mut plank));
-    assert_eq!(plank, other);
-    assert!(!without_silverfish_rotation(&paper, &mut paper.clone()));
+    for rotation in SILVERFISH_TURNED {
+        let mut plank = format!("ack 37 | {SILVERFISH_SPAWN}{rotation} | ack 38");
+        without_silverfish_rotation(&paper, &mut plank);
+        assert_eq!(plank, paper);
+    }
+    // A rotation the constructor cannot draw stays, and so does a head that is not the yaw.
+    for other in [
+        " rot 7.03125 0 head 7.03125",
+        " rot 90 0 head 90",
+        " rot 1.40625 0 head 2.8125",
+    ] {
+        let mut plank = format!("{SILVERFISH_SPAWN}{other}");
+        without_silverfish_rotation(&paper, &mut plank);
+        assert_eq!(plank, format!("{SILVERFISH_SPAWN}{other}"));
+    }
 }
 
 /// The rows of a broken loot-table chest, whose drops [`canonical_merges`] rewrites.
@@ -2067,19 +2083,12 @@ fn blocks_differential() {
         },
     );
     let mut all = rows(&paper_report, &plank_report);
-    // The two players' packet rows of the silverfish.
-    let mut turned = Vec::new();
     for row in &mut all {
         if ["@Alpha", "@Bravo"]
             .iter()
             .any(|p| row.label == format!("{INFESTED_SILVERFISH} {p}"))
         {
-            let pinned = without_silverfish_rotation(&row.paper, &mut row.plank);
-            turned.push(Row {
-                label: format!("pin still needed: the silverfish's rotation, {}", row.label),
-                paper: "true".to_owned(),
-                plank: pinned.to_string(),
-            });
+            without_silverfish_rotation(&row.paper, &mut row.plank);
         }
         if row.label.starts_with(INFESTED_SILVERFISH) {
             let (paper, plank) = without_silverfish_ambient(&row.paper, &row.plank);
@@ -2106,8 +2115,6 @@ fn blocks_differential() {
             row.plank = canonical_orbs(&row.plank);
         }
     }
-    assert_eq!(turned.len(), 2, "the silverfish rows");
-    all.extend(turned);
     all.extend(world_rows(
         paper_report.world.as_ref().unwrap(),
         plank_report.world.as_ref().unwrap(),
