@@ -120,6 +120,52 @@ const PLAYER_KEYS_ADDED: &[&str] = &[
     "PortalCooldown",
     "seenCredits",
 ];
+/// The values a player save adds to a file that lacks them: what the official server and
+/// Paper write for a spectator that never used any of it. Accepted as additions only, with
+/// exactly these values ([`added_as_expected`]).
+fn player_values_added() -> Compound {
+    let mut brain = Compound::new();
+    brain.insert("memories", Compound::new());
+    Compound::new()
+        .with("Invulnerable", Tag::Byte(0))
+        .with("FallFlying", Tag::Byte(0))
+        .with("Brain", brain)
+        .with("SleepTimer", Tag::Short(0))
+        .with("spawn_extra_particles_on_fall", Tag::Byte(0))
+        .with("post_effects", Tag::List(Vec::new()))
+}
+
+/// `changed` without the keys of `expected` that `before` lacked and `after` holds with the
+/// expected value.
+fn added_as_expected(
+    mut changed: BTreeSet<String>,
+    before: &Compound,
+    after: &Compound,
+    expected: &Compound,
+) -> BTreeSet<String> {
+    changed.retain(|k| {
+        !(before.get(k).is_none() && expected.get(k).is_some() && after.get(k) == expected.get(k))
+    });
+    changed
+}
+
+#[test]
+fn only_an_addition_with_the_expected_value_is_accepted() {
+    let expected = player_values_added();
+    let changed: BTreeSet<String> = ["SleepTimer".to_owned()].into();
+    let empty = Compound::new();
+    let zero = Compound::new().with("SleepTimer", Tag::Short(0));
+    let other = Compound::new().with("SleepTimer", Tag::Short(3));
+    let kept = |before: &Compound, after: &Compound| {
+        added_as_expected(changed.clone(), before, after, &expected)
+    };
+    assert!(kept(&empty, &zero).is_empty());
+    // Another value, a changed value and a removed key stay reported.
+    assert_eq!(kept(&empty, &other), changed);
+    assert_eq!(kept(&other, &zero), changed);
+    assert_eq!(kept(&zero, &empty), changed);
+}
+
 /// Paper log lines that mean a chunk Plank rewrote was not taken as is (A2).
 const A2_FORBIDDEN: &[&str] = &[
     "Failed to",
@@ -555,11 +601,21 @@ fn terrain_world_parity() {
         "level.dat",
     );
     let player_after = read_nbt(&world.path().join("players/data").join(&player_name));
+    let values = player_values_added();
+    // The hand-written file holds none of them, and the save must write every one.
+    for (key, value) in values.iter() {
+        assert_eq!(player_after.get(key), Some(value), "player file {key}");
+    }
     assert_only(
-        &without_added(
-            changed_keys(&player_before, &player_after),
+        &added_as_expected(
+            without_added(
+                changed_keys(&player_before, &player_after),
+                &player_before,
+                PLAYER_KEYS_ADDED,
+            ),
             &player_before,
-            PLAYER_KEYS_ADDED,
+            &player_after,
+            &values,
         ),
         PLAYER_KEYS,
         "player file",
