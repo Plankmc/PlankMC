@@ -42,6 +42,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use plank_config::PlankConfig;
+use plank_data::GameVersion;
 use plank_nbt::Tag;
 use plank_net::RconSettings;
 use plank_protocol::State;
@@ -61,8 +62,8 @@ use plank_testkit::client::{
     Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage,
 };
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
-    start_plank_launch,
+    PlankUnderTest, TempWorld, ensure_paper_26_4, launch_config_with, paper_26_4_props,
+    reference_settings, reference_world, start_plank_launch,
 };
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
@@ -136,6 +137,8 @@ struct Setup {
     files: Vec<(String, String)>,
     /// `max-players`, when not the default.
     max_players: Option<u32>,
+    /// The game version both servers speak (26.3 by default).
+    version: GameVersion,
 }
 
 #[allow(
@@ -152,7 +155,12 @@ impl Server {
         let server = match kind {
             Kind::Paper => {
                 let world = tempfile::tempdir().unwrap();
-                let mut props = PaperProps::flat(VIEW_DISTANCE);
+                let mut props = if setup.version == GameVersion::V26_4 {
+                    ensure_paper_26_4().expect("the 26.4 reference container");
+                    paper_26_4_props(VIEW_DISTANCE)
+                } else {
+                    PaperProps::flat(VIEW_DISTANCE)
+                };
                 if let Some(max) = setup.max_players {
                     props = props.with_env("MAX_PLAYERS", &max.to_string());
                 }
@@ -179,9 +187,9 @@ impl Server {
                     settings.max_players = max;
                 }
                 let config = reference_world(world.path());
-                let mut launch =
-                    launch_config_with(&world, settings, config, None, PlankConfig::default())
-                        .unwrap();
+                let mut plank = PlankConfig::default();
+                plank.world.game_version = setup.version;
+                let mut launch = launch_config_with(&world, settings, config, None, plank).unwrap();
                 launch.rcon = Some(RconSettings {
                     bind: SocketAddr::from(([127, 0, 0, 1], 0)),
                     password: THROWAWAY_RCON_PASSWORD.to_owned(),
@@ -1180,6 +1188,8 @@ struct Script<'a> {
     rcon: Rcon,
     players: Vec<Player>,
     report: Report,
+    /// The version the clients join with.
+    version: GameVersion,
 }
 
 impl<'a> Script<'a> {
@@ -1196,6 +1206,7 @@ impl<'a> Script<'a> {
                 })
                 .collect(),
             report: Report::default(),
+            version: GameVersion::V26_3,
         }
     }
 
@@ -1322,7 +1333,8 @@ impl<'a> Script<'a> {
     async fn join(&mut self, name: &str) {
         let index = self.index(name);
         let addr = self.server.addr();
-        let result = Session::join(addr, name).await;
+        let login = LoginOptions::for_version(addr, self.version);
+        let result = Session::join_with_login(addr, name, KnownPacks::Echo, &login).await;
         let label = format!("join {name}");
         match result {
             Ok(mut session) => {
@@ -2234,6 +2246,7 @@ fn admin_files_differential() {
         let setup = Setup {
             files: input.clone(),
             max_players: Some(1),
+            ..Setup::default()
         };
         let server = Server::start(kind, &setup);
         runtime().block_on(load_and_login_script(&server, input))
@@ -2264,7 +2277,7 @@ fn op_an_offline_name_known_to_the_user_cache() {
     );
     let setup = Setup {
         files: vec![("usercache.json".to_owned(), cache)],
-        max_players: None,
+        ..Setup::default()
     };
     let (paper_report, plank_report) = on_both(|kind| {
         let mut report = Report::default();
@@ -4247,8 +4260,42 @@ async fn scoreboard_script(server: &Server) -> Report {
     s.finish().await
 }
 
-/// The death message of Alpha killed by Bravo, both in their team's colour, as both send it.
-const DEATH_BY_BRAVO: &str = r#"system {translate: "death.attack.generic", with: [{click_event: {action: "suggest_command", command: "/tell Alpha "}, color: "red", extra: ["Alpha"], hover_event: {action: "show_entity", id: "minecraft:player", name: "Alpha", uuid: IntArray([-722440118, 978075440, -2132448932, 485658594])}, insertion: "Alpha", text: ""}, {click_event: {action: "suggest_command", command: "/tell Bravo "}, color: "blue", extra: ["Bravo"], hover_event: {action: "show_entity", id: "minecraft:player", name: "Bravo", uuid: IntArray([743612312, 1992048000, -1359440332, -1270157749])}, insertion: "Bravo", text: ""}]}"#;
+/// The rows whose locator bar packets [`locator_bar_apart`] takes into rows of their own.
+const RESPAWN_ROWS: [&str; 2] = [
+    "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
+    "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
+];
+
+/// Moves the `waypoint` lines of the [`RESPAWN_ROWS`] out of them, into a
+/// `(locator bar)` row each, so that only those lines can be pinned.
+fn locator_bar_apart(all: Vec<Row>) -> Vec<Row> {
+    let split = |value: &str| {
+        let (waypoints, others): (Vec<&str>, Vec<&str>) = value
+            .split(" | ")
+            .partition(|line| line.starts_with("waypoint "));
+        (waypoints.join(" | "), others.join(" | "))
+    };
+    let mut out = Vec::new();
+    for row in all {
+        if !RESPAWN_ROWS.contains(&row.label.as_str()) {
+            out.push(row);
+            continue;
+        }
+        let (paper_bar, paper) = split(&row.paper);
+        let (plank_bar, plank) = split(&row.plank);
+        out.push(Row {
+            label: format!("{} (locator bar)", row.label),
+            paper: paper_bar,
+            plank: plank_bar,
+        });
+        out.push(Row {
+            label: row.label,
+            paper,
+            plank,
+        });
+    }
+    out
+}
 
 /// Paper and Plank differences of [`scoreboard_differential`].
 const KNOWN_SB: &[Known] = &[
@@ -4302,16 +4349,24 @@ const KNOWN_SB: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
-        paper: Expect::Has(DEATH_BY_BRAVO),
-        plank: Expect::Has(DEATH_BY_BRAVO),
-        why: "the death message is equal; the locator bar packets of the respawn differ: Paper also takes Bravo's waypoint away from Alpha before it tracks it again",
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha (locator bar)",
+        paper: Expect::Is(
+            "waypoint Untrack Uuid(2c529f98-76bc-3d80-aef8-9634b44aee4b) style minecraft:default color None data Empty | waypoint Track Uuid(2c529f98-76bc-3d80-aef8-9634b44aee4b) style minecraft:default color Some(5592575) data Chunk { x: 0, z: 0 }",
+        ),
+        plank: Expect::Is(
+            "waypoint Track Uuid(2c529f98-76bc-3d80-aef8-9634b44aee4b) style minecraft:default color Some(5592575) data Chunk { x: 0, z: 0 }",
+        ),
+        why: "docs/known-differences.md: at the respawn Paper first takes Bravo's waypoint away from Alpha",
     },
     Known {
-        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
-        paper: Expect::Has(DEATH_BY_BRAVO),
-        plank: Expect::Has(DEATH_BY_BRAVO),
-        why: "the death message is equal; Paper tracks the respawned Alpha's waypoint three times, Plank once",
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo (locator bar)",
+        paper: Expect::Is(
+            "waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color None data Empty | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 } | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 } | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 }",
+        ),
+        plank: Expect::Is(
+            "waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color None data Empty | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 }",
+        ),
+        why: "docs/known-differences.md: Paper sends the respawned Alpha's waypoint three times",
     },
     Known {
         label: "rcon: execute as @a[team=red] run say team-red @Alpha",
@@ -4440,7 +4495,7 @@ fn scoreboard_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("scoreboard_differential", &all, KNOWN_SB);
+    compare("scoreboard_differential", &locator_bar_apart(all), KNOWN_SB);
 }
 
 /// The chat lines Alpha received since `mark`, as one row.
@@ -4463,8 +4518,9 @@ fn chat_mark(s: &mut Script<'_>) -> usize {
 /// Every line that shows a team member's name, for every shape of the team's format: the
 /// join, quit, advancement and death lines (from Paper's events) and `/list`, `/team list`
 /// and `/say` (no event).
-async fn team_lines_script(server: &Server) -> Report {
+async fn team_lines_script(server: &Server, version: GameVersion) -> Report {
     let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.version = version;
     s.join("Alpha").await;
     s.join("Bravo").await;
     s.quietly("team add red");
@@ -4516,14 +4572,15 @@ async fn team_lines_script(server: &Server) -> Report {
     s.finish().await
 }
 
-#[test]
-#[ignore = "differential: needs Docker (throwaway Paper)"]
-fn team_lines_differential() {
+fn team_lines(test: &str, version: GameVersion) {
     log_to_stdout();
-    let setup = Setup::default();
+    let setup = Setup {
+        version,
+        ..Setup::default()
+    };
     let (paper_report, plank_report) = on_both(|kind| {
         let server = Server::start(kind, &setup);
-        runtime().block_on(team_lines_script(&server))
+        runtime().block_on(team_lines_script(&server, version))
     });
     let all = rows(&paper_report, &plank_report);
     for row in &all {
@@ -4532,7 +4589,19 @@ fn team_lines_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("team_lines_differential", &all, &[]);
+    compare(test, &all, &[]);
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn team_lines_differential() {
+    team_lines("team_lines_differential", GameVersion::V26_3);
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn team_lines_differential_26_4() {
+    team_lines("team_lines_differential_26_4", GameVersion::V26_4);
 }
 
 // ---------------------------------------------------------------------------------------------
