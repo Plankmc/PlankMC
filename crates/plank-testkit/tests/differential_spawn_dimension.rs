@@ -442,6 +442,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("vanilla nether: Paper after", "log overworld search"),
     // The same world with the spawn set back in the overworld on each server: the other
     // levels are Paper's to search, and Plank keeps no nether spawn of the old world.
+    // known-differences: `Stored spawn of a level the world spawn has left`.
     ("back over vanilla: open", "stored the_"),
     (
         "back over vanilla: Paper after",
