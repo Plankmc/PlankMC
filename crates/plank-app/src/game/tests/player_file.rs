@@ -490,3 +490,37 @@ fn suggestions_build_no_player_document_they_do_not_read() {
     assert_eq!(request(2, "/tag Alex remove "), 0);
     assert_eq!(request(3, "/tag @a[nbt={Silent:1b}] remove "), 4);
 }
+
+/// `attribute ... modifier value get` asks `hasModifier`, which creates no instance; the save
+/// has none that nothing else looked up.
+#[test]
+fn reading_a_modifier_creates_no_attribute_instance() {
+    let (mut state, storage, rx) = state(2);
+    join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
+    console(
+        &mut state,
+        "attribute Alex minecraft:attack_damage modifier value get plank:none",
+    );
+    let data = player_data(&mut state, 1);
+    let ids: Vec<&str> = data
+        .list("attributes")
+        .unwrap()
+        .iter()
+        .filter_map(|tag| tag.as_compound()?.string("id"))
+        .collect();
+    assert!(!ids.contains(&"minecraft:attack_damage"), "{ids:?}");
+}
+
+/// `PlayerEquipment.isEmpty` also looks at the held stack, so a player holding something and
+/// wearing nothing saves an empty `equipment`.
+#[test]
+fn a_held_stack_alone_writes_an_empty_equipment() {
+    let (mut state, storage, rx) = state(2);
+    join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
+    assert!(!saved(&state, 1, "Alex").contains_key("equipment"));
+    console(&mut state, "give Alex minecraft:stone");
+    assert_eq!(
+        saved(&state, 1, "Alex").compound("equipment"),
+        Some(&Compound::new())
+    );
+}
