@@ -32,7 +32,8 @@ const RECIPE_BOOK: &str = "recipeBook";
 ///   as Paper's `CraftPlayer` writes them;
 /// * `Health 20f` and `DeathTime 0s` when the player was reset to full health (D12);
 /// * only when `fields.items` is `Some` (M7 D19): `Inventory` and `EnderItems` (written even
-///   when empty, as vanilla does) and `equipment` (removed when absent or empty, as vanilla
+///   when empty, as vanilla does) and `equipment` (when absent or empty, removed unless the
+///   selected slot holds a stack, which makes vanilla write it empty; as vanilla
 ///   omits it). With `None` the three loaded keys are kept unchanged;
 /// * only when `fields.recipe_book` is `Some`: `recipeBook`.
 ///
@@ -67,6 +68,11 @@ pub fn player_document(save: &PlayerSave, uuid: Uuid, now_ms: i64, data_version:
         match &items.equipment {
             Some(equipment) if !equipment.is_empty() => {
                 doc.insert(EQUIPMENT, equipment.clone());
+            }
+            // `PlayerEquipment.isEmpty` also looks at the held stack: with one, the official
+            // save writes the compound although no slot of its own is filled.
+            _ if holds_a_stack(&items.inventory, fields.selected_slot) => {
+                doc.insert(EQUIPMENT, Compound::new());
             }
             _ => {
                 doc.remove(EQUIPMENT);
@@ -106,6 +112,13 @@ pub fn player_document(save: &PlayerSave, uuid: Uuid, now_ms: i64, data_version:
     paper.insert("LastLogin", save.login_ms);
     paper.insert("LastSeen", now_ms);
     doc
+}
+
+/// Whether `inventory` (`ItemStackWithSlot` entries) holds a stack in the selected slot.
+fn holds_a_stack(inventory: &[Compound], selected: i32) -> bool {
+    inventory
+        .iter()
+        .any(|entry| entry.int("Slot") == Some(selected))
 }
 
 /// A list tag of compounds.
