@@ -1327,7 +1327,8 @@ async fn soul_speed_boots_script(server: &TickServer) -> Result<Report> {
     l.crew
         .build(&["fill 38 -61 -12 42 -61 -8 minecraft:soul_sand"])
         .await?;
-    l.crew.teleport("Alpha", 40.5, -60.0, -10.5).await?;
+    // Soul sand is 0.875 high: on it, not above it, the boots wear as they should.
+    l.crew.teleport("Alpha", 40.5, -60.125, -10.5).await?;
     l.pump(1.0).await?;
     let a = "Alpha";
     // Boots on by shift-click while standing still on the soul sand.

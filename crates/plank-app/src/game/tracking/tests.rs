@@ -3206,18 +3206,12 @@ fn soul_speed_boots() -> plank_items::ItemStack {
     boots
 }
 
-/// Soul Speed wears its boots by chance (4 %) while the detection that found them runs its
-/// location effects. `collectEquipmentChanges` runs them on the very stack that
-/// `handleEquipmentChanges` then copies, so that wear is no second change: every equip sends
-/// each attribute once, the item's and the location effects' together, and the viewers get
-/// one `set_equipment`. Repeated on both places of the tracker interval until every way of
-/// equipping has seen worn boots.
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one scene: every way, then its checks"
-)]
-fn soul_speed_boots_are_detected_once() {
+/// The wearer's feet on the soul sand, which is 0.875 high: Soul Speed wears its boots only
+/// on the ground.
+const ON_SAND: f64 = -60.125;
+
+/// Two survival players, Bravo standing on soul sand with a second block of it beside him.
+fn soul_sand_pair() -> (Game, Recorder, Recorder) {
     use plank_game::world::BlockWorld as _;
     let mut game = game(2);
     let survival = |pos| StoredPlayer {
@@ -3230,12 +3224,184 @@ fn soul_speed_boots_are_detected_once() {
     game.walk(2, Vec3::new(8.5, -60.0, -8.5), true);
     game.ticks(10);
     let soul_sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
-    assert!(game.state.level_blocks().set_block_default(
-        BlockPos::new(8, -61, -9),
-        soul_sand,
-        plank_game::world::flags::UpdateFlags::ALL
-    ));
+    for x in [8, 9] {
+        assert!(game.state.level_blocks().set_block_default(
+            BlockPos::new(x, -61, -9),
+            soul_sand,
+            plank_game::world::flags::UpdateFlags::ALL
+        ));
+    }
+    game.walk(2, Vec3::new(8.5, ON_SAND, -8.5), true);
     game.ticks(10);
+    (game, alpha, bravo)
+}
+
+/// How often `attribute` is in the `update_attributes` about `entity` in `recorder`.
+fn sends_of(recorder: &Recorder, entity: i32, attribute: &str) -> usize {
+    let id = super::attributes::attribute_id(attribute);
+    attribute_updates(recorder, 0, entity)
+        .iter()
+        .map(|body| {
+            plank_protocol::decode_exact::<plank_protocol::packets::play::entity::UpdateAttributes>(
+                body,
+            )
+            .unwrap()
+        })
+        .flat_map(|update| update.attributes)
+        .filter(|snapshot| snapshot.attribute.0 == id)
+        .count()
+}
+
+/// The `set_equipment` bodies about `entity` in `recorder`.
+fn equipment_sends(recorder: &Recorder, entity: i32) -> Vec<Vec<u8>> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(id, body)| *id == cb::SET_EQUIPMENT && body.starts_with(&varint(entity)))
+        .map(|(_, body)| body)
+        .collect()
+}
+
+fn feet(game: &Game) -> plank_items::ItemStack {
+    game.player(2)
+        .inventory()
+        .items
+        .stack(36)
+        .unwrap_or_default()
+}
+
+fn forget(recorders: [&Recorder; 2]) {
+    for recorder in recorders {
+        recorder.0.lock().unwrap().clear();
+    }
+}
+
+/// The wear of the run a new block starts (`baseTick`'s `onChangedBlock`) is seen by the
+/// detection of that same tick: the viewers get the worn boots at once and the attributes
+/// with the next tracker pass, on both places of its interval.
+#[test]
+fn boots_worn_by_a_step_are_detected_in_the_same_tick() {
+    let (mut game, alpha, bravo) = soul_sand_pair();
+    set_item(&mut game, 2, 36, soul_speed_boots());
+    game.ticks(10);
+    let entity = game.entity_id(2);
+    let mut places = std::collections::BTreeSet::new();
+    for round in 0..4000_usize {
+        if places.len() == 2 {
+            break;
+        }
+        if feet(&game).damage() > 300 {
+            set_item(&mut game, 2, 36, soul_speed_boots());
+        }
+        game.ticks(4 + round / 2 % 2);
+        forget([&alpha, &bravo]);
+        let before = feet(&game).damage();
+        let x = if round % 2 == 0 { 9.5 } else { 8.5 };
+        game.walk(2, Vec3::new(x, ON_SAND, -8.5), true);
+        game.tick();
+        if feet(&game).damage() == before {
+            continue;
+        }
+        places.insert(game.state.tick_count % 2);
+        assert_eq!(equipment_sends(&alpha, entity).len(), 1, "round {round}");
+        game.ticks(2);
+        for recorder in [&alpha, &bravo] {
+            assert_eq!(
+                sends_of(recorder, entity, "minecraft:armor"),
+                1,
+                "round {round}"
+            );
+        }
+        assert_eq!(equipment_sends(&alpha, entity).len(), 1, "round {round}");
+    }
+    assert_eq!(places.len(), 2, "no wear seen on both places");
+}
+
+/// A change the living tick finds first (the menu step skips a player who has just picked an
+/// item up) is recorded with the wear of its effects, as one detection.
+#[test]
+fn the_living_ticks_own_detection_records_the_worn_boots() {
+    let (mut game, _alpha, _bravo) = soul_sand_pair();
+    let feet_index = plank_game::enchant::EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == plank_items::components::equippable::EquipmentSlot::Feet)
+        .unwrap();
+    for round in 0..2000 {
+        set_item(&mut game, 2, 36, plank_items::ItemStack::EMPTY);
+        game.ticks(4);
+        set_item(&mut game, 2, 36, soul_speed_boots());
+        game.state.entities.mark_collector(2);
+        game.tick();
+        let worn = feet(&game);
+        assert_eq!(
+            game.player(2).vitals().body.applied_equipment[feet_index],
+            worn,
+            "round {round}"
+        );
+        if worn.damage() > 0 {
+            return;
+        }
+    }
+    panic!("the boots never wore, nothing was proven");
+}
+
+/// Boots that break while their effects start: the official server has added their
+/// modifiers, breaks them (`onEquippedItemBroken`: entity event 52, the modifiers off) and
+/// then sends the emptied slot and the attributes.
+#[test]
+fn boots_that_break_as_their_effects_start_are_still_sent() {
+    let (mut game, alpha, bravo) = soul_sand_pair();
+    let entity = game.entity_id(2);
+    let mut boots = soul_speed_boots();
+    boots.set(
+        plank_items::ComponentType::DAMAGE,
+        plank_items::ComponentValue::Int(boots.max_damage().unwrap() - 1),
+    );
+    for round in 0..2000 {
+        set_item(&mut game, 2, 36, plank_items::ItemStack::EMPTY);
+        game.ticks(4);
+        forget([&alpha, &bravo]);
+        set_item(&mut game, 2, 36, boots.clone());
+        game.ticks(4);
+        if !feet(&game).is_empty() {
+            continue;
+        }
+        let empty_feet = [varint(entity), vec![2, 0]].concat();
+        assert_eq!(
+            equipment_sends(&alpha, entity),
+            [empty_feet],
+            "round {round}"
+        );
+        for recorder in [&alpha, &bravo] {
+            for name in ["minecraft:armor", "minecraft:movement_speed"] {
+                assert_eq!(sends_of(recorder, entity, name), 1, "round {round} {name}");
+            }
+            let breaks = decoded::<plank_protocol::packets::play::command::EntityEvent>(
+                recorder,
+                cb::ENTITY_EVENT,
+            )
+            .into_iter()
+            .filter(|event| event.entity_id == entity && event.event == 52)
+            .count();
+            assert_eq!(breaks, 1, "round {round}");
+        }
+        return;
+    }
+    panic!("the boots never broke, nothing was proven");
+}
+
+/// Soul Speed wears its boots by chance (4 %) while the detection that found them runs its
+/// location effects. `collectEquipmentChanges` runs them on the very stack that
+/// `handleEquipmentChanges` then copies, so that wear is no second change: every equip sends
+/// each attribute once, the item's and the location effects' together, and the viewers get
+/// one `set_equipment`. Repeated on both places of the tracker interval until every way of
+/// equipping has seen worn boots.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scene: every way, then its checks"
+)]
+fn soul_speed_boots_are_detected_once() {
+    let (mut game, alpha, bravo) = soul_sand_pair();
     let entity = game.entity_id(2);
     let names = [
         "minecraft:armor",
@@ -3250,9 +3416,10 @@ fn soul_speed_boots_are_detected_once() {
     };
     for way in [Equip::Click, Equip::Command, Equip::Dispenser, Equip::Use] {
         let mut worn = 0;
+        let mut places = std::collections::BTreeSet::new();
         // The wear is a chance, so the rounds go on until worn boots were seen.
         for round in 0..2000 {
-            if round >= 40 && worn >= 2 {
+            if round >= 40 && places.len() == 2 {
                 break;
             }
             set_item(&mut game, 2, 36, plank_items::ItemStack::EMPTY);
@@ -3262,8 +3429,8 @@ fn soul_speed_boots_are_detected_once() {
                 set_item(&mut game, 2, 0, soul_speed_boots());
             }
             game.ticks(4 + round % 2);
-            alpha.0.lock().unwrap().clear();
-            bravo.0.lock().unwrap().clear();
+            forget([&alpha, &bravo]);
+            let place = game.state.tick_count % 2;
             match way {
                 Equip::Click => {
                     let menu = game.player(2).inventory().menus.container_menu();
@@ -3311,6 +3478,7 @@ fn soul_speed_boots_are_detected_once() {
             );
             if feet.damage() > 0 {
                 worn += 1;
+                places.insert(place);
             }
             for (viewer, recorder) in [("self", &bravo), ("viewer", &alpha)] {
                 let updates: Vec<_> = attribute_updates(recorder, 0, entity)
@@ -3355,10 +3523,7 @@ fn soul_speed_boots_are_detected_once() {
                 );
             }
         }
-        assert!(
-            worn > 0,
-            "{way:?}: the boots never wore, nothing was proven"
-        );
+        assert_eq!(places.len(), 2, "{way:?}: {worn} worn, not on both places");
     }
     assert!(failures.is_empty(), "(times, first round): {failures:#?}");
 }
