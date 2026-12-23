@@ -26,6 +26,7 @@ pub mod food;
 pub mod impulse;
 pub mod knockback;
 pub mod respawn;
+pub mod restore;
 pub mod state;
 pub mod tick;
 pub mod travel;

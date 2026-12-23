@@ -156,6 +156,11 @@ pub(crate) struct Player {
     /// Whether the player joined dead (saved with no health): they stay dead until they
     /// respawn, and a save meanwhile keeps the death state.
     saved_dead: bool,
+    /// Paper's `keepLevel`, decided at the death and saved with the player as
+    /// `bukkit.keepLevel`: the respawn keeps the experience level.
+    keep_level: bool,
+    /// The inventory dropped at the last death: the respawn forgets what was worn.
+    inventory_dropped: bool,
     /// Whether the player's data may be written back (`ReadOnly` for a refused file, R61).
     persistence: PlayerPersistence,
     /// The document loaded for this player, handed back on save so every key Plank does not
@@ -346,6 +351,8 @@ impl Player {
             awaiting_exit: None,
             camera: None,
             saved_dead: spawn.saved_dead,
+            keep_level: false,
+            inventory_dropped: false,
             persistence: spawn.persistence,
             raw: spawn.raw,
             login_ms: spawn.login_ms,
@@ -842,6 +849,8 @@ impl Player {
             }
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
+            doc.compound_entry("bukkit")
+                .insert("keepLevel", self.keep_level);
             self.write_sleeping(&mut doc);
             // M11d SK-R3: the vehicle stack travels with the player data; without one the
             // stale key goes (vanilla rebuilds the document, so it never keeps an old stack).
