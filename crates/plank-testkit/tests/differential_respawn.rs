@@ -287,10 +287,15 @@ fn class(path: &str, text: &str) -> String {
     let value = number(text);
     let held = |held: bool| if held { "held" } else { "none" }.to_owned();
     match (path, value) {
-        ("Fire" | "TicksFrozen" | "fall_distance" | "PortalCooldown", Some(v)) => held(v > 0.0),
-        ("current_impulse_context_reset_grace_time" | "foodExhaustionLevel", Some(v)) => {
-            held(v > 0.0)
-        }
+        (
+            "Fire"
+            | "TicksFrozen"
+            | "fall_distance"
+            | "PortalCooldown"
+            | "current_impulse_context_reset_grace_time"
+            | "foodExhaustionLevel",
+            Some(v),
+        ) => held(v > 0.0),
         ("Air", Some(v)) => if v >= 300.0 { "full" } else { "used" }.to_owned(),
         // Arrows, the bee and freezing take a different amount on each run.
         ("Health", Some(v)) => {
