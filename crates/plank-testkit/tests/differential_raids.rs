@@ -379,7 +379,8 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn raiders_join_a_running_raid() {
-    differential("raids_join_a_running_raid", |lab| {
+    let tick_setup = setup().with_dimensions(FLAT_ALL);
+    differential_with(&tick_setup, "raids_join_a_running_raid", |lab| {
         Box::pin(joining_raiders_body(lab))
     });
 }
@@ -388,12 +389,15 @@ fn raiders_join_a_running_raid() {
 #[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
 fn raiders_join_a_running_raid_26_4() {
     plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
-    let mut tick_setup = setup();
+    let mut tick_setup = setup().with_dimensions(FLAT_ALL);
     tick_setup.version = plank_data::GameVersion::V26_4;
     differential_with(&tick_setup, "raids_join_a_running_raid_26_4", |lab| {
         Box::pin(joining_raiders_body(lab))
     });
 }
+
+/// Flat levels for all three dimensions: a raider has to be able to leave the overworld.
+const FLAT_ALL: &str = "minecraft:flat_all_dimensions";
 
 /// The raider kinds the scene summons; the ravager carries a pillager (`rider`).
 const JOINERS: [&str; 6] = [
@@ -510,6 +514,12 @@ async fn joining_raiders_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("execute in minecraft:the_nether run tp @e[tag=witch,limit=1] 0.5 80 0.5")
         .await?;
     bar_after(lab, "the witch leaving", mark, 40).await?;
+    let gone = !passed(
+        lab,
+        "execute in minecraft:overworld positioned 0 -60 0 if entity @e[tag=witch,distance=..300]",
+    )
+    .await?;
+    anyhow::ensure!(gone, "the witch never left the overworld");
     for tag in ["pillager", "vindicator", "evoker", "illusioner", "rider"] {
         let mark = received(lab);
         lab.cmd(&format!("kill @e[tag={tag}]")).await?;
