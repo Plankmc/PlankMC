@@ -1149,6 +1149,7 @@ fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
                 pickup_delay: crate::entity::item::DEFAULT_PICKUP_DELAY,
                 thrower: None,
                 owner: None,
+                draws_motion: false,
             });
     }
 }

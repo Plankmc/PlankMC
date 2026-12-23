@@ -1020,6 +1020,28 @@ mod tests {
         assert!((still - -50.0).abs() < f64::EPSILON, "does not move");
     }
 
+    /// A scattered item's constructor draws its motion from the entity random before the
+    /// container's motion replaces it (`Containers.dropItemStack`).
+    #[test]
+    fn a_replaced_item_motion_is_still_drawn() {
+        let mut game = Game::new(1, |_| {}, |_| {});
+        let spawn = SpawnSpec {
+            pos: [16.5, -50.0, 0.5],
+            motion: [0.0, 0.1, 0.0],
+            pickup_delay: 0,
+            thrower: None,
+        };
+        let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+        let mut expected = game.state.block_changes.context.entity_random.clone();
+        game.state
+            .spawn_item_replacing_motion(stack, &spawn)
+            .unwrap();
+        let _ = plank_game::util::uuid::insecure_uuid(&mut expected);
+        let _ = plank_game::entity::item::constructor_yaw(&mut expected);
+        let _ = plank_game::entity::item::default_motion(&mut expected);
+        assert_eq!(game.state.block_changes.context.entity_random, expected);
+    }
+
     /// D4: the runners' caps come from the settings (`plank.toml [ticks]`), at least 1.
     #[test]
     fn caps_from_settings_reach_the_runners() {

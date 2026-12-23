@@ -197,6 +197,7 @@ pub(crate) fn drop_event(player: &mut Player, drop: ItemDrop) -> WorldEvent {
         pickup_delay: spawn.pickup_delay,
         thrower: spawn.thrower,
         owner: None,
+        draws_motion: false,
     }
 }
 

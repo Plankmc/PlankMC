@@ -4,7 +4,7 @@
 //!
 //! * `SpawnItem { pos, stack, motion, pickup_delay, thrower, owner }` spawns one item **at
 //!   `pos` exactly** (the emitter applies its own offsets, e.g.
-//!   `plank_game::entity::item::container_scatter` for broken containers); `motion: None`
+//!   `plank_game::loot::drops::scatter` for broken containers); `motion: None`
 //!   means the constructor's random motion (`default_motion`). Not subject to the
 //!   `block_drops` game rule.
 //! * `DropResources` never gets here: the loot engine turns it into `SpawnItem`s before the
@@ -121,6 +121,7 @@ impl ServerState {
                     pickup_delay,
                     thrower,
                     owner,
+                    draws_motion,
                 } => {
                     // The constructor's random motion is drawn after the UUID and the yaw.
                     let motion = motion.unwrap_or(plank_game::entity::item::RANDOM_MOTION);
@@ -130,7 +131,11 @@ impl ServerState {
                         pickup_delay,
                         thrower,
                     };
-                    let id = self.spawn_item(stack, &spawn);
+                    let id = if draws_motion {
+                        self.spawn_item_replacing_motion(stack, &spawn)
+                    } else {
+                        self.spawn_item(stack, &spawn)
+                    };
                     if let (Some(id), Some(owner)) = (id, owner)
                         && let Some(plank_game::entity::Entity {
                             kind: plank_game::entity::EntityKind::Item(item),

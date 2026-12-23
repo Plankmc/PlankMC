@@ -204,6 +204,7 @@ pub fn extract_produce(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) ->
             pickup_delay: DEFAULT_PICKUP_DELAY,
             thrower: None,
             owner: None,
+            draws_motion: false,
         });
     }
     let empty_state = empty(world, state, pos);

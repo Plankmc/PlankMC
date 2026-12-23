@@ -510,6 +510,7 @@ fn pop_from_face(
         pickup_delay: POP_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        draws_motion: false,
     });
 }
 

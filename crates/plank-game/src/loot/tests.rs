@@ -456,3 +456,33 @@ fn copy_state_and_pop_resource_offsets() {
     // `block_drops` off: nothing spawns.
     assert!(drops::pop_resource(&mut random.level, pos, stack, false).is_none());
 }
+
+/// `Containers.dropItemStack`: pieces of 10 to 30 items at one point inside the block, no
+/// pickup delay, each marked as replacing the constructor's motion.
+#[test]
+fn container_scatter_splits_into_pieces() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut random = crate::loot::random::LegacyRandom::new(11);
+    let mut events = Vec::new();
+    let stone = ItemStack::of(item("minecraft:stone"), 64);
+    drops::scatter(&mut random, &mut events, BlockPos::new(3, 64, -5), stone);
+    let mut total = 0;
+    for event in events {
+        let WorldEvent::SpawnItem {
+            stack,
+            pos,
+            pickup_delay,
+            draws_motion,
+            ..
+        } = event
+        else {
+            panic!("not an item: {event:?}");
+        };
+        assert!((1..=30).contains(&stack.count()));
+        assert!(pos[0] >= 3.125 && pos[0] <= 3.875);
+        assert_eq!(pickup_delay, 0);
+        assert!(draws_motion);
+        total += stack.count();
+    }
+    assert_eq!(total, 64);
+}

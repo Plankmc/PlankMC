@@ -803,6 +803,7 @@ fn pop_out_the_item(world: &mut dyn BlockWorld, pos: BlockPos) {
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        draws_motion: false,
     });
     song_changed(world, pos, true);
 }
@@ -865,6 +866,7 @@ pub fn pop_on_removal(
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        draws_motion: false,
     });
     removed_song_changed(world);
 }
