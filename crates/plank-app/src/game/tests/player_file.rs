@@ -518,7 +518,10 @@ fn a_held_stack_alone_writes_an_empty_equipment() {
     let (mut state, storage, rx) = state(2);
     join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
     assert!(!saved(&state, 1, "Alex").contains_key("equipment"));
-    console(&mut state, "give Alex minecraft:stone");
+    console(
+        &mut state,
+        "item replace entity Alex weapon.mainhand with minecraft:stone",
+    );
     assert_eq!(
         saved(&state, 1, "Alex").compound("equipment"),
         Some(&Compound::new())
