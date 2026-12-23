@@ -29,14 +29,17 @@
 //! **Queueing.** Within 3 of a chest that somebody has open (either half of a double chest),
 //! the golem stops and waits until it closes.
 //!
-//! Known differences: the source's `getContainer` for a double chest reads the half at
-//! the target position (the whole double chest is not combined).
+//! **Containers.** A double chest is one container of 54 slots, the right half first. A
+//! target whose block entity was removed or replaced is dropped (Paper). 26.3 keeps the
+//! container chosen with the target; 26.4 looks it up at each use, and does nothing while a
+//! half is blocked.
 
 use plank_items::{ItemSlot, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use crate::block_entity;
 use crate::blocks::support::collision_shape;
+use crate::container::block_entity::DoubleStorage;
 use crate::container::{ChestCombine, is_chest_blocked, openers, resolve_chest};
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::memory::{
@@ -94,11 +97,50 @@ pub enum TransportItemState {
     Interacting,
 }
 
-/// A transport target: the chest's block position.
+/// A transport target (`TransportItemTarget`), as chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportTarget {
     /// The chest.
     pub pos: BlockPos,
+    /// Its state when chosen.
+    pub state: u16,
+    /// Its container's blocks when chosen, the right half of a double chest first.
+    pub halves: (BlockPos, Option<BlockPos>),
+    /// The block entities removed from those blocks up to then.
+    pub removals: u64,
+}
+
+impl TransportTarget {
+    /// The target at `pos`; `None` for a chest without a container (blocked, or no block
+    /// entity).
+    fn at(world: &dyn BlockWorld, pos: BlockPos) -> Option<Self> {
+        let state = world.state(pos);
+        let halves = halves_of(world, pos, state)?;
+        Some(Self {
+            pos,
+            state,
+            halves,
+            removals: removals(world, pos, halves),
+        })
+    }
+
+    /// Paper's `targetHasNotChanged`: the block entities are the ones chosen. 26.3 keeps the
+    /// whole container, so the other half counts too.
+    fn is_unchanged(&self, world: &dyn BlockWorld) -> bool {
+        world.block_entity(self.pos).is_some()
+            && removals(world, self.pos, self.halves) == self.removals
+    }
+
+    /// `getBlockEntityContainer`: the blocks of the container now, the right half first.
+    /// 26.3 keeps the one chosen; 26.4 combines the chest again, `None` once a half is
+    /// blocked.
+    fn container(&self, world: &dyn BlockWorld) -> Option<(BlockPos, Option<BlockPos>)> {
+        if keeps_the_chosen_container() {
+            Some(self.halves)
+        } else {
+            halves_of(world, self.pos, self.state)
+        }
+    }
 }
 
 /// `TransportItemsBetweenContainers`: the golem's sorting behavior and its trip state.
@@ -196,25 +238,36 @@ impl TransportItemsBetweenContainers {
             && cx.mob.mob().mob.leash.is_none()
     }
 
-    /// `tick`: retarget when the target is gone or invalid, else run the phase.
+    /// `tick`: retarget when the target is gone or invalid, else run the phases in turn, so
+    /// that a golem arrives and opens in one tick.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        if !self.has_valid_target(cx, memories) {
+        let retargeted = !self.has_valid_target(cx, memories);
+        if retargeted {
             self.stop_targeting_current_target(cx, memories);
             match self.find_target(cx, memories) {
-                Some(pos) => {
-                    self.target = Some(TransportTarget { pos });
-                    self.set_visited(cx, memories, pos);
+                Some(target) => {
+                    self.target = Some(target);
                     self.on_start_travelling(cx);
-                    self.state = TransportItemState::Travelling;
+                    self.set_visited(cx, memories, target.pos);
                 }
                 None => self.enter_cooldown(cx, memories),
             }
+        }
+        if self.target.is_none() {
+            self.stop(cx, memories, time);
             return;
         }
-        match self.state {
-            TransportItemState::Travelling => self.travel(cx, memories, time),
-            TransportItemState::Queuing => self.queue(cx, memories),
-            TransportItemState::Interacting => self.interact_step(cx, memories, time),
+        if retargeted {
+            return;
+        }
+        if self.state == TransportItemState::Queuing {
+            self.queue(cx, memories);
+        }
+        if self.state == TransportItemState::Travelling {
+            self.travel(cx, memories, time);
+        }
+        if self.state == TransportItemState::Interacting {
+            self.interact_step(cx, memories, time);
         }
     }
 
@@ -244,7 +297,7 @@ impl TransportItemsBetweenContainers {
             is_destination(state)
         };
         if !wanted
-            || cx.mob.world.block_entity(target.pos).is_none()
+            || !target.is_unchanged(cx.mob.world.as_dyn())
             || is_chest_blocked(cx.mob.world.as_dyn(), target.pos)
         {
             return false;
@@ -308,7 +361,11 @@ impl TransportItemsBetweenContainers {
 
     /// `getTransportTarget`: the closest wanted chest in the search box, skipping visited,
     /// unreachable and locked ones.
-    fn find_target(&mut self, cx: &mut AiCx<'_, '_>, memories: &Memories) -> Option<BlockPos> {
+    fn find_target(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &Memories,
+    ) -> Option<TransportTarget> {
         let center = cx.mob.base().block_pos();
         let picking = Self::is_picking_up(cx);
         let (h, v) = (
@@ -329,7 +386,7 @@ impl TransportItemsBetweenContainers {
             }
         });
         let pos = cx.mob.base().pos;
-        let mut best: Option<(f64, BlockPos)> = None;
+        let mut best: Option<(f64, TransportTarget)> = None;
         for candidate in candidates {
             let world = cx.mob.world.as_dyn();
             if chest_halves(world, candidate)
@@ -338,10 +395,9 @@ impl TransportItemsBetweenContainers {
             {
                 continue;
             }
-            if resolve_chest(world, candidate, world.state(candidate), false) == ChestCombine::None
-            {
+            let Some(target) = TransportTarget::at(world, candidate) else {
                 continue;
-            }
+            };
             if is_locked(&*cx.mob.world, candidate) {
                 continue;
             }
@@ -350,10 +406,10 @@ impl TransportItemsBetweenContainers {
             let dz = f64::from(candidate.z) + 0.5 - pos.z;
             let dist = dx * dx + dy * dy + dz * dz;
             if best.is_none_or(|(d, _)| dist < d) {
-                best = Some((dist, candidate));
+                best = Some((dist, target));
             }
         }
-        best.map(|(_, pos)| pos)
+        best.map(|(_, target)| target)
     }
 
     /// `isPositionAlreadyVisited`: in the visited or the unreachable positions memory.
@@ -444,7 +500,7 @@ impl TransportItemsBetweenContainers {
         if close {
             self.start_on_reached_target_interaction(cx, memories);
         } else {
-            self.walk_towards_target(cx, memories);
+            self.walk_towards_target(memories);
         }
     }
 
@@ -453,7 +509,7 @@ impl TransportItemsBetweenContainers {
         if let Some(target) = self.target
             && !Self::is_another_mob_interacting(cx, target.pos)
         {
-            self.resume_travelling(cx, memories);
+            self.resume_travelling(memories);
         }
     }
 
@@ -466,11 +522,15 @@ impl TransportItemsBetweenContainers {
             .any(|half| openers::in_use(world, half))
     }
 
-    /// `walkTowardsTarget`: a walk target at the chest.
-    fn walk_towards_target(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    /// `walkTowardsTarget`: a walk and a look target at the chest.
+    fn walk_towards_target(&mut self, memories: &mut Memories) {
         let Some(target) = self.target else {
             return;
         };
+        memories.set(
+            MemoryId::LookTarget,
+            MemoryValue::Look(PositionTracker::Block(target.pos)),
+        );
         memories.set(
             MemoryId::WalkTarget,
             MemoryValue::WalkTarget(WalkTarget {
@@ -479,13 +539,12 @@ impl TransportItemsBetweenContainers {
                 close_enough: 0,
             }),
         );
-        let _ = cx;
     }
 
     /// `resumeTravelling`.
-    fn resume_travelling(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    fn resume_travelling(&mut self, memories: &mut Memories) {
         self.state = TransportItemState::Travelling;
-        self.walk_towards_target(cx, memories);
+        self.walk_towards_target(memories);
     }
 
     /// `getInteractionRange`: 1.0 once a path is finished, else (also without one) 0.5.
@@ -555,15 +614,15 @@ impl TransportItemsBetweenContainers {
         let Some(target) = self.target else {
             return;
         };
+        let Some(halves) = target.container(cx.mob.world.as_dyn()) else {
+            self.stop_targeting_current_target(cx, memories);
+            return;
+        };
         let picking = Self::is_picking_up(cx);
         let hand = copper_golem::main_hand(cx.mob.mob());
-        let (has_item, fits) = block_entity::with_live(cx.mob.world, target.pos, |_world, live| {
-            let Some(storage) = live.storage() else {
-                return (false, false);
-            };
+        let (has_item, fits) = with_container(cx.mob.world, halves, |storage| {
             let has_item = (0..storage.size()).any(|slot| !storage.get(slot).is_empty());
-            let fits = container_accepts(&storage, &hand);
-            (has_item, fits)
+            (has_item, container_accepts(storage, &hand))
         })
         .unwrap_or((false, false));
         self.interaction_state = Some(if picking {
@@ -579,7 +638,6 @@ impl TransportItemsBetweenContainers {
         });
         self.state = TransportItemState::Interacting;
         self.ticks_since_reaching_target = 0;
-        let _ = memories;
     }
 
     /// `onReachedTarget`.
@@ -608,8 +666,12 @@ impl TransportItemsBetweenContainers {
             Self::on_target_interaction(cx, target, interaction, ticks);
         }
         if ticks >= TARGET_INTERACTION_TIME {
-            self.do_reached_target_interaction(cx, memories, target.pos);
-            self.on_start_travelling(cx);
+            if let Some(halves) = target.container(cx.mob.world.as_dyn()) {
+                self.do_reached_target_interaction(cx, memories, halves);
+                self.on_start_travelling(cx);
+            } else {
+                self.stop_targeting_current_target(cx, memories);
+            }
             let _ = time;
         }
     }
@@ -622,6 +684,10 @@ impl TransportItemsBetweenContainers {
         interaction: ContainerInteractionState,
         ticks: i32,
     ) {
+        // Without a container (26.4, a half blocked meanwhile) nothing happens.
+        let Some((first, second)) = target.container(cx.mob.world.as_dyn()) else {
+            return;
+        };
         let (golem_state, sound) = match interaction {
             ContainerInteractionState::PickupItem => (
                 CopperGolemState::GettingItem,
@@ -641,7 +707,7 @@ impl TransportItemsBetweenContainers {
             ),
         };
         if ticks == 1 {
-            for pos in chest_halves(cx.mob.world.as_dyn(), target.pos) {
+            for pos in [Some(first), second].into_iter().flatten() {
                 openers::start_open(
                     cx.mob.world,
                     pos,
@@ -658,7 +724,7 @@ impl TransportItemsBetweenContainers {
             cx.mob.sound(sound, 1.0, 1.0);
         }
         if ticks == TARGET_INTERACTION_TIME {
-            for pos in chest_halves(cx.mob.world.as_dyn(), target.pos) {
+            for pos in [Some(first), second].into_iter().flatten() {
                 openers::stop_open(
                     cx.mob.world,
                     pos,
@@ -669,22 +735,23 @@ impl TransportItemsBetweenContainers {
         }
     }
 
-    /// `doReachedTargetInteraction`: the transfer, then the trip bookkeeping.
+    /// `doReachedTargetInteraction`: the transfer over the whole container, then the trip
+    /// bookkeeping.
     fn do_reached_target_interaction(
         &mut self,
         cx: &mut AiCx<'_, '_>,
         memories: &mut Memories,
-        pos: BlockPos,
+        halves: (BlockPos, Option<BlockPos>),
     ) {
         if Self::is_picking_up(cx) {
-            let picked = block_entity::with_live(cx.mob.world, pos, |_world, live| {
-                let Some(mut storage) = live.storage() else {
-                    return ItemStack::EMPTY;
-                };
+            let picked = with_container(cx.mob.world, halves, |storage| {
                 if !(0..storage.size()).any(|slot| !storage.get(slot).is_empty()) {
                     return ItemStack::EMPTY;
                 }
-                pickup_item_from_container(&mut storage)
+                let picked = pickup_item_from_container(storage);
+                // `pickUpItems` marks the container, both halves of a double chest.
+                storage.set_changed();
+                picked
             })
             .unwrap_or(ItemStack::EMPTY);
             if picked.is_empty() {
@@ -702,22 +769,19 @@ impl TransportItemsBetweenContainers {
             // `matchesLeavingItemsRequirement` is checked again at the transfer: a chest that
             // changed while the golem walked to it (another item, no matching slot) is
             // refused, as `putDownItem` is not called.
-            let accepted = block_entity::with_live(cx.mob.world, pos, |_world, live| {
-                live.storage()
-                    .is_some_and(|storage| container_accepts(&storage, &hand))
+            let leftover = with_container(cx.mob.world, halves, |storage| {
+                if !container_accepts(storage, &hand) {
+                    return None;
+                }
+                let leftover = add_items_to_container(storage, hand.clone());
+                storage.set_changed();
+                Some(leftover)
             })
-            .unwrap_or(false);
-            if !accepted {
+            .flatten();
+            let Some(leftover) = leftover else {
                 self.stop_targeting_current_target(cx, memories);
                 return;
-            }
-            let leftover = block_entity::with_live(cx.mob.world, pos, |_world, live| {
-                let Some(mut storage) = live.storage() else {
-                    return hand.clone();
-                };
-                add_items_to_container(&mut storage, hand.clone())
-            })
-            .unwrap_or(hand);
+            };
             copper_golem::set_main_hand(cx.mob, leftover);
             if copper_golem::main_hand(cx.mob.mob()).is_empty() {
                 self.clear_memories_after_matching_target_found(cx, memories);
@@ -793,13 +857,72 @@ pub fn is_destination(state: u16) -> bool {
     )
 }
 
-/// The blocks of the container a golem opens at `pos`: both halves of a double chest, the
-/// right one first (`CompoundContainer.startOpen`), else `pos` alone.
+/// Whether a target keeps the container it was chosen with (26.3); 26.4 looks the
+/// container up again at each use.
+fn keeps_the_chosen_container() -> bool {
+    plank_data::game_data::current() == plank_data::GameVersion::V26_3
+}
+
+/// The blocks of the chest container at `pos` in `state` (`ChestBlock.getContainer`): the
+/// right half of a double chest first; `None` when a half is blocked or has no block entity.
+fn halves_of(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+) -> Option<(BlockPos, Option<BlockPos>)> {
+    match resolve_chest(world, pos, state, false) {
+        ChestCombine::None => None,
+        ChestCombine::Single(pos) => Some((pos, None)),
+        ChestCombine::Double { first, second } => Some((first, Some(second))),
+    }
+}
+
+/// The block entities removed so far from the blocks a target is made of.
+fn removals(world: &dyn BlockWorld, pos: BlockPos, halves: (BlockPos, Option<BlockPos>)) -> u64 {
+    let store = &world.context_ref().block_entities;
+    if keeps_the_chosen_container() {
+        store.removals(halves.0) + halves.1.map_or(0, |half| store.removals(half))
+    } else {
+        store.removals(pos)
+    }
+}
+
+/// The blocks of the chest at `pos` as the visited and queueing rules read them: both halves
+/// of a double chest, whether blocked or not, else `pos` alone.
 fn chest_halves(world: &dyn BlockWorld, pos: BlockPos) -> Vec<BlockPos> {
     match resolve_chest(world, pos, world.state(pos), true) {
         ChestCombine::Double { first, second } => vec![first, second],
         _ => vec![pos],
     }
+}
+
+/// `f` on the container of one chest block, or of both halves of a double chest as one
+/// (`CompoundContainer`), then the changes committed.
+fn with_container<R>(
+    world: &mut dyn BlockWorld,
+    (first, second): (BlockPos, Option<BlockPos>),
+    f: impl FnOnce(&mut dyn Storage) -> R,
+) -> Option<R> {
+    let Some(second) = second else {
+        return block_entity::with_live(world, first, |_world, live| {
+            live.storage().map(|mut storage| f(&mut storage))
+        })
+        .flatten();
+    };
+    block_entity::ensure(world, first)?;
+    block_entity::ensure(world, second)?;
+    let store = &mut world.context().block_entities;
+    let (mut a, mut b) = (store.take(first)?, store.take(second)?);
+    let result = match (a.contents_mut(), b.contents_mut()) {
+        (Some(first), Some(second)) => Some(f(&mut DoubleStorage { first, second })),
+        _ => None,
+    };
+    let store = &mut world.context().block_entities;
+    store.put(first, a);
+    store.put(second, b);
+    block_entity::commit(world, first);
+    block_entity::commit(world, second);
+    result
 }
 
 /// Whether the container at `pos` is locked (a `lock` key; vanilla refuses it whatever the
@@ -816,7 +939,7 @@ fn dimension_key(cx: &AiCx<'_, '_>) -> String {
 }
 
 /// `pickupItemFromContainer`: the first non-empty stack, at most 16, removed.
-pub fn pickup_item_from_container(storage: &mut impl Storage) -> ItemStack {
+pub fn pickup_item_from_container(storage: &mut (impl Storage + ?Sized)) -> ItemStack {
     for slot in 0..storage.size() {
         let Some(stack) = storage.get(slot).stack().cloned() else {
             continue;
@@ -832,7 +955,7 @@ pub fn pickup_item_from_container(storage: &mut impl Storage) -> ItemStack {
 }
 
 /// Whether `storage` is empty or already holds `hand`'s item type.
-pub fn container_accepts(storage: &impl Storage, hand: &ItemStack) -> bool {
+pub fn container_accepts(storage: &(impl Storage + ?Sized), hand: &ItemStack) -> bool {
     if hand.is_empty() {
         return false;
     }
@@ -852,7 +975,10 @@ pub fn container_accepts(storage: &impl Storage, hand: &ItemStack) -> bool {
 
 /// `addItemsToContainer`: the leftover of `stack` after filling the first empty slot or
 /// merging into same-item slots.
-pub fn add_items_to_container(storage: &mut impl Storage, mut stack: ItemStack) -> ItemStack {
+pub fn add_items_to_container(
+    storage: &mut (impl Storage + ?Sized),
+    mut stack: ItemStack,
+) -> ItemStack {
     for slot in 0..storage.size() {
         if stack.is_empty() {
             return ItemStack::EMPTY;

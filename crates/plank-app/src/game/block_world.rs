@@ -598,6 +598,7 @@ impl BlockWorld for LevelBlocks<'_> {
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.changes.context.block_entities.note_removed(pos);
         self.changes.context.block_entities.invalidate(pos);
         self.changes
             .context
