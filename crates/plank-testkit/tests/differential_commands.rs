@@ -649,7 +649,9 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
         },
         // Only sounds named by identifier are shown: that is the form `/playsound` sends. The
         // ambient and block sounds of the scene come by registry id and are drawn at random
-        // times. The seed is drawn from the level's random on every call, so it is masked.
+        // times. The official command draws the seed from the level's random on every call, so
+        // it is masked. That also hides that Plank always sends seed 0: a difference for which
+        // no row of docs/known-differences.md exists yet.
         cb::SOUND => match decode_exact::<Sound>(body) {
             Ok(Sound {
                 sound:
@@ -1232,6 +1234,9 @@ struct Known {
 enum Filter {
     /// The order of the row's lines is random: they are compared as a sorted multiset.
     Unordered,
+    /// As [`Filter::Unordered`], but Plank's order is its own, not random: its line must
+    /// still hold this run of lines.
+    PlankOrder(&'static str),
     /// The row's waypoint lines depend on when the test client's own movement packets arrive.
     NoWaypoints,
     /// One line per side is a known difference: the line of each side that contains all of
@@ -1289,6 +1294,13 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
     let mut paper = split_lines(paper);
     let mut plank = split_lines(plank);
     match filter {
+        Filter::PlankOrder(run) => {
+            if !join_lines(&plank).contains(run) {
+                return Err(format!("Plank: the lines are not in the order {run:?}"));
+            }
+            paper.sort();
+            plank.sort();
+        }
         Filter::Unordered => {
             paper.sort();
             plank.sort();
@@ -2143,7 +2155,7 @@ const KNOWN: &[Known] = &[
 const RULES: &[Rule] = &[
     Rule {
         label: "rcon: op Alpha @Alpha",
-        filter: Filter::Unordered,
+        filter: OP_ROW,
         why: OP_ORDER,
     },
     Rule {
@@ -2166,6 +2178,10 @@ const RULES: &[Rule] = &[
 /// Why the rows of `op` compare as multisets.
 const OP_ORDER: &str = "Paper builds the command tree on its asynchronous command pool, so it \
                         can go out before or after the broadcast";
+
+/// The rows of `op`: Paper's order is free ([`OP_ORDER`]); Plank sends the event and the tree
+/// together, before the broadcast.
+const OP_ROW: Filter = Filter::PlankOrder("entity_event 28 | commands | system ");
 
 /// The leave message of a kicked player: the plain name on Paper, the display name on Plank.
 const LEAVE_NAME: Filter = Filter::Line {
@@ -3072,7 +3088,7 @@ const RULES_1: &[Rule] = &[
     },
     Rule {
         label: "rcon: op Alpha @Alpha",
-        filter: Filter::Unordered,
+        filter: OP_ROW,
         why: OP_ORDER,
     },
     Rule {
@@ -3661,7 +3677,7 @@ async fn commands_2_script(server: &Server) -> Report {
 /// Narrow exceptions of [`commands_2_differential`].
 const RULES_2: &[Rule] = &[Rule {
     label: "rcon: op Alpha @Alpha",
-    filter: Filter::Unordered,
+    filter: OP_ROW,
     why: OP_ORDER,
 }];
 
@@ -3925,7 +3941,7 @@ async fn commands_3_script(server: &Server) -> Report {
 const RULES_3: &[Rule] = &[
     Rule {
         label: "rcon: op Alpha @Alpha",
-        filter: Filter::Unordered,
+        filter: OP_ROW,
         why: OP_ORDER,
     },
     Rule {
@@ -4533,8 +4549,11 @@ const RULES_SB: &[Rule] = &[
 /// Paper styles the victim's name of a death message red.
 const DEATH_STYLE: Filter = Filter::Line {
     paper: &["death.attack.generic", "color: \"red\""],
-    plank: &["death.attack.generic"],
+    plank: &[DEATH_PLAIN],
 };
+
+/// Plank's death message of the row: the plain display names as arguments.
+const DEATH_PLAIN: &str = r#"system {translate: "death.attack.generic", with: [{click_event: {action: "suggest_command", command: "/tell Alpha "}, hover_event: {action: "show_entity", id: "minecraft:player", name: "Alpha", uuid: IntArray([-722440118, 978075440, -2132448932, 485658594])}, insertion: "Alpha", text: "Alpha"}, {click_event: {action: "suggest_command", command: "/tell Bravo "}, hover_event: {action: "show_entity", id: "minecraft:player", name: "Bravo", uuid: IntArray([743612312, 1992048000, -1359440332, -1270157749])}, insertion: "Bravo", text: "Bravo"}]}"#;
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -5021,6 +5040,10 @@ fn a_pin_whose_sides_agree_is_reported() {
 fn the_rules_keep_everything_else_of_a_row() {
     assert!(with_rule(Filter::Unordered, "a | b", "b | a").is_empty());
     assert_eq!(with_rule(Filter::Unordered, "a | a | b", "b | a").len(), 1);
+    let op = Filter::PlankOrder("e | c");
+    assert!(with_rule(op, "c | e", "e | c | s").len() == 1);
+    assert!(with_rule(op, "s | c | e", "e | c | s").is_empty());
+    assert_eq!(with_rule(op, "e | c", "c | e").len(), 1);
     assert!(with_rule(Filter::NoWaypoints, "a | waypoint Track x", "a").is_empty());
     assert_eq!(
         with_rule(Filter::NoWaypoints, "a | waypoint Track x", "b").len(),

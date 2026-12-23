@@ -99,8 +99,8 @@ const VAULT_ORDER: Known = Known {
     plank: Expect::Has(""),
     why: "Plank flushes the world's and the entities' outboxes one after the other, not in push \
           order, so level events, sounds, block updates and item spawns of one tick arrive in \
-          another order (docs/known-differences.md, \"Lever click and primed TNT\", which does \
-          not name the vault yet)",
+          another order. No row of docs/known-differences.md exists for the vault yet (\"Lever \
+          click and primed TNT\" names the same cause for other blocks)",
 };
 
 /// The report with each tick row's lines (`t=<n> ...`) sorted, so what a tick holds is compared
