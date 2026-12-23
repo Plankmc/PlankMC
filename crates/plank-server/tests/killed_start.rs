@@ -63,9 +63,8 @@ fn start_until(dir: &Path, version: plank_data::GameVersion, marker: &str) -> Ch
     let mut seen = String::new();
     loop {
         line.clear();
-        if output.read_line(&mut line).unwrap() == 0 {
-            panic!("the server ended without {marker:?}:\n{seen}");
-        }
+        let read = output.read_line(&mut line).unwrap();
+        assert!(read > 0, "the server ended without {marker:?}:\n{seen}");
         seen.push_str(&line);
         if line.contains(marker) {
             break;
