@@ -23,17 +23,17 @@
 //! vanilla's shuffle (`Util.toShuffledList`), the behaviour the OR oracle captured, instead of
 //! Paper's single-pick optimisation.
 //!
-//! [`PoiManager::sections_to_village`] is vanilla's `DistanceTracker` steady state: the
-//! Chebyshev distance in sections from a queried section to the nearest loaded section holding
-//! an occupied village point of interest, up to 5, and 7 beyond (the tracker's default level;
-//! it stops propagating at `levelCount - 2`, so 6 never appears). It is computed directly by a
-//! breadth-first search over the loaded sections instead of maintaining the incremental
-//! priority-queue graph; the result is the same after `runAllUpdates`.
+//! [`PoiManager::sections_to_village`] is Paper's village distance: the Chebyshev distance in
+//! sections from a queried section to the nearest loaded section holding an occupied village
+//! point of interest, up to 6, and 7 beyond (vanilla's `DistanceTracker` stops at 5). It is
+//! computed directly over the loaded centers instead of maintaining an incremental graph.
 //!
 //! [`PoiOccupancyHooks`] is the seam between the manager and the rest of the game: the manager
 //! asks before it hands out a ticket and reports when one is taken or returned. The neutral
 //! implementation allows every claim and reports nothing, so it neither changes the ticket
 //! accounting nor draws from any random.
+
+use std::sync::OnceLock;
 
 use plank_types::{BlockPos, ChunkPos, SectionPos};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -786,6 +786,9 @@ pub struct PoiManager<H: PoiOccupancyHooks = NoPoiOccupancy> {
     sections: FxHashMap<SectionPos, PoiSection>,
     /// The chunks whose records are loaded: a section missing there holds no place.
     loaded: FxHashSet<ChunkPos>,
+    /// The village center sections, found on the first read after a change: village
+    /// distance is asked for by many mobs a tick.
+    centers: OnceLock<Vec<SectionPos>>,
     hooks: H,
 }
 
@@ -808,6 +811,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         Self {
             sections: FxHashMap::default(),
             loaded: FxHashSet::default(),
+            centers: OnceLock::new(),
             hooks,
         }
     }
@@ -861,21 +865,25 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
 
     /// The loaded section at `pos`, mutably.
     pub fn section_mut(&mut self, pos: SectionPos) -> Option<&mut PoiSection> {
+        self.centers.take();
         self.sections.get_mut(&pos)
     }
 
     /// Puts a section loaded from storage in the index (`SectionStorage.onSectionLoad`).
     pub fn insert_section(&mut self, pos: SectionPos, section: PoiSection) -> Option<PoiSection> {
+        self.centers.take();
         self.sections.insert(pos, section)
     }
 
     /// Drops a section, handing it back for saving (`SectionStorage` on unload).
     pub fn remove_section(&mut self, pos: SectionPos) -> Option<PoiSection> {
+        self.centers.take();
         self.sections.remove(&pos)
     }
 
     /// `PoiManager.add`: registers a point of interest, creating its section.
     pub fn add(&mut self, pos: BlockPos, kind: PoiKind) -> Option<PoiRecord> {
+        self.centers.take();
         self.sections
             .entry(section_of(pos))
             .or_insert_with(PoiSection::fresh)
@@ -884,6 +892,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
 
     /// `PoiManager.remove`: drops the record at `pos`, if its section is loaded.
     pub fn remove(&mut self, pos: BlockPos) -> Option<PoiRecord> {
+        self.centers.take();
         self.sections.get_mut(&section_of(pos))?.remove(pos)
     }
 
@@ -1148,6 +1157,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
             {
                 continue;
             }
+            self.centers.take();
             let taken = self
                 .sections
                 .get_mut(&section_of(candidate.pos))
@@ -1169,6 +1179,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     /// `None` when no record is loaded there (vanilla throws); `Some(false)` when every ticket
     /// was free already. The hooks see a successful release.
     pub fn release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        self.centers.take();
         let section = self.sections.get_mut(&section_of(pos))?;
         let kind = section.get_type(pos)?;
         let released = section.release(pos)?;
@@ -1312,29 +1323,24 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     /// `PoiManager.sectionsToVillage`: the section's level in the village distance index
     /// (see the module documentation on [`PoiManager`]).
     ///
-    /// `SectionTracker` stops propagating at `levelCount - 2` (level 5), so a section six or
-    /// more away reads 7, the default, and level 6 is never assigned.
+    /// A section six away reads 6, as on Paper; only further ones read 7.
     pub fn sections_to_village(&self, pos: SectionPos) -> i32 {
-        for distance in 0..=MAX_PROPAGATED_DISTANCE {
-            for dy in -distance..=distance {
-                for dx in -distance..=distance {
-                    for dz in -distance..=distance {
-                        if dx.abs().max(dy.abs()).max(dz.abs()) != distance {
-                            continue;
-                        }
-                        let probe = SectionPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-                        if self
-                            .sections
-                            .get(&probe)
-                            .is_some_and(PoiSection::is_village_center)
-                        {
-                            return distance;
-                        }
-                    }
-                }
-            }
-        }
-        MAX_VILLAGE_DISTANCE + 1
+        let centers = self.centers.get_or_init(|| {
+            self.sections
+                .iter()
+                .filter(|(_, section)| section.is_village_center())
+                .map(|(pos, _)| *pos)
+                .collect()
+        });
+        centers
+            .iter()
+            .map(|center| {
+                let (dx, dy, dz) = (center.x - pos.x, center.y - pos.y, center.z - pos.z);
+                dx.abs().max(dy.abs()).max(dz.abs())
+            })
+            .filter(|distance| *distance <= MAX_VILLAGE_DISTANCE)
+            .min()
+            .unwrap_or(MAX_VILLAGE_DISTANCE + 1)
     }
 
     /// `ServerLevel.isCloseToVillage`: within `distance` sections of a village center.
@@ -1356,6 +1362,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         may_have_poi: bool,
         blocks: impl FnOnce(&mut dyn FnMut(BlockPos, PoiKind)),
     ) {
+        self.centers.take();
         if let Some(section) = self.sections.get_mut(&pos) {
             section.refresh(|out| {
                 if may_have_poi {
@@ -1371,12 +1378,8 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     }
 }
 
-/// `PoiManager.MAX_VILLAGE_DISTANCE`: the tracker's level count minus one.
+/// `PoiManager.MAX_VILLAGE_DISTANCE`: the furthest distance the index counts.
 pub const MAX_VILLAGE_DISTANCE: i32 = 6;
-
-/// The furthest level the tracker propagates: `SectionTracker` only updates neighbours of a
-/// node whose level is below `levelCount - 2`, so levels 6 and above never appear.
-pub const MAX_PROPAGATED_DISTANCE: i32 = MAX_VILLAGE_DISTANCE - 1;
 
 #[cfg(test)]
 #[allow(
@@ -1904,8 +1907,10 @@ mod tests {
         assert_eq!(manager.sections_to_village(SectionPos::new(0, 4, 0)), 0);
         assert_eq!(manager.sections_to_village(SectionPos::new(1, 4, 0)), 1);
         assert_eq!(manager.sections_to_village(SectionPos::new(5, 4, -5)), 5);
-        // Level 6 is never assigned (the tracker stops propagating at 5).
-        assert_eq!(manager.sections_to_village(SectionPos::new(6, 4, -6)), 7);
+        // Paper counts the sixth section too; vanilla's tracker stops at five.
+        assert_eq!(manager.sections_to_village(SectionPos::new(6, 4, -6)), 6);
+        assert!(manager.is_close_to_village(pos(104, 64, 0), 6));
+        assert!(!manager.is_close_to_village(pos(120, 64, 0), 6));
         assert_eq!(manager.sections_to_village(SectionPos::new(7, 4, 0)), 7);
         assert!(manager.is_close_to_village(pos(16, 64, 0), 1));
         assert!(!manager.is_close_to_village(pos(16, 64, 0), 0));
@@ -2043,7 +2048,8 @@ mod tests {
     }
 
     /// `villageLevels`: the 15×15 section grid around the center section (rows by dz, then
-    /// dx), each level as one digit.
+    /// dx), each level as one digit. The capture is from the vanilla jar, which reads 7 six
+    /// sections away where Paper reads 6.
     fn village_levels(manager: &PoiManager) -> String {
         let center = SectionPos::new(1, 0, 1);
         let mut rows = Vec::new();
@@ -2055,6 +2061,7 @@ mod tests {
                     center.y,
                     center.z + dz,
                 ));
+                let level = if level == 6 { 7 } else { level };
                 row.push(char::from_digit(u32::try_from(level).unwrap(), 10).unwrap());
             }
             rows.push(row);

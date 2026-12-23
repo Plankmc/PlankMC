@@ -287,6 +287,18 @@ pub trait PlayerPort {
     fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
         let _ = (player, input);
     }
+    /// `Entity.isShiftKeyDown`: the player's own shift flag, which boarding and the sneak
+    /// dismount read. It differs from [`Self::ride_input`]'s `sneak`, the client's last
+    /// input, after an interact or a release. By default the input's.
+    fn shift_key_down(&self, player: i32) -> bool {
+        self.ride_input(player).sneak
+    }
+    /// Paper's `Player.rideTick` after a sneaking rider got off: the shift flag is cleared
+    /// (`setShiftKeyDown(false)`). The client's last input stays, so the flag comes back only
+    /// when the client's shift key changes. Does nothing by default.
+    fn release_sneak(&mut self, player: i32) {
+        let _ = player;
+    }
     /// The player's `boardingCooldown` (ticks until it may board a vehicle
     /// without force again; `Entity.removePassenger` sets 60 on every
     /// passenger, players included). 0 by default.

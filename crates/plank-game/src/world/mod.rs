@@ -1064,6 +1064,11 @@ pub trait BlockWorld {
     fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
         None
     }
+    /// `ServerLevel.findNearestMapStructure(#minecraft:dolphin_located, pos, 50, false)`:
+    /// the treasure a fed dolphin leads to, when this level can locate structures.
+    fn find_nearest_dolphin_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        None
+    }
     /// The per-block behaviour (normally [`blocks::vanilla`]).
     fn behaviour(&self) -> &'static dyn BlockBehaviour;
     /// The loaded chunk at `pos` (the random-tick lists of its sections).

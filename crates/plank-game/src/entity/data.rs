@@ -10,9 +10,12 @@
 use std::sync::OnceLock;
 
 use plank_data::entities::{DataDefault, ENTITY_TYPES, synched_default, synched_layout};
-use plank_nbt::Tag;
+use plank_data::registry::{static_registry, synced_registry};
+use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
 
 use super::EntityBase;
+use super::mob::kinds::villager::data::VillagerData;
 
 /// One value of the synched data, by serializer kind (`EntityDataSerializers`).
 #[derive(Debug, Clone, PartialEq)]
@@ -44,7 +47,7 @@ pub struct DataSlot {
 }
 
 impl DataSlot {
-    /// Whether `value` is this slot's default (encoded values never are).
+    /// Whether `value` is this slot's default.
     pub fn holds_default(&self, value: &DataValue) -> bool {
         match (value, self.default) {
             (DataValue::Byte(v), DataDefault::Byte(d)) => v.cast_signed() == d,
@@ -53,28 +56,67 @@ impl DataSlot {
             (DataValue::Boolean(v), DataDefault::Bool(d)) => *v == d,
             // The `pose` serializer is the pose's id: standing is 0.
             (DataValue::Int(0), DataDefault::Name("standing")) => self.serializer_name() == "pose",
+            // A value kept as its wire bytes.
+            (DataValue::Encoded(v), _) => self.default_encoded().is_some_and(|d| d == *v),
             _ => false,
         }
     }
 
     /// The wire bytes of this slot's default, for the serializers whose values are kept
-    /// encoded; `None` for the others and for defaults without a simple form.
+    /// encoded; `None` for plain numbers and booleans.
     pub fn default_encoded(&self) -> Option<Vec<u8>> {
-        Some(match (self.default, self.serializer_name()) {
+        let serializer = self.serializer_name();
+        Some(match (self.default, serializer) {
             // The `long` serializer is a `VarLong`.
             (DataDefault::Long(v), _) => var_long(v),
             (DataDefault::Vec3(v), "vector3" | "rotations") => float_bytes(&v),
             (DataDefault::Quaternion(v), "quaternion") => float_bytes(&v),
             // A block state id is a `VarInt`, the same bytes for a non-negative value.
             (DataDefault::State(v), "block_state") => var_long(i64::from(v)),
-            // The empty stack is its count, 0.
-            (DataDefault::Item(_, 0), "item_stack")
-            | (DataDefault::Absent, "optional_component") => {
-                vec![0]
+            (DataDefault::BlockPos([x, y, z]), "block_pos") => {
+                BlockPos::new(x, y, z).pack().to_be_bytes().to_vec()
             }
+            (DataDefault::Item(name, count), "item_stack") => stack_bytes(name, count)?,
+            // An empty optional (its absent flag, or the 0 written in place of an id) or an
+            // empty list of effect particles.
+            (
+                DataDefault::Absent,
+                "optional_block_pos"
+                | "optional_block_state"
+                | "optional_component"
+                | "optional_global_pos"
+                | "optional_living_entity_reference"
+                | "optional_unsigned_int",
+            )
+            | (DataDefault::Json("[]"), "particles") => vec![0],
             (DataDefault::Text(text), "component") => {
                 plank_nbt::to_network_bytes(&Tag::String(text.to_owned())).ok()?
             }
+            // The one present optional: the mannequin's description, a translated text.
+            (DataDefault::Text(_), "optional_component") => {
+                let mut text = Compound::new();
+                text.insert("translate", "entity.minecraft.mannequin.label");
+                let mut bytes = vec![1];
+                bytes.extend(plank_nbt::to_network_bytes(&Tag::Compound(text)).ok()?);
+                bytes
+            }
+            // The area effect cloud's particle: its type and an opaque white colour.
+            (DataDefault::Particle(name @ "minecraft:entity_effect"), "particle") => {
+                let id = static_registry("minecraft:particle_type")?.id_of(name)?;
+                let mut bytes = var_long(i64::from(id));
+                bytes.extend((-1_i32).to_be_bytes());
+                bytes
+            }
+            (DataDefault::Json(_), "villager_data") => VillagerData::default().encode(),
+            // The empty static profile: a partial profile without name, id or properties,
+            // then a skin patch without any of its four parts.
+            (DataDefault::Json(_), "resolvable_profile") => vec![0; 8],
+            (DataDefault::Name(name), "string") => {
+                let mut bytes = var_long(i64::try_from(name.len()).ok()?);
+                bytes.extend(name.bytes());
+                bytes
+            }
+            (DataDefault::Name(name), _) => var_long(i64::from(name_id(serializer, name)?)),
             _ => return None,
         })
     }
@@ -138,6 +180,39 @@ pub fn index(type_id: i32, name: &str) -> Option<u8> {
 pub struct SynchedData {
     values: Vec<(u8, DataValue)>,
     dirty: u64,
+}
+
+/// The wire id of the enum constant or registry entry `name` of `serializer`.
+fn name_id(serializer: &str, name: &str) -> Option<u32> {
+    // Enum constants in id order, as far as the defaults need them.
+    let constants: &[&str] = match serializer {
+        "armadillo_state" | "copper_golem_state" => &["idle"],
+        "direction" => &["down", "up", "north", "south", "west", "east"],
+        "dye_color" => &["white"],
+        "humanoid_arm" => &["left", "right"],
+        "pose" => &["standing"],
+        "sniffer_state" => &["idling"],
+        "weathering_copper_state" => &["unaffected"],
+        _ if serializer.ends_with("_variant") => {
+            let id = synced_registry(&format!("minecraft:{serializer}"))?.id_of(name)?;
+            // A painting variant is a holder: 0 is the inline form.
+            return Some(id + u32::from(serializer == "painting_variant"));
+        }
+        _ => return None,
+    };
+    let id = constants.iter().position(|constant| *constant == name)?;
+    u32::try_from(id).ok()
+}
+
+/// The wire form of a default stack: the count, then the item and an empty component patch.
+fn stack_bytes(name: &str, count: u8) -> Option<Vec<u8>> {
+    let mut bytes = var_long(i64::from(count));
+    if count > 0 {
+        let id = static_registry("minecraft:item")?.id_of(name)?;
+        bytes.extend(var_long(i64::from(id)));
+        bytes.extend([0, 0]);
+    }
+    Some(bytes)
 }
 
 /// The wire form of a vector or a quaternion: its floats, big-endian.
@@ -277,7 +352,7 @@ impl SynchedData {
     /// `packDirty` for the type `type_id`: [`pack_dirty`](Self::pack_dirty) plus, for every
     /// dirty slot that was [reset](Self::reset) to its default, the slot's default value, so a
     /// cleared value (a horse leaving its rear, say) is resent to the clients instead of
-    /// staying stale. Defaults without a simple form (most optionals, other names) are left out.
+    /// staying stale.
     pub fn pack_dirty_typed(&mut self, type_id: i32) -> Vec<(u8, DataValue)> {
         let dirty = self.dirty;
         let mut packed = self.pack_dirty();

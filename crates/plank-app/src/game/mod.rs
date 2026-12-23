@@ -1774,6 +1774,7 @@ impl ServerState {
             &mut self.players,
             connection,
             previous_name,
+            &self.scoreboard.board,
             self.ports.hooks.as_ref(),
             scope,
         );
@@ -1914,7 +1915,14 @@ impl ServerState {
         // then the left message.
         self.tracking.remove_player(connection, &mut self.players);
         let scope = self.hook_scope();
-        chat::announce_quit(&mut self.players, &player, self.ports.hooks.as_ref(), scope);
+        let board = &self.scoreboard.board;
+        chat::announce_quit(
+            &mut self.players,
+            &player,
+            board,
+            self.ports.hooks.as_ref(),
+            scope,
+        );
         let who = plank_game::hooks::PlayerRef {
             entity_id: player.entity_id(),
             uuid: player.uuid().as_u128(),

@@ -660,12 +660,18 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn find_nearest_eye_structure(&self, pos: BlockPos) -> Option<BlockPos> {
         let generator = self.generator.as_ref()?;
-        let targets = eye_located_structures()?;
+        let targets = structures_in("minecraft:eye_of_ender_located")?;
         generator
             .locate_structure(&targets, pos, 100, &|chunk| {
                 self.world_border().is_chunk_in_bounds(chunk)
             })
             .map(|(found, _)| found)
+    }
+
+    fn find_nearest_dolphin_structure(&self, pos: BlockPos) -> Option<BlockPos> {
+        let generator = self.generator.as_ref()?;
+        let targets = structures_in("minecraft:dolphin_located")?;
+        generator.locate_map_structure(&targets, pos, 50, false)
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
@@ -708,11 +714,10 @@ impl BlockWorld for LevelBlocks<'_> {
     }
 }
 
-/// The members of `#minecraft:eye_of_ender_located` in the running version, as registry
-/// ids (the stronghold in both versions).
-fn eye_located_structures() -> Option<Vec<plank_types::Identifier>> {
+/// The members of the structure tag `name` in the running version, as registry ids.
+fn structures_in(name: &str) -> Option<Vec<plank_types::Identifier>> {
     let version = plank_data::game_data::current();
-    let tag = plank_data::tags::structure_tag(version, "minecraft:eye_of_ender_located")?;
+    let tag = plank_data::tags::structure_tag(version, name)?;
     let structures = plank_data::worldgen::current_tables().structures;
     Some(
         tag.ids

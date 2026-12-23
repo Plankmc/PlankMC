@@ -11,7 +11,6 @@ use plank_types::{GameMode, TextComponent};
 use tracing::warn;
 
 use super::ServerState;
-use super::chat;
 use super::commands::feedback::{Delivery, admin_broadcast};
 use super::player::{LevelTransition, Player};
 
@@ -79,7 +78,11 @@ impl ServerState {
         let (uuid, name, display) = (
             player.uuid(),
             player.name().to_owned(),
-            chat::display_name(player.name(), player.uuid()),
+            super::scoreboard::player_display_name(
+                &self.scoreboard.board,
+                player.name(),
+                player.uuid(),
+            ),
         );
         // The by-id table's zero default: anything but 0..=3 is survival.
         let mode = u8::try_from(packet.mode.0)

@@ -196,6 +196,8 @@ pub(crate) struct Player {
     ticket_chunk: ChunkPos,
     loaded: bool,
     disconnected: bool,
+    /// The server kicked the player (the leave line differs).
+    kicked: bool,
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
@@ -371,6 +373,7 @@ impl Player {
             ticket_chunk: chunk_of(pos),
             loaded: false,
             disconnected: false,
+            kicked: false,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
             recorded_criteria: super::scoreboard::RecordedCriteria::default(),
@@ -514,12 +517,6 @@ impl Player {
     /// ridden mob reads them on its next travel.
     pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
         self.ride_input = input;
-    }
-
-    /// `setShiftKeyDown` from an interact packet: the shared shift flag the
-    /// rider input and `canRide` read, written by both input packets.
-    pub(crate) fn set_ride_sneak(&mut self, sneak: bool) {
-        self.ride_input.sneak = sneak;
     }
 
     /// The boarding cooldown left (`Entity.boardingCooldown`).
@@ -689,6 +686,11 @@ impl Player {
 
     pub fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// Whether the server kicked the player.
+    pub(in crate::game) fn was_kicked(&self) -> bool {
+        self.kicked
     }
 
     /// Sets the disconnected mark and returns what it was, for work that has to treat a
@@ -1219,6 +1221,7 @@ impl Player {
         self.send(&play::Disconnect { reason });
         let _ = self.sink.send(Outbound::Close);
         self.disconnected = true;
+        self.kicked = true;
     }
 
     // -----------------------------------------------------------------------------------------

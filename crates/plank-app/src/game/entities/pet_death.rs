@@ -9,6 +9,7 @@ use plank_protocol::packets::play::SystemChat;
 
 use super::record_display_name;
 use crate::game::ServerState;
+use crate::game::chat::event_form;
 use crate::game::player::living::{custom_item_name, source_of};
 use crate::game::scoreboard::in_team_format;
 
@@ -51,7 +52,7 @@ impl ServerState {
                 .map(|killer| killer.name);
         }
         let message = SystemChat {
-            content: death_message(&combat, victim),
+            content: event_form(death_message(&combat, victim)),
             overlay: false,
         };
         let player = self

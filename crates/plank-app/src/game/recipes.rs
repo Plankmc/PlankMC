@@ -70,7 +70,7 @@ const PLACE_RECIPE_MAX_RATE: f64 = 5.0;
 /// Paper's `spam-limiter.recipe-spam-limit` (increment 1).
 const RECIPE_SPAM_LIMIT: i32 = 20;
 /// Standing eye height.
-const EYE_HEIGHT: f64 = 1.62;
+const EYE_HEIGHT: f64 = 1.62_f32 as f64;
 /// `block_interaction_range` and the creative bonus.
 const BLOCK_INTERACTION_RANGE: f64 = 4.5;
 const CREATIVE_RANGE_BONUS: f64 = 0.5;

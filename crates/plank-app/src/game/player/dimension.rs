@@ -444,7 +444,12 @@ impl ServerState {
                 player.send_abilities();
                 player.send_level_info(&s.settings, &s.world);
                 player.send_all_player_info_after_teleport(&s.world);
+                // The entity is the same in the new level: its shift flag goes with it.
+                let shift = s.tracking.is_holding_shift(connection);
                 s.tracking.add_player(player, &s.players);
+                if shift {
+                    s.tracking.set_shift_key(connection, true);
+                }
                 player.take_moved_chunk();
                 player.ticket_chunk()
             },

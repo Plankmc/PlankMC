@@ -76,9 +76,9 @@ use super::{Entities, LEVEL_EVENT_RANGE, encode, projectile_view, tracked};
 /// Half the width of a player's box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// A standing player's height and eye height.
-const STANDING: (f64, f64) = (1.8, 1.62);
+const STANDING: (f64, f64) = (1.8, 1.62_f32 as f64);
 /// A crouching player's height and eye height.
-const CROUCHING: (f64, f64) = (1.5, 1.27);
+const CROUCHING: (f64, f64) = (1.5, 1.27_f32 as f64);
 /// The living flags' index (`LivingEntity.DATA_LIVING_ENTITY_FLAGS`).
 const LIVING_FLAGS: u8 = 8;
 
@@ -212,6 +212,23 @@ impl PlayerPort for GamePlayers<'_> {
             .find(|p| p.entity_id() == player && !p.is_disconnected())
         {
             p.set_ride_input(input);
+        }
+    }
+
+    fn shift_key_down(&self, player: i32) -> bool {
+        self.players
+            .iter()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+            .is_some_and(|(connection, _)| self.tracking.is_holding_shift(*connection))
+    }
+
+    fn release_sneak(&mut self, player: i32) {
+        if let Some((connection, _)) = self
+            .players
+            .iter()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        {
+            self.tracking.set_shift_key(*connection, false);
         }
     }
 

@@ -1200,3 +1200,102 @@ fn m11e_a_raid_spawns_its_first_wave_of_live_raiders() {
         .count();
     assert!(raiders > 0, "no raiders; the raid is {raid:?}");
 }
+
+/// At night an idle zombie walks into a village, to an occupied point of interest
+/// (`MoveThroughVillageGoal`).
+#[test]
+fn an_idle_zombie_walks_to_a_village_at_night() {
+    use plank_game::village::poi::PoiKind;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Spectator);
+    state.console_command("time set midnight");
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    {
+        let mut world = state.level_blocks();
+        for x in -20..=20 {
+            for z in -8..=8 {
+                world.set_block_default(BlockPos::new(x, -61, z), stone, UpdateFlags::ALL);
+            }
+        }
+    }
+    let poi = BlockPos::new(12, -60, 0);
+    let manager = state.world.chunks.poi.manager_mut();
+    manager.add(poi, PoiKind::Home);
+    manager.take(|_| true, |_, _| true, poi, 1, 0);
+    // 16 blocks west: further than one stroll (10) reaches from the point of interest, near
+    // enough that the goal's ten random land positions (15 around) hold one within 10 of it.
+    let id = summon(&mut state, "minecraft:zombie", Vec3::new(-3.5, -60.0, 0.5));
+    let mut closest = f64::MAX;
+    for _ in 0..600 {
+        state.tick(Instant::now());
+        let pos = state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .pos;
+        closest = closest.min((pos.x - 12.5).hypot(pos.z - 0.5));
+    }
+    assert!(closest < 6.0, "the zombie came no closer than {closest}");
+}
+
+/// A level looks for a fed dolphin's treasure with the generator: the nearest structure of
+/// `#minecraft:dolphin_located` within 50 chunks, without claiming it.
+#[test]
+fn the_dolphin_treasure_is_the_nearest_dolphin_located_structure() {
+    struct Treasure;
+
+    impl plank_ports::ChunkGenerator for Treasure {
+        fn generate(
+            &self,
+            _pos: plank_types::ChunkPos,
+            _dimension: &'static plank_data::dimension::DimensionType,
+        ) -> plank_world::Chunk {
+            panic!("the search generates no chunks")
+        }
+
+        fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
+            64
+        }
+
+        fn sea_level(&self) -> i32 {
+            63
+        }
+
+        fn locate_map_structure(
+            &self,
+            structures: &[plank_types::Identifier],
+            origin: BlockPos,
+            radius: i32,
+            create_reference: bool,
+        ) -> Option<BlockPos> {
+            let names: Vec<String> = structures.iter().map(ToString::to_string).collect();
+            assert!(
+                names.iter().any(|name| name == "minecraft:shipwreck"),
+                "{names:?}"
+            );
+            assert!(
+                names
+                    .iter()
+                    .all(|name| name.contains("shipwreck") || name.contains("ocean_ruin")),
+                "{names:?}"
+            );
+            assert_eq!((radius, create_reference), (50, false));
+            Some(BlockPos::new(origin.x + 400, 0, origin.z))
+        }
+    }
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.generator = std::sync::Arc::new(Treasure);
+    let found = state
+        .level_blocks()
+        .find_nearest_dolphin_structure(BlockPos::new(1, 2, 3));
+    assert_eq!(found, Some(BlockPos::new(401, 0, 3)));
+}

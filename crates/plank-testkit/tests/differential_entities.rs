@@ -46,6 +46,9 @@
 //! * [`entities_freeze_and_chunks`]: frozen entities stay put through wall time and move on a
 //!   step; a chunk holding an item, an orb, a primed TNT and a falling block unloaded (the game
 //!   unfrozen) and loaded again, saved keys and values compared.
+//! * [`entities_cleared_values`]: synched values merged back to their default (an enderman's
+//!   carried block, an armadillo's state, a shulker's face, a copper golem's weathering) are
+//!   sent again.
 //!
 //! Deliberate differences are pinned in [`KNOWN_ENTITIES`] with the reason; a Plank bug found
 //! by the suite is pinned there as "plank bug, reported" until a fix batch takes it.
@@ -2604,6 +2607,81 @@ fn entities_freeze_and_chunks() {
         "entities_freeze_and_chunks",
         &TickSetup::default(),
         freeze_and_chunks,
+        None,
+    );
+}
+
+// =============================================================================================
+// entities_cleared_values
+// =============================================================================================
+
+fn cleared_values(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(cleared_values_script(server))
+}
+
+async fn cleared_values_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"], 6000, "creative").await?;
+    // A block over the shulker, so that both of its faces hold.
+    build(&mut s, &[set(p(8, -59, 4), "stone")]).await?;
+    for (kind, x, nbt, merge) in [
+        (
+            "enderman",
+            2,
+            "carriedBlockState:\"minecraft:stone\"",
+            "{carriedBlockState:\"minecraft:air\"}",
+        ),
+        ("armadillo", 5, "state:\"scared\"", "{state:\"idle\"}"),
+        ("shulker", 8, "AttachFace:1b", "{AttachFace:0b}"),
+        (
+            "copper_golem",
+            11,
+            "weather_state:\"exposed\"",
+            "{weather_state:\"unaffected\"}",
+        ),
+    ] {
+        summon(
+            &mut s,
+            &format!("{RAW}{kind}"),
+            kind,
+            [f64::from(x) + 0.5, -60.0, 4.5],
+            kind,
+            &format!("{{NoAI:1b,Silent:1b,{nbt}}}"),
+        )
+        .await?;
+        for n in 1..=3 {
+            s.step(&format!("{RAW}{kind} paired t={n}")).await?;
+        }
+        let label = format!("{RAW}{kind} merged");
+        act(
+            &mut s,
+            &label,
+            &format!("data merge entity @e[tag={kind},limit=1] {merge}"),
+        )
+        .await?;
+        for n in 1..=4 {
+            s.step(&format!("{label} t={n}")).await?;
+        }
+        let sent: Vec<String> = lines_of(&s, &label)
+            .into_iter()
+            .filter(|line| line.starts_with("entity_data "))
+            .collect();
+        s.put(
+            format!("{CHECK}{kind} sends it"),
+            (!sent.is_empty()).to_string(),
+        );
+        s.put(format!("{kind} cleared"), sent.join(" | "));
+    }
+    finish(s, &[]).await
+}
+
+/// Values merged back to their default reach the client (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn entities_cleared_values() {
+    differential(
+        "entities_cleared_values",
+        &TickSetup::default(),
+        cleared_values,
         None,
     );
 }

@@ -318,7 +318,7 @@ pub fn sync_data(entity: &mut Entity) {
     if let Some(ageable) = mob.mob.ageable
         && let Some(slot) = index(type_id, "DATA_AGE_LOCKED")
     {
-        data.set(slot, DataValue::Boolean(ageable.age_locked));
+        data.set_typed(type_id, slot, DataValue::Boolean(ageable.age_locked));
     }
     // The species' synched values (CC): farm animal variants, the armadillo's state.
     match &mob.species {

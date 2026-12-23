@@ -42,6 +42,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use plank_config::PlankConfig;
+use plank_data::GameVersion;
 use plank_nbt::Tag;
 use plank_net::RconSettings;
 use plank_protocol::State;
@@ -49,11 +50,11 @@ use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::{
-    AddEntity, ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, Interact,
-    LevelChunkWithLight, LevelParticles, NumberFormat, PlayerChat, PlayerInput, PlayerLookAt,
-    PlayerPosition, PlayerRotation, ResetScore, SetCamera, SetDisplayObjective, SetObjective,
-    SetPassengers, SetPlayerTeam, SetScore, ShowDialog, SwingAnimation, TickingState, TickingStep,
-    Waypoint, input_flags,
+    AddEntity, ChunksBiomes, ClientCommand, ClientCommandAction, CommandNodeKind, Commands,
+    DisguisedChat, EntityEvent, Interact, LevelChunkWithLight, LevelParticles, NumberFormat,
+    PlayerChat, PlayerInput, PlayerLookAt, PlayerPosition, PlayerRotation, ResetScore, SetCamera,
+    SetDisplayObjective, SetObjective, SetPassengers, SetPlayerTeam, SetScore, ShowDialog,
+    SwingAnimation, TickingState, TickingStep, Waypoint, input_flags,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -61,8 +62,8 @@ use plank_testkit::client::{
     Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage,
 };
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
-    start_plank_launch,
+    PlankUnderTest, TempWorld, ensure_paper_26_4, launch_config_with, paper_26_4_props,
+    reference_settings, reference_world, start_plank_launch,
 };
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
@@ -136,6 +137,8 @@ struct Setup {
     files: Vec<(String, String)>,
     /// `max-players`, when not the default.
     max_players: Option<u32>,
+    /// The game version both servers speak (26.3 by default).
+    version: GameVersion,
 }
 
 #[allow(
@@ -152,7 +155,12 @@ impl Server {
         let server = match kind {
             Kind::Paper => {
                 let world = tempfile::tempdir().unwrap();
-                let mut props = PaperProps::flat(VIEW_DISTANCE);
+                let mut props = if setup.version == GameVersion::V26_4 {
+                    ensure_paper_26_4().expect("the 26.4 reference container");
+                    paper_26_4_props(VIEW_DISTANCE)
+                } else {
+                    PaperProps::flat(VIEW_DISTANCE)
+                };
                 if let Some(max) = setup.max_players {
                     props = props.with_env("MAX_PLAYERS", &max.to_string());
                 }
@@ -179,9 +187,9 @@ impl Server {
                     settings.max_players = max;
                 }
                 let config = reference_world(world.path());
-                let mut launch =
-                    launch_config_with(&world, settings, config, None, PlankConfig::default())
-                        .unwrap();
+                let mut plank = PlankConfig::default();
+                plank.world.game_version = setup.version;
+                let mut launch = launch_config_with(&world, settings, config, None, plank).unwrap();
                 launch.rcon = Some(RconSettings {
                     bind: SocketAddr::from(([127, 0, 0, 1], 0)),
                     password: THROWAWAY_RCON_PASSWORD.to_owned(),
@@ -1180,6 +1188,8 @@ struct Script<'a> {
     rcon: Rcon,
     players: Vec<Player>,
     report: Report,
+    /// The version the clients join with.
+    version: GameVersion,
 }
 
 impl<'a> Script<'a> {
@@ -1196,6 +1206,7 @@ impl<'a> Script<'a> {
                 })
                 .collect(),
             report: Report::default(),
+            version: GameVersion::V26_3,
         }
     }
 
@@ -1322,7 +1333,8 @@ impl<'a> Script<'a> {
     async fn join(&mut self, name: &str) {
         let index = self.index(name);
         let addr = self.server.addr();
-        let result = Session::join(addr, name).await;
+        let login = LoginOptions::for_version(addr, self.version);
+        let result = Session::join_with_login(addr, name, KnownPacks::Echo, &login).await;
         let label = format!("join {name}");
         match result {
             Ok(mut session) => {
@@ -1819,23 +1831,6 @@ const KNOWN: &[Known] = &[
               Plank sends the event and the tree together, before the broadcast",
     },
     Known {
-        label: "rcon: setworldspawn 1 64 2 answer",
-        paper: Expect::Is(
-            "Set the world spawn point to 1, 64, 2 [0.0, 0.0] in minecraft:overworld",
-        ),
-        plank: Expect::Is("Set the world spawn point to 1, 64, 2 [0.0]"),
-        why: "Plank's generated English table has the older text of \
-              `commands.setworldspawn.success` (one angle, no dimension)",
-    },
-    Known {
-        label: "rcon: kick Bravo Bye @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "after a kick Paper's leave message carries the plain name; Plank always sends \
-              the display name (as on a normal quit); on a loaded machine the message can \
-              reach Alpha after the row's quiet period on both servers (`-`)",
-    },
-    Known {
         label: "chat_type registry",
         paper: Expect::Is(
             "minecraft:chat minecraft:emote_command minecraft:msg_command_incoming \
@@ -1850,25 +1845,7 @@ const KNOWN: &[Known] = &[
         why: "Paper registers its own `paper:raw` chat type, which shifts the network ids of \
               the later types (each server's ids match its own registry, so clients agree)",
     },
-    Known {
-        label: "rcon: kick Bravo @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "as above",
-    },
-    Known {
-        label: "rcon: ban Bravo Griefing @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "as above",
-    },
 ];
-
-/// The leave message of a kicked player on Paper.
-const LEFT_PLAIN: &str =
-    r#"system {color: "yellow", translate: "multiplayer.player.left", with: ["Bravo"]}"#;
-/// The start of Plank's leave message (the name as a display name).
-const LEFT_DISPLAY: &str = r#"translate: "multiplayer.player.left", with: [{click_event"#;
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -2269,6 +2246,7 @@ fn admin_files_differential() {
         let setup = Setup {
             files: input.clone(),
             max_players: Some(1),
+            ..Setup::default()
         };
         let server = Server::start(kind, &setup);
         runtime().block_on(load_and_login_script(&server, input))
@@ -2299,7 +2277,7 @@ fn op_an_offline_name_known_to_the_user_cache() {
     );
     let setup = Setup {
         files: vec![("usercache.json".to_owned(), cache)],
-        max_players: None,
+        ..Setup::default()
     };
     let (paper_report, plank_report) = on_both(|kind| {
         let mut report = Report::default();
@@ -2687,7 +2665,7 @@ async fn commands_1_script(server: &Server) -> Report {
     for command in [
         "particle minecraft:smoke",
         "particle minecraft:dust{color:16711680,scale:2} 0 -60 0 0 0 0 5",
-        "particle minecraft:item{item:\"minecraft:stone\"} 0 -60 0 0 0 0 1",
+        "particle minecraft:item{item:\"minecraft:armadillo_scute\"} 0 -60 0 0 0 0 1",
         "particle minecraft:smoke 0 -60 0 0 0 0 1 normal Bravo",
         "particle minecraft:nope",
         "particle minecraft:dust{scale:2}",
@@ -2808,12 +2786,6 @@ const KNOWN_1: &[Known] = &[
         paper: Expect::Has("command.unknown.command"),
         plank: Expect::Has("commands.random.sample.success"),
         why: "as above",
-    },
-    Known {
-        label: "Alpha: /rotate Bravo facing entity Alpha eyes @Bravo",
-        paper: Expect::Has("player_look_at"),
-        plank: Expect::Has("player_look_at"),
-        why: "the eyes anchor differs in the last bits (vanilla's float eye height vs               Plank's double constant)",
     },
     Known {
         label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
@@ -4288,6 +4260,43 @@ async fn scoreboard_script(server: &Server) -> Report {
     s.finish().await
 }
 
+/// The rows whose locator bar packets [`locator_bar_apart`] takes into rows of their own.
+const RESPAWN_ROWS: [&str; 2] = [
+    "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
+    "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
+];
+
+/// Moves the `waypoint` lines of the [`RESPAWN_ROWS`] out of them, into a
+/// `(locator bar)` row each, so that only those lines can be pinned.
+fn locator_bar_apart(all: Vec<Row>) -> Vec<Row> {
+    let split = |value: &str| {
+        let (waypoints, others): (Vec<&str>, Vec<&str>) = value
+            .split(" | ")
+            .partition(|line| line.starts_with("waypoint "));
+        (waypoints.join(" | "), others.join(" | "))
+    };
+    let mut out = Vec::new();
+    for row in all {
+        if !RESPAWN_ROWS.contains(&row.label.as_str()) {
+            out.push(row);
+            continue;
+        }
+        let (paper_bar, paper) = split(&row.paper);
+        let (plank_bar, plank) = split(&row.plank);
+        out.push(Row {
+            label: format!("{} (locator bar)", row.label),
+            paper: paper_bar,
+            plank: plank_bar,
+        });
+        out.push(Row {
+            label: row.label,
+            paper,
+            plank,
+        });
+    }
+    out
+}
+
 /// Paper and Plank differences of [`scoreboard_differential`].
 const KNOWN_SB: &[Known] = &[
     Known {
@@ -4340,17 +4349,24 @@ const KNOWN_SB: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
-        paper: Expect::Has("death.attack.generic"),
-        plank: Expect::Has("death.attack.generic"),
-        why: "the death message agrees on the key; Paper styles the victim's name red with \
-              an empty root, Plank sends the plain display name",
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha (locator bar)",
+        paper: Expect::Is(
+            "waypoint Untrack Uuid(2c529f98-76bc-3d80-aef8-9634b44aee4b) style minecraft:default color None data Empty | waypoint Track Uuid(2c529f98-76bc-3d80-aef8-9634b44aee4b) style minecraft:default color Some(5592575) data Chunk { x: 0, z: 0 }",
+        ),
+        plank: Expect::Is(
+            "waypoint Track Uuid(2c529f98-76bc-3d80-aef8-9634b44aee4b) style minecraft:default color Some(5592575) data Chunk { x: 0, z: 0 }",
+        ),
+        why: "docs/known-differences.md: at the respawn Paper first takes Bravo's waypoint away from Alpha",
     },
     Known {
-        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
-        paper: Expect::Has("death.attack.generic"),
-        plank: Expect::Has("death.attack.generic"),
-        why: "as above, on Bravo",
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo (locator bar)",
+        paper: Expect::Is(
+            "waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color None data Empty | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 } | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 } | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 }",
+        ),
+        plank: Expect::Is(
+            "waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color None data Empty | waypoint Track Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2) style minecraft:default color Some(16733525) data Vec3i { x: 0, y: -60, z: 0 }",
+        ),
+        why: "docs/known-differences.md: Paper sends the respawned Alpha's waypoint three times",
     },
     Known {
         label: "rcon: execute as @a[team=red] run say team-red @Alpha",
@@ -4479,7 +4495,113 @@ fn scoreboard_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("scoreboard_differential", &all, KNOWN_SB);
+    compare("scoreboard_differential", &locator_bar_apart(all), KNOWN_SB);
+}
+
+/// The chat lines Alpha received since `mark`, as one row.
+fn chat_row(s: &mut Script<'_>, label: String, mark: usize) {
+    let lines: Vec<String> = events(s.session("Alpha").trace(), mark)
+        .into_iter()
+        .filter(|line| {
+            ["system", "player_chat", "disguised_chat"]
+                .iter()
+                .any(|kind| line.starts_with(kind))
+        })
+        .collect();
+    s.report.put(label, lines.join(" | "));
+}
+
+fn chat_mark(s: &mut Script<'_>) -> usize {
+    s.session("Alpha").mark()
+}
+
+/// Every line that shows a team member's name, for every shape of the team's format: the
+/// join, quit, advancement and death lines (from Paper's events) and `/list`, `/team list`
+/// and `/say` (no event).
+async fn team_lines_script(server: &Server, version: GameVersion) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.version = version;
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    s.quietly("team add red");
+    s.quietly("team join red Bravo");
+    let formats = [
+        ("none", "\"\"", "\"\""),
+        ("prefix", "\"[P] \"", "\"\""),
+        ("suffix", "\"\"", "\" *\""),
+        ("both", "\"[P] \"", "\" *\""),
+        ("styled empty prefix", "{text:\"\",color:\"red\"}", "\" *\""),
+    ];
+    for (format, prefix, suffix) in formats {
+        for color in ["reset", "blue"] {
+            let case = format!("{format}, color {color}");
+            s.quietly(&format!("team modify red prefix {prefix}"));
+            s.quietly(&format!("team modify red suffix {suffix}"));
+            s.quietly(&format!("team modify red color {color}"));
+            s.quietly("advancement revoke Bravo only minecraft:story/mine_stone");
+            s.settle().await;
+
+            let mark = chat_mark(&mut s);
+            s.quit("Bravo").await;
+            chat_row(&mut s, format!("{case}: quit"), mark);
+            let mark = chat_mark(&mut s);
+            s.join("Bravo").await;
+            chat_row(&mut s, format!("{case}: join"), mark);
+
+            for command in [
+                "advancement grant Bravo only minecraft:story/mine_stone",
+                "list",
+                "team list red",
+                "execute as Bravo run say hi",
+                "kill Bravo",
+            ] {
+                let mark = chat_mark(&mut s);
+                s.quietly(command);
+                s.settle().await;
+                chat_row(&mut s, format!("{case}: {command}"), mark);
+            }
+            s.session("Bravo")
+                .send(&ClientCommand {
+                    action: ClientCommandAction::PerformRespawn,
+                })
+                .await
+                .unwrap();
+            s.settle().await;
+        }
+    }
+    s.finish().await
+}
+
+fn team_lines(test: &str, version: GameVersion) {
+    log_to_stdout();
+    let setup = Setup {
+        version,
+        ..Setup::default()
+    };
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(team_lines_script(&server, version))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare(test, &all, &[]);
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn team_lines_differential() {
+    team_lines("team_lines_differential", GameVersion::V26_3);
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn team_lines_differential_26_4() {
+    team_lines("team_lines_differential_26_4", GameVersion::V26_4);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1505,6 +1505,90 @@ mod tests {
         assert_eq!(pig_mob.living.health, 5.0, "the merged Health was read");
     }
 
+    /// A synched value merged back to its default is sent to the clients that saw the other
+    /// one.
+    #[test]
+    fn a_value_merged_back_to_its_default_is_sent() {
+        use plank_protocol::packets::play::entity::entity_data_serializer as serializer;
+        use plank_protocol::packets::play::{EntityDataValue, SetEntityData};
+
+        use super::super::kill::tests::{clear, decoded, tick};
+
+        let sent = |server: &super::super::setblock::test_support::Server| {
+            let values: Vec<EntityDataValue> = decoded::<SetEntityData>(&server.alex)
+                .into_iter()
+                .flat_map(|packet| packet.items)
+                .map(|item| item.value)
+                .collect();
+            clear(&server.alex);
+            values
+        };
+        let mut server = server();
+        // The shulker's two faces need a block under and above it.
+        server.run("setblock 6 -61 2 minecraft:stone");
+        server.run("setblock 6 -59 2 minecraft:stone");
+        server.chats();
+        let mut failures = Vec::new();
+        for (kind, x, nbt, merge, expected) in [
+            (
+                "enderman",
+                2,
+                "carriedBlockState:\"minecraft:stone\"",
+                "{carriedBlockState:\"minecraft:air\"}",
+                EntityDataValue::OptionalBlockState(None),
+            ),
+            (
+                "armadillo",
+                2,
+                "state:\"scared\"",
+                "{state:\"idle\"}",
+                EntityDataValue::Enum {
+                    serializer: serializer::ARMADILLO_STATE,
+                    id: 0,
+                },
+            ),
+            (
+                "shulker",
+                6,
+                "AttachFace:1b",
+                "{AttachFace:0b}",
+                EntityDataValue::Direction(0),
+            ),
+            (
+                "copper_golem",
+                2,
+                "weather_state:\"exposed\"",
+                "{weather_state:\"unaffected\"}",
+                EntityDataValue::Enum {
+                    serializer: serializer::WEATHERING_COPPER_STATE,
+                    id: 0,
+                },
+            ),
+        ] {
+            clear(&server.alex);
+            server.run(&format!(
+                "summon minecraft:{kind} {x} -60 2 {{NoAI:1b,{nbt}}}"
+            ));
+            assert_eq!(server.only_key(), "commands.summon.success", "{kind}");
+            for _ in 0..4 {
+                tick(&mut server);
+            }
+            let paired = sent(&server);
+            server.run(&format!(
+                "data merge entity @e[type=minecraft:{kind},limit=1] {merge}"
+            ));
+            let chats = server.chats();
+            for _ in 0..4 {
+                tick(&mut server);
+            }
+            let after = sent(&server);
+            if paired.contains(&expected) || !after.contains(&expected) {
+                failures.push(format!("{kind}: {paired:?}\n  {after:?}\n  {chats:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     /// An armor stand's pose is ordinary entity data: `/data merge` changes it and `/data get`
     /// reads it back.
     #[test]

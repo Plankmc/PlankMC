@@ -7,14 +7,17 @@
 
 use plank_types::{BlockPos, Vec3};
 
+use super::door::is_wooden_door;
 use super::target::{EntityClass, block_of, dist_sqr, inflate};
 use super::{Flags, JUMP, MOVE, reduced_tick_delay};
+use crate::entity::ai::navigation::{bottom_center, closer_to_center_than};
 use crate::entity::ai::path::path::Path;
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, Navigator, random_pos};
 use crate::entity::mob::MobCtx;
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::TargetReason;
+use crate::village::poi::{Occupancy, PoiKind};
 use crate::world::BlockWorld;
 
 /// `Level.isBrightOutside()`: a dimension with a day cycle whose sky darkening is under 4.
@@ -734,9 +737,8 @@ fn avoid_predicate(mob: &MobCtx<'_>, predicate: AvoidPredicate, facts: &LivingFa
     }
 }
 
-/// `MoveThroughVillageGoal`: needs village points of interest (M11e). Until then `canUse`
-/// fails at `isCloseToVillage`, after the ground, visited-list and night checks (a known
-/// difference).
+/// `MoveThroughVillageGoal`: walks through a village, from one occupied point of interest
+/// to another it has not been to.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MoveThroughVillageGoal {
     /// `speedModifier`.
@@ -747,6 +749,25 @@ pub struct MoveThroughVillageGoal {
     pub distance_to_poi: i32,
     /// `visited`: the points of interest walked to (at most 16 kept).
     pub visited: Vec<BlockPos>,
+    /// `poiPos`: the point of interest walked to.
+    pub poi: Option<BlockPos>,
+    /// `path`: found by `canUse`, followed from `start`.
+    pub path: Option<Path>,
+}
+
+/// The first occupied village point of interest within 10 of `center` not in `visited`.
+fn village_poi(
+    world: &mut dyn BlockWorld,
+    visited: &[BlockPos],
+    center: BlockPos,
+) -> Option<BlockPos> {
+    world.poi_manager()?.find(
+        PoiKind::is_village,
+        |poi| !visited.contains(&poi),
+        center,
+        10,
+        Occupancy::IsOccupied,
+    )
 }
 
 impl MoveThroughVillageGoal {
@@ -756,7 +777,7 @@ impl MoveThroughVillageGoal {
             speed,
             only_at_night,
             distance_to_poi,
-            visited: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -771,7 +792,8 @@ impl MoveThroughVillageGoal {
     }
 
     /// `canUse`: false without a ground navigation; the visited list trimmed; false by day
-    /// when only at night; false away from a village (always, until villages exist).
+    /// when only at night and more than 6 sections from a village; then a path towards a
+    /// village point of interest near a random land position.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if !cx.nav.is_ground() {
             return false;
@@ -782,13 +804,71 @@ impl MoveThroughVillageGoal {
         if self.only_at_night && is_bright_outside(cx.mob) {
             return false;
         }
-        // `isCloseToVillage(pos, 6)`: no village sections without points of interest.
-        false
+        let pos = cx.mob.base().block_pos();
+        if cx.mob.world.poi_sections_to_village(pos.section()) > 6 {
+            return false;
+        }
+        self.path = self.path_into_village(cx, pos);
+        self.path.is_some()
     }
 
-    /// `canContinueToUse`.
+    fn path_into_village(&mut self, cx: &mut AiCx<'_, '_>, pos: BlockPos) -> Option<Path> {
+        let visited = &self.visited;
+        let land = random_pos::land_pos_with_weight(cx.mob, &*cx.nav, 15, 7, |mob, candidate| {
+            if mob.world.poi_sections_to_village(candidate.section()) > 1 {
+                return f64::NEG_INFINITY;
+            }
+            village_poi(&mut *mob.world, visited, candidate).map_or(f64::NEG_INFINITY, |poi| {
+                let (dx, dy, dz) = (poi.x - pos.x, poi.y - pos.y, poi.z - pos.z);
+                -(f64::from(dx).powi(2) + f64::from(dy).powi(2) + f64::from(dz).powi(2))
+            })
+        })?;
+        let poi = village_poi(&mut *cx.mob.world, &self.visited, block_of(land))?;
+        self.poi = Some(poi);
+        // Only a zombie that breaks doors plans through them.
+        let doors = cx
+            .mob
+            .mob()
+            .species
+            .zombie()
+            .is_some_and(|zombie| zombie.can_break_doors);
+        cx.nav.set_can_open_doors(doors);
+        let mut path = cx.nav.create_path_to_pos(cx.mob, poi, 0);
+        cx.nav.set_can_open_doors(true);
+        if path.is_none() {
+            let step = random_pos::default_pos_towards(
+                cx.mob,
+                &*cx.nav,
+                10,
+                7,
+                bottom_center(poi),
+                f64::from(std::f32::consts::FRAC_PI_2),
+            )?;
+            cx.nav.set_can_open_doors(doors);
+            path = cx.nav.create_path_to_pos(cx.mob, block_of(step), 0);
+            cx.nav.set_can_open_doors(true);
+        }
+        // A wooden door on the way ends the path at its node.
+        let door = path.as_ref()?.nodes.iter().find(|node| {
+            is_wooden_door(
+                cx.mob
+                    .world
+                    .state(BlockPos::new(node.x, node.y + 1, node.z)),
+            )
+        });
+        match door.map(crate::entity::ai::path::path::PathNode::pos) {
+            Some(door) => cx.nav.create_path_to_pos(cx.mob, door, 0),
+            None => path,
+        }
+    }
+
+    /// `canContinueToUse`: still walking and not yet close to the point of interest.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let distance = f64::from(cx.mob.base().width) + f64::from(self.distance_to_poi);
         !cx.nav.is_done()
+            && self
+                .poi
+                .is_some_and(|poi| !closer_to_center_than(poi, cx.mob.base().pos, distance))
     }
 
     /// `isInterruptable`.
@@ -796,11 +876,20 @@ impl MoveThroughVillageGoal {
         true
     }
 
-    /// `start`.
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {}
+    /// `start`: follows the path.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.nav.move_to_path(cx.mob, self.path.take(), self.speed);
+    }
 
-    /// `stop`.
-    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+    /// `stop`: a point of interest reached, or given up on arrival, is remembered.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        let distance = f64::from(self.distance_to_poi);
+        if let Some(poi) = self.poi
+            && (cx.nav.is_done() || closer_to_center_than(poi, cx.mob.base().pos, distance))
+        {
+            self.visited.push(poi);
+        }
+    }
 
     /// `tick`.
     pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}

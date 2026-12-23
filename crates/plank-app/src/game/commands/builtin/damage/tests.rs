@@ -9,7 +9,7 @@
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::DamageEvent;
 
-use super::super::kill::tests::{clear, decoded, ids, two};
+use super::super::kill::tests::{clear, decoded, ids, tick, two};
 use super::super::setblock::test_support::{Server, args, key};
 
 fn health(server: &Server, connection: u64) -> f32 {
@@ -114,4 +114,29 @@ fn damage_knockback_motion_twice_to_trackers() {
         .filter(|m| m.entity_id.0 == alex_id)
         .collect();
     assert_eq!(own.len(), 1, "{own:?}");
+}
+
+/// Two commands of one tick (`/damage`, then `/summon`): the victim's motion goes out with
+/// the tracker pass at the end of that tick, after the new entity's spawn; with a tick
+/// between them it goes before it. The Docker scene waits ticks to fix which of the two it
+/// compares.
+#[test]
+fn a_summon_in_the_tick_of_a_hit_spawns_before_the_victims_motion() {
+    for between in [false, true] {
+        let (mut server, bravo) = two();
+        clear(&bravo);
+        server.run("damage Alex 10 minecraft:mob_attack at 0.5 -60 0.5");
+        if between {
+            tick(&mut server);
+        }
+        server.run("summon minecraft:arrow 4 -58.6 4 {NoGravity:1b}");
+        tick(&mut server);
+        let seen = ids(&bravo);
+        let spawn = seen.iter().position(|id| *id == cb::ADD_ENTITY).unwrap();
+        let motion = seen
+            .iter()
+            .position(|id| *id == cb::SET_ENTITY_MOTION)
+            .unwrap();
+        assert_eq!(motion < spawn, between, "{seen:?}");
+    }
 }

@@ -25,8 +25,8 @@ use super::selector::Aabb;
 pub const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// A standing player's bounding box height.
 pub const PLAYER_HEIGHT: f64 = 1.8;
-/// A standing player's eye height.
-pub const PLAYER_EYE_HEIGHT: f64 = 1.62;
+/// A standing player's eye height (the float 1.62 widened).
+pub const PLAYER_EYE_HEIGHT: f64 = 1.62_f32 as f64;
 
 /// An online player as argument evaluation sees it (a snapshot).
 #[derive(Debug, Clone, PartialEq)]

@@ -871,6 +871,257 @@ mod tests {
             .collect()
     }
 
+    /// Death, join and quit lines show the team's prefix, suffix and colour
+    /// (`Player.getDisplayName`); a kicked player's quit line has the plain name (Paper).
+    #[test]
+    fn death_join_and_quit_lines_show_the_team_format() {
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::TextComponent;
+        use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
+
+        use super::super::kill::tests::{clear, decoded};
+        use super::super::setblock::test_support::join;
+
+        /// The arguments of the only `key` line in `recorder`, which is then cleared.
+        fn line(recorder: &crate::game::tests::Recorder, key: &str) -> Vec<TextComponent> {
+            let mut lines: Vec<Vec<TextComponent>> = decoded::<SystemChat>(recorder)
+                .into_iter()
+                .filter_map(|chat| match chat.content.content {
+                    Content::Translatable { key: k, args, .. } if k == key => Some(
+                        args.iter()
+                            .filter_map(TranslationArg::as_component)
+                            .cloned()
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            clear(recorder);
+            assert_eq!(lines.len(), 1, "{key}: {lines:?}");
+            lines.remove(0)
+        }
+
+        /// Whether `name` is the team's format around `inner`, red.
+        fn formatted(name: &TextComponent, inner: &Content) {
+            assert_eq!(name.content, Content::Text(String::new()), "{name:?}");
+            assert_eq!(name.style.color, Some(TextColor::Named(NamedColor::Red)));
+            assert_eq!(name.extra.len(), 3, "{name:?}");
+            assert_eq!(name.extra[0], TextComponent::text("[R] "));
+            assert_eq!(&name.extra[1].content, inner);
+            assert_eq!(name.extra[2], TextComponent::text(" *"));
+            assert!(name.style.insertion.is_some() && name.style.hover_event.is_some());
+        }
+
+        let (mut server, _bravo) = two();
+        for command in [
+            "team add red",
+            "team modify red color red",
+            "team modify red prefix \"[R] \"",
+            "team modify red suffix \" *\"",
+            "team join red Alex",
+            "team join red Charlie",
+            "summon minecraft:zombie 2 -60 2 {NoAI:1b}",
+            "team join red @e[type=minecraft:zombie]",
+        ] {
+            server.run(command);
+        }
+        clear(&server.alex);
+        let charlie = Content::Text("Charlie".to_owned());
+
+        join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            3,
+            "Charlie",
+        );
+        formatted(
+            &line(&server.alex, "multiplayer.player.joined")[0],
+            &charlie,
+        );
+
+        server.state.handle(
+            crate::game::Inbound::Leave { connection: 3 },
+            std::time::Instant::now(),
+        );
+        formatted(&line(&server.alex, "multiplayer.player.left")[0], &charlie);
+
+        join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            4,
+            "Charlie",
+        );
+        clear(&server.alex);
+        server.run("kick Charlie");
+        server.state.tick(std::time::Instant::now());
+        let kicked = line(&server.alex, "multiplayer.player.left");
+        assert_eq!(kicked, [TextComponent::text("Charlie")]);
+
+        server.run("damage Alex 100 minecraft:mob_attack by @e[type=minecraft:zombie,limit=1]");
+        let death = line(&server.alex, "death.attack.mob");
+        formatted(&death[0], &Content::Text("Alex".to_owned()));
+        formatted(
+            &death[1],
+            &Content::Translatable {
+                key: "entity.minecraft.zombie".to_owned(),
+                args: Vec::new(),
+                fallback: None,
+            },
+        );
+    }
+
+    /// The join line comes from Paper's join event, so its name holds no empty part for a
+    /// prefix or suffix the team does not have; a styled empty one stays. `/list` sends no
+    /// event and keeps the empty parts (`PlayerTeam.formatNameForTeam`).
+    #[test]
+    fn event_lines_drop_only_the_altogether_empty_team_parts() {
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::TextComponent;
+        use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
+
+        use super::super::kill::tests::{clear, decoded};
+        use super::super::setblock::test_support::join;
+
+        let styled_empty = TextComponent::text("").color(TextColor::Named(NamedColor::Red));
+        let name = || TextComponent::text("Charlie");
+        let text = TextComponent::text;
+        let cases: [(&str, &str, &str, Vec<TextComponent>); 5] = [
+            ("\"\"", "\"\"", "reset", vec![name()]),
+            ("\"\"", "\"\"", "blue", vec![name()]),
+            ("\"[P] \"", "\"\"", "reset", vec![text("[P] "), name()]),
+            ("\"\"", "\" *\"", "blue", vec![name(), text(" *")]),
+            (
+                "{text:\"\",color:\"red\"}",
+                "\" *\"",
+                "reset",
+                vec![styled_empty, name(), text(" *")],
+            ),
+        ];
+
+        let (mut server, _bravo) = two();
+        server.run("team add red");
+        server.run("team join red Charlie");
+        for (connection, (prefix, suffix, color, expected)) in (3..).zip(cases) {
+            server.run(&format!("team modify red prefix {prefix}"));
+            server.run(&format!("team modify red suffix {suffix}"));
+            server.run(&format!("team modify red color {color}"));
+            clear(&server.alex);
+            join(
+                &mut server.state,
+                &server.storage,
+                &server.channel,
+                connection,
+                "Charlie",
+            );
+            let names: Vec<TextComponent> = decoded::<SystemChat>(&server.alex)
+                .into_iter()
+                .filter_map(|chat| match chat.content.content {
+                    Content::Translatable { key, args, .. }
+                        if key == "multiplayer.player.joined" =>
+                    {
+                        args.first().and_then(TranslationArg::as_component).cloned()
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(names.len(), 1);
+            assert_eq!(names[0].extra, expected, "{prefix} {suffix} {color}");
+            server.state.handle(
+                crate::game::Inbound::Leave { connection },
+                std::time::Instant::now(),
+            );
+        }
+    }
+
+    /// A line a plugin hook replaced is handed back through the same event, so it loses its
+    /// empty parts too.
+    #[test]
+    fn lines_replaced_by_a_hook_drop_the_empty_parts() {
+        use std::sync::Arc;
+
+        use plank_game::hooks::recording::{Answer, RecordingHooks};
+        use plank_game::hooks::{DeathChange, HookId};
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::TextComponent;
+
+        use super::super::kill::tests::{clear, decoded};
+        use super::super::setblock::test_support::join;
+
+        let line = |text: &str| {
+            TextComponent::text(text)
+                .append(TextComponent::text(""))
+                .append(TextComponent::text("!"))
+        };
+        let expected = |text: &str| TextComponent::text(text).append(TextComponent::text("!"));
+        let seen = |server: &super::super::setblock::test_support::Server| {
+            let lines: Vec<TextComponent> = decoded::<SystemChat>(&server.alex)
+                .into_iter()
+                .map(|chat| chat.content)
+                .collect();
+            clear(&server.alex);
+            lines
+        };
+
+        let (mut server, _bravo) = two();
+        let hooks = Arc::new(RecordingHooks::new());
+        server.state.ports.hooks = hooks.clone();
+        server.state.block_changes.context.hooks = hooks.clone();
+        hooks.answer(HookId::Join, Answer::Message(Some(line("in"))));
+        hooks.answer(HookId::Quit, Answer::Message(Some(line("out"))));
+        hooks.answer(
+            HookId::Death,
+            Answer::Death(DeathChange {
+                message: Some(line("dead")),
+                keep_inventory: false,
+                experience: 0,
+            }),
+        );
+        clear(&server.alex);
+        join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            3,
+            "Charlie",
+        );
+        assert_eq!(seen(&server), [expected("in")]);
+        server.state.handle(
+            crate::game::Inbound::Leave { connection: 3 },
+            std::time::Instant::now(),
+        );
+        assert_eq!(seen(&server), [expected("out")]);
+        server.run("kill Bravo");
+        assert!(seen(&server).contains(&expected("dead")));
+    }
+
+    /// `/random roll` announces with a system message, not through an event: the source's
+    /// name keeps the team's empty parts.
+    #[test]
+    fn a_random_roll_keeps_the_empty_team_parts() {
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::text::{Content, TranslationArg};
+
+        use super::super::kill::tests::{clear, decoded};
+
+        let (mut server, _bravo) = two();
+        server.run("team add red");
+        server.run("team join red Alex");
+        clear(&server.alex);
+        server.run("execute as Alex run random roll 1..6");
+        let parts = decoded::<SystemChat>(&server.alex)
+            .into_iter()
+            .find_map(|chat| match chat.content.content {
+                Content::Translatable { key, args, .. } if key == "commands.random.roll" => args
+                    .first()
+                    .and_then(TranslationArg::as_component)
+                    .map(|name| name.extra.len()),
+                _ => None,
+            });
+        assert_eq!(parts, Some(3));
+    }
+
     /// `/team empty` removes every member through the scoreboard, so each member gets its
     /// own team-leave packet (`ServerScoreboard.removePlayerFromTeam`), in both versions.
     #[test]

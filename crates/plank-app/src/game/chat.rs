@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use plank_game::hooks::{self, GameHooks, Observed, PlayerRef, Scope};
+use plank_game::scoreboard::Scoreboard;
 use plank_ports::{ConnectionId, ProfileKeyAuthority};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{
@@ -16,7 +17,7 @@ use plank_protocol::packets::play::{
     player_info_action,
 };
 use plank_protocol::types::VarInt;
-use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
+use plank_types::text::{ClickEvent, Content, HoverEvent, NamedColor, TextColor, TranslationArg};
 use plank_types::{Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use tracing::{error, info, warn};
@@ -25,6 +26,7 @@ use uuid::Uuid;
 use super::ServerState;
 use super::commands::signing::SignedArgument;
 use super::player::Player;
+use super::scoreboard::with_team_name;
 use super::secure_chat::{Decoded, SessionFailure, SessionUpdate, TRACKED_CAP, is_expired};
 
 /// Vanilla's `PlayerList.tick` sends latencies when its counter exceeds this value, then
@@ -136,6 +138,36 @@ pub(crate) fn display_name(name: &str, uuid: Uuid) -> TextComponent {
 
 fn player_type() -> Identifier {
     Identifier::minecraft("player").unwrap_or_else(|e| panic!("static identifier: {e}"))
+}
+
+/// `message` as the server's events hand it back: Paper gives the death, join, quit and
+/// advancement lines to its events as Adventure components, which hold no child that is
+/// empty altogether (empty text, no style, no children), at any depth. A styled empty child
+/// stays, and so does an empty translation argument. Lines the server sends without an
+/// event (commands, `/list`, `/team`) keep their empty children.
+pub(crate) fn event_form(mut message: TextComponent) -> TextComponent {
+    message.extra = std::mem::take(&mut message.extra)
+        .into_iter()
+        .map(event_form)
+        .filter(|child| *child != TextComponent::text(""))
+        .collect();
+    if let Content::Translatable { args, .. } = &mut message.content {
+        for arg in args {
+            if let TranslationArg::Component(component) = arg {
+                *component = event_form(std::mem::take(component));
+            }
+        }
+    }
+    if let Some(
+        HoverEvent::ShowText(text)
+        | HoverEvent::ShowEntity {
+            name: Some(text), ..
+        },
+    ) = &mut message.style.hover_event
+    {
+        **text = event_form(std::mem::take(&mut **text));
+    }
+    message
 }
 
 /// The yellow `multiplayer.player.joined` message.
@@ -269,9 +301,16 @@ fn encode<P: plank_protocol::Packet + plank_protocol::Encode>(packet: &P) -> Opt
     }
 }
 
-/// `PlayerList.broadcastSystemMessage(message, false)` for an announcement (advancements,
-/// `/random`): every player of every level who accepts system messages.
+/// `PlayerList.broadcastSystemMessage(message, false)` for an advancement announcement,
+/// which Paper's event hands back ([`event_form`]).
 pub(crate) fn broadcast_advancement(state: &mut ServerState, message: TextComponent) {
+    broadcast_announcement(state, event_form(message));
+}
+
+/// `PlayerList.broadcastSystemMessage(message, false)` for an announcement sent with no
+/// event (`/random roll`), the message as it is, to every player of every level who accepts
+/// system messages.
+pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextComponent) {
     info!("System chat: {}", message.to_plain_string());
     state.send_to_everyone_if(
         &SystemChat {
@@ -313,6 +352,7 @@ pub(crate) fn announce_join(
     players: &mut FxHashMap<ConnectionId, Player>,
     newcomer: ConnectionId,
     previous_name: Option<&str>,
+    board: &Scoreboard,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -333,6 +373,7 @@ pub(crate) fn announce_join(
         }
         _ => joined_message(&name, uuid),
     };
+    let message = event_form(with_team_name(board, message));
     let decision = hooks.ask(|hooks| {
         let event = hooks::Join {
             player: who,
@@ -344,6 +385,7 @@ pub(crate) fn announce_join(
     match decision.modification() {
         None => broadcast_system(players, message, &format!("{name} joined the game")),
         Some(Some(message)) => {
+            let message = event_form(message);
             let console = message.to_plain_string();
             broadcast_system(players, message, &console);
         }
@@ -382,6 +424,7 @@ pub(crate) fn announce_join(
 pub(crate) fn announce_quit(
     players: &mut FxHashMap<ConnectionId, Player>,
     leaver: &Player,
+    board: &Scoreboard,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -392,7 +435,20 @@ pub(crate) fn announce_quit(
             player.send_bytes(&removal);
         }
     }
-    let message = left_message(leaver.name(), leaver.uuid());
+    // A kicked player's leave line has the plain name (Paper's kick event); any other quit
+    // shows the display name.
+    let message = if leaver.was_kicked() {
+        TextComponent::translatable(
+            "multiplayer.player.left",
+            vec![TextComponent::text(leaver.name())],
+        )
+        .color(TextColor::Named(NamedColor::Yellow))
+    } else {
+        event_form(with_team_name(
+            board,
+            left_message(leaver.name(), leaver.uuid()),
+        ))
+    };
     let decision = hooks.ask(|hooks| {
         let event = hooks::Quit {
             player: PlayerRef {
@@ -411,6 +467,7 @@ pub(crate) fn announce_quit(
             &format!("{} left the game", leaver.name()),
         ),
         Some(Some(message)) => {
+            let message = event_form(message);
             let console = message.to_plain_string();
             broadcast_system(players, message, &console);
         }

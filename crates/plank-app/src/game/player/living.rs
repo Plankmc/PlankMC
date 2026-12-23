@@ -32,6 +32,7 @@ use bytes::Bytes;
 use plank_data::registry::static_registry;
 use plank_game::enchant::EQUIPMENT_ORDER;
 use plank_game::entity::EntityRef;
+use plank_game::interaction::rules::STANDING_EYE_HEIGHT;
 use plank_game::inventory::use_state::AfterUse;
 use plank_game::living::damage::DamageSource;
 use plank_game::living::state::saved_keys;
@@ -457,7 +458,7 @@ impl LivingCtx for PlayerCtx<'_> {
         self.position = stand.pos;
         self.yaw = stand.yaw;
         self.pitch = stand.pitch;
-        self.eyes = Vec3::new(stand.pos.x, stand.pos.y + 1.62, stand.pos.z);
+        self.eyes = Vec3::new(stand.pos.x, stand.pos.y + STANDING_EYE_HEIGHT, stand.pos.z);
         self.motion = Vec3::default();
         self.woke = true;
         self.events.push(LivingEvent::StoppedSleeping {
@@ -519,13 +520,20 @@ impl LivingCtx for PlayerCtx<'_> {
                     .ok()
                     .and_then(plank_data::entities::entity_type)
                     .is_some_and(plank_data::entities::EntityType::is_living);
+                let held_item_name = match &stored.kind {
+                    plank_game::entity::EntityKind::Mob(mob) => {
+                        custom_item_name(mob.mob.equipment.get(EquipmentSlot::Mainhand))
+                    }
+                    _ => None,
+                };
                 Some(SourceEntity {
                     position: stored.base.pos,
                     living,
                     player: false,
                     creative: false,
-                    name: TextComponent::text(""),
-                    held_item_name: None,
+                    name: crate::game::entities::record_display_name(stored)
+                        .unwrap_or_else(|| TextComponent::text("")),
+                    held_item_name,
                     weapon: plank_game::entity::projectile::weapon_of(stored),
                     hurt_knockback,
                     using_other_item: false,
@@ -1240,12 +1248,10 @@ impl ServerState {
         // before the body ran, as the old list had it.
         let own = (entity_id, source_of(&player));
         let position = player.pos();
-        let eyes = facts
-            .iter()
-            .find(|f| f.entity_id == entity_id)
-            .map_or(Vec3::new(position.x, position.y + 1.62, position.z), |f| {
-                f.eyes
-            });
+        let eyes = facts.iter().find(|f| f.entity_id == entity_id).map_or(
+            Vec3::new(position.x, position.y + STANDING_EYE_HEIGHT, position.z),
+            |f| f.eyes,
+        );
         let (result, events) = holding_player(
             self,
             |s| &mut s.players,
