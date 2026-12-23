@@ -8,7 +8,7 @@ use super::super::ai::brain::memory::{MemoryId, MemoryValue};
 use super::super::mob::Mob;
 use super::super::mob::species::Species;
 use super::super::players::NoPlayers;
-use super::super::{Entity, EntityKind, add_fresh_entity, tick_entities};
+use super::super::{Entity, EntityKind, add_fresh_entity, tick_entities, tick_ridden_entities};
 use super::DEFAULT_SIMULATION_DISTANCE;
 use crate::world::memory::MemoryWorld;
 use crate::world::{BlockWorld, Environment, PlayerFacts};
@@ -134,6 +134,23 @@ fn job_site(world: &mut MemoryWorld, id: i32, pos: BlockPos) {
         MemoryValue::GlobalPos { dimension, pos },
         i64::MAX,
     );
+}
+
+/// Paper marks the active entities and refills the wake-up budgets on every server tick, a
+/// frozen one too.
+#[test]
+fn a_frozen_game_still_refreshes_the_activation_boxes() {
+    let mut world = level_with_player(8.5);
+    let id = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    world
+        .context()
+        .entities
+        .activation
+        .set_server_tick(LEFT + 7);
+    tick_ridden_entities(&mut world, &mut NoPlayers, &[]);
+    let activation = &world.context_ref().entities.activation;
+    assert_eq!(activation.entity(id).activated_tick, LEFT + 7);
+    assert_eq!(activation.wakeups(), [1; 4]);
 }
 
 #[test]

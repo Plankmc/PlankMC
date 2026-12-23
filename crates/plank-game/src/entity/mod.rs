@@ -578,8 +578,10 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
 /// directly or through its passengers. `riders` are the level's riding players with the
 /// vehicle each rides. Every entity under such a player goes through the pass as usual
 /// (`checkDespawn` included), and its vehicle chain's root ticks all its passengers, the
-/// ones that carry no player too (`tickPassenger` does not ask). Without a rider nothing
-/// happens. Returns the ids of the ticking trees.
+/// ones that carry no player too (`tickPassenger` does not ask). Without a rider no entity
+/// ticks, but the activation boxes are still refreshed: Paper does that on every server tick,
+/// marking the entities in range and refilling the wake-up budgets. Returns the ids of the
+/// ticking trees.
 pub fn tick_ridden_entities(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -614,7 +616,9 @@ pub fn tick_ridden_entities(
             trees.extend_from_slice(&entity.base.passenger_ids);
         }
     }
-    if !carriers.is_empty() {
+    if carriers.is_empty() {
+        activation::update_activation(world);
+    } else {
         tick_list(world, players, |id| carriers.contains(&id));
     }
     ticking
