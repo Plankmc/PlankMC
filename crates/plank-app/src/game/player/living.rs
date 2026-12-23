@@ -683,6 +683,11 @@ impl ServerState {
         for (connection, player) in &mut self.players {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
+            // Paper does not run `doTick` for a player out of its level: a removed body or
+            // the end credits.
+            if (player.living.dead && player.body_removed()) || player.won_game() {
+                continue;
+            }
             changes.push((
                 *connection,
                 StatKey::custom(custom::PLAY_TIME),
