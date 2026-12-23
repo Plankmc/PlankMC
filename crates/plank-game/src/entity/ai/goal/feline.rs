@@ -563,11 +563,20 @@ impl Tempt {
     /// `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         self.tempt.start(cx);
+        Self::mark_tempted(cx, true);
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         self.tempt.stop(cx);
+        Self::mark_tempted(cx, false);
+    }
+
+    /// Records on an ocelot whether its tempt goal runs, which its interaction asks.
+    fn mark_tempted(cx: &mut AiCx<'_, '_>, running: bool) {
+        if let Some(data) = ocelot::data_mut(&mut cx.mob.mob_mut().species) {
+            data.tempted = running;
+        }
     }
 
     /// `tick`: the tempt goal, then a cat's selected player by two chance draws.

@@ -34,6 +34,8 @@ use crate::loot::random::RandomSource;
 pub struct OcelotData {
     /// `Trusting` (synched `DATA_TRUSTING`).
     pub trusting: bool,
+    /// Whether the tempt goal runs (`temptGoal.isRunning()`; never saved or synched).
+    pub tempted: bool,
 }
 
 impl OcelotData {
@@ -78,8 +80,10 @@ pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, used_hand: Hand) -> Interac
     let Some(offered_item) = super::cow::hand_item(cx, player_id, used_hand) else {
         return InteractionResult::Pass;
     };
-    let already_trusting = data(&cx.mob().species).is_some_and(|record| record.trusting);
-    if already_trusting || !is_food(offered_item) {
+    // Only an untrusted ocelot that is being tempted takes the food as a bid for its
+    // trust; anything else is the plain animal interaction.
+    let feedable = data(&cx.mob().species).is_some_and(|record| record.tempted && !record.trusting);
+    if !feedable || !is_food(offered_item) {
         return InteractionResult::Pass;
     }
     let Some(visitor_facts) = cx
