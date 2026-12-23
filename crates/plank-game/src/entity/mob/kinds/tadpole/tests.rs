@@ -217,6 +217,163 @@ fn m11d_fr_tadpole_grows_into_a_biome_frog() {
     assert_eq!(age(&world, id), 100);
 }
 
+/// `Tadpole.ageUp`: the frog is fudged clear of the wall the tadpole grew beside
+/// (`fudgePositionAfterSizeChange` with the tadpole's dimensions).
+#[test]
+fn m11d_fr_a_tadpole_growing_beside_a_wall_fudges_clear_of_it() {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world.put(plank_types::BlockPos::new(1, 64, 0), stone);
+    // The tadpole (0.4 wide) clears the wall; the frog (0.5 wide) at the same centre does not.
+    let at = Vec3::new(0.78, 64.05, 0.5);
+    let id = world.add_mob("minecraft:tadpole", at);
+    set_age(&mut world, id, TICKS_TO_BE_FROG - 1);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(grow(&mut cx), "the tadpole grew up");
+    }
+    let frog = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == frog_type())
+        .expect("a frog");
+    assert!(
+        frog.base.pos.x < at.x,
+        "the frog moved away from the wall: {}",
+        frog.base.pos.x
+    );
+    assert!(
+        frog.base.pos.x + f64::from(frog.base.width) / 2.0 <= 1.0 + 1.0e-9,
+        "the frog's box clears the wall: right edge {}",
+        frog.base.pos.x + f64::from(frog.base.width) / 2.0
+    );
+}
+
+/// `Entity.fudgePositionAfterSizeChange` has no already-free exit: it searches from
+/// the old centre and resets the position from the found centre, so in open water
+/// the frog centres on the tadpole's centre (down by half the height growth).
+#[test]
+fn m11d_fr_a_tadpole_growing_in_open_water_centres_on_the_old_centre() {
+    let mut world = MemoryWorld::new();
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let id = world.add_mob("minecraft:tadpole", at);
+    let prev_height = world.context_ref().entities.get(id).unwrap().base.height;
+    set_age(&mut world, id, TICKS_TO_BE_FROG - 1);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(grow(&mut cx), "the tadpole grew up");
+    }
+    let frog = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == frog_type())
+        .expect("a frog");
+    let centre_y = at.y + f64::from(prev_height) / 2.0;
+    assert_eq!(
+        frog.base.pos.y,
+        centre_y - f64::from(frog.base.height) / 2.0,
+        "the frog's centre is the tadpole's centre"
+    );
+    assert_eq!(frog.base.pos.x, at.x);
+    assert_eq!(frog.base.pos.z, at.z);
+}
+
+/// On a floor the same search lands the frog's feet back on the floor (the found
+/// centre is the lowest free one, one half frog-height above the floor).
+#[test]
+fn m11d_fr_a_tadpole_growing_on_a_floor_keeps_its_feet_on_the_floor() {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let id = world.add_mob("minecraft:tadpole", at);
+    set_age(&mut world, id, TICKS_TO_BE_FROG - 1);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(grow(&mut cx), "the tadpole grew up");
+    }
+    let frog = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == frog_type())
+        .expect("a frog");
+    assert_eq!(frog.base.pos.y, 64.0, "the feet stay on the floor");
+    assert_eq!(frog.base.pos.x, at.x);
+    assert_eq!(frog.base.pos.z, at.z);
+}
+
+/// With no free spot at the new height (the pocket between floor and slab is
+/// exactly the frog-height point, which the grid cannot hold), the second search
+/// at the old height on the centre plane lands the frog at
+/// `centre - old height / 2 + 1e-6`.
+#[test]
+fn m11d_fr_a_tadpole_growing_under_a_slab_uses_the_flat_search() {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let top_slab = plank_data::blocks::block("minecraft:stone_slab")
+        .unwrap()
+        .state_with(&[("type", "top")])
+        .unwrap();
+    world.put(plank_types::BlockPos::new(0, 64, 0), top_slab);
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let id = world.add_mob("minecraft:tadpole", at);
+    let prev_height = world.context_ref().entities.get(id).unwrap().base.height;
+    set_age(&mut world, id, TICKS_TO_BE_FROG - 1);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(grow(&mut cx), "the tadpole grew up");
+    }
+    let frog = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == frog_type())
+        .expect("a frog");
+    let centre_y = at.y + f64::from(prev_height) / 2.0;
+    assert_eq!(
+        frog.base.pos.y,
+        centre_y - f64::from(prev_height) / 2.0 + 1.0e-6,
+        "the flat search's epsilon landing"
+    );
+}
+
 #[test]
 fn m11d_fr_tadpole_eats_frog_food_to_grow_faster() {
     let (mut world, id) = world_with(item("minecraft:slime_ball"));

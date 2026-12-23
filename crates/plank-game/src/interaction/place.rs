@@ -174,6 +174,10 @@ pub fn block_of_item(stack: &ItemStack) -> Option<u16> {
 /// `level.isUnobstructed(state, pos)`: the state's collision shape at `pos` hits no entity
 /// that blocks building.
 pub fn unobstructed(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    // The shape is taken with a placement context, in which scaffolding has none.
+    if family(state) == Family::Scaffolding {
+        return true;
+    }
     let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
     blocks::support::collision_shape(state)
         .iter()
@@ -339,6 +343,7 @@ fn failed_placement(limit: Option<i32>) -> Placed {
             .map(|limit| UseReply::TooHigh { limit })
             .into_iter()
             .collect(),
+        refused: false,
     }
 }
 
@@ -349,6 +354,9 @@ pub struct Placed {
     pub result: InteractionResult,
     /// Replies for the placer (the sign editor).
     pub replies: Vec<UseReply>,
+    /// The block was placed by the block rules and refused afterwards by `block.place`
+    /// (Paper asks its event once `useOn` has succeeded).
+    pub refused: bool,
 }
 
 impl Placed {
@@ -356,6 +364,7 @@ impl Placed {
         Self {
             result,
             replies: Vec::new(),
+            refused: false,
         }
     }
 }
@@ -423,6 +432,7 @@ pub fn place_block_item(
         return Placed {
             result: InteractionResult::Fail,
             replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+            refused: true,
         };
     }
 
@@ -471,6 +481,7 @@ pub fn place_block_item(
     Placed {
         result: InteractionResult::Success(SwingSource::Client),
         replies,
+        refused: false,
     }
 }
 

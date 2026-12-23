@@ -13,8 +13,8 @@
 //! gaps, each marked at its goal: the target direction check of the pounce (the living facts
 //! carry no motion or rotation), the shared fox group data, the initial sleep countdown
 //! (drawn lazily), the alertable selector (an approximation: sleeping and discrete flags are
-//! not in the facts), the fox melee's bite sound and the pounce hurt timing, and the
-//! trusted-target subselector for stored mobs (no `lastHurtMob` in the mob state).
+//! not in the facts), the pounce hurt timing, and the trusted-target subselector for
+//! stored mobs (no `lastHurtMob` in the mob state).
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
@@ -36,6 +36,7 @@ use crate::entity::mob::MobCtx;
 use crate::hooks::TargetReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The fox fields of `cx`, cloned.
 fn fox(cx: &MobCtx<'_>) -> Option<FoxData> {
@@ -341,9 +342,9 @@ impl PounceGoal {
 
     /// Watch the prey, follow the motion with the nose, then settle the contact.
     /// A faceplanted fox ends the tick before its pitch is rewritten; otherwise the
-    /// pitch lands on the body before the bite or the faceplant can overwrite it.
-    /// Contact is a match: a bite within reach, else a nose-down landing in snow
-    /// faceplants, else nothing.
+    /// pitch lands on the body before the hurt or the faceplant can overwrite it.
+    /// Contact is a match: a hurt within reach, else a nose-down landing in snow
+    /// faceplants, else nothing. The official plays no sound here.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let target = cx.mob.target();
         let prey = target.and_then(|target| cx.mob.living(target));
@@ -1158,7 +1159,7 @@ impl FoxMeleeAttackGoal {
     /// `new FoxMeleeAttackGoal(speed, trackTarget)`.
     pub fn new(speed: f64, track: bool) -> Self {
         Self {
-            inner: MeleeAttackGoal::new(MeleeKind::Plain, speed, track),
+            inner: MeleeAttackGoal::new(MeleeKind::Fox, speed, track),
         }
     }
 
@@ -1560,11 +1561,8 @@ impl EatBerriesGoal {
             .clone();
         let berries = ItemId::from_name("minecraft:sweet_berries").unwrap_or(ItemId::AIR);
         if mouth.is_empty() {
-            cx.mob
-                .mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, ItemStack::of(berries, 1));
+            let one = ItemStack::of(berries, 1);
+            crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Mainhand, one);
             count -= 1;
         }
         if count > 0 {
@@ -1588,34 +1586,23 @@ impl EatBerriesGoal {
         let pos = self.block_pos;
         cx.mob
             .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
+        let context = GameEventContext::of(EntityRef::Stored(cx.mob.id));
+        cx.mob
+            .world
+            .post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
     }
 
     /// `pickGlowBerry` (`CaveVines.use`): the vine loses its berries, the loot drops, the
     /// pick sound plays with a random pitch.
     fn pick_glow_berry(&mut self, cx: &mut AiCx<'_, '_>, block: u16) {
+        // `CaveVines.use(fox, ...)`, with the level random.
         let pos = self.block_pos;
-        let stack = ItemStack::of(
-            ItemId::from_name("minecraft:glow_berries").unwrap_or(ItemId::AIR),
-            1,
-        );
-        crate::entity::mob::kinds::chicken::spawn_at(
-            cx.mob,
-            stack,
-            Vec3::new(
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            ),
-        );
-        let pitch = 0.8 + cx.mob.l().next_float() * 0.4;
-        if let Some(sound) =
-            crate::entity::mob::sounds::sound_id("minecraft:block.cave_vines.pick_berries")
-        {
-            cx.mob.sound(sound, 1.0, pitch);
-        }
-        let new = crate::blocks::families::state::with(block, "berries", "false");
-        cx.mob
-            .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
+        let picker = crate::entity::EntityRef::Stored(cx.mob.id);
+        let mut random = cx.mob.world.context().random.clone();
+        crate::growth::growing::drop_glow_berries(cx.mob.world, &mut random, pos, block);
+        // Written back before the block changes, whose updates draw from the same random.
+        cx.mob.world.context().random = random;
+        crate::growth::growing::clear_glow_berries(cx.mob.world, pos, block, picker);
     }
 }
 

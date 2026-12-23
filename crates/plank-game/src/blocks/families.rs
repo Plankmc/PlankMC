@@ -965,13 +965,15 @@ fn water_tick_after_survival(state: u16) -> bool {
     }
 }
 
-/// `onPlace`: falling blocks schedule their fall tick, scaffolding its distance check.
+/// `onPlace`: falling blocks schedule their fall tick, scaffolding its distance check, potent
+/// sulfur starts its geyser.
 pub fn on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     match family(state) {
         Family::Falling | Family::ConcretePowder | Family::Anvil => {
             facing::schedule_fall(world, state, pos);
         }
         Family::Scaffolding => tier2_scaffolding::schedule_check(world, pos),
+        Family::PotentSulfur => potent_sulfur::on_place(world, state, pos),
         _ => {}
     }
 }
@@ -1321,7 +1323,8 @@ impl BlockBehaviour for FamiliesBehaviour {
             // `DecoratedPotBlockEntity.triggerEvent`: event 1 with a wobble style
             // (0 positive, 1 negative) starts the wobble.
             R::Analog(AnalogKind::DecoratedPot) => b0 == 1 && (0..2).contains(&b1),
-            _ => false,
+            // `PotentSulfurBlock.triggerEvent`: the geyser's start goes to the clients.
+            _ => family(state) == Family::PotentSulfur,
         }
     }
 

@@ -175,6 +175,8 @@ fn on_hit(
             burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);
         }
     }
+    // `AbstractWindCharge.onHit`'s `super.onHit` landing post, after the burst.
+    super::hurting::land_event(world, id, hit);
     remove_entity(world, id, RemovalReason::Discarded);
 }
 

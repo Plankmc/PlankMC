@@ -240,6 +240,88 @@ fn m11d_dm_mooshroom_shear_makes_a_cow_and_five_mushrooms() {
     }
 }
 
+/// The stored cow's id (after a mooshroom conversion).
+fn cow_id(h: &Harness) -> i32 {
+    h.world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, crate::entity::EntityKind::Mob(mob)
+                if matches!(mob.species, Species::Cow(_)))
+        })
+        .map(|entity| entity.base.id)
+        .expect("a cow")
+}
+
+/// `ConversionType.SINGLE`: a leashed mooshroom sheared into a cow leaves a leashed cow
+/// (the leash holder transfers).
+#[test]
+fn m11d_dm_leashed_mooshroom_shear_leaves_a_leashed_cow() {
+    let mut h = harness();
+    give(&mut h, "minecraft:shears");
+    assert!(crate::entity::mob::leash::set_leashed_to(
+        &mut h.world,
+        h.id,
+        crate::entity::EntityRef::Player(PLAYER)
+    ));
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let cow = cow_id(&h);
+    let player_uuid = h
+        .world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == PLAYER)
+        .expect("the player")
+        .uuid;
+    let crate::entity::EntityKind::Mob(cow_mob) =
+        &h.world.context_ref().entities.get(cow).unwrap().kind
+    else {
+        panic!("not a mob")
+    };
+    assert_eq!(
+        cow_mob
+            .mob
+            .leash
+            .as_ref()
+            .and_then(crate::entity::leash::LeashData::holder)
+            .and_then(crate::entity::leash::Holder::entity),
+        Some(player_uuid),
+        "the cow keeps the leash holder"
+    );
+}
+
+/// `ConversionType.SINGLE`: the first rider moves to the replacement (a chicken riding a
+/// sheared mooshroom rides the cow, with no boarding cooldown left).
+#[test]
+fn m11d_dm_mooshroom_shear_keeps_its_rider_on_the_cow() {
+    let mut h = harness();
+    let chicken = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(0.5, 64.0, 0.5));
+    assert!(
+        crate::entity::mount::mount(&mut h.world, chicken, h.id),
+        "the chicken rides"
+    );
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let cow = cow_id(&h);
+    let entities = &h.world.context_ref().entities;
+    assert_eq!(
+        entities.get(chicken).unwrap().base.vehicle,
+        Some(cow),
+        "the chicken rides the cow"
+    );
+    assert_eq!(entities.get(cow).unwrap().base.passenger_ids, vec![chicken]);
+    assert_eq!(entities.get(chicken).unwrap().base.boarding_cooldown, 0);
+}
+
 #[test]
 fn m11d_dm_mooshroom_brown_flower_stores_its_effect() {
     let mut h = harness();
@@ -259,7 +341,7 @@ fn m11d_dm_mooshroom_brown_flower_stores_its_effect() {
     give(&mut h, "minecraft:cornflower");
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Client)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert_eq!(
         stew_effects_of(&h),
@@ -750,4 +832,97 @@ fn m11d_dm_mooshroom_trace_prefix_matches_the_oracle() {
         matched >= MATCHED,
         "first divergence at tick {matched}, expected at least {MATCHED}\n  plank:  {plank}\n  oracle: {oracle}"
     );
+}
+
+/// `MushroomCow.shear` drops each mushroom at `getY(1.0)`, the mooshroom's height.
+#[test]
+fn shorn_mushrooms_appear_at_the_height_of_the_mooshroom() {
+    let mut h = harness();
+    let (feet, height) = h.mob(|cx| (cx.base().pos.y, f64::from(cx.base().height)));
+    give(&mut h, "minecraft:shears");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let heights: Vec<f64> = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            crate::entity::EntityKind::Item(_) => Some(e.base.pos.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heights, vec![feet + height; 5]);
+}
+
+/// The same shearing in 26.4, whose tables are its own.
+#[test]
+fn shearing_gives_the_mushrooms_in_both_releases() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let mut h = harness();
+            give(&mut h, "minecraft:shears");
+            h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+            let items: Vec<String> = h
+                .world
+                .context_ref()
+                .entities
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    crate::entity::EntityKind::Item(item) => {
+                        Some(item.stack().item().name().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                items,
+                vec!["minecraft:red_mushroom"; 5],
+                "{version}, table: {:?}",
+                crate::loot::entity::entity_table("minecraft:shearing/mooshroom/red")
+                    .map(|table| table.pools.len())
+            );
+        });
+    }
+}
+
+/// `MushroomCow.shear` adds a plain item entity, which has no pickup delay
+/// (`setDefaultPickUpDelay` is never called).
+#[test]
+fn shorn_mushrooms_can_be_picked_up_at_once() {
+    let mut h = harness();
+    give(&mut h, "minecraft:shears");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let delays: Vec<i32> = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            crate::entity::EntityKind::Item(item) => Some(item.pickup_delay),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delays, vec![0; 5]);
+}
+
+/// Paper asks `PlayerShearEntityEvent` after `generateDefaultDrops`; a cancel passes, so the
+/// mooshroom stays one and nothing drops.
+#[test]
+fn a_cancelled_shear_leaves_the_mooshroom() {
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+
+    let mut h = harness();
+    let hooks = std::sync::Arc::new(RecordingHooks::new());
+    h.world.context().hooks = hooks.clone();
+    hooks.answer(HookId::ShearEntity, Answer::Cancel);
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Pass
+    );
+    assert_eq!(hooks.calls_of(HookId::ShearEntity).len(), 1);
+    assert!(matches!(mob(&mut h).species, Species::Mooshroom(_)));
+    assert_eq!(h.world.context_ref().entities.iter().count(), 1);
 }

@@ -507,7 +507,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences: None,
             hotbar: None,
         };
         let mut stack = item.map_or(ItemStack::EMPTY, |name| {

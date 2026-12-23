@@ -198,19 +198,24 @@ fn distance_until_top(
 ) -> i32 {
     for height in 0..MAX_HEIGHT {
         let row = offset(bottom_left, Direction::Up, height);
-        if !is_portal_frame(world.state(offset(row, right, -1)))
-            || !is_portal_frame(world.state(offset(row, right, width)))
-        {
+        // The post behind the first cell is read before the one past the last.
+        let framed = [-1, width]
+            .into_iter()
+            .all(|side| is_portal_frame(world.state(offset(row, right, side))));
+        // Portal blocks count as they are met, even in a row that turns out to be blocked.
+        let open = framed
+            && (0..width).all(|across| {
+                let inside = world.state(offset(row, right, across));
+                if !is_empty(inside) {
+                    return false;
+                }
+                if is_portal(inside) {
+                    *portal_blocks += 1;
+                }
+                true
+            });
+        if !open {
             return height;
-        }
-        for i in 0..width {
-            let state = world.state(offset(row, right, i));
-            if !is_empty(state) {
-                return height;
-            }
-            if is_portal(state) {
-                *portal_blocks += 1;
-            }
         }
     }
     MAX_HEIGHT

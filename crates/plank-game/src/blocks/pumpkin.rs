@@ -20,13 +20,10 @@ use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The carved pumpkin the clicked pumpkin becomes.
 const CARVED: &str = "minecraft:carved_pumpkin";
-/// `Items.PUMPKIN_SEEDS`, four of them (`carve/pumpkin`).
-const SEEDS: &str = "minecraft:pumpkin_seeds";
-const SEED_COUNT: i32 = 4;
+/// The table of what carving drops (four pumpkin seeds).
+const CARVE_TABLE: &str = "minecraft:carve/pumpkin";
 /// `SoundEvents.PUMPKIN_CARVE`.
 const CARVE_SOUND: &str = "minecraft:block.pumpkin.carve";
-/// `ItemEntity`'s default pickup delay.
-const PICKUP_DELAY: i32 = 10;
 
 /// `PumpkinBlock.useItemOn`: shears on a pumpkin carve it; `None` for another item or
 /// block (the click goes on to the empty hand and the item).
@@ -52,23 +49,27 @@ pub fn use_item_on(
         clicked
     };
     let [sx, _, sz] = step(direction);
-    // The loot table's consumer spawns the seeds at the block corner facing that way.
-    let random = &mut *context.random;
-    let motion = [
-        0.05 * f64::from(sx) + random.next_double_between(0.0, 0.02),
-        0.05,
-        0.05 * f64::from(sz) + random.next_double_between(0.0, 0.02),
-    ];
-    if let Some(seeds) = plank_items::ItemId::from_name(SEEDS) {
+    // The table is rolled first, then each stack appears at the block corner facing
+    // that way with its own two motion draws.
+    let drops =
+        crate::loot::interact::roll_block_interact(world, CARVE_TABLE, pos, state, Some(stack));
+    for drop in drops {
+        let random = &mut *context.random;
+        let motion = [
+            0.05 * f64::from(sx) + random.next_double_between(0.0, 0.02),
+            0.05,
+            0.05 * f64::from(sz) + random.next_double_between(0.0, 0.02),
+        ];
         world.context().events.push(WorldEvent::SpawnItem {
             pos: [
                 f64::from(pos.x) + 0.5 + f64::from(sx) * 0.65,
                 f64::from(pos.y) + 0.1,
                 f64::from(pos.z) + 0.5 + f64::from(sz) * 0.65,
             ],
-            stack: ItemStack::of(seeds, SEED_COUNT),
+            stack: drop,
             motion: Some(motion),
-            pickup_delay: PICKUP_DELAY,
+            // A plain new item entity: no pickup delay.
+            pickup_delay: 0,
             thrower: None,
             owner: None,
         });

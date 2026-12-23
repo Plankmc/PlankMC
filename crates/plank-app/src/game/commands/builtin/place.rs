@@ -451,6 +451,8 @@ impl PlaceLevel for CommandLevel<'_> {
             .set_block(pos, state, UpdateFlags(flags), UPDATE_LIMIT)
     }
 
+    // Paper skips the block entity's `setChanged` when a template goes into a live level,
+    // so no game event follows (a shelf posts none here).
     fn set_block_entity(&mut self, pos: BlockPos, nbt: Compound) {
         if let Some(entity) = self.world.block_entity_mut(pos) {
             entity.nbt = nbt;

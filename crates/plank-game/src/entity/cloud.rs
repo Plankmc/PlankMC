@@ -163,6 +163,18 @@ pub fn set_radius(base: &mut EntityBase, cloud: &mut AreaEffectCloud, radius: f3
     base.height = HEIGHT;
 }
 
+/// Paper's `AreaEffectCloud.inactiveTick`: a cloud past its duration goes.
+pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
+    let Some((base, cloud)) = cloud_mut(world, id) else {
+        return;
+    };
+    if cloud.duration != INFINITE_DURATION
+        && base.tick_count.wrapping_sub(cloud.wait_time) >= cloud.duration
+    {
+        discard(world, id);
+    }
+}
+
 /// One cloud tick (`AreaEffectCloud.tick`), when active; see the module documentation.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let heights = fluid::update_fluid_state(world, EntityRef::Stored(id));

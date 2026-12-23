@@ -330,6 +330,10 @@ fn vanilla_layout_import_opens_in_paper() {
         std::fs::rename(entry.path(), root_data.join(entry.file_name())).unwrap();
     }
     std::fs::remove_dir_all(dim_data.join("paper")).unwrap();
+    // The fixture holds a burning zombie horse that dies a few seconds after the load: its
+    // loot roll draws a random sequence, which is saved as new root data. The scene is about
+    // the saved data the import moves, so it has no entities.
+    std::fs::remove_dir_all(dir.join(OVERWORLD).join("entities")).unwrap();
     let root_before = world_scan::snapshot(&root_data).unwrap();
 
     let plank = start_plank_in(world, reference_settings(), config(0), None).unwrap();

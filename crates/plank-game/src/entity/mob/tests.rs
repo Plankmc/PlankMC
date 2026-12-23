@@ -1021,7 +1021,7 @@ fn volume_of_the_charged_jump() {
             players: &mut players,
             id,
         };
-        super::kinds::handle_start_jump(&mut cx, 1.0);
+        super::kinds::handle_start_jump(&mut cx);
         let sounds: Vec<(f32, f32)> = world
             .context()
             .events
@@ -1309,6 +1309,25 @@ fn eye_height_of_follows_baby_scale_and_sleeping_pose() {
     );
 }
 
+/// A mob saved asleep loads with the sleeping box, 0.2 by 0.2, not its standing one.
+#[test]
+fn a_mob_loaded_asleep_has_the_sleeping_box() {
+    let mut e = JavaRandom::new(7);
+    let stored = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.6875),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32)
+        .with("sleeping_pos", Tag::IntArray(vec![64, 64, 64]));
+    let villager = super::nbt::decode(&stored, "villager", type_id("villager"), &mut e).unwrap();
+    assert_eq!((villager.base.width, villager.base.height), (0.2, 0.2));
+}
+
 /// `OwnableEntity.getOwner`'s UUID for the ownable kinds the relation reads it from:
 /// a camel's horse-base `Owner` and a vex's `owner` (both stored as the UUID int
 /// array), where a pig's stray `Owner` tag names nobody.
@@ -1424,4 +1443,74 @@ fn mv_b2_mob_constructor_yaw_is_degrees_in_26_4() {
     game_data::with_version(GameVersion::V26_4, || {
         assert_eq!(spawn::spawn_yaw(0.25), 90.0);
     });
+}
+
+/// `Entity.gameEvent`: the mob's position, with itself or the given entity as the source; a
+/// player source brings its sneaking and spectator facts.
+#[test]
+fn mob_game_events_post_at_the_mob() {
+    use crate::entity::players::NoPlayers;
+    use crate::world::PlayerFacts;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = MemoryWorld::new();
+    let pos = Vec3::new(8.5, 64.0, 8.5);
+    let id = world.add_mob("minecraft:sheep", pos);
+    let mut player = PlayerFacts::standing(900, Vec3::new(9.5, 64.0, 8.5));
+    player.sneaking = true;
+    world.add_player(player);
+    world.listen(BlockPos::new(8, 64, 8), 16);
+    world.take_game_events();
+
+    let mut players = NoPlayers;
+    let mut cx = super::MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    cx.game_event(GameEvent::ENTITY_ACTION);
+    cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(900));
+
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts
+            .iter()
+            .map(|post| (post.event, post.origin, post.context.source))
+            .collect::<Vec<_>>(),
+        [
+            (GameEvent::ENTITY_ACTION, pos, Some(EntityRef::Stored(id))),
+            (GameEvent::SHEAR, pos, Some(EntityRef::Player(900))),
+        ]
+    );
+    assert!(!posts[0].context.source_flags.stepping_carefully);
+    assert!(posts[1].context.source_flags.stepping_carefully);
+    assert!(!posts[1].context.source_flags.spectator);
+}
+
+/// `getVoicePitch` overrides: the happy ghast fixes one without drawing, a baby zombie
+/// villager centres at two, every other mob keeps the living rule (times the species
+/// factor).
+#[test]
+fn voice_pitch_overrides() {
+    let happy = crate::entity::types::type_id("minecraft:happy_ghast").unwrap();
+    let mut random = JavaRandom::new(5);
+    let before = random.clone();
+    assert_eq!(living::voice_pitch_of(&mut random, happy, true), 1.0);
+    assert_eq!(random.state(), before.state(), "no draw");
+
+    let villager = crate::entity::types::type_id("minecraft:zombie_villager").unwrap();
+    let mut random = JavaRandom::new(5);
+    let mut reference = JavaRandom::new(5);
+    let expected = (reference.next_float() - reference.next_float()) * 0.2 + 2.0;
+    assert_eq!(
+        living::voice_pitch_of(&mut random, villager, true),
+        expected
+    );
+    assert_eq!(random.state(), reference.state());
+
+    let cow = crate::entity::types::type_id("minecraft:cow").unwrap();
+    let mut random = JavaRandom::new(5);
+    let mut reference = JavaRandom::new(5);
+    let expected = living::voice_pitch(&mut reference, false);
+    assert_eq!(living::voice_pitch_of(&mut random, cow, false), expected);
 }

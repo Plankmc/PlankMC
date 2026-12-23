@@ -521,7 +521,7 @@ pub(crate) fn air_and_water_pos(
             z_dir,
             max_radians,
         )?;
-        let pos = pos_toward_direction(cx, f64::from(horizontal), direction);
+        let pos = random_pos::pos_toward_direction(cx, f64::from(horizontal), direction);
         if random_pos::is_outside_limits(cx.world.as_dyn(), pos)
             || (restrict && !random_pos::is_within_home(cx, pos))
         {
@@ -571,42 +571,10 @@ fn land_candidate(
     restrict: bool,
     direction: BlockPos,
 ) -> Option<BlockPos> {
-    let pos = pos_toward_direction(cx, h, direction);
+    let pos = random_pos::pos_toward_direction(cx, h, direction);
     let refused = random_pos::is_outside_limits(cx.world.as_dyn(), pos)
         || (restrict && !random_pos::is_within_home(cx, pos));
     (!refused).then_some(pos)
-}
-
-/// `RandomPos.generateRandomPosTowardDirection`'s position part.
-fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) -> BlockPos {
-    let mut xt = f64::from(direction.x);
-    let mut zt = f64::from(direction.z);
-    // `if (mob.hasHome() && xzDist > 1.0)`: only then the random offset; no home draws
-    // nothing (vanilla 26.3, not the older form that always offset).
-    let home = cx.mob().mob.home;
-    if let Some((center, _)) = home
-        && xz_dist > 1.0
-    {
-        let (px, pz) = (cx.base().pos.x, cx.base().pos.z);
-        if px > f64::from(center.x) {
-            xt -= cx.e().next_double() * xz_dist / 2.0;
-        } else {
-            xt += cx.e().next_double() * xz_dist / 2.0;
-        }
-        if pz > f64::from(center.z) {
-            zt -= cx.e().next_double() * xz_dist / 2.0;
-        } else {
-            zt += cx.e().next_double() * xz_dist / 2.0;
-        }
-    }
-    let pos = cx.base().pos;
-    containing(xt + pos.x, f64::from(direction.y) + pos.y, zt + pos.z)
-}
-
-/// `BlockPos.containing(x, y, z)`: the floor of each coordinate.
-fn containing(x: f64, y: f64, z: f64) -> BlockPos {
-    #[allow(clippy::cast_possible_truncation)] // vanilla's Mth.floor then (int)
-    BlockPos::new(floor(x), floor(y), floor(z))
 }
 
 /// `RandomPos.generateRandomPos(mob, supplier)`: ten attempts, the best walk-target value.
@@ -941,6 +909,7 @@ fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::Harness;
+    use crate::world::BlockWorld;
 
     /// The official tiny-target limit is `2.5000003E-7F` compared as a double, not
     /// the plain double literal (which is larger): a squared gap between the two is no
@@ -1000,5 +969,35 @@ mod tests {
             turned.expect("a gap above the widened float turns the pitch");
         assert_ne!(pitch, 0.0);
         assert_eq!(vertical_input, 1.0);
+    }
+
+    /// The hover search's candidate is pulled towards the home by two draws, x before z,
+    /// and a mob with no home draws nothing.
+    #[test]
+    fn hover_candidate_is_pulled_home_by_x_then_z_draws() {
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        for home in [None, Some((BlockPos::new(20, 64, -20), 40))] {
+            let mut h = Harness::new("minecraft:allay", at);
+            h.world.context().entity_random.set_seed(11);
+            let found = h.mob(|cx| {
+                cx.mob_mut().mob.home = home;
+                let nav = crate::entity::ai::RecordingNavigator::new();
+                land_candidate(cx, &nav, 8.0, false, BlockPos::new(2, 1, 2))
+            });
+            let mut sim = crate::util::java_random::JavaRandom::new(11);
+            let (mut x, mut z) = (2.0, 2.0);
+            if home.is_some() {
+                x += sim.next_double() * 8.0 / 2.0;
+                z -= sim.next_double() * 8.0 / 2.0;
+            }
+            assert_eq!(
+                found,
+                Some(BlockPos::new(floor(x + 0.5), 65, floor(z + 0.5)))
+            );
+            assert_eq!(
+                h.world.context().entity_random.next_int(1000),
+                sim.next_int(1000)
+            );
+        }
     }
 }

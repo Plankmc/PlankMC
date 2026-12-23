@@ -377,6 +377,13 @@ fn use_sulfur_bucket(
         block_center(target),
         &GameEventContext::of(EntityRef::Player(placer.entity_id)),
     );
+    // `BucketItem.use` counts the use of every bucket it emptied.
+    world.context().award.award(
+        placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
     if !placer.infinite_materials() {
         filled_result(stack, placer, one("minecraft:bucket"), item_use);
     }
@@ -716,7 +723,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         use_item_with(world, &mut context, stack, item_use)

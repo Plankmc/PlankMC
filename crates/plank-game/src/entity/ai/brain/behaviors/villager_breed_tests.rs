@@ -702,3 +702,31 @@ fn m11e_br_bed_with_space_is_taken_in_scan_order() {
     assert_eq!(record.free_tickets(first), Some(0), "the occupied one");
     assert_eq!(record.free_tickets(second), Some(0), "the claimed one");
 }
+
+/// Without a free bed the partner is shown angry first, then the breeder.
+#[test]
+fn a_birth_without_a_bed_angers_the_partner_then_the_breeder() {
+    let mut case = love(0, false);
+    let (me, partner) = (case.main(), case.partner);
+    case.h
+        .run(|cx| super::try_to_give_birth(cx, EntityRef::Stored(partner)));
+    let angry: Vec<i32> = case
+        .h
+        .world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::EntityEvent { id, event }
+                if *event == super::VILLAGER_ANGRY =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(angry, [partner, me]);
+    assert_eq!(case.child_count(), 0);
+}

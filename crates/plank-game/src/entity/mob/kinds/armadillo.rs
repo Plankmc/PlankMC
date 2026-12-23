@@ -289,6 +289,7 @@ pub fn roll_up(cx: &mut MobCtx<'_>, nav: Option<&mut dyn Navigator>) {
         ageable.in_love = 0;
     }
     cx.base_mut().motion = plank_types::Vec3::ZERO;
+    cx.game_event(GameEvent::ENTITY_ACTION);
     make_sound(cx, "minecraft:entity.armadillo.roll");
     switch_to_state(cx, ArmadilloState::Rolling);
 }
@@ -298,6 +299,7 @@ pub fn roll_out(cx: &mut MobCtx<'_>) {
     if !is_scared(cx.mob()) {
         return;
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     make_sound(cx, "minecraft:entity.armadillo.unroll_finish");
     switch_to_state(cx, ArmadilloState::Idle);
 }
@@ -338,8 +340,9 @@ fn scute_step(cx: &mut MobCtx<'_>) {
     if data.scute_time > 0 || !should_drop {
         return;
     }
-    if super::chicken::drop_gift(cx, "minecraft:gameplay/armadillo_shed", None) {
+    if super::chicken::drop_gift(cx, "minecraft:gameplay/armadillo_shed") {
         super::chicken::play_with_pitch(cx, "minecraft:entity.armadillo.scute_drop");
+        cx.game_event(GameEvent::ENTITY_PLACE);
     }
     let next = cx.e().next_int(6000) + 6000;
     if let Species::Armadillo(data) = &mut cx.mob_mut().species {
@@ -421,7 +424,7 @@ pub fn brush_off_scute(cx: &mut MobCtx<'_>) -> bool {
     if cx.mob().is_baby() {
         return false;
     }
-    super::chicken::drop_gift(cx, "minecraft:brush/armadillo", None);
+    super::chicken::drop_gift(cx, "minecraft:brush/armadillo");
     play_sound(cx, "minecraft:entity.armadillo.brush");
     let pos = cx.base().pos;
     cx.world.post_game_event(
@@ -450,6 +453,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     };
     if item.name() == "minecraft:brush" && brush_off_scute(cx) {
+        cx.wear_held(16);
         return InteractionResult::Success(SwingSource::Client);
     }
     if is_scared(cx.mob()) {

@@ -50,6 +50,7 @@ mod archetype;
 #[cfg(test)]
 mod cu_tests;
 
+use super::cow::DispenserShear;
 use std::sync::Arc;
 
 use plank_items::components::equippable::EquipmentSlot;
@@ -60,6 +61,7 @@ use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
 use self::archetype::{ContactDamage, ExplosionData, SoundSettings};
+use super::super::push;
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::{SlimeData, Species};
@@ -77,6 +79,7 @@ use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
+use crate::entity::riding;
 use crate::entity::{Entity, EntityKind, RemovalReason};
 use crate::hooks::{BucketEntity, Decision, ExplosionPrime, ItemRef, ShearEntity, SpawnReason};
 use crate::interaction::place_context::Hand;
@@ -88,6 +91,7 @@ use crate::world::BlockWorld;
 use crate::world::explosion::{
     self, BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals,
 };
+use crate::world::game_event::GameEvent;
 
 /// `PICKUP_TIMER_DURATION`.
 pub const PICKUP_TIMER_DURATION: i32 = 100;
@@ -747,18 +751,14 @@ pub fn refresh_body(cx: &mut MobCtx<'_>) -> bool {
 /// `setItemSlotAndDropWhenKilled(BODY, stack)`: the body slot, an always-dropped slot, then the
 /// archetype state at once.
 fn set_body_item(cx: &mut MobCtx<'_>, stack: ItemStack) {
-    let mob = cx.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Body, stack);
-    mob.mob.drop_chances.set(EquipmentSlot::Body, 2.0);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack);
+    cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     refresh_body(cx);
 }
 
 /// `setItemSlot(BODY, EMPTY)`.
 fn clear_body_item(cx: &mut MobCtx<'_>) {
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Body, ItemStack::EMPTY);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, ItemStack::EMPTY);
     refresh_body(cx);
 }
 
@@ -825,6 +825,7 @@ pub fn prime_time(cx: &mut MobCtx<'_>, imminent: bool) -> bool {
     cx.base_mut().invulnerable = true;
     set_fuse(cx, fuse_time, true);
     make_sound(cx, "minecraft:entity.tnt.primed");
+    cx.game_event(GameEvent::PRIME_FUSE);
     true
 }
 
@@ -1018,19 +1019,33 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         return;
     }
     let own = cx.base().bounding_box();
+    let store = &cx.world.context_ref().entities;
     let touching: Vec<crate::world::PlayerFacts> = cx
         .world
         .players()
         .iter()
         .filter(|player| player.alive && !player.spectator)
         .filter(|player| {
-            let b = player.bounding_box;
+            // `Player.aiStep`'s touch area: the box grown by (1, 0.5, 1), or for a rider
+            // the box joined with its vehicle's, grown sideways only.
+            let ridden = player
+                .vehicle
+                .and_then(|vehicle| store.get(vehicle))
+                .map(Entity::bounding_box);
+            let mut b = player.bounding_box;
+            if let Some(vehicle) = ridden {
+                for axis in 0..3 {
+                    b[axis] = b[axis].min(vehicle[axis]);
+                    b[axis + 3] = b[axis + 3].max(vehicle[axis + 3]);
+                }
+            }
+            let up = if ridden.is_some() { 0.0 } else { 0.5 };
             let area = [
                 b[0] - 1.0,
-                b[1] - 0.5,
+                b[1] - up,
                 b[2] - 1.0,
                 b[3] + 1.0,
-                b[4] + 0.5,
+                b[4] + up,
                 b[5] + 1.0,
             ];
             own[0] < area[3]
@@ -1059,14 +1074,16 @@ fn player_push(cx: &mut MobCtx<'_>, player: &crate::world::PlayerFacts) {
     let cooldown = sulfur.push_sound_cooldown;
     let own = cx.base().pos;
     let height = f64::from(cx.base().height);
-    let to_pusher = Vec3::new(
-        own.x - player.feet.x,
-        own.y - player.feet.y,
-        own.z - player.feet.z,
-    );
-    let pusher_top = player.bounding_box[4];
+    // A rider pushes with its root vehicle's position and box.
+    let ridden = player.vehicle.and_then(|vehicle| {
+        let root = push::root_vehicle(cx.world.as_dyn(), vehicle);
+        let entity = cx.world.context_ref().entities.get(root)?;
+        Some((entity.base.pos, entity.bounding_box()[4]))
+    });
+    let (feet, pusher_top) = ridden.unwrap_or((player.feet, player.bounding_box[4]));
+    let to_pusher = Vec3::new(own.x - feet.x, own.y - feet.y, own.z - feet.z);
     let horizontal = (to_pusher.x * to_pusher.x + to_pusher.z * to_pusher.z).sqrt();
-    if !(horizontal < PUSH_DISTANCE && player.feet.y <= own.y + height && pusher_top > own.y) {
+    if !(horizontal < PUSH_DISTANCE && feet.y <= own.y + height && pusher_top > own.y) {
         return;
     }
     let resistance = cx.attribute(names::KNOCKBACK_RESISTANCE);
@@ -1080,13 +1097,18 @@ fn player_push(cx: &mut MobCtx<'_>, player: &crate::world::PlayerFacts) {
             to_pusher.z / horizontal * knockback,
         )
     };
-    // The player's speed: its server-side motion (`getKnownSpeed`).
-    let speed = cx
-        .players
-        .living(player.entity_id)
-        .map_or(Vec3::ZERO, |living| living.motion);
+    let speed = riding::player_known_speed(
+        cx.world.as_dyn(),
+        player.entity_id,
+        player.vehicle,
+        player.known_movement,
+    );
     let speed = (speed.x * speed.x + speed.y * speed.y + speed.z * speed.z).sqrt();
-    let scale = f64::from(0.3_f32);
+    let scale = f64::from(if player.vehicle.is_some() {
+        0.16_f32
+    } else {
+        0.3_f32
+    });
     let player_speed = (speed * 2.0 * scale).clamp(0.0, MAX_PLAYER_PUSH_SPEED);
     let on_ground = cx.base().on_ground;
     let vertical = if on_ground {
@@ -1560,6 +1582,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     if cx.mob().is_baby() {
         if item_tagged(item, FOOD) && super::super::breeding::can_age_up(cx.mob()) {
+            cx.use_player_item();
             let current = super::super::breeding::age(cx.mob());
             super::super::breeding::age_up(
                 cx,
@@ -1582,10 +1605,17 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     let igniter = name == "minecraft:flint_and_steel" || name == "minecraft:fire_charge";
     if !(can_explode_now && igniter) {
         if name == "minecraft:shears" && has_body {
-            return shear(cx, player, hand);
+            let sheared = shear(cx, player, hand);
+            if sheared.consumes_action() {
+                cx.wear_held(1);
+            }
+            return sheared;
         }
         if is_swallowable(item) {
-            return if equip_item(cx, ItemStack::of(item, 1)) {
+            let offered = cx.held_stack(player, hand).copy_with_count(1);
+            return if equip_item(cx, offered) {
+                cx.consume_held();
+                cx.game_event(GameEvent::ENTITY_INTERACT);
                 InteractionResult::Success(SwingSource::Server)
             } else {
                 InteractionResult::Pass
@@ -1597,14 +1627,23 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     prime_time(cx, false);
+    if name == "minecraft:flint_and_steel" {
+        cx.wear_held(1);
+    } else {
+        cx.consume_held();
+    }
+    // `player.awardStat(Stats.ITEM_USED.get(heldItem.getItem()))` after priming.
+    cx.world
+        .context()
+        .award
+        .award(player, crate::stat::StatKind::Used, name, 1);
     InteractionResult::Success(SwingSource::Server)
 }
 
 /// `Shearable.shear` of the cube in `cx` with the player `player`'s shears: Paper's
 /// `player.shear_entity` hook (a cancel passes), then the body item drops at the cube (a
 /// block above its feet... at its passenger attachment, taken as its height), the slot
-/// empties, the eject sound plays and the pickup timer becomes 100. A client swing; the shears'
-/// durability is the caller's.
+/// empties, the eject sound plays and the pickup timer becomes 100. A client swing.
 fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let event = ShearEntity {
         player: player_ref(cx, player),
@@ -1626,6 +1665,7 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
     let fact = super::super::tame::fact_of_cx(cx);
     eject_body_item(cx);
+    cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
     cx.world.context().award.trigger_facts(
         player,
         crate::award::trigger::PLAYER_SHEARED_EQUIPMENT,
@@ -1641,8 +1681,11 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
 /// no `player_sheared_equipment` trigger): the body item ejects. Whether the
 /// cube held one (`readyForShearing`).
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
+        return false;
+    }
+    if !super::cow::may_dispense_shear(cx, by) {
         return false;
     }
     eject_body_item(cx);
@@ -1708,7 +1751,7 @@ pub fn equip_item(cx: &mut MobCtx<'_>, held: ItemStack) -> bool {
 // =============================================================================================
 
 /// `Bucketable.bucketMobPickup` for an empty bucket (see the module documentation), after
-/// Paper's `player.bucket_entity` hook (a cancel fails). The application swaps the hand for
+/// Paper's `player.bucket_entity` hook (a cancel fails). The hand takes
 /// [`bucket_stack`].
 fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> InteractionResult {
     if item.name() != BUCKET || !cx.is_alive() {
@@ -1740,11 +1783,13 @@ fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> 
         hooks.ask(|hooks| hooks.bucket_entity(scope, &event)),
         Decision::Cancel
     ) {
+        cx.refuse_held_bucket();
         return InteractionResult::Fail;
     }
     if let Some(sound) = sound_id("minecraft:item.bucket.fill_sulfur_cube") {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.fill_bucket_with_mob(bucket);
     super::super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
 }
@@ -1788,6 +1833,7 @@ pub fn bucket_stack(entity: &Entity) -> Option<ItemStack> {
         ComponentType::BUCKET_ENTITY_DATA,
         ComponentValue::Nbt(Arc::new(CustomData(saved_tag))),
     );
+    super::super::bucket::name_bucket(&mut bucket, entity);
     let filling = holder.mob.equipment.get(EquipmentSlot::Body);
     if !filling.is_empty() {
         bucket.set(

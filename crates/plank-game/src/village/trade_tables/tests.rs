@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use sha2::{Digest, Sha256};
 
-use super::data::{TagRegistry, TagSet, decode as decode_data, trade_data};
+use super::data::{TagRegistry, TagSet, decode as decode_data, decode_installed, trade_data};
 use super::generate::{MerchantInfo, add_offers_from, create_offer};
 use crate::exploration::{ExplorationMapRequest, ExplorationMaps, NoExplorationMaps};
 use crate::hooks::recording::Call;
@@ -757,8 +757,8 @@ fn m11e_tr_satisfied_by_and_take() {
 }
 
 /// MV-B2: the 26.4 trade registrations (cake one emerald, iron sword three uses, the
-/// wandering trader's icicle and ice crystal) are patched on top of the 26.3 data; 26.3
-/// keeps the embedded values.
+/// wandering trader's icicle and ice crystal) come from the 26.4 jar data; 26.3 keeps
+/// its own values.
 #[test]
 fn mv_b2_trades_26_4() {
     use plank_data::{GameVersion, game_data};
@@ -811,4 +811,132 @@ fn mv_b2_trades_26_4() {
     };
     check(GameVersion::V26_3, false);
     check(GameVersion::V26_4, true);
+}
+
+/// The ids the loader read from one release's jar: its trade and trade set entries and
+/// the same registries' listings from the same pass.
+fn jar_listing(
+    version: plank_data::GameVersion,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let release = plank_mojang::game_version(version.name()).expect("a listed release");
+    let loaded = plank_mojang::testing::assets_for(release)
+        .expect("official server jar")
+        .registry_data()
+        .expect("registry data");
+    let listed = |registry: &str| {
+        loaded
+            .dynamic
+            .iter()
+            .find(|(name, _)| name == registry)
+            .map_or_default(|(_, ids)| ids.clone())
+    };
+    (
+        loaded
+            .trades
+            .trades
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect(),
+        loaded
+            .trades
+            .trade_sets
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect(),
+        listed("minecraft:villager_trade"),
+        listed("minecraft:trade_set"),
+    )
+}
+
+/// Sorted for a set comparison (the listing is in registry order, the entries by id).
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+/// The trades decoded from each release's jar: the counts and ids are the jar listing's
+/// own (391 trades in 26.3, 393 in 26.4, 68 trade sets in both), one trade set and the
+/// tag order it draws from keep their shape, a tag-driven pick generates the farmer's
+/// level-4 offers at that release's cake price, and the 26.4-only icicle trade is present
+/// only in 26.4. No embedded baseline remains to compare against: the listing and spot
+/// values above are the jar's own, read through the installed tables.
+#[test]
+fn jar_trade_data_serves_both_versions() {
+    use plank_data::GameVersion;
+
+    use super::int_provider::ContextIntProvider;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for (version, expected_trades, cake_count) in
+        [(GameVersion::V26_3, 391, 3), (GameVersion::V26_4, 393, 1)]
+    {
+        let (trade_ids, set_ids, listed_trades, listed_sets) = jar_listing(version);
+        assert_eq!(
+            listed_trades.len(),
+            expected_trades,
+            "{version} listed trades"
+        );
+        assert_eq!(listed_sets.len(), 68, "{version} listed trade sets");
+        assert_eq!(sorted(trade_ids.clone()), sorted(listed_trades));
+        assert_eq!(sorted(set_ids.clone()), sorted(listed_sets));
+        let data = decode_installed(version).expect("the jar trades decode");
+        assert_eq!(data.trades(), expected_trades, "{version} trades");
+        assert_eq!(data.sets(), 68, "{version} trade sets");
+        for id in &trade_ids {
+            assert!(data.trade(id).is_some(), "{version} trade {id}");
+        }
+        for id in &set_ids {
+            assert!(data.trade_set(id).is_some(), "{version} trade set {id}");
+        }
+
+        // One trade set whole, and the pool order its tag names.
+        let set = data
+            .trade_set("minecraft:farmer/level_4")
+            .expect("the farmer level 4 set");
+        assert_eq!(set.amount, ContextIntProvider::exactly(2));
+        assert_eq!(
+            set.random_sequence.as_deref(),
+            Some("minecraft:trade_set/farmer/level_4")
+        );
+        assert!(!set.allow_duplicates);
+        assert_eq!(
+            set.trades.names_in(&data),
+            [
+                "minecraft:farmer/4/emerald_cake",
+                "minecraft:farmer/4/emerald_suspicious_stew"
+            ]
+        );
+        // A nested tag expands where it appears: the shared smith trade comes first in
+        // the armorer's level-1 pool.
+        let armorer = data.tag_contents("minecraft:armorer/level_1");
+        assert_eq!(armorer[0], "minecraft:smith/1/coal_emerald");
+        assert_eq!(armorer[1], "minecraft:armorer/1/emerald_iron_leggings");
+
+        // The tag-driven pick: the level-4 pool always offers both trades, the cake at
+        // this release's price.
+        let mut random = Xoroshiro::new(0);
+        let offers = add_offers_from(
+            &data,
+            "minecraft:farmer/level_4",
+            &info(),
+            &mut random,
+            &NoHooks,
+            SCOPE,
+            &NoExplorationMaps,
+        );
+        assert_eq!(offers.len(), 2, "{version} farmer offers");
+        let cake = offers
+            .iter()
+            .find(|offer| offer.result.item() == item("minecraft:cake"))
+            .expect("the cake offer");
+        assert_eq!(cake.base_cost_a.count, cake_count, "{version} cake price");
+
+        // The wandering trader's icicle trade exists only in the 26.4 data.
+        let icicle = data.trade("minecraft:wandering_trader/emerald_icicle");
+        assert_eq!(icicle.is_some(), version == GameVersion::V26_4, "{version}");
+        if let Some(icicle) = icicle {
+            assert_eq!(icicle.gives.count, 2);
+            assert_eq!(icicle.gives.item, item("minecraft:icicle"));
+        }
+    }
 }

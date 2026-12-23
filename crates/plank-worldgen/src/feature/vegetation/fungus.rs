@@ -83,6 +83,20 @@ impl HugeFungus {
         }
     }
 
+    /// The stem height and whether the stem is wide, or `None` when a wild fungus would reach
+    /// the build ceiling. Draw order matters: height, doubling, then width.
+    fn draw_shape(&self, random: &mut Random, root_y: i32, ceiling: i32) -> Option<(i32, bool)> {
+        let stem_height = sometimes_doubled(random, (4, 13), 12);
+        // A planted fungus ignores the ceiling and never grows wide.
+        if self.planted {
+            return Some((stem_height, false));
+        }
+        if root_y + stem_height + 1 >= ceiling {
+            return None;
+        }
+        Some((stem_height, random.next_float() < 0.06))
+    }
+
     fn place_stem(
         &self,
         level: &mut FeatureLevel<'_>,
@@ -271,10 +285,7 @@ fn place_vines(level: &mut FeatureLevel<'_>, random: &mut Random, hat: BlockPos)
     if !is_air(level.block(pos)) {
         return;
     }
-    let mut goal = random.next_int_in_range(1, 5);
-    if random.next_int_bounded(7) == 0 {
-        goal *= 2;
-    }
+    let goal = sometimes_doubled(random, (1, 5), 7);
     for height in 0..=goal {
         if is_air(level.block(pos)) {
             if height == goal || !is_air(level.block(offset(pos, 0, -1, 0))) {
@@ -293,6 +304,16 @@ fn place_vines(level: &mut FeatureLevel<'_>, random: &mut Random, hat: BlockPos)
     }
 }
 
+/// A length drawn in `low..=high`, then doubled on a one in `rarity` draw.
+fn sometimes_doubled(random: &mut Random, (low, high): (i32, i32), rarity: i32) -> i32 {
+    let length = random.next_int_in_range(low, high);
+    if random.next_int_bounded(rarity) == 0 {
+        length * 2
+    } else {
+        length
+    }
+}
+
 impl Placer for HugeFungus {
     fn place(
         &self,
@@ -304,17 +325,13 @@ impl Placer for HugeFungus {
         if name(level.block(offset(origin, 0, -1, 0))) != name(self.base) {
             return false;
         }
-        let mut height = random.next_int_in_range(4, 13);
-        if random.next_int_bounded(12) == 0 {
-            height *= 2;
-        }
-        if !self.planted && origin.y + height + 1 >= context.heights.height {
+        let ceiling = context.heights.height;
+        let Some((stem_height, wide_stem)) = self.draw_shape(random, origin.y, ceiling) else {
             return false;
-        }
-        let huge = !self.planted && random.next_float() < 0.06;
+        };
         level.set_block(origin, 0, UPDATE_NONE);
-        self.place_stem(level, random, origin, height, huge);
-        self.build_cap(level, random, origin, height, huge);
+        self.place_stem(level, random, origin, stem_height, wide_stem);
+        self.build_cap(level, random, origin, stem_height, wide_stem);
         true
     }
 }

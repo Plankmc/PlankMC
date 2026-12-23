@@ -102,7 +102,7 @@ impl Session {
     fn new(block: &str) -> Self {
         Self {
             world: world_with(block),
-            random: DropRandom::new(1, 1),
+            random: DropRandom::new(1),
             dig: DigState::new(START),
         }
     }
@@ -251,7 +251,7 @@ fn a_tool_shatters_a_decorated_pot() {
         world.put_block_entity(POS, entity);
         Session {
             world,
-            random: DropRandom::new(1, 1),
+            random: DropRandom::new(1),
             dig: DigState::new(START),
         }
     }
@@ -602,7 +602,7 @@ fn creative_break_of_an_upper_door_half_drops_nothing() {
     let hand = ItemStack::EMPTY;
     let mut s = Session {
         world: MemoryWorld::new(),
-        random: DropRandom::new(1, 1),
+        random: DropRandom::new(1),
         dig: DigState::new(START),
     };
     let upper = door("minecraft:oak_door", &mut s.world, POS);
@@ -635,7 +635,7 @@ fn survival_upper_door_half_takes_the_lower_one_with_its_drop() {
     // No door needs a tool in 26.3 (not even iron), so in survival the lower half is
     // destroyed by its shape update after the removal, with drops.
     let hand = ItemStack::EMPTY;
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     let d = digger(GameMode::Survival, &hand);
     let mut world = MemoryWorld::new();
     let upper = door("minecraft:iron_door", &mut world, POS);
@@ -659,7 +659,7 @@ fn creative_break_of_a_bed_foot_drops_nothing() {
     let head = BlockPos::new(POS.x, POS.y, POS.z + 1);
     world.put(POS, with(bed, "part", "foot"));
     world.put(head, with(bed, "part", "head"));
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     let d = digger(GameMode::Creative, &hand);
     let mut out = DigOutcome::default();
     assert!(destroy_block(&mut world, &mut random, &d, POS, &mut out));
@@ -693,7 +693,7 @@ fn creative_break_of_an_upper_dripleaf_or_pitcher_half_drops_nothing() {
         world.put(below, state(soil));
         world.put(POS, with(plant, "half", "lower"));
         world.put(upper, with(plant, "half", "upper"));
-        let mut random = DropRandom::new(1, 1);
+        let mut random = DropRandom::new(1);
         let d = digger(GameMode::Creative, &hand);
         let mut out = DigOutcome::default();
         assert!(destroy_block(&mut world, &mut random, &d, upper, &mut out));
@@ -731,7 +731,7 @@ fn breaking_fire_sends_1009_and_no_break_particles() {
         let mut world = MemoryWorld::new();
         world.put(below, state(soil));
         world.put(POS, state(fire));
-        let mut random = DropRandom::new(1, 1);
+        let mut random = DropRandom::new(1);
         let d = digger(mode, &hand);
         let mut out = DigOutcome::default();
         assert!(destroy_block(&mut world, &mut random, &d, POS, &mut out));
@@ -765,7 +765,7 @@ fn creative_break_of_a_piston_head_destroys_the_base_without_drops() {
     let hand = ItemStack::EMPTY;
     let mut world = MemoryWorld::new();
     let head = extended_piston(&mut world, "minecraft:sticky_piston");
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     let d = digger(GameMode::Creative, &hand);
     let mut out = DigOutcome::default();
     assert!(destroy_block(&mut world, &mut random, &d, head, &mut out));
@@ -788,7 +788,7 @@ fn survival_break_of_a_piston_head_drops_the_base() {
     let hand = ItemStack::EMPTY;
     let mut world = MemoryWorld::new();
     let head = extended_piston(&mut world, "minecraft:piston");
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     let d = digger(GameMode::Survival, &hand);
     let mut out = DigOutcome::default();
     assert!(destroy_block(&mut world, &mut random, &d, head, &mut out));
@@ -1047,7 +1047,7 @@ mod hooks {
             world.add_player(facts);
             let hand = stack(hand_name);
             let d = digger(GameMode::Survival, &hand);
-            let mut random = DropRandom::new(1, 1);
+            let mut random = DropRandom::new(1);
             let mut out = DigOutcome::default();
             assert!(
                 destroy_block(&mut world, &mut random, &d, string_a, &mut out),
@@ -1135,7 +1135,7 @@ fn mined_statistic_needs_the_correct_tool_and_no_creative() {
         world.context().award = Box::new(recording.clone());
         let hand = tool.map_or(ItemStack::EMPTY, stack);
         let d = digger(mode, &hand);
-        let mut random = DropRandom::new(1, 1);
+        let mut random = DropRandom::new(1);
         let mut out = DigOutcome::default();
         assert!(destroy_block(&mut world, &mut random, &d, POS, &mut out));
         assert_eq!(world.state(POS), 0, "{block} removed");
@@ -1198,4 +1198,63 @@ fn debug_stick_selects_instead_of_breaking() {
     assert_eq!(key, "item.minecraft.debug_stick.select");
     assert_eq!(args, ["half", "bottom"]);
     assert_eq!(s.block(), state("minecraft:oak_stairs"));
+}
+
+/// A pending delayed destroy takes the tick even while another block is being dug.
+#[test]
+fn a_delayed_destroy_goes_before_the_block_being_dug() {
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = Session::new("minecraft:stone");
+    let other = BlockPos::new(1, 64, 2);
+    s.world.put(other, state("minecraft:stone"));
+    s.act(&d, DigAction::Start);
+    s.tick(&d, START + 60);
+    s.act(&d, DigAction::Stop);
+    s.dig
+        .handle(&mut s.world, &mut s.random, &d, DigAction::Start, other, 1);
+    assert!(s.dig.has_delayed_destroy() && s.dig.is_destroying());
+    events(&mut s.world);
+    s.tick(&d, START + 61);
+    assert!(level_events(&events(&mut s.world)).is_empty());
+    // The delayed block vanishes: that tick only drops the delayed destroy.
+    s.world.put(POS, 0);
+    s.tick(&d, START + 62);
+    assert!(!s.dig.has_delayed_destroy());
+    assert!(events(&mut s.world).is_empty());
+    s.tick(&d, START + 63);
+    assert_eq!(level_events(&events(&mut s.world)).len(), 1);
+}
+
+#[test]
+fn digging_a_vanished_block_clears_the_overlay() {
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = Session::new("minecraft:stone");
+    s.act(&d, DigAction::Start);
+    events(&mut s.world);
+    s.world.put(POS, 0);
+    s.tick(&d, START + 1);
+    assert!(!s.dig.is_destroying());
+    let seen = events(&mut s.world);
+    assert_eq!(destructions(&seen), [-1]);
+    assert!(level_events(&seen).is_empty());
+}
+
+#[test]
+fn a_new_crack_stage_goes_before_the_tick_particles() {
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = Session::new("minecraft:stone");
+    s.act(&d, DigAction::Start);
+    events(&mut s.world);
+    s.tick(&d, START + 14);
+    let seen = events(&mut s.world);
+    assert!(matches!(
+        seen[..],
+        [
+            WorldEvent::BlockDestruction { progress: 1, .. },
+            WorldEvent::LevelEvent { .. }
+        ]
+    ));
 }

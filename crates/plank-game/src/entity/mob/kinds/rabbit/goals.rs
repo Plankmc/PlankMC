@@ -3,6 +3,7 @@
 
 use plank_types::{BlockPos, Vec3};
 
+use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::control::DEFAULT_MAX_HEAD_X_ROT;
 use crate::entity::ai::goal::animal::PanicGoal;
@@ -10,6 +11,7 @@ use crate::entity::ai::goal::movement::AvoidEntityGoal;
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::ai::goal::{Flags, JUMP, MOVE, reduced_tick_delay};
 use crate::entity::mob::kinds::rabbit::RabbitVariant;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The rabbit's own goals.
 #[derive(Debug, Clone, PartialEq)]
@@ -485,6 +487,12 @@ impl RaidGardenGoal {
                 let next = carrot_at(age - 1);
                 cx.mob
                     .set_block(crops, next, crate::world::flags::UpdateFlags::CLIENTS);
+                let context = GameEventContext::of(EntityRef::Stored(cx.mob.id));
+                cx.mob.world.post_game_event(
+                    GameEvent::BLOCK_CHANGE,
+                    block_center(crops),
+                    &context,
+                );
                 let silent = cx.mob.base().silent;
                 crate::world::destroy_particles_event(cx.mob.world, silent, crops, state);
             }

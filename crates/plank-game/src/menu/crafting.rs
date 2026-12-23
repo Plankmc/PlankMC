@@ -276,15 +276,15 @@ impl CraftingLogic {
             return ItemStack::EMPTY;
         }
         let clicked = stack.clone();
-        let moved = if (10..46).contains(&index) {
-            move_item_stack_to(core, access, out, &mut stack, 1, 10, false)
-                || if index < 37 {
-                    move_item_stack_to(core, access, out, &mut stack, 37, 46, false)
-                } else {
-                    move_item_stack_to(core, access, out, &mut stack, 10, 37, false)
-                }
-        } else {
-            move_item_stack_to(core, access, out, &mut stack, 10, 46, false)
+        let mut send_to = |first, past_last| {
+            move_item_stack_to(core, access, out, &mut stack, first, past_last, false)
+        };
+        let moved = match index {
+            // Main rows and hotbar: the grid first, else the other of the two.
+            10..37 => send_to(1, 10) || send_to(37, 46),
+            37..46 => send_to(1, 10) || send_to(10, 37),
+            // The grid: anywhere in the inventory.
+            _ => send_to(10, 46),
         };
         if !moved {
             return ItemStack::EMPTY;
@@ -528,4 +528,65 @@ pub fn handle_placement(
     };
     logic.slots_changed(core, &mut access, out);
     Some(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::menu::click::ClickInput;
+    use crate::menu::workstation::WorkContext;
+    use crate::menu::workstation::harness::{Harness, stack};
+
+    fn table() -> Harness {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let book = CraftingContext::new(RecipeBook::new(crate::recipe::manager()));
+        let menu = crafting_table_menu(1, book);
+        Harness::new(menu, WorkContext::new(0, false, 0, 1), 0)
+    }
+
+    fn fill_grid(h: &mut Harness) {
+        for i in 0..9 {
+            h.put(i, stack("minecraft:dirt", 64));
+        }
+    }
+
+    /// Menu slot 10 is inventory slot 9 (main), 37 is inventory slot 0 (hotbar) and grid
+    /// slot 1 is local slot 0.
+    #[test]
+    fn table_quick_move_tries_the_grid_then_the_other_half() {
+        let mut h = table();
+        h.give(9, stack("minecraft:stone", 3));
+        h.click(10, 0, ClickInput::QuickMove);
+        assert_eq!(h.local(0).count(), 3);
+        h.give(0, stack("minecraft:cobblestone", 2));
+        h.click(37, 0, ClickInput::QuickMove);
+        assert_eq!(h.local(1).count(), 2);
+        // Out of the grid: the inventory, main first.
+        h.click(1, 0, ClickInput::QuickMove);
+        assert_eq!(h.slot(10).count(), 3);
+
+        let mut h = table();
+        fill_grid(&mut h);
+        h.give(9, stack("minecraft:stone", 3));
+        h.click(10, 0, ClickInput::QuickMove);
+        assert_eq!(h.slot(37).count(), 3, "main falls back to the hotbar");
+        h.click(37, 0, ClickInput::QuickMove);
+        assert_eq!(h.slot(10).count(), 3, "the hotbar falls back to main");
+    }
+
+    #[test]
+    fn a_partial_table_quick_move_keeps_the_rest_without_a_fallback() {
+        let mut h = table();
+        fill_grid(&mut h);
+        h.put(0, stack("minecraft:stone", 60));
+        h.give(9, stack("minecraft:stone", 10));
+        let player = h.player.clone();
+        let moved = h.with_logic(|core, logic, access| {
+            logic.quick_move_stack(core, access, &player, 10, &mut MenuOutput::default())
+        });
+        assert_eq!(moved.count(), 10);
+        assert_eq!(h.local(0).count(), 64);
+        assert_eq!(h.slot(10).count(), 6);
+        assert!(h.slot(37).is_empty());
+    }
 }

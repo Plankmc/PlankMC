@@ -4,9 +4,8 @@
 //!
 //! * `useItemOn` with glowstone below 4 charges adds one (`charges + 1` with flags 3, the
 //!   `block.respawn_anchor.charge` sound at the centre, one glowstone used unless creative).
-//!   Vanilla passes the main hand's click when the off hand holds the glowstone; the rules here
-//!   do not see the other hand, so such a click goes on to the empty-hand use (a deviation of
-//!   that rare case: an anchor with charges then explodes instead of charging).
+//!   A main-hand click without glowstone is passed on when the off hand holds it
+//!   ([`leaves_to_off_hand`]), so the off hand's click charges.
 //! * `useWithoutItem` of an empty anchor passes. Where anchors work
 //!   (`gameplay/respawn_anchor_works`: the nether) it sets the spawn
 //!   ([`UseReply::SetRespawn`]; the application answers `CONSUME`, without the swing, when
@@ -37,6 +36,16 @@ use crate::world::{BlockWorld, Direction, remove_block};
 pub const MAX_CHARGES: i32 = 4;
 /// The explosion's power.
 const EXPLOSION_POWER: f32 = 5.0;
+
+/// Whether a main-hand click on `state` without fuel is passed on to the off hand:
+/// `useItemOn` answers `PASS` when the off hand holds glowstone and the anchor takes a charge
+/// (a main hand holding glowstone charges it itself).
+pub fn leaves_to_off_hand(state: u16, other_hand: &ItemStack) -> bool {
+    name(state) == "minecraft:respawn_anchor"
+        && other_hand.item().name() == "minecraft:glowstone"
+        && !other_hand.is_empty()
+        && get_int(state, "charges").unwrap_or(0) < MAX_CHARGES
+}
 
 /// `RespawnAnchorBlock.useItemOn` (glowstone charges it); `None` for a click it does not
 /// take.
@@ -241,7 +250,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences: None,
             hotbar: None,
         };
         let state = world.state(P);

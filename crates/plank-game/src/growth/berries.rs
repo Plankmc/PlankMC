@@ -14,12 +14,11 @@
 //! * Bone meal on a bush below age 3 (`useItemOn`) passes the click to the item
 //!   ([`use_item_on`]), so the bush grows instead of being harvested.
 //!
-//! The harvest table is not in the extracted loot, so its two pools are written out here;
-//! the one-or-two comes from the table's random sequence `minecraft:harvest/sweet_berry_bush`
-//! (seeded by the world seed, [`UseContext::sequence`]). Item entities spawn only while the
+//! The one-or-two comes from the table's random sequence
+//! `minecraft:harvest/sweet_berry_bush` of the level. Item entities spawn only while the
 //! `block_drops` game rule is on (the positions are drawn either way).
 
-use plank_items::{ItemId, ItemStack};
+use plank_items::ItemStack;
 use plank_types::BlockPos;
 
 use super::crops::{GROWTH_LIGHT, float_chance};
@@ -28,7 +27,6 @@ use crate::blocks::sign::sound_id;
 use crate::interaction::place_context::Hit;
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::loot::pop_resource;
-use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::light::raw_brightness;
@@ -41,9 +39,7 @@ pub const MAX_AGE: i32 = 3;
 pub const HARVESTED_AGE: i32 = 1;
 /// A bush grows on one random tick in this many.
 const GROWTH_ODDS: f32 = 5.0;
-/// The berries' item.
-const BERRIES: &str = "minecraft:sweet_berries";
-/// The random sequence of the harvest table (`harvest/sweet_berry_bush`).
+/// The harvest table, which is also the id of its random sequence.
 pub const HARVEST_SEQUENCE: &str = "minecraft:harvest/sweet_berry_bush";
 /// The harvest's sound.
 const PICK_SOUND: &str = "minecraft:block.sweet_berry_bush.pick_berries";
@@ -78,20 +74,6 @@ pub fn use_item_on(stack: &ItemStack, state: u16) -> Option<UseOutcome> {
         .then(|| UseOutcome::of(InteractionResult::Pass))
 }
 
-/// The stacks of the harvest table for a bush of `age` (2 or 3): one berry at age 3, then a
-/// stack of one or two (`nextInt(2) + 1` from `random`).
-pub fn harvest_drops(age: i32, random: &mut dyn RandomSource) -> Vec<ItemStack> {
-    let Some(berries) = ItemId::from_name(BERRIES) else {
-        return Vec::new();
-    };
-    let mut stacks = Vec::with_capacity(2);
-    if age == MAX_AGE {
-        stacks.push(ItemStack::of(berries, 1));
-    }
-    stacks.push(ItemStack::of(berries, random.next_int_in_range(1, 2)));
-    stacks
-}
-
 /// `SweetBerryBushBlock.useWithoutItem`: the harvest; `None` when the click is not the
 /// bush's (age 0 or 1).
 pub fn use_without_item(
@@ -106,7 +88,9 @@ pub fn use_without_item(
     }
     let pos = hit.pos;
     let block_drops = world.context_ref().rules.block_drops;
-    for stack in harvest_drops(age, context.sequence(HARVEST_SEQUENCE)) {
+    let drops =
+        crate::loot::interact::roll_block_interact(world, HARVEST_SEQUENCE, pos, state, None);
+    for stack in drops {
         if let Some(item) = pop_resource(context.random, pos, stack, block_drops) {
             world.context().events.push(item);
         }
@@ -170,13 +154,14 @@ pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::default_state;
+    use plank_items::ItemId;
     use plank_types::{GameMode, Vec3};
 
     use super::*;
     use crate::blocks::sign::SignEditors;
     use crate::interaction::place_context::{Hand, Placer};
     use crate::interaction::use_on::{ContainerUse, use_item_on as use_on_block};
-    use crate::loot::random::{LegacyRandom, RandomSequences, sequence};
+    use crate::loot::random::{LegacyRandom, RandomSequences, RandomSource, sequence};
     use crate::world::memory::MemoryWorld;
 
     fn s(name: &str) -> u16 {
@@ -189,6 +174,18 @@ mod tests {
 
     /// The bush's position.
     const B: BlockPos = p(8, 64, 8);
+
+    /// The stacks of the harvest table for a bush of `age` (2 or 3), written out as the
+    /// oracle of the roll: one berry at age 3, then `nextInt(2) + 1` from `random`.
+    fn harvest_drops(age: i32, random: &mut dyn RandomSource) -> Vec<ItemStack> {
+        let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
+        let mut stacks = Vec::with_capacity(2);
+        if age == MAX_AGE {
+            stacks.push(ItemStack::of(berries, 1));
+        }
+        stacks.push(ItemStack::of(berries, random.next_int_in_range(1, 2)));
+        stacks
+    }
 
     fn bush(age: i32) -> u16 {
         with_int(s("sweet_berry_bush"), "age", age)
@@ -216,17 +213,6 @@ mod tests {
         stack: &mut ItemStack,
         seed: i64,
     ) -> (UseOutcome, Vec<WorldEvent>) {
-        click_with(world, mode, stack, seed, None)
-    }
-
-    /// [`click`] with the level's loot random sequences in the context.
-    fn click_with(
-        world: &mut MemoryWorld,
-        mode: GameMode,
-        stack: &mut ItemStack,
-        seed: i64,
-        sequences: Option<&mut RandomSequences>,
-    ) -> (UseOutcome, Vec<WorldEvent>) {
         let who = player(mode);
         let mut signs = SignEditors::new();
         let mut random = LegacyRandom::new(seed);
@@ -239,7 +225,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences,
             hotbar: None,
         };
         let hit = Hit {
@@ -349,17 +334,21 @@ mod tests {
     }
 
     /// The harvest: at age 2 one stack of one or two berries, at age 3 one berry and a
-    /// stack of one or two, each popped around the bush's centre; the pick sound with its
+    /// stack of one or two (from the level's harvest sequence), each popped around the
+    /// bush's centre; the pick sound with its
     /// pitch from the level random; age 1 with flags 2; a client-predicted success. Age 0
     /// and 1 pass; bone meal below age 3 passes to the item.
     #[test]
     fn berry_harvest() {
-        let berries = ItemId::from_name(BERRIES).unwrap();
+        let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
         let pick = sound_id(PICK_SOUND).unwrap();
         // Seeds far apart (the first draws of neighbouring seeds lie close together).
         let mut seeds = LegacyRandom::new(42);
         for (age, adventure) in [(2, false), (3, false), (3, true)] {
             let mut counts = [0_u32; 2];
+            // One store across the rounds, as one level keeps it.
+            let mut sequences = RandomSequences::new(0);
+            let mut replayed = sequence(0, HARVEST_SEQUENCE);
             for _ in 0..40 {
                 let seed = seeds.next_long();
                 let mut world = MemoryWorld::new();
@@ -371,7 +360,9 @@ mod tests {
                     GameMode::Survival
                 };
                 let mut hand = ItemStack::EMPTY;
+                std::mem::swap(&mut world.context().loot_sequences, &mut sequences);
                 let (outcome, events) = click(&mut world, mode, &mut hand, seed);
+                std::mem::swap(&mut world.context().loot_sequences, &mut sequences);
                 assert_eq!(
                     outcome.result,
                     InteractionResult::Success(SwingSource::Client)
@@ -381,7 +372,7 @@ mod tests {
 
                 // The expected draws on a copy of the level random.
                 let mut replay = LegacyRandom::new(seed);
-                let mut expected = harvest_drops(age, &mut replay);
+                let mut expected = harvest_drops(age, &mut replayed);
                 let mut spawns = Vec::new();
                 for stack in expected.drain(..) {
                     spawns.push(pop_resource(&mut replay, B, stack, true).unwrap());
@@ -466,19 +457,16 @@ mod tests {
     fn berry_harvest_sequence_and_block_drops() {
         const WORLD_SEED: i64 = 12_345;
         let pick = sound_id(PICK_SOUND).unwrap();
+        // One store across the rounds, as one level keeps it.
         let mut sequences = RandomSequences::new(WORLD_SEED);
         let mut replay_sequence = sequence(WORLD_SEED, HARVEST_SEQUENCE);
         for (round, seed) in [7_i64, 99, 4_242, 1_000_003].into_iter().enumerate() {
             let mut world = MemoryWorld::new();
             world.put(B, bush(3));
             let mut hand = ItemStack::EMPTY;
-            let (_, events) = click_with(
-                &mut world,
-                GameMode::Survival,
-                &mut hand,
-                seed,
-                Some(&mut sequences),
-            );
+            std::mem::swap(&mut world.context().loot_sequences, &mut sequences);
+            let (_, events) = click(&mut world, GameMode::Survival, &mut hand, seed);
+            std::mem::swap(&mut world.context().loot_sequences, &mut sequences);
             let mut level = LegacyRandom::new(seed);
             let mut wanted: Vec<WorldEvent> = harvest_drops(3, &mut replay_sequence)
                 .into_iter()
@@ -504,7 +492,7 @@ mod tests {
         assert!(outcome.result.consumes_action());
         assert_eq!(world.state(B), bush(1));
         let mut level = LegacyRandom::new(5);
-        for stack in harvest_drops(3, &mut level) {
+        for stack in harvest_drops(3, &mut sequence(0, HARVEST_SEQUENCE)) {
             assert!(pop_resource(&mut level, B, stack, true).is_some());
         }
         let pitch = 0.8_f32 + level.next_float() * 0.4_f32;
@@ -518,6 +506,27 @@ mod tests {
                 pitch,
                 except: None,
             }]
+        );
+    }
+
+    /// The harvest table draws from the level's random sequences, the ones `/loot` and
+    /// `/random` use.
+    #[test]
+    fn berry_harvest_draws_from_the_level_sequences() {
+        let mut world = MemoryWorld::new();
+        world.context().loot_sequences = RandomSequences::new(77);
+        world.put(B, bush(3));
+        let mut hand = ItemStack::EMPTY;
+        click(&mut world, GameMode::Survival, &mut hand, 5);
+        let mut fresh = sequence(77, HARVEST_SEQUENCE);
+        let _ = fresh.next_int_bounded(2);
+        assert_eq!(
+            world
+                .context()
+                .loot_sequences
+                .get(HARVEST_SEQUENCE)
+                .next_long(),
+            fresh.next_long()
         );
     }
 }

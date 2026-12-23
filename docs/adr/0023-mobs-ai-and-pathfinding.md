@@ -162,7 +162,8 @@ Paper's EAR 2 is ported exactly for mobs: activation types and ranges per type, 
 boxes, the wake-up budgets refilled per level per tick, the mob immunity chain in Paper's order
 and the leashed-to-player rule. The inactive tick increments `noActionTime`, runs the goal and
 target selectors' every-third full tick and ages an ageable mob one step; no sensing, navigation,
-brain, controls or travel. The clock is `MinecraftServer.currentTick`: Plank's application sets
+controls or travel. Only a villager also thinks in it (Paper's `tickInactiveVillagers`: its brain
+and the rest of its server AI step, then gossip decay). The clock is `MinecraftServer.currentTick`: Plank's application sets
 it from its own loop counter every tick, frozen ticks included, as Paper does, and
 `MemoryWorld::step` counts stepped ticks. Under `/tick freeze` the two servers' loops run on
 their own wall clocks, so exact inactive tick counts are not comparable; suites compare

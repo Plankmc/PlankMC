@@ -387,6 +387,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if cx.mob().living.health == health {
         return InteractionResult::Pass;
     }
+    cx.consume_held();
     let jitter = cx.e().next_float() - cx.e().next_float();
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.iron_golem.repair") {
         cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
@@ -1235,11 +1236,16 @@ fn give_poppy(cx: &mut AiCx<'_, '_>, id: i32) {
         && mob.mob.equipment.get(ANTENNA_SLOT).is_empty()
         && touches
     {
-        let _ = mob
-            .mob
-            .equipment
-            .set(ANTENNA_SLOT, plank_items::ItemStack::of(poppy, 1));
+        let poppy = plank_items::ItemStack::of(poppy, 1);
+        let old = mob.mob.equipment.set(ANTENNA_SLOT, poppy.clone());
         mob.mob.drop_chances.set(ANTENNA_SLOT, 2.0);
+        crate::world::game_event::post_equip_event(
+            &mut *cx.mob.world,
+            EntityRef::Stored(id),
+            ANTENNA_SLOT,
+            &old,
+            &poppy,
+        );
     }
 }
 

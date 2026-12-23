@@ -80,7 +80,7 @@ fn collidable_type(type_id: i32) -> bool {
 }
 
 /// Whether the record reports `canBeCollidedWith`: a boat, or a live shulker.
-fn collidable(entity: &super::Entity) -> bool {
+pub(crate) fn collidable(entity: &super::Entity) -> bool {
     if !entity.base.is_alive() {
         return false;
     }

@@ -32,6 +32,8 @@ pub struct PlayerFactsPart {
     pub saturation: f32,
     /// The experience level.
     pub experience_level: i32,
+    /// The keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
 }
 
 /// What entity predicates read of an entity.
@@ -98,6 +100,10 @@ pub struct EntityFacts {
     pub raider: Option<(bool, bool)>,
     /// A frog's `minecraft:frog/variant` registry key (M11d FR).
     pub frog_variant: Option<&'static str>,
+    /// A chicken's `minecraft:chicken/variant` registry key (the egg it lays).
+    pub chicken_variant: Option<&'static str>,
+    /// A mooshroom's `minecraft:mooshroom/variant` (the mushrooms it is sheared for).
+    pub mooshroom_variant: Option<&'static str>,
 }
 
 impl EntityFacts {
@@ -133,6 +139,8 @@ impl EntityFacts {
             fishing_open_water: None,
             raider: None,
             frog_variant: None,
+            chicken_variant: None,
+            mooshroom_variant: None,
         }
     }
 
@@ -464,8 +472,18 @@ pub fn entity_matches(
     {
         return false;
     }
+    if let Some(expected) = &predicate.mooshroom_variant
+        && entity.mooshroom_variant != Some(expected.as_str())
+    {
+        return false;
+    }
     if let Some(expected) = &predicate.frog_variant
         && entity.frog_variant != Some(expected.as_str())
+    {
+        return false;
+    }
+    if let Some(expected) = &predicate.chicken_variant
+        && entity.chicken_variant != Some(expected.as_str())
     {
         return false;
     }
@@ -502,7 +520,22 @@ fn movement_matches(movement: &MovementPredicate, entity: &EntityFacts) -> bool 
 }
 
 fn player_matches(predicate: &PlayerPredicate, player: &PlayerFactsPart) -> bool {
-    predicate.level.matches(player.experience_level)
+    let input = player.input;
+    let keys = [
+        input.forward,
+        input.backward,
+        input.left,
+        input.right,
+        input.jump,
+        input.sneak,
+        input.sprint,
+    ];
+    predicate
+        .input
+        .iter()
+        .zip(keys)
+        .all(|(wanted, held)| wanted.is_none_or(|wanted| wanted == held))
+        && predicate.level.matches(player.experience_level)
         && predicate.food_level.matches(player.food_level)
         && predicate
             .food_saturation

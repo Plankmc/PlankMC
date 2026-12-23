@@ -152,6 +152,10 @@ pub(in crate::game) struct ChunkBlocks<'a> {
 
 impl<'a> ChunkBlocks<'a> {
     /// A view over `chunks` with `player` as the level's only player.
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "the facts move into the view"
+    )]
     pub(in crate::game) fn new(chunks: &'a ChunkManager, player: Option<PlayerFacts>) -> Self {
         Self {
             chunks,

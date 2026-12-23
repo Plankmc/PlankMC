@@ -213,13 +213,16 @@ fn award_with(
     amount: i32,
     pair_now: bool,
 ) -> Vec<i32> {
-    let mut new = Vec::new();
-    for value in split(amount) {
-        if !try_merge_to_existing(world, pos, value) {
-            new.extend(spawn(world, pos, direction, value, pair_now));
-        }
-    }
-    new
+    // Lazy, one piece at a time: a piece can join the orb an earlier one has just spawned.
+    split(amount)
+        .into_iter()
+        .filter_map(|value| {
+            if try_merge_to_existing(world, pos, value) {
+                return None;
+            }
+            spawn(world, pos, direction, value, pair_now)
+        })
+        .collect()
 }
 
 /// `tryMergeToExisting`: one `nextInt(40)` of the level random, then the first orb in the

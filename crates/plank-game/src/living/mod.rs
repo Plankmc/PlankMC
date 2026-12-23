@@ -63,6 +63,10 @@ pub struct Abilities {
 pub trait LivingCtx {
     /// The entity id of the living entity.
     fn entity_id(&self) -> i32;
+    /// `LivingEntity.stopSleeping`, which `hurtServer` calls on a sleeping body. Nothing for
+    /// a context without sleeping; a player's leaves the bed here and raises
+    /// [`LivingEvent::StoppedSleeping`] for the rest.
+    fn stop_sleeping(&mut self) {}
     /// The level: its rules, environment (difficulty), entity random, block reads and the
     /// entity outbox.
     fn world(&mut self) -> &mut dyn BlockWorld;
@@ -101,6 +105,12 @@ pub trait LivingCtx {
     /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
     /// food consume sounds are skipped for a silent entity.
     fn is_silent(&self) -> bool {
+        false
+    }
+    /// Whether the living entity is sneaking (`Entity.isSteppingCarefully`, the shift
+    /// key for a player): game events in `#ignore_vibrations_sneaking` carry it so
+    /// listeners do not hear them.
+    fn sneaking(&self) -> bool {
         false
     }
     /// `Entity.getSoundSource`: the players category by default; a mob overrides it with its
@@ -344,6 +354,18 @@ pub enum LivingEvent {
     },
     /// The motion changed and must be synced (`hurtMarked`).
     MotionChanged,
+    /// The player's part of `ServerPlayer.stopSleepInBed` after a hurt woke it: the bed is
+    /// already left, the player stands at `pos`. The application sends the wake-up
+    /// animation, announces the level's sleep counts and teleports, before the hurt's
+    /// packets.
+    StoppedSleeping {
+        /// Where the player stands.
+        pos: Vec3,
+        /// Its yaw.
+        yaw: f32,
+        /// Its pitch.
+        pitch: f32,
+    },
     /// Paper's immediate `set_health` after a food change (`FoodLevelChangeEvent`: a food
     /// decrement from exhaustion, also at food 0, and every `FoodData.eat`), sent at once with
     /// the current values; the tick's own check still follows (D28, D30).
@@ -406,6 +428,26 @@ pub enum LivingEvent {
         volume: f32,
         /// Pitch.
         pitch: f32,
+    },
+    /// An inline sound at `pos` (`Holder.Direct`: a resource pack's own event): the direct
+    /// event with its optional fixed range, in `source`, heard by everyone in range, the
+    /// entity itself left out when `except_self`.
+    DirectSound {
+        /// The inline event.
+        sound: crate::world::events::DirectSound,
+        /// Category.
+        source: crate::world::events::SoundSource,
+        /// Where.
+        pos: Vec3,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// The entity itself does not hear it.
+        except_self: bool,
+        /// Played by the level (`level.playSound`, like [`LivingEvent::LevelSound`]) rather
+        /// than by the entity: a silent entity plays it too.
+        level_played: bool,
     },
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).

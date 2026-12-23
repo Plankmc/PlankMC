@@ -24,14 +24,28 @@ mod debug_level;
 mod dimension;
 /// The end's dragon fight without the dragon (M12, D3).
 mod end;
+/// Leaving the end towards a respawn position in unloaded chunks.
+mod end_exit;
+/// The shared game event helpers: the player post and the capture.
+mod game_events_helpers;
+/// Game events posted for interactions, containers and leashes.
+mod game_events_interact;
+/// Game events posted for item use, placing and commands.
+mod game_events_items;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
+/// Items used by hand through the real use packets.
+mod hand_use;
 /// The `set_jigsaw_block` packet (jigsaw blocks).
 mod jigsaw_blocks;
+/// A leash whose holder leaves, dies or changes dimension.
+mod leash_holder;
 /// The nether and the end beside the overworld (M12).
 pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
+/// What a caught panic leaves behind across levels.
+mod panic;
 /// Plugin hooks and channels (ADR 0022).
 mod plugins;
 /// Portal travel (M12 Q2).
@@ -39,6 +53,7 @@ mod portal;
 /// The tag queries of the F3+I debug screen.
 mod query;
 /// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
+mod sleep_wake;
 mod spawn_prep;
 /// The `set_structure_block` packet (structure blocks).
 mod structure_blocks;
@@ -1956,7 +1971,7 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         state.level_blocks().state(head_pos),
         "occupied"
     ));
-    // A save while sleeping writes the bed (SleepingX/Y/Z); the counter is not saved.
+    // A save while sleeping writes the bed (sleeping_pos); the counter is not saved.
     let raw = state
         .players
         .get(&1)
@@ -1966,12 +1981,8 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         .raw
         .unwrap();
     assert_eq!(
-        (
-            raw.int("SleepingX"),
-            raw.int("SleepingY"),
-            raw.int("SleepingZ")
-        ),
-        (Some(head_pos.x), Some(head_pos.y), Some(head_pos.z))
+        raw.int_array("sleeping_pos"),
+        Some(&[head_pos.x, head_pos.y, head_pos.z][..])
     );
 
     // 100 sleeping ticks make the player deep asleep; the next tick's level check skips the
@@ -2022,14 +2033,7 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         .unwrap()
         .raw
         .unwrap();
-    assert_eq!(
-        (
-            raw.int("SleepingX"),
-            raw.int("SleepingY"),
-            raw.int("SleepingZ")
-        ),
-        (None, None, None)
-    );
+    assert_eq!(raw.int_array("sleeping_pos"), None);
     // The weather cycle restarted: the rain flags and timers are cleared.
     let weather = state.world.level_state.weather().snapshot();
     assert!(!weather.raining, "{weather:?}");
@@ -2319,16 +2323,15 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
     });
 }
 
-/// A sleeping player's stored document puts them back in the bed on join: the sleeping
-/// position is restored with a zero timer and counter, and the pose is the sleeping one
-/// (`Player.readAdditionalSaveData`; the sleep counter is not saved).
+/// `ServerPlayer.readAdditionalSaveData` wakes a player saved asleep before it joins.
 #[test]
-fn a_sleeping_player_reloads_in_their_bed() {
+fn a_player_saved_asleep_joins_awake() {
     let (mut state, storage, rx) = state(2);
     let mut raw = plank_nbt::Compound::new();
-    raw.insert("SleepingX", 10);
+    // The keys an older save used; the official data fix turns them into `sleeping_pos`.
+    raw.insert("SleepingX", 0);
     raw.insert("SleepingY", 64);
-    raw.insert("SleepingZ", -5);
+    raw.insert("SleepingZ", 0);
     storage.script_player(
         uuid_of("Alex"),
         PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
@@ -2338,11 +2341,8 @@ fn a_sleeping_player_reloads_in_their_bed() {
     );
     join(&mut state, &storage, &rx, 1, "Alex");
     let player = state.players.get(&1).unwrap();
-    let sleep = player.sleeping().unwrap();
-    assert_eq!(sleep.pos, BlockPos::new(10, 64, -5));
-    assert_eq!(sleep.timer, 0);
-    assert_eq!(player.sleep_counter(), 0);
-    assert_eq!(format!("{:?}", player.pose()), "Sleeping");
+    assert!(player.sleeping().is_none());
+    assert_eq!(format!("{:?}", player.pose()), "Standing");
 }
 
 /// After a panic while handling a message the player behind it is kicked and removed

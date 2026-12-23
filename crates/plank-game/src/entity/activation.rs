@@ -2,8 +2,8 @@
 //! activation type, refreshed every tick; the 200-tick first-tick immunity; immunity checks
 //! every 20 ticks; items' full tick when `(tick_count + id) % 4 == 0` and inactive ticks
 //! otherwise; TNT and falling blocks never throttled; the "temporarily active" self-move
-//! cancel for non-items; the piston keep-alive (20 ticks). Paper's settings are hard-wired to
-//! their defaults (D2).
+//! cancel for non-items; the piston keep-alive (20 ticks) and the slime block's (10). Paper's
+//! settings are hard-wired to their defaults (D2).
 //!
 //! # Model
 //!
@@ -12,7 +12,8 @@
 //! and, per entity id, `activatedTick`, `activatedImmunityTick` and `isTemporarilyActive`
 //! ([`EntityActivation`]). Each entity tick of the level runs, in vanilla's order:
 //!
-//! 1. once per stepped tick, before the tick list, [`ActivationState::activate`]
+//! 1. once per server tick, a frozen one too, before the tick list,
+//!    [`ActivationState::activate`]
 //!    (`ActivationRange.activateEntities`): every player's box inflated by each activation
 //!    type's range on the lateral axes and by the level height vertically; an entity whose box
 //!    meets the box of its own type is active through this server tick. The test is a box test
@@ -28,14 +29,26 @@
 //!    move of exactly its motion is then cancelled, [`ActivationState::cancels_self_move`]).
 //!
 //! An inactive entity runs its kind's inactive tick instead (items: pickup delay, age,
-//! despawn; mobs: `crate::entity::mob::tick::inactive_tick`); that is the kind's code.
+//! despawn; clouds: their end; mobs: `crate::entity::mob::tick::inactive_tick`, in which a
+//! villager still thinks); that is the kind's code. Orbs, static entities, fangs and the other
+//! kinds do nothing.
+//!
+//! # Projectiles
+//!
+//! Arrows, spectral arrows, llama spit, shulker bullets and fishing hooks are throttled like
+//! other misc entities; throwables, fireballs, wind charges, wither skulls, firework rockets,
+//! eyes of ender and tridents never are ([`always_active`]). An arrow is pushed by fluids only
+//! while it is not stuck, and a resting arrow that is not stuck stays active (1). An inactive
+//! tick does nothing, except that a stuck `minecraft:arrow` (not a spectral one) counts its
+//! despawn `life` and a firework rocket riding an inactive vehicle ages and explodes
+//! (`crate::entity::projectile::inactive_tick`).
 //!
 //! # Mobs (M11a design D12)
 //!
 //! A mob is checked with [`ActivationState::check_mob`] on its [`MobActivationFacts`]: a mob
 //! leashed to a player is always active, and its immunities ([`mob_immunity`]) follow Paper's
 //! chain for mobs, starting with the per-level wake-up budgets
-//! ([`ActivationState::wakeups`], refilled by one per stepped tick in
+//! ([`ActivationState::wakeups`], refilled by one per server tick in
 //! [`ActivationState::activate`]).
 //!
 //! The state also keeps Paper's per-entity collision counter (`numCollisions`, the cap of
@@ -60,6 +73,11 @@ use plank_types::Vec3;
 use rustc_hash::FxHashMap;
 
 use super::EntityBase;
+use super::ai::brain::activity::Activity as BrainActivity;
+use super::ai::brain::memory::MemoryId;
+use super::mob::kinds::is_animal;
+use super::mob::kinds::llama::{LlamaData, llama_of};
+use super::mob::species::Species;
 use crate::world::BlockWorld;
 
 /// `entity-activation-range.misc-activation-range`.
@@ -80,6 +98,15 @@ pub const FLYING_MONSTERS_RANGE: i32 = 32;
 pub const FIRST_TICK_IMMUNITY: i32 = 200;
 /// Ticks a piston keeps a moved entity active.
 pub const PISTON_KEEP_ALIVE: i32 = 20;
+/// Ticks a slime block moving at an entity keeps it active.
+pub const SLIME_KEEP_ALIVE: i32 = 10;
+/// Spigot's `villagers-work-immunity-after` and `-for`.
+pub const VILLAGER_WORK_AFTER: i64 = 100;
+/// See [`VILLAGER_WORK_AFTER`].
+pub const VILLAGER_WORK_FOR: i64 = 20;
+/// The immunity of a villager in a panic, raid or hiding activity
+/// (`villagers-active-for-panic`).
+pub const VILLAGER_PANIC_FOR: i64 = 100;
 /// Server ticks between two immunity checks of an inactive entity.
 pub const IMMUNITY_CHECK_PERIOD: i64 = 20;
 /// `wake-up-inactive.animals-max`, `-every` and `-for`.
@@ -285,6 +312,10 @@ impl Default for EntityActivation {
 
 /// What the activation check reads from an entity at its tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the entity"
+)]
 pub struct ActivationFacts {
     /// The entity id.
     pub id: i32,
@@ -296,6 +327,8 @@ pub struct ActivationFacts {
     pub alive: bool,
     /// `PortalCooldown`.
     pub portal_cooldown: i32,
+    /// `portalProcess != null && !portalProcess.hasExpired()`.
+    pub in_portal: bool,
     /// `remainingFireTicks`.
     pub remaining_fire_ticks: i32,
     /// `onGround`.
@@ -304,11 +337,14 @@ pub struct ActivationFacts {
     pub in_water: bool,
     /// `deltaMovement`.
     pub motion: Vec3,
+    /// `isInGround()` of an arrow (spectral arrows and tridents too); `None` for the rest.
+    pub arrow_in_ground: Option<bool>,
 }
 
 impl ActivationFacts {
-    /// The facts of the entity whose common fields are `base` (after its `commonTick`).
-    /// Every entity M10 simulates is pushed by fluids, so "in water" is `wasTouchingWater`.
+    /// The facts of the entity whose common fields are `base` (after its `commonTick`),
+    /// taking it to be pushed by fluids, so "in water" is `wasTouchingWater`; the caller
+    /// clears it for a kind that is not.
     pub fn of(base: &EntityBase) -> Self {
         Self {
             id: base.id,
@@ -316,10 +352,29 @@ impl ActivationFacts {
             tick_count: base.tick_count,
             alive: base.is_alive(),
             portal_cooldown: base.portal_cooldown,
+            in_portal: base.portal.is_some_and(|process| !process.has_expired()),
             remaining_fire_ticks: base.remaining_fire_ticks,
             on_ground: base.on_ground,
             in_water: base.physics.in_water,
             motion: base.motion,
+            arrow_in_ground: None,
+        }
+    }
+
+    /// The facts of the stored `entity`: [`of`](Self::of) its base, with what an arrow adds
+    /// (a stuck arrow is not pushed by fluids).
+    pub fn of_entity(entity: &super::Entity) -> Self {
+        let facts = Self::of(&entity.base);
+        let super::EntityKind::Projectile(projectile) = &entity.kind else {
+            return facts;
+        };
+        match projectile.kind.arrow() {
+            Some(arrow) => Self {
+                in_water: facts.in_water && !arrow.in_ground,
+                arrow_in_ground: Some(arrow.in_ground),
+                ..facts
+            },
+            None => facts,
         }
     }
 }
@@ -343,7 +398,7 @@ impl Activity {
     }
 }
 
-/// `checkEntityImmunities` for the entity kinds M10 simulates (no mobs, no arrows): the ticks
+/// `checkEntityImmunities` for the entities that are no mobs: the ticks
 /// of immunity to grant, or −1 for none. Paper's inactive wake-ups apply to villagers, animals,
 /// monsters and flying monsters only.
 pub fn immunity(facts: &ActivationFacts, entity: &EntityActivation, server_tick: i64) -> i64 {
@@ -364,6 +419,9 @@ pub fn immunity(facts: &ActivationFacts, entity: &EntityActivation, server_tick:
     if flies(facts.type_id) && !facts.on_ground {
         return 10;
     }
+    if facts.arrow_in_ground == Some(false) {
+        return 1;
+    }
     // SPIGOT-6644: orbs keep their 20-tick target refresh.
     if is_orb(facts.type_id) {
         return 20;
@@ -381,8 +439,7 @@ pub fn immunity(facts: &ActivationFacts, entity: &EntityActivation, server_tick:
 pub struct MobActivationFacts {
     /// The common facts.
     pub base: ActivationFacts,
-    /// Leashed to a player (always active). The leash behaviour lands in M11d, so this is
-    /// false until then.
+    /// Leashed to a player (always active).
     pub leashed_to_player: bool,
     /// At its last climbable position (`blockPosition().equals(lastClimbablePos)`).
     pub at_last_climbable: bool,
@@ -402,21 +459,45 @@ pub struct MobActivationFacts {
     pub target_goal_running: bool,
     /// An ignited creeper (M11b CS).
     pub ignited_creeper: bool,
+    /// A bee whose anger has not ended.
+    pub angry_bee: bool,
+    /// A villager whose brain has the hide, pre-raid, raid or panic activity active.
+    pub panicking_villager: bool,
+    /// A villager whose brain has the work activity active.
+    pub working_villager: bool,
+    /// A llama in a caravan.
+    pub llama_in_caravan: bool,
+    /// A sheared sheep.
+    pub sheared_sheep: bool,
 }
 
 impl MobActivationFacts {
-    /// The facts of the stored mob `entity` (after its `commonTick`); `None` for another
-    /// kind.
-    pub fn of(entity: &super::Entity) -> Option<Self> {
+    /// The facts of the stored mob `entity` (after its `commonTick`) at `game_time`;
+    /// `None` for another kind. A leash holder is another entity, so
+    /// [`leashed_to_player`](Self::leashed_to_player) is the caller's ([`is_active`]).
+    pub fn of(entity: &super::Entity, game_time: i64) -> Option<Self> {
         let super::EntityKind::Mob(mob) = &entity.kind else {
             return None;
         };
         let base = &entity.base;
         let living = &mob.living;
         let in_love = mob.mob.ageable.is_some_and(|a| a.in_love > 0);
+        let brain = mob.ai.as_ref().and_then(|ai| ai.brain.as_deref());
+        // `getTarget`: these brain mobs answer with their attack target memory; the
+        // others keep it in the mob's own field.
+        let has_target = match mob.species {
+            Species::Warden(_) | Species::Breeze(_) | Species::Frog(_) | Species::Axolotl(_) => {
+                brain.is_some_and(|b| b.memories.entity(MemoryId::AttackTarget).is_some())
+            }
+            _ => mob.mob.target.is_some(),
+        };
+        let villager_brain = brain.filter(|_| matches!(mob.species, Species::Villager(_)));
+        let active = |activity| villager_brain.is_some_and(|b| b.is_active(activity));
+        let pushed = mob.species.is_pushed_by_fluid() && !mob.species.is_water_creature();
         Some(Self {
             base: ActivationFacts {
                 alive: base.is_alive() && living.health > 0.0,
+                in_water: base.physics.in_water && pushed,
                 ..ActivationFacts::of(base)
             },
             leashed_to_player: false,
@@ -425,13 +506,28 @@ impl MobActivationFacts {
             hurt: living.hurt_time > 0,
             has_effects: !living.effects.is_empty(),
             freezing: base.ticks_frozen > 0,
-            has_target: mob.mob.target.is_some(),
-            animal_baby_or_in_love: mob.species.is_ageable() && (mob.is_baby() || in_love),
+            has_target,
+            animal_baby_or_in_love: is_animal(&mob.species) && (mob.is_baby() || in_love),
             target_goal_running: mob.ai.as_ref().is_some_and(|ai| ai.targets.has_running()),
             ignited_creeper: matches!(
                 &mob.species,
-                super::mob::species::Species::Creeper(creeper) if creeper.ignited
+                Species::Creeper(creeper) if creeper.ignited
             ),
+            angry_bee: matches!(
+                &mob.species,
+                Species::Bee(bee) if bee.anger.end_time > 0 && bee.anger.end_time > game_time
+            ),
+            panicking_villager: [
+                BrainActivity::Hide,
+                BrainActivity::PreRaid,
+                BrainActivity::Raid,
+                BrainActivity::Panic,
+            ]
+            .into_iter()
+            .any(active),
+            working_villager: active(BrainActivity::Work),
+            llama_in_caravan: llama_of(mob).is_some_and(LlamaData::in_caravan),
+            sheared_sheep: matches!(&mob.species, Species::Sheep(sheep) if sheep.sheared),
         })
     }
 }
@@ -457,8 +553,14 @@ fn inactive_wakeup(
 
 /// `checkEntityImmunities` for a mob (design D12), in Paper's order: the wake-up budget, fire
 /// 2, the piston keep-alive 1, in water 100 (not for water types), airborne or moving 100,
-/// climbing / jumping / hurt / any effect / freezing 1, a target 20, an animal that is a baby
-/// or in love 5, a running target goal 0; else −1. `wakeups` are the level's budgets.
+/// climbing / jumping / hurt / any effect / freezing 1, a target 20, an angry bee 20, a
+/// villager in panic 100, a villager at work that has been outside for 100 ticks 20, a llama
+/// in a caravan 1, an animal that is a baby or in love 5, a sheared sheep 1, an ignited
+/// creeper 20, a running target goal 0; else −1. `wakeups` are the level's budgets.
+///
+/// Paper also keeps a bee active whose moving target is its hive or flower. The moving
+/// target is only ever set by the move-to-block goal, which no bee has, so that rule never
+/// answers.
 pub fn mob_immunity(
     facts: &MobActivationFacts,
     entity: &EntityActivation,
@@ -491,9 +593,23 @@ pub fn mob_immunity(
     if facts.has_target {
         return 20;
     }
-    // Bees, villagers, llamas and sheared sheep have no species yet.
+    if facts.angry_bee {
+        return 20;
+    }
+    if facts.panicking_villager {
+        return VILLAGER_PANIC_FOR;
+    }
+    if facts.working_villager && server_tick - entity.activated_tick >= VILLAGER_WORK_AFTER {
+        return VILLAGER_WORK_FOR;
+    }
+    if facts.llama_in_caravan {
+        return 1;
+    }
     if facts.animal_baby_or_in_love {
         return 5;
+    }
+    if facts.sheared_sheep {
+        return 1;
     }
     if facts.ignited_creeper {
         return 20;
@@ -595,7 +711,7 @@ impl ActivationState {
         }
     }
 
-    /// `ActivationRange.activateEntities` for one stepped tick: `players` are the players'
+    /// `ActivationRange.activateEntities` for one server tick: `players` are the players'
     /// boxes, `candidates` the entities of the level as `(id, type id, box)`. The largest range
     /// is capped by `simulation_distance`; the vertical inflation is the level height
     /// `height`.
@@ -682,6 +798,7 @@ impl ActivationState {
             || facts.tick_count < FIRST_TICK_IMMUNITY
             || !facts.alive
             || facts.portal_cooldown > 0
+            || facts.in_portal
         {
             return Activity::Active;
         }
@@ -719,6 +836,7 @@ impl ActivationState {
             || base.tick_count < FIRST_TICK_IMMUNITY
             || !base.alive
             || base.portal_cooldown > 0
+            || base.in_portal
             || facts.leashed_to_player
         {
             return Activity::Active;
@@ -751,7 +869,12 @@ impl ActivationState {
     /// The piston keep-alive (`Entity.move` with `MoverType.PISTON`): active and immune for
     /// the next [`PISTON_KEEP_ALIVE`] server ticks.
     pub fn keep_alive(&mut self, id: i32) {
-        let until = self.server_tick + i64::from(PISTON_KEEP_ALIVE);
+        self.keep_alive_for(id, PISTON_KEEP_ALIVE);
+    }
+
+    /// Active and immune for at least the next `ticks` server ticks.
+    pub fn keep_alive_for(&mut self, id: i32, ticks: i32) {
+        let until = self.server_tick + i64::from(ticks);
         let entry = self.entities.entry(id).or_default();
         entry.activated_tick = entry.activated_tick.max(until);
         entry.immunity_tick = entry.immunity_tick.max(until);
@@ -797,12 +920,35 @@ pub fn update_activation(world: &mut dyn BlockWorld) {
 /// [`ActivationState::check`] on the record's [`ActivationFacts`], or
 /// [`ActivationState::check_mob`] on a mob's [`MobActivationFacts`]); an unknown id is active.
 pub fn is_active(world: &mut dyn BlockWorld, id: i32) -> bool {
-    let store = &mut world.context().entities;
-    if let Some(facts) = store.get(id).and_then(MobActivationFacts::of) {
+    let game_time = world.game_time();
+    let entities = &world.context_ref().entities;
+    if let Some(mut facts) = entities
+        .get(id)
+        .and_then(|entity| MobActivationFacts::of(entity, game_time))
+    {
+        facts.leashed_to_player = leashed_to_player(world.as_dyn(), id);
+        let store = &mut world.context().entities;
         return store.activation.check_mob(&facts).runs_full_tick();
     }
+    let store = &mut world.context().entities;
     store.check_activation(id).runs_full_tick()
 }
 
+/// `getLeashHolder() instanceof Player` of the stored mob `id`.
+fn leashed_to_player(world: &dyn BlockWorld, id: i32) -> bool {
+    let holder = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(super::EntityKind::Mob(mob)) => mob
+            .mob
+            .leash
+            .as_ref()
+            .and_then(super::leash::LeashData::holder)
+            .and_then(super::leash::Holder::entity),
+        _ => None,
+    };
+    holder.is_some_and(|uuid| world.players().iter().any(|player| player.uuid == uuid))
+}
+
+#[cfg(test)]
+mod outside_tests;
 #[cfg(test)]
 mod tests;

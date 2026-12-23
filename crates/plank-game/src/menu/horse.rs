@@ -1,5 +1,5 @@
 //! The horse inventory menu (`HorseInventoryMenu`, M11d HA): the saddle and body-armour
-//! slots over the menu's own local slots, the chest slots of a chested horse or llama over
+//! slots over the mount's equipment, the chest slots of a chested horse or llama over
 //! the lent `MobInventory`, and the player's inventory.
 //!
 //! | Menu slot | Content |
@@ -10,9 +10,9 @@
 //! | then | main inventory (inventory 9–35) |
 //! | then | hotbar (inventory 0–8) |
 //!
-//! The menu's local slots hold the saddle and armour stacks: the caller writes the mob's
-//! equipment in when it opens the menu and reads them back after each operation (the app
-//! owns that packet wiring). The quick move is vanilla's: container slots to the player
+//! The saddle and armour belong to the mob's equipment. The menu's local slots only show it:
+//! before each operation the caller puts the worn stacks in them, and after it gives the mob
+//! the slots that the operation changed. The quick move is vanilla's: container slots to the player
 //! backwards, then armour, then saddle, then the chest, then the player's main inventory and
 //! hotbar.
 
@@ -79,83 +79,59 @@ impl MenuLogic for HorseMenu {
         }
         let clicked = stack.clone();
         let player_start = self.player_start();
-        let end = core.slots.len();
-        let moved = if index < player_start {
-            // A horse container slot goes to the player backwards (hotbar from the right).
-            move_item_stack_to(core, access, out, &mut stack, player_start, end, true)
+        // The one destination a first match names: out of the mount (from the right of the
+        // hotbar), else into an armour slot and only then the saddle slot that takes it.
+        let direct = if index < player_start {
+            Some((player_start, core.slots.len(), true))
         } else if can_place(core, access, SLOT_BODY_ARMOR, &stack) {
-            move_item_stack_to(
-                core,
-                access,
-                out,
-                &mut stack,
-                SLOT_BODY_ARMOR,
-                SLOT_BODY_ARMOR + 1,
-                false,
-            )
+            Some((SLOT_BODY_ARMOR, SLOT_BODY_ARMOR + 1, false))
         } else if can_place(core, access, SLOT_SADDLE, &stack) {
-            move_item_stack_to(
-                core,
-                access,
-                out,
-                &mut stack,
-                SLOT_SADDLE,
-                SLOT_SADDLE + 1,
-                false,
-            )
-        } else if self.inventory_columns == 0
-            || !move_item_stack_to(
-                core,
-                access,
-                out,
-                &mut stack,
-                SLOT_INVENTORY_START,
-                player_start,
-                false,
-            )
-        {
-            // The player's main inventory and hotbar swap between each other.
-            let main_end = player_start + 27;
-            let hotbar_end = main_end + 9;
-            if (main_end..hotbar_end).contains(&index) {
-                if !move_item_stack_to(core, access, out, &mut stack, player_start, main_end, false)
-                {
-                    return ItemStack::EMPTY;
-                }
-            } else if (player_start..main_end).contains(&index) {
-                if !move_item_stack_to(core, access, out, &mut stack, main_end, hotbar_end, false) {
-                    return ItemStack::EMPTY;
-                }
-            } else if !move_item_stack_to(
-                core,
-                access,
-                out,
-                &mut stack,
-                main_end,
-                main_end + 27,
-                false,
-            ) {
+            Some((SLOT_SADDLE, SLOT_SADDLE + 1, false))
+        } else {
+            None
+        };
+        let mut shift = |(first, past_last, backwards): (usize, usize, bool),
+                         held: &mut ItemStack| {
+            move_item_stack_to(core, access, out, held, first, past_last, backwards)
+        };
+        let returned = if let Some(destination) = direct {
+            if !shift(destination, &mut stack) {
                 return ItemStack::EMPTY;
             }
-            // Vanilla moves the slot's own stack in place; here the copy is written back.
-            if stack.is_empty() {
-                access.put_by_player(&slot, ItemStack::EMPTY, out);
-            } else {
-                access.put_in_place(&slot, stack);
-            }
-            return ItemStack::EMPTY;
+            clicked
+        } else if self.inventory_columns > 0
+            && shift((SLOT_INVENTORY_START, player_start, false), &mut stack)
+        {
+            clicked
         } else {
-            true
+            let (first, past_last) = player_swap_range(index, player_start);
+            if !shift((first, past_last, false), &mut stack) {
+                return ItemStack::EMPTY;
+            }
+            // A swap inside the player's inventory reports nothing to repeat.
+            ItemStack::EMPTY
         };
-        if !moved {
-            return ItemStack::EMPTY;
-        }
+        // Vanilla shrinks the slot's own stack; here the copy is written back.
         if stack.is_empty() {
             access.put_by_player(&slot, ItemStack::EMPTY, out);
         } else {
             access.put_in_place(&slot, stack);
         }
-        clicked
+        returned
+    }
+}
+
+/// The bounds of the slots a player's stack swaps into: hotbar to main inventory, main
+/// inventory to hotbar, any later slot to the 27 from the hotbar on.
+fn player_swap_range(index: usize, player_start: usize) -> (usize, usize) {
+    let main_end = player_start + 27;
+    let hotbar_end = main_end + 9;
+    if (main_end..hotbar_end).contains(&index) {
+        (player_start, main_end)
+    } else if (player_start..main_end).contains(&index) {
+        (main_end, hotbar_end)
+    } else {
+        (main_end, main_end + 27)
     }
 }
 
@@ -170,19 +146,20 @@ fn can_place(core: &MenuCore, access: &Access<'_>, index: usize, stack: &ItemSta
 }
 
 /// `HorseInventoryMenu` with window id `container_id` over `inventory_columns` chest columns
-/// (0 for a plain horse, 5 for a chested horse or llama).
-pub fn new_menu(container_id: i32, inventory_columns: usize) -> Menu {
+/// (0 for a plain horse, 5 for a chested horse or llama) for a mount of entity type
+/// `mount_type`.
+pub fn new_menu(container_id: i32, inventory_columns: usize, mount_type: i32) -> Menu {
     let chest_slots = inventory_columns * 3;
     let mut slots = Vec::with_capacity(SLOT_INVENTORY_START + chest_slots + 36);
     slots.push(Slot::new(
         Source::Local,
         SLOT_SADDLE,
-        SlotKind::MountArmor(EquipmentSlot::Saddle),
+        SlotKind::MountArmor(EquipmentSlot::Saddle, mount_type),
     ));
     slots.push(Slot::new(
         Source::Local,
         SLOT_BODY_ARMOR,
-        SlotKind::MountArmor(EquipmentSlot::Body),
+        SlotKind::MountArmor(EquipmentSlot::Body, mount_type),
     ));
     for i in 0..chest_slots {
         slots.push(Slot::new(Source::External, i, SlotKind::Plain));
@@ -215,6 +192,11 @@ mod tests {
         ItemStack::of(ItemId::from_name(name).unwrap(), count)
     }
 
+    fn horse() -> i32 {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        crate::entity::types::type_id("minecraft:horse").unwrap()
+    }
+
     fn player() -> PlayerState {
         PlayerState {
             creative: false,
@@ -239,7 +221,7 @@ mod tests {
 
     #[test]
     fn m11d_ha_horse_menu_layout_and_type() {
-        let menu = new_menu(1, 0);
+        let menu = new_menu(1, 0, horse());
         assert_eq!(menu.core.slots.len(), 2 + 36);
         assert_eq!(
             menu.logic.menu_type(),
@@ -251,7 +233,7 @@ mod tests {
             Slot::new(
                 Source::Local,
                 SLOT_SADDLE,
-                SlotKind::MountArmor(EquipmentSlot::Saddle)
+                SlotKind::MountArmor(EquipmentSlot::Saddle, horse())
             )
         );
         assert_eq!(
@@ -259,14 +241,14 @@ mod tests {
             Slot::new(
                 Source::Local,
                 SLOT_BODY_ARMOR,
-                SlotKind::MountArmor(EquipmentSlot::Body)
+                SlotKind::MountArmor(EquipmentSlot::Body, horse())
             )
         );
         assert_eq!(
             menu.core.slots[2],
             Slot::new(Source::Inventory, 9, SlotKind::Plain)
         );
-        let chested = new_menu(2, 5);
+        let chested = new_menu(2, 5, horse());
         assert_eq!(chested.core.slots.len(), 2 + 15 + 36);
         assert_eq!(
             chested.core.slots[2],
@@ -281,7 +263,13 @@ mod tests {
         inventory.set_stack(9, stack("minecraft:saddle", 1));
         inventory.set_stack(10, stack("minecraft:iron_horse_armor", 1));
         let mut out = MenuOutput::default();
-        menus.set_open(new_menu(1, 0), &mut inventory, None, &player(), &mut out);
+        menus.set_open(
+            new_menu(1, 0, horse()),
+            &mut inventory,
+            None,
+            &player(),
+            &mut out,
+        );
         menus.send_all_data(&mut inventory, None, &mut out);
         // Menu slot 2 is the main inventory's first slot (inventory 9).
         let state_id = menus.open_menu().unwrap().core.state_id();
@@ -316,6 +304,49 @@ mod tests {
         );
     }
 
+    /// The mount screen's slots take what the mount's type is allowed to wear: a shift click
+    /// puts anything else in the hotbar.
+    #[test]
+    fn horse_menu_refuses_what_the_mount_cannot_wear() {
+        for (mount, item) in [
+            ("minecraft:horse", "minecraft:red_carpet"),
+            ("minecraft:donkey", "minecraft:iron_horse_armor"),
+            ("minecraft:llama", "minecraft:iron_horse_armor"),
+            ("minecraft:llama", "minecraft:saddle"),
+        ] {
+            let mut menus = PlayerMenus::new();
+            let mut inventory = PlayerInventory::default();
+            inventory.set_stack(9, stack(item, 1));
+            let mut out = MenuOutput::default();
+            let type_id = crate::entity::types::type_id(mount).unwrap();
+            menus.set_open(
+                new_menu(1, 0, type_id),
+                &mut inventory,
+                None,
+                &player(),
+                &mut out,
+            );
+            menus.send_all_data(&mut inventory, None, &mut out);
+            let state_id = menus.open_menu().unwrap().core.state_id();
+            menus.handle_click(
+                &shift_click(1, state_id, 2),
+                &mut inventory,
+                None,
+                &player(),
+                true,
+                &mut crate::loot::random::LegacyRandom::new(0),
+                &mut out,
+            );
+            let local = &menus.open_menu().unwrap().local;
+            assert!(local.iter().all(ItemSlot::is_empty), "{mount} {item}");
+            assert_eq!(
+                inventory.stack(0).unwrap(),
+                stack(item, 1),
+                "{mount} {item}"
+            );
+        }
+    }
+
     #[test]
     fn m11d_ha_horse_menu_chest_slot_goes_to_the_player() {
         let mut menus = PlayerMenus::new();
@@ -323,7 +354,13 @@ mod tests {
         let mut chest = vec![ItemSlot::Empty; 15];
         chest[0] = ItemSlot::from_stack(stack("minecraft:dirt", 10));
         let mut out = MenuOutput::default();
-        menus.set_open(new_menu(3, 5), &mut inventory, None, &player(), &mut out);
+        menus.set_open(
+            new_menu(3, 5, horse()),
+            &mut inventory,
+            None,
+            &player(),
+            &mut out,
+        );
         menus.send_all_data(&mut inventory, Some(&mut chest), &mut out);
         menus.handle_click(
             &shift_click(3, 1, i32::try_from(SLOT_INVENTORY_START).unwrap()),
@@ -350,7 +387,7 @@ mod tests {
 
     #[test]
     fn m11d_ha_horse_menu_hotbar_moves_to_main_directly() {
-        let mut menu = new_menu(4, 0);
+        let mut menu = new_menu(4, 0, horse());
         let mut inventory = PlayerInventory::default();
         inventory.set_stack(0, stack("minecraft:stone", 5));
         let mut out = MenuOutput::default();
@@ -389,7 +426,13 @@ mod tests {
         let mut inventory = PlayerInventory::default();
         inventory.set_stack(0, stack("minecraft:stone", 5));
         let mut out = MenuOutput::default();
-        menus.set_open(new_menu(4, 0), &mut inventory, None, &player(), &mut out);
+        menus.set_open(
+            new_menu(4, 0, horse()),
+            &mut inventory,
+            None,
+            &player(),
+            &mut out,
+        );
         menus.send_all_data(&mut inventory, None, &mut out);
         // Hotbar slot 0 is menu slot 2 + 27.
         let hotbar = SLOT_INVENTORY_START + 27;
@@ -404,5 +447,44 @@ mod tests {
         );
         assert!(inventory.stack(0).unwrap().is_empty());
         assert_eq!(inventory.stack(9).unwrap(), stack("minecraft:stone", 5));
+    }
+
+    /// A player's item goes into the chest when it fits (the clicked stack is returned); with a
+    /// full chest it swaps between main inventory and hotbar instead (EMPTY is returned).
+    #[test]
+    fn a_player_stack_prefers_the_chest_and_falls_back_to_the_player_swap() {
+        let mut inventory = PlayerInventory::default();
+        inventory.set_stack(9, stack("minecraft:dirt", 7));
+        let mut chest = vec![ItemSlot::Empty; 15];
+        let mut out = MenuOutput::default();
+        let mut menu = new_menu(5, 5, horse());
+        let main = SLOT_INVENTORY_START + 15;
+        let shift = |menu: &mut Menu,
+                     inventory: &mut PlayerInventory,
+                     chest: &mut Vec<ItemSlot>,
+                     out: &mut MenuOutput| {
+            let Menu { core, local, logic } = menu;
+            let mut access = Access {
+                inventory,
+                local,
+                external: Some(chest),
+                local_changed: false,
+                local_notifications: 0,
+                take_craft: crate::menu::TakeCraft::Removed,
+                random: None,
+            };
+            logic.quick_move_stack(core, &mut access, &player(), main, out)
+        };
+        let clicked = shift(&mut menu, &mut inventory, &mut chest, &mut out);
+        assert_eq!(clicked, stack("minecraft:dirt", 7));
+        assert_eq!(chest[0].stack(), Some(&stack("minecraft:dirt", 7)));
+        assert!(inventory.stack(9).unwrap().is_empty());
+
+        chest.fill(ItemSlot::from_stack(stack("minecraft:stone", 64)));
+        inventory.set_stack(9, stack("minecraft:dirt", 7));
+        let clicked = shift(&mut menu, &mut inventory, &mut chest, &mut out);
+        assert!(clicked.is_empty());
+        assert!(inventory.stack(9).unwrap().is_empty());
+        assert_eq!(inventory.stack(0).unwrap(), stack("minecraft:dirt", 7));
     }
 }

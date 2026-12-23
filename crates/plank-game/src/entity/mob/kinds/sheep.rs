@@ -28,7 +28,7 @@
 //! **Dyeing** ([`dye`]): a dye of another colour on a live, unsheared sheep plays
 //! `item.dye.use` at the sheep for everyone but the player, then asks Paper's
 //! `entity.sheep_dye_wool` hook (a cancel passes; a change picks the colour), and the colour
-//! changes. The answer is a client swing; the caller uses up one dye. In 26.3 the `DyeItem`
+//! changes. The answer is a client swing; one dye is used up. In 26.3 the `DyeItem`
 //! hook runs it after the mob's own interaction (the breeding core) passed; in 26.4 it is
 //! `Sheep.mobInteract`'s branch before `super.mobInteract`, it reads `#sheep_wool_dyes`, and
 //! it answers CONSUME for a sheep that already has the colour.
@@ -36,6 +36,7 @@
 //! **Lambs** ([`mixed_color`]): the colour the two parents' dyes craft into (a 2×1 crafting
 //! grid), else either parent's by `L.nextBoolean()`.
 
+use super::cow::DispenserShear;
 use plank_items::components::scalar::DyeColor;
 use plank_items::{ItemId, ItemStack};
 use plank_types::Vec3;
@@ -209,17 +210,21 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         position,
         &GameEventContext::of(EntityRef::Player(player)),
     );
+    cx.wear_held(1);
     InteractionResult::Success(SwingSource::Server)
 }
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player, no
 /// `player.shear_entity` hook): the shear sound in the blocks category, the wool drops
 /// with their jitter, the sheared flag. Whether the sheep was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !ready_for_shearing(cx) {
         return false;
     }
     let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
     if let Some(sound) = sound_id("minecraft:entity.sheep.shear") {
         let entity = cx.id;
         cx.world
@@ -264,21 +269,11 @@ fn spawn_shearing_drops(cx: &mut MobCtx<'_>, drops: Vec<ItemStack>) {
     }
 }
 
-/// The shearing drops of the sheep in `cx` (`generateDefaultDrops`): `uniform(1, 3)` single
-/// wool items of its colour, the count drawn from the `minecraft:shearing/sheep` sequence.
+/// The shearing drops of the sheep in `cx` (`generateDefaultDrops`): single wool items
+/// from the `shearing/sheep` table, whose entry for the colour of an unsheared sheep
+/// rolls them from the table's sequence.
 pub fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
-    let color = sheep(cx).map_or(0, |sheep| sheep.color);
-    let count = cx
-        .world
-        .context()
-        .loot_sequences
-        .get(SHEARING_SEQUENCE)
-        .next_int_bounded(3)
-        + 1;
-    let Some(wool) = ItemId::from_name(&format!("minecraft:{}_wool", color_name(color))) else {
-        return Vec::new();
-    };
-    (0..count).map(|_| ItemStack::of(wool, 1)).collect()
+    crate::loot::interact::roll_shearing(cx.world, SHEARING_SEQUENCE, cx.id)
 }
 
 /// `spawnAtLocation(stack, 1.0F)` with Paper's `entity.drop_item` hook: a new item entity one
@@ -402,6 +397,7 @@ pub fn dye(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
         Decision::Modify(other) => other & 15,
     };
     update(cx, |sheep| sheep.color = color);
+    cx.shrink_held();
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -415,6 +411,7 @@ pub fn ate(cx: &mut MobCtx<'_>) {
         Decision::Cancel => return,
         Decision::Allow | Decision::Modify(()) => {}
     }
+    cx.game_event(GameEvent::EAT);
     let sheep_type_id = cx.type_id();
     let regrown = if let Species::Sheep(record) = &mut cx.mob_mut().species {
         record.sheared = false;

@@ -91,6 +91,18 @@ pub struct LaunchConfig {
     pub plank: PlankConfig,
     /// Where the world lives and how it is stored.
     pub world: WorldConfig,
+    /// The server folder: the working directory of a Paper start. It holds
+    /// `server.properties`, `eula.txt`, `logs/` and, unless a world container is given,
+    /// `usercache.json`; `level-name` is relative to it (or to the world container).
+    pub server_dir: PathBuf,
+    /// The world container (`--world-dir`, `--universe`, `--world-container` or `-W` on
+    /// Paper; `--universe` in vanilla): the folder `level-name` is relative to, when it is
+    /// not the server folder. Both servers keep `usercache.json` there when it is given.
+    pub world_container: Option<PathBuf>,
+    /// `--world`, `--level-name` or `-w` was given: the level name is not the one
+    /// `server.properties` stores, so every start names the same original world and a copy
+    /// made for it must be selected by argument on the next start.
+    pub level_name_from_cli: bool,
     /// The server folder holding `ops.json`, `whitelist.json`, `banned-players.json` and
     /// `banned-ips.json`; `None` keeps the admin lists in memory only (empty at start, never
     /// written).
@@ -308,10 +320,38 @@ impl LaunchConfig {
             net,
             plank,
             world,
+            server_dir: server_dir.to_path_buf(),
+            world_container: None,
+            level_name_from_cli: false,
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
         })
+    }
+
+    /// Applies Paper's launcher overrides: `container` replaces the folder `level-name` is
+    /// relative to (`--world-dir`, `--universe`, `--world-container`, `-W`) and `level_name`
+    /// the name itself (`--world`, `--level-name`, `-w`). The world folder and the status
+    /// icon follow both.
+    pub fn set_world_location(&mut self, container: Option<PathBuf>, level_name: Option<String>) {
+        if container.is_some() {
+            self.world_container = container;
+        }
+        if let Some(name) = level_name {
+            self.world.level_name = name;
+            self.level_name_from_cli = true;
+        }
+        let base = self
+            .world_container
+            .clone()
+            .unwrap_or_else(|| self.server_dir.clone());
+        self.world.dir = base.join(&self.world.level_name);
+        self.settings.favicon = load_status_icon(&self.server_dir, &self.world.dir).map(|png| {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            )
+        });
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
@@ -324,7 +364,7 @@ impl LaunchConfig {
     /// (or mutate) the process environment.
     fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
-        let icon = load_status_icon(dir, &props.level_name);
+        let icon = load_status_icon(dir, &dir.join(&props.level_name));
         let plank = PlankConfig::load_with_env(dir, env)?;
         Self::from_parts(&props, icon.as_deref(), dir, plank)
     }
@@ -441,12 +481,12 @@ fn validated_bug_link(raw: &str) -> Option<String> {
 }
 
 /// Loads the status icon like vanilla's `MinecraftServer.loadStatusIcon`: `server-icon.png`
-/// when it is a regular file, else the world's `icon.png`. Only a 64×64 PNG is used; any
-/// other file logs an error and leaves the status without an icon (a bad `server-icon.png`
-/// does not fall back to the world icon).
-fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
-    let server_icon = dir.join("server-icon.png");
-    let world_icon = dir.join(level_name).join("icon.png");
+/// in the server folder when it is a regular file, else the world's `icon.png`. Only a 64×64
+/// PNG is used; any other file logs an error and leaves the status without an icon (a bad
+/// `server-icon.png` does not fall back to the world icon).
+fn load_status_icon(server_dir: &Path, world_dir: &Path) -> Option<Vec<u8>> {
+    let server_icon = server_dir.join("server-icon.png");
+    let world_icon = world_dir.join("icon.png");
     let path = if server_icon.is_file() {
         server_icon
     } else if world_icon.is_file() {
@@ -667,13 +707,22 @@ impl Drop for RunningServer {
     }
 }
 
-/// The world folder's parent is the server directory that holds `server.properties`,
-/// `plank.toml` and `usercache.json`.
+/// The server folder holding `server.properties`, `eula.txt` and `usercache.json`. It is
+/// fixed when the configuration is loaded: a `level-name` with a folder prefix moves only
+/// the world folder, never these files (the official server and Paper anchor them at the
+/// working directory).
 fn server_dir(config: &LaunchConfig) -> &Path {
-    match config.world.dir.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    }
+    &config.server_dir
+}
+
+/// The folder holding `usercache.json`: the world container when one was given on the
+/// command line (the official server and Paper keep the cache with the worlds then), else
+/// the server folder.
+fn user_cache_dir(config: &LaunchConfig) -> &Path {
+    config
+        .world_container
+        .as_deref()
+        .unwrap_or_else(|| server_dir(config))
 }
 
 /// Reads the game assets Plank reads from the official server jar (English translations,
@@ -713,20 +762,38 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     let running = plank_data::game_data::current();
     let assets = jar(plank_mojang::current())?;
     plank_data::lang::install(assets.lang_subset()?);
-    install_registries(&assets, running)?;
+    install_registries(&assets, running, true)?;
     // One server runs one version mode. In the older mode the engine still runs on the
     // canonical tables, so the canonical release's jar is read as well; in the canonical
-    // mode the running jar already is that jar.
+    // mode the running jar already is that jar. Its recipes, advancements and loot
+    // are not read: nobody decodes them in this mode.
     if running == plank_data::GameVersion::V26_3 {
         let canonical = plank_data::translation::canonical_version();
         let release = plank_mojang::game_version(canonical.name())
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
-        install_registries(&jar(release)?, canonical)?;
+        install_registries(&jar(release)?, canonical, false)?;
     }
+    // The running release's recipes are validated now, after they and the tags
+    // are installed: every recipe must decode (one at a time, keeping nothing
+    // decoded), so a bad one stops the start here, before the world opens,
+    // instead of failing at the first crafting lookup. An idle server carries
+    // only the compact block; the manager is built at the first use.
+    plank_game::recipe::validate_recipes(running)
+        .map_err(|error| anyhow!("validating the recipes of {}: {error}", running.name()))?;
+    // The same for the running release's advancements: each decodes on its own, every
+    // parent exists and no parent chain loops, and nothing stays decoded until a
+    // player loads and the advancement manager is built from the compact block.
+    plank_game::advancement::AdvancementManager::validate_installed(running)
+        .map_err(|error| anyhow!("validating the advancements of {}: {error}", running.name()))?;
+    // The same for every loot table and trial spawner config: each decodes on its own
+    // and is dropped again; the maps are built at the first use.
+    plank_game::loot::validate_installed(running)
+        .map_err(|error| anyhow!("validating the loot of {}: {error}", running.name()))?;
     Ok(assets)
 }
 
-/// The second phase of asset loading: the structure template conversion.
+/// The second phase of asset loading: the structure template conversion. The first
+/// phase has already installed the worldgen tables the template selection reads.
 fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
     let tables = plank_data::worldgen::current_tables();
     let templates = assets.templates(&plank_mojang::TemplateSelection {
@@ -738,14 +805,17 @@ fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
     Ok(())
 }
 
-/// Reads one release's synchronized registry data, dimension types and providers from
-/// its jar and installs them (the dimension types only for the canonical release, whose
-/// tables the engine runs on).
+/// Reads one release's synchronized registry data, dimension types, providers,
+/// villager trades, worldgen tables, recipes, advancements, loot tables and trial
+/// spawner configs from its jar and installs them (the dimension types only for the
+/// canonical release, whose tables the engine runs on; the recipes, advancements and
+/// loot only for the running release, `game_tables`).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
+    game_tables: bool,
 ) -> Result<()> {
-    let loaded = assets.registry_data()?;
+    let loaded = assets.registry_data_with_game_tables(game_tables)?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
     plank_data::tags::install_tags(version, loaded.tags);
     plank_data::providers::install_context_providers(
@@ -758,6 +828,17 @@ fn install_registries(
         version,
         loaded.providers.enchantment_providers,
     );
+    plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
+    plank_data::worldgen::install_worldgen(version, loaded.worldgen);
+    if game_tables {
+        plank_data::recipes::install_recipes(version, loaded.recipes);
+        plank_data::advancements::install_advancements(version, loaded.advancements);
+    }
+    if let Some(loot) = loaded.loot {
+        plank_data::loot::BLOCK_TABLES.install(version, loot.block_tables);
+        plank_data::loot::OTHER_TABLES.install(version, loot.other_tables);
+        plank_data::loot::TRIAL_SPAWNERS.install(version, loot.trial_spawners);
+    }
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);
     }
@@ -968,7 +1049,7 @@ pub fn launch_cancellable(
     // The admin name resolution needs the cache and the profile client, so both come first.
     let profile_keys: Arc<dyn ProfileKeyAuthority> =
         ServicesKeys::start(auth_settings(&config.plank));
-    let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
+    let user_cache: Arc<dyn UserCache> = UserCacheFile::open(user_cache_dir(&config));
     let auth_client = Arc::new(
         AuthClient::new(auth_settings(&config.plank))
             .with_offline_fallback(!config.settings.online_mode),
@@ -1757,6 +1838,9 @@ mod tests {
                 pregen_radius: 0,
                 ..WorldConfig::new(dir.join("world"))
             },
+            server_dir: dir.to_path_buf(),
+            world_container: None,
+            level_name_from_cli: false,
             admin_dir: Some(dir.to_path_buf()),
             rcon: None,
             mojang_cache: Some(plank_mojang::testing::cache_dir()),
@@ -3008,9 +3092,61 @@ permissions-level = 1
         );
 
         let bare = LaunchConfig {
+            server_dir: PathBuf::from("."),
             world: WorldConfig::new(PathBuf::from("world")),
             ..config
         };
         assert_eq!(server_dir(&bare), Path::new("."));
+    }
+
+    /// A `level-name` with a folder prefix (`maps/world`) puts the world in
+    /// `server-dir/maps/world`, but `eula.txt` and `usercache.json` stay next to
+    /// `server.properties`: both the official server and Paper anchor them at the working
+    /// directory, never at the level folder's parent.
+    #[test]
+    fn a_nested_level_name_does_not_move_the_server_files() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut props = Properties::default();
+        props.set("level-name", "maps/world");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
+
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("maps").join("world")
+        );
+        assert_eq!(
+            server_dir(&config),
+            Path::new("srv"),
+            "eula.txt and usercache.json stay in the server directory"
+        );
+    }
+
+    /// Paper's launcher world options select the world folder; an explicit world container
+    /// also takes the user cache, as both the official server and Paper keep it with the
+    /// worlds then.
+    #[test]
+    fn launcher_world_options_move_the_world_folder() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut config = config(Path::new("srv"));
+
+        config.set_world_location(None, Some("survival".to_owned()));
+        assert_eq!(config.world.dir, Path::new("srv").join("survival"));
+        assert_eq!(config.world.level_name, "survival");
+        assert_eq!(user_cache_dir(&config), Path::new("srv"));
+
+        config.set_world_location(Some(Path::new("srv").join("maps")), None);
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("maps").join("survival")
+        );
+        assert_eq!(user_cache_dir(&config), Path::new("srv").join("maps"));
+
+        config.set_world_location(None, Some("nether".to_owned()));
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("maps").join("nether"),
+            "a later level name keeps the container"
+        );
     }
 }

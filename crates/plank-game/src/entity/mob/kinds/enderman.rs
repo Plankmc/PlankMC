@@ -80,7 +80,7 @@ use crate::hooks::{
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
-use crate::world::game_event::{GameEvent, GameEventContext};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `SPEED_MODIFIER_ATTACKING_ID`.
 const ATTACKING: &str = "minecraft:attacking";
@@ -542,6 +542,7 @@ pub fn teleport_to(
         let base = cx.base_mut();
         base.pos = to;
         base.old_pos = to;
+        base.forget_known_position();
         base.old_yaw = base.yaw;
         base.old_pitch = base.pitch;
     }
@@ -747,31 +748,27 @@ pub fn capture_carried_drops(world: &mut dyn BlockWorld, id: i32, items: &mut Ve
         return;
     };
     let tool = silk_touch_axe();
-    // The sequences and the level random live in the context the roll reads: take them out.
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut level = std::mem::replace(
-        &mut world.context().random,
-        crate::loot::random::LegacyRandom::new(0),
-    );
-    let ctx = crate::loot::eval::LootContext {
-        world: world.as_dyn(),
-        pos: origin,
-        state,
-        block_entity: None,
-        tool: Some(&tool),
-        entity_present: true,
-        luck: 0.0,
-        maps: world.exploration_maps(),
+    let run = |world: &dyn BlockWorld, random: &mut dyn crate::loot::random::RandomSource| {
+        let ctx = crate::loot::eval::LootContext {
+            world,
+            pos: origin,
+            state,
+            block_entity: None,
+            tool: Some(&tool),
+            entity_present: true,
+            luck: 0.0,
+            maps: world.exploration_maps(),
+        };
+        crate::loot::eval::generate(table, &ctx, random)
     };
-    let stacks = match &table.random_sequence {
-        Some(id) => crate::loot::eval::generate(table, &ctx, sequences.get(id)),
-        None => crate::loot::eval::generate(table, &ctx, &mut level),
+    let stacks = if let Some(id) = &table.random_sequence {
+        crate::loot::with_sequence(world, id, run)
+    } else {
+        let mut level = world.context().random.clone();
+        let stacks = run(world.as_dyn(), &mut level);
+        world.context().random = level;
+        stacks
     };
-    world.context().loot_sequences = sequences;
-    world.context().random = level;
     items.extend(stacks);
 }
 
@@ -1129,6 +1126,7 @@ fn take_block_tick(cx: &mut AiCx<'_, '_>) {
     }
     cx.mob
         .set_block(spot, replacement, crate::world::flags::UpdateFlags::ALL);
+    post_block_event(cx.mob, GameEvent::BLOCK_DESTROY, spot, sampled);
     let carried = plank_data::blocks::block_of_state(sampled).map_or(sampled, |b| b.default_state);
     set_carried(cx.mob, Some(carried));
 }
@@ -1166,7 +1164,15 @@ fn leave_block_tick(cx: &mut AiCx<'_, '_>) {
     }
     cx.mob
         .set_block(at, carried, crate::world::flags::UpdateFlags::ALL);
+    post_block_event(cx.mob, GameEvent::BLOCK_PLACE, at, carried);
     set_carried(cx.mob, None);
+}
+
+/// `event` at the centre of the block at `pos`, the enderman as the source and `state` as the
+/// block it is about.
+fn post_block_event(cx: &mut MobCtx<'_>, event: GameEvent, pos: BlockPos, state: u16) {
+    let context = GameEventContext::of(EntityRef::Stored(cx.id)).with_state(state);
+    cx.world.post_game_event(event, block_center(pos), &context);
 }
 
 /// `level.getEntities(enderman, unit box at pos).isEmpty()`: no other entity (players

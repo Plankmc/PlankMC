@@ -572,6 +572,7 @@ fn switching_to_spectator_stops_location_based_effects() {
         food_level: 20,
         saturation: 5.0,
         experience_level: 0,
+        input: plank_game::entity::riding::RideInput::default(),
     });
     let mut equipment: [ItemStack; 8] = std::array::from_fn(|_| ItemStack::EMPTY);
     let feet = EQUIPMENT_ORDER
@@ -933,13 +934,13 @@ fn tellraw_resolves_nbt_block_components() {
     command(
         &mut state,
         1,
-        r#"data merge block 2 -60 0 {Custom:{text:"interpreted"},Command:'{"text":"raw"}'}"#,
+        r#"data merge block 2 -60 0 {CustomName:{text:"interpreted"},Command:'{"text":"raw"}'}"#,
     );
     clear(&bravo);
     command(
         &mut state,
         1,
-        r#"tellraw Bravo {nbt:"Custom",block:"2 -60 0",interpret:true}"#,
+        r#"tellraw Bravo {nbt:"CustomName",block:"2 -60 0",interpret:true}"#,
     );
     assert_eq!(chats(&bravo), [TextComponent::text("interpreted")]);
     clear(&bravo);
@@ -950,13 +951,20 @@ fn tellraw_resolves_nbt_block_components() {
     );
     assert_eq!(chats(&bravo), [TextComponent::text("{\"text\":\"raw\"}")]);
     clear(&bravo);
-    // Several values join with the separator.
+    // Several values join with the separator (a typed array's elements are values too).
+    command(&mut state, 1, "setblock 3 -60 0 minecraft:end_gateway");
     command(
         &mut state,
         1,
-        r#"tellraw Bravo {nbt:"Words[]",block:"2 -60 0",separator:{text:"|"}}"#,
+        "data merge block 3 -60 0 {exit_portal:[I;1,2,3]}",
     );
-    assert_eq!(lines(&bravo), ["\"one\"|\"two\""]);
+    clear(&bravo);
+    command(
+        &mut state,
+        1,
+        r#"tellraw Bravo {nbt:"exit_portal[]",block:"3 -60 0",separator:{text:"|"}}"#,
+    );
+    assert_eq!(lines(&bravo), ["1|2|3"]);
     // A position without a block entity reads empty.
     clear(&bravo);
     clear(&alpha);

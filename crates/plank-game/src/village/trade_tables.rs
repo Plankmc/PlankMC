@@ -4,7 +4,8 @@
 //! (three wandering-trader sets and five levels for each of the thirteen professions) and
 //! their offer generation.
 //!
-//! * [`data`]: the embedded 26.3 trade data and tags, decoded once;
+//! * [`data`]: the trade data read from the server jar and tagged by the resolved tags,
+//!   decoded once per version;
 //! * `int_provider`: the `ContextIntProvider`/`ContextFloatProvider` subset trades use;
 //! * `enchant`: enchantment definitions and the enchanting algorithm;
 //! * `functions`: the item modifiers of `given_item_modifier`;
@@ -25,6 +26,7 @@ pub use data::{
     TradeData, TradeSet, trade_data,
 };
 pub use generate::{
-    MerchantInfo, add_offers_from_trade_set, create_offer, default_max_stack_size, trade_set_random,
+    MerchantInfo, add_offers_from_trade_set, create_offer, default_max_stack_size,
+    trade_set_random, trade_set_sequence,
 };
 pub use int_provider::{ContextFloatProvider, ContextIntProvider};

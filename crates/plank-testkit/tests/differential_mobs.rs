@@ -67,6 +67,8 @@ use plank_testkit::tick_cases::{
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 pub(crate) const ALPHA: &str = "Alpha";
+/// The second scripted player of the two-player differentials.
+pub(crate) const BRAVO: &str = "Bravo";
 
 pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -474,11 +476,16 @@ impl<'a> Lab<'a> {
 
     /// The lines of record `index` for Alpha in `style`.
     pub(crate) fn record_lines(&self, index: usize, style: Style) -> Vec<String> {
+        self.record_lines_of(ALPHA, index, style)
+    }
+
+    /// [`Self::record_lines`] for the joined player `name`.
+    pub(crate) fn record_lines_of(&self, name: &str, index: usize, style: Style) -> Vec<String> {
         let record = &self.s.records()[index];
-        let Some(step) = record.players.iter().find(|p| p.name == ALPHA) else {
+        let Some(step) = record.players.iter().find(|p| p.name == name) else {
             return Vec::new();
         };
-        let Some(player) = self.s.players().iter().find(|p| p.name == ALPHA) else {
+        let Some(player) = self.s.players().iter().find(|p| p.name == name) else {
             return Vec::new();
         };
         let mut labels = self.s.labels().clone();
@@ -528,8 +535,20 @@ impl<'a> Lab<'a> {
         style: Style,
         map: &dyn Fn(&str) -> Option<String>,
     ) {
+        self.window_of(ALPHA, title, from, style, map);
+    }
+
+    /// [`Self::window`] over the lines of the joined player `name`.
+    pub(crate) fn window_of(
+        &mut self,
+        name: &str,
+        title: &str,
+        from: usize,
+        style: Style,
+        map: &dyn Fn(&str) -> Option<String>,
+    ) {
         let mut lines: Vec<String> = (from..self.s.records().len())
-            .flat_map(|index| self.record_lines(index, style))
+            .flat_map(|index| self.record_lines_of(name, index, style))
             .filter(|l| l != "~tick~" && l != "bundle")
             .filter_map(|l| map(&l))
             .collect();
@@ -543,12 +562,14 @@ impl<'a> Lab<'a> {
 pub(crate) type Body =
     for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
 
-/// Starts a server of `kind` from `setup`, joins Alpha, runs `body` and returns its lines.
-pub(crate) fn run_with(
+/// Starts a server of `kind` from `setup`, joins `names` (Alpha is `names[0]`), runs
+/// `body` and returns its lines.
+pub(crate) fn run_with_names(
     setup: &TickSetup,
     kind: Kind,
     body: Body,
     started: Option<&dyn Fn()>,
+    names: &[&str],
 ) -> Vec<String> {
     let server =
         TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
@@ -556,7 +577,7 @@ pub(crate) fn run_with(
         started();
     }
     let result = runtime().block_on(async {
-        let script = TickScript::start(&server, &[ALPHA]).await?;
+        let script = TickScript::start(&server, names).await?;
         let mut lab = Lab::new(script);
         let result = body(&mut lab).await;
         let Lab { s, out } = lab;
@@ -576,10 +597,21 @@ pub(crate) fn differential(test: &str, body: Body) {
 
 /// [`differential`] with the servers started from `setup`.
 pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
+    differential_with_players(setup, test, body, &[ALPHA]);
+}
+
+/// [`differential`] joining Alpha and Bravo (`names[0]` drives the script's commands).
+pub(crate) fn differential_two_players(test: &str, body: Body) {
+    differential_with_players(&setup(), test, body, &[ALPHA, BRAVO]);
+}
+
+/// [`differential_with`] joining `names` instead of Alpha alone.
+pub(crate) fn differential_with_players(setup: &TickSetup, test: &str, body: Body, names: &[&str]) {
     let (paper, plank) = side_by_side(
-        |started| run_with(setup, Kind::Paper, body, Some(&|| started.now())),
-        || run_with(setup, Kind::Plank, body, None),
+        |started| run_with_names(setup, Kind::Paper, body, Some(&|| started.now()), names),
+        || run_with_names(setup, Kind::Plank, body, None, names),
     );
+    let (paper, plank) = (report_notes("Paper", paper), report_notes("Plank", plank));
     let problems = diff(&paper, &plank);
     println!(
         "{test}: Paper {} lines, Plank {} lines, {} differences",
@@ -600,6 +632,20 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
         first_difference_window(&paper, &plank),
     );
 }
+
+/// Prints the lines a scenario noted ([`NOTE`]) with the server's name and leaves them out of
+/// the comparison: figures that the two servers' random walks make differ.
+fn report_notes(server: &str, lines: Vec<String>) -> Vec<String> {
+    let (notes, lines): (Vec<String>, Vec<String>) =
+        lines.into_iter().partition(|line| line.starts_with(NOTE));
+    for note in notes {
+        println!("{server} {note}");
+    }
+    lines
+}
+
+/// Marks a line of a scenario's output as a note.
+pub(crate) const NOTE: &str = "note: ";
 
 /// Both traces for the 12 lines before and the 24 lines after the first differing line, so the
 /// failure message stays short enough for a log tail even when a trace has thousands of lines.

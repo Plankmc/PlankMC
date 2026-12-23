@@ -43,9 +43,10 @@ use crate::entity::physics::movement::{
 };
 use crate::entity::physics::{collide, inside, shapes, support};
 use crate::entity::players::PlayerPort;
-use crate::entity::{index::IndexEntry, riding, types};
+use crate::entity::{EntityRef, index::IndexEntry, riding, types};
 use crate::fluids::state::{fluid_at, fluid_state};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `TIME_TO_EJECT`: ticks under water before the passengers are ejected.
 pub const TIME_TO_EJECT: f32 = 60.0;
@@ -868,6 +869,7 @@ pub(crate) fn bubble_step(cx: &mut VehicleCtx<'_>) {
         return;
     };
     // `BubbleColumnBlock.entityInside` with nothing above: `onAboveBubbleColumn`.
+    let mut columns = 0_u32;
     for pos in inside::between_closed(&aabb) {
         let state = cx.world.state(pos);
         if state::name(state) != "minecraft:bubble_column" {
@@ -880,10 +882,20 @@ pub(crate) fn bubble_step(cx: &mut VehicleCtx<'_>) {
         {
             continue;
         }
+        columns += 1;
         data.is_above_bubble_column = true;
         data.bubble_column_direction_is_down = state::get_bool(state, "drag");
         if data.bubble_time == 0 {
             data.bubble_time = BUBBLE_TIME;
+        }
+    }
+    if !matches!(
+        data.status,
+        Some(BoatStatus::UnderWater | BoatStatus::UnderFlowingWater)
+    ) {
+        // Both block effect passes of the tick reach each of these blocks.
+        for _ in 0..columns * 2 {
+            column_splash(cx);
         }
     }
     if !data.is_above_bubble_column {
@@ -922,6 +934,32 @@ pub(crate) fn bubble_step(cx: &mut VehicleCtx<'_>) {
     if down && let Some(base) = cx.world.context().entities.get_mut(id).map(|e| &mut e.base) {
         base.motion.y += -0.7;
     }
+}
+
+/// The splash of `AbstractBoat.onAboveBubbleColumn`, one time in a hundred: the sound's
+/// pitch and the particle's x and z are drawn (both are the client's to show), then `splash`
+/// is posted at the boat, by the player steering it if there is one.
+fn column_splash(cx: &mut VehicleCtx<'_>) {
+    let id = cx.id;
+    let random = &mut cx.world.context().entity_random;
+    if random.next_int(100) != 0 {
+        return;
+    }
+    for _ in 0..3 {
+        random.next_float();
+    }
+    let Some(pos) = cx.world.context_ref().entities.get(id).map(|e| e.base.pos) else {
+        return;
+    };
+    let mut context = GameEventContext::default();
+    if let Some(rider) = riding::controlling_player(cx.world.as_dyn(), &*cx.players, id) {
+        context = GameEventContext::of(EntityRef::Player(rider));
+        if let Some(player) = cx.world.players().iter().find(|p| p.entity_id == rider) {
+            context.source_flags.spectator = player.spectator;
+            context.source_flags.stepping_carefully = player.sneaking;
+        }
+    }
+    cx.world.post_game_event(GameEvent::SPLASH, pos, &context);
 }
 
 // =============================================================================================
@@ -1043,7 +1081,29 @@ fn stored_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> bo
     }
 }
 
-/// `Entity.push` of the stored `target` by the boat `id`: both move apart.
+/// `Entity.isVehicle`: something rides the stored entity `id`.
+fn is_vehicle(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| !entity.base.passenger_ids.is_empty())
+}
+
+/// The boat's side of `Entity.push`: it moves by `-share` unless it carries someone.
+fn push_self(world: &mut dyn BlockWorld, id: i32, share: Vec3) {
+    if is_vehicle(world.as_dyn(), id) {
+        return;
+    }
+    if let Some(boat) = world.context().entities.get_mut(id) {
+        boat.base.motion.x -= share.x;
+        boat.base.motion.z -= share.z;
+        boat.base.needs_sync = true;
+    }
+}
+
+/// `Entity.push` of the stored `target` by the boat `id`: both move apart, a vehicle with a
+/// passenger on neither side.
 fn push_stored(world: &mut dyn BlockWorld, id: i32, target: i32) {
     let Some(boat_pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
         return;
@@ -1054,12 +1114,10 @@ fn push_stored(world: &mut dyn BlockWorld, id: i32, target: i32) {
     let Some(share) = crate::living::tick::push_share(boat_pos, target_pos) else {
         return;
     };
-    if let Some(boat) = world.context().entities.get_mut(id) {
-        boat.base.motion.x -= share.x;
-        boat.base.motion.z -= share.z;
-        boat.base.needs_sync = true;
-    }
-    if let Some(target) = world.context().entities.get_mut(target) {
+    push_self(world, id, share);
+    if !is_vehicle(world.as_dyn(), target)
+        && let Some(target) = world.context().entities.get_mut(target)
+    {
         target.base.motion.x += share.x;
         target.base.motion.z += share.z;
         target.base.needs_sync = true;
@@ -1078,11 +1136,7 @@ fn push_player(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     let Some(share) = crate::living::tick::push_share(boat_pos, player.feet) else {
         return;
     };
-    if let Some(boat) = world.context().entities.get_mut(id) {
-        boat.base.motion.x -= share.x;
-        boat.base.motion.z -= share.z;
-        boat.base.needs_sync = true;
-    }
+    push_self(world, id, share);
     players.apply(
         world,
         target,

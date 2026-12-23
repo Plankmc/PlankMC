@@ -66,8 +66,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     if chicken.egg_time > 0 {
         return;
     }
-    let egg = egg_of(chicken.variant);
-    if drop_gift(cx, "minecraft:gameplay/chicken_lay", Some(egg)) {
+    if drop_gift(cx, "minecraft:gameplay/chicken_lay") {
         play_with_pitch(cx, "minecraft:entity.chicken.egg");
         // `this.gameEvent(GameEvent.ENTITY_PLACE)`.
         let position = cx.base().pos;
@@ -94,7 +93,8 @@ fn flap(chicken: &mut ChickenData, on_ground: bool) {
     chicken.flap += chicken.flapping * 2.0;
 }
 
-/// The egg item a chicken of `variant` lays (the alternatives of `gameplay/chicken_lay`).
+/// The egg item a chicken of `variant` lays (the alternatives of `gameplay/chicken_lay`, which
+/// pick it by the chicken's `minecraft:chicken/variant`).
 pub fn egg_of(variant: &str) -> &'static str {
     match variant {
         "minecraft:warm" => "minecraft:brown_egg",
@@ -125,11 +125,10 @@ pub(super) fn play_with_pitch(cx: &mut MobCtx<'_>, name: &str) {
 }
 
 /// `dropFromGiftLootTable(table, spawnAtLocation)` (or the entity-interact table of a brush):
-/// rolls `table` from its random sequence and drops every stack at the mob; `item` replaces
-/// the item of each stack (the chicken's egg by variant). Whether the table gave anything
-/// (also when the hook refused a drop).
-pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) -> bool {
-    let stacks = gift_stacks(cx, table, item);
+/// rolls `table` from its random sequence and drops every stack at the mob. Whether the table
+/// gave anything (also when the hook refused a drop).
+pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str) -> bool {
+    let stacks = gift_stacks(cx, table);
     let any = !stacks.is_empty();
     for stack in stacks {
         spawn_at_location(cx, stack);
@@ -138,8 +137,8 @@ pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) ->
 }
 
 /// The stacks the gift table `table` rolls at the mob (the caller drops them, at the mob or
-/// elsewhere); `item` replaces each stack's item. Draws from the table's random.
-pub(super) fn gift_stacks(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) -> Vec<ItemStack> {
+/// elsewhere). Draws from the table's random.
+pub(super) fn gift_stacks(cx: &mut MobCtx<'_>, table: &str) -> Vec<ItemStack> {
     let Some(this) = facts_from_world(cx.world.as_dyn(), EntityRef::Stored(cx.id)) else {
         return Vec::new();
     };
@@ -150,14 +149,9 @@ pub(super) fn gift_stacks(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) 
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     };
-    let mut stacks = crate::loot::entity::roll(cx.world, table, 0, &params, origin, 0.0);
-    if let Some(id) = item.and_then(ItemId::from_name) {
-        for stack in &mut stacks {
-            *stack = ItemStack::new(id, stack.count(), plank_items::ComponentPatch::EMPTY);
-        }
-    }
-    stacks
+    crate::loot::entity::roll(cx.world, table, 0, &params, origin, 0.0)
 }
 
 /// `spawnAtLocation(stack)` with Paper's `entity.drop_item` hook: a new item entity at the

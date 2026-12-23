@@ -21,8 +21,6 @@ use plank_game::environment::attributes::{self, WeatherLevels};
 use plank_game::environment::biome_zoom::hashed_seed;
 use plank_game::world::Environment;
 
-use plank_game::loot::random::RandomSequences;
-
 use super::ServerState;
 
 /// The overworld clock (`getOverworldClockTime`: the day time of every level).
@@ -103,7 +101,6 @@ impl ServerState {
                 attributes::dimension_value(dimension, definition, &clock_ticks, levels)
                     .as_bool(false)
             });
-        let world_seed = level.seed();
         let environment: &mut Environment = &mut self.block_changes.context.environment;
         environment.day_time = day_time;
         environment.moon_brightness = moon_brightness;
@@ -116,11 +113,6 @@ impl ServerState {
         environment.enable_zombie_pigmen_portal_spawns =
             self.settings.enable_zombie_pigmen_portal_spawns;
         environment.nerf_pigmen_from_nether_portals = self.settings.nerf_pigmen_from_nether_portals;
-        // M11a (design D6): the entity loot sequences, seeded once with the world seed.
-        if !self.entities.loot_sequences_seeded {
-            self.entities.loot_sequences_seeded = true;
-            self.block_changes.context.loot_sequences = RandomSequences::new(world_seed);
-        }
     }
 
     /// Refreshes the difficulty in the rules' snapshot (with every view, like the game rules:

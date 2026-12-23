@@ -1109,9 +1109,7 @@ pub(crate) fn update_special_prices_mob(mob: &mut MobCtx<'_>, player: i32) {
 /// `AbstractVillager.getOffers`'s lazy generation: the first read of a villager without offers
 /// makes the empty list and adds the current profession and level's trade set, drawing from
 /// the set's own random sequence (the level random when it names none) through the same
-/// selection the merchant screen uses — never the entity random. The sequences and the
-/// level random are taken out of the context while the map seam borrows the world, then
-/// put back.
+/// selection the merchant screen uses — never the entity random.
 pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
     let Some(state) = villager_state(cx.mob.mob()) else {
         return;
@@ -1144,30 +1142,26 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
             villager_type,
             origin,
         };
-        let mut sequences = std::mem::replace(
-            &mut cx.mob.world.context().loot_sequences,
-            crate::loot::random::RandomSequences::new(0),
-        );
-        let mut level_random =
-            std::mem::replace(&mut cx.mob.world.context().random, LegacyRandom::new(0));
-        let generated = {
-            let maps = cx.mob.world.exploration_maps();
-            let random = trade_tables::trade_set_random(
-                &set_id,
-                &mut sequences,
-                &mut level_random as &mut dyn RandomSource,
-            );
+        let run = |world: &dyn crate::world::BlockWorld, random: &mut dyn RandomSource| {
             trade_tables::add_offers_from_trade_set(
                 &set_id,
                 &info,
                 random,
                 &*hooks,
                 scope,
-                maps.unwrap_or(&crate::exploration::NoExplorationMaps),
+                world
+                    .exploration_maps()
+                    .unwrap_or(&crate::exploration::NoExplorationMaps),
             )
         };
-        cx.mob.world.context().loot_sequences = sequences;
-        cx.mob.world.context().random = level_random;
+        let generated = if let Some(sequence) = trade_tables::trade_set_sequence(&set_id) {
+            crate::loot::with_sequence(cx.mob.world, sequence, run)
+        } else {
+            let mut level_random = cx.mob.world.context().random.clone();
+            let generated = run(cx.mob.world.as_dyn(), &mut level_random);
+            cx.mob.world.context().random = level_random;
+            generated
+        };
         for offer in generated {
             offers.push(offer);
         }

@@ -29,7 +29,7 @@ use plank_types::BlockPos;
 
 use super::entity::entity_table;
 use super::eval::{LootContext, generate};
-use super::random::{LegacyRandom, RandomSequences, RandomSource};
+use super::random::{LegacyRandom, RandomSource};
 use super::table::LootTable;
 use crate::container::block_entity::items_tag;
 use crate::entity::EntityKind;
@@ -168,13 +168,7 @@ fn with_random<R>(
         return f(&*world, &mut random);
     }
     if let Some(sequence) = &table.random_sequence {
-        let mut sequences =
-            std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
-        let mut random = sequences.get(sequence).clone();
-        let out = f(&*world, &mut random);
-        *sequences.get(sequence) = random;
-        world.context().loot_sequences = sequences;
-        out
+        super::with_sequence(world, sequence, |world, random| f(world, random))
     } else {
         let mut random = world.context().random.clone();
         let out = f(&*world, &mut random);

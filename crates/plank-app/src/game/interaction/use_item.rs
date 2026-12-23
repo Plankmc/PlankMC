@@ -5,7 +5,7 @@
 //! the player to it).
 //! Buckets fill and empty (M9 design D21) and lily pads and frogspawn are placed on the water
 //! the player looks at; both aim with the server's ray trace over the player's
-//! `block_interaction_range` (4.5, 5 in creative mode) and respect the level's spawn
+//! `block_interaction_range` (4.5, 5 in creative mode, as the attribute says) and respect the level's spawn
 //! protection. An item on cooldown passes silently, and a consumable (food, potions, milk,
 //! honey, stews, chorus fruit) starts its use (M10 D29, D30; `player/using.rs`).
 //!
@@ -40,15 +40,17 @@
 
 use plank_game::hooks::InteractAction;
 use plank_game::interaction::clip::{self, ClipFluid};
+use plank_game::interaction::ender_eye;
 use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::{Hand, Placer};
-use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection};
+use plank_game::interaction::rules::SpawnProtection;
 use plank_game::interaction::shoot::ShooterMotion;
 use plank_game::interaction::use_on::{self, GiveItem, InteractionResult, ItemUse, SwingSource};
 use plank_game::inventory::cooldowns;
 use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
 use plank_game::menu::MenuOutput;
 use plank_game::stat::{StatKey, StatKind};
+use plank_game::world::game_event::{GameEvent, block_center};
 use plank_items::components::ComponentType;
 use plank_items::{ComponentValue, ItemStack};
 use plank_ports::ConnectionId;
@@ -60,9 +62,6 @@ use super::super::ServerState;
 use super::super::containers;
 use super::super::entities::spawn_egg_type;
 use super::super::inventory::{deliver_now, deliver_to};
-
-/// The creative mode bonus to `block_interaction_range`.
-const CREATIVE_RANGE_BONUS: f64 = 0.5;
 
 /// `Blocks.AIR.defaultBlockState()`.
 const AIR: u16 = 0;
@@ -121,6 +120,10 @@ impl ServerState {
             // A written book or a book and quill counts as "used" and succeeds with a client
             // swing. A stack with written book content also opens the book screen; the item is
             // never changed and the content is not resolved (Paper's default).
+            // A knowledge book is consumed, then its recipe list is checked and learned.
+            if self.try_use_knowledge_book(connection, hand, &before) {
+                return;
+            }
             if self.try_use_book(connection, hand, &before) {
                 return;
             }
@@ -138,32 +141,27 @@ impl ServerState {
             {
                 return;
             }
-            // M11d RD: `FoodOnAStickItem.use`, the carrot or warped fungus on a stick boosting
-            // the mob the player controls (the stack wears, or becomes a fishing rod).
-            if super::super::riding::try_use_on_a_stick(
-                self,
-                connection,
-                &mut stack,
-                placer.mode == GameMode::Creative,
-            ) {
-                self.store_hand_stack(connection, hand, stack);
-                self.sync_inventory_after_use(connection, &placer, hand, &before);
-                self.swing(connection, hand, SwingSource::Server);
+            // M11d RD: `FoodOnAStickItem.use`: a boost of the mob the player controls, or
+            // the official's counted use when it does not start.
+            if self.use_on_a_stick(connection, hand, &mut stack, &placer, &before) {
                 return;
             }
         }
-        let range = DEFAULT_BLOCK_INTERACTION_RANGE
-            + if placer.mode == GameMode::Creative {
-                CREATIVE_RANGE_BONUS
-            } else {
-                0.0
-            };
+        let range = self.block_range_of(connection);
         let mut item_use = ItemUse {
             protection: self.spawn_protection_of(connection),
             shooter: self.shooter_motion(connection),
             luck: self.luck_of(connection),
             ..ItemUse::new(range)
         };
+        // `EnderEyeItem.use` starts using the eye before it looks for a stronghold, unless
+        // the ray ends on a portal frame.
+        let eye_use = placer.mode != GameMode::Spectator
+            && before.item().name() == "minecraft:ender_eye"
+            && !ender_eye::aims_at_frame(&self.level_blocks(), &placer, range);
+        if eye_use {
+            self.start_item_use(connection, hand, 0);
+        }
         // An item used without a block target never reaches a block's menu.
         let (mut outcome, _) = self.run_use(connection, &placer, |world, context| {
             use_on::use_item_with(world, context, hand, &mut stack, &mut item_use)
@@ -190,7 +188,10 @@ impl ServerState {
         }
         if stack != before {
             self.store_hand_stack(connection, hand, stack);
-            self.sync_inventory_after_use(connection, &placer, hand, &before);
+            // A player who is using the item gets the slot with the next inventory tick.
+            if !eye_use {
+                self.sync_inventory_after_use(connection, &placer, hand, &before);
+            }
         }
         // `success.shouldSwing()`: a predicted swing goes to the trackers only.
         self.swing(connection, hand, outcome.result.swing());
@@ -213,6 +214,83 @@ impl ServerState {
         self.award_stat(connection, StatKey::new(StatKind::Used, "minecraft:map"), 1);
         self.sync_inventory_after_use(connection, placer, hand, before);
         self.swing(connection, hand, SwingSource::Server);
+        true
+    }
+
+    /// `FoodOnAStickItem.use`: when the player rides a mob it controls and `stack` steers it,
+    /// the mob boosts and the stack wears (or becomes a fishing rod); otherwise the official
+    /// counts the item's use and passes. Whether a boost started.
+    fn use_on_a_stick(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        stack: &mut ItemStack,
+        placer: &Placer,
+        before: &ItemStack,
+    ) -> bool {
+        if super::super::riding::try_use_on_a_stick(
+            self,
+            connection,
+            stack,
+            placer.mode == GameMode::Creative,
+        ) {
+            self.store_hand_stack(connection, hand, stack.clone());
+            self.sync_inventory_after_use(connection, placer, hand, before);
+            self.swing(connection, hand, SwingSource::Server);
+            return true;
+        }
+        if matches!(
+            before.item().name(),
+            "minecraft:carrot_on_a_stick" | "minecraft:warped_fungus_on_a_stick"
+        ) {
+            self.award_stat(
+                connection,
+                StatKey::new(StatKind::Used, before.item().name()),
+                1,
+            );
+        }
+        false
+    }
+
+    /// `KnowledgeBookItem.use`: one book is consumed first; an empty recipe list or an id the
+    /// recipe manager does not know answers `FAIL` (no swing), a valid one awards every recipe
+    /// and counts the book's use, answering `SUCCESS` with the client's swing.
+    fn try_use_knowledge_book(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        stack: &ItemStack,
+    ) -> bool {
+        if stack.item().name() != "minecraft:knowledge_book" {
+            return false;
+        }
+        let ids: Vec<plank_types::Identifier> = match stack.get(ComponentType::RECIPES) {
+            Some(plank_items::components::ComponentValue::Recipes(ids)) => ids.as_ref().clone(),
+            _ => Vec::new(),
+        };
+        // `itemStack.consume(1, player)`, before the list is even read.
+        self.consume_hand_item(connection, hand);
+        if ids.is_empty() {
+            return true;
+        }
+        let manager = plank_game::recipe::manager();
+        let Some(recipes) = ids
+            .iter()
+            .map(|id| manager.by_id(id.as_str()))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return true;
+        };
+        let announce = self.game_rules().get_bool("show_advancement_messages");
+        if let Some(player) = self.players.get_mut(&connection) {
+            super::super::recipes::award(player, &recipes, announce);
+        }
+        self.award_stat(
+            connection,
+            StatKey::new(StatKind::Used, "minecraft:knowledge_book"),
+            1,
+        );
+        self.swing(connection, hand, SwingSource::Client);
         true
     }
 
@@ -368,17 +446,23 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        // `SpawnEggItem.use`: the spawned mob counts the egg's use.
+        let egg = self.hand_stack(connection, hand).item().name();
+        self.award_stat(connection, StatKey::new(StatKind::Used, egg), 1);
         self.consume_hand_item(connection, hand);
+        let center = block_center(hit.pos);
+        self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
     }
 
     /// What a throw reads about the player (M10b B11, B30): the known movement, on the
     /// ground, gliding.
-    fn shooter_motion(&self, connection: ConnectionId) -> ShooterMotion {
+    fn shooter_motion(&mut self, connection: ConnectionId) -> ShooterMotion {
+        let known_movement = self.known_movement_of(connection);
         self.players
             .get(&connection)
             .map_or_else(ShooterMotion::default, |player| ShooterMotion {
-                known_movement: player.vitals().known_movement,
+                known_movement,
                 on_ground: player.on_ground(),
                 fall_flying: player.is_fall_flying(),
                 // `Entity.getY(0.5)`: half the pose's bounding-box height (an ender
@@ -389,12 +473,9 @@ impl ServerState {
 
     /// `Player.getLuck`: the player's `luck` attribute (a fishing rod's reel-in adds it).
     pub(super) fn luck_of(&self, connection: ConnectionId) -> f32 {
-        self.players.get(&connection).map_or(0.0, |player| {
-            // The attribute is a double; vanilla's `getLuck` casts it to a float.
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-            let luck = player.living().attributes.value("minecraft:luck") as f32;
-            luck
-        })
+        self.players
+            .get(&connection)
+            .map_or(0.0, |player| player.living().luck())
     }
 
     /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).

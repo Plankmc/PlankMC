@@ -65,6 +65,7 @@ struct Body {
     inventory: Vec<ItemStack>,
     creative: bool,
     in_water: bool,
+    sneaking: bool,
     state: LivingState,
 }
 
@@ -80,6 +81,7 @@ impl Body {
             inventory: vec![ItemStack::EMPTY; 36],
             creative: false,
             in_water: false,
+            sneaking: false,
             state: LivingState::new_player(),
         }
     }
@@ -180,6 +182,10 @@ impl LivingCtx for Ctx<'_> {
 
     fn in_water(&self) -> bool {
         self.body.in_water
+    }
+
+    fn sneaking(&self) -> bool {
+        self.body.sneaking
     }
 
     fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
@@ -294,7 +300,6 @@ fn use_in_air(
         signs: &mut signs,
         random: &mut random,
         containers,
-        sequences: None,
         hotbar: None,
     };
     let mut item_use = ItemUse {
@@ -1314,7 +1319,6 @@ fn firework_while_gliding_or_on_a_block() {
         signs: &mut signs,
         random: &mut random,
         containers,
-        sequences: None,
         hotbar: None,
     };
     let hit = crate::interaction::place_context::Hit {
@@ -1520,6 +1524,134 @@ fn spin_attack_hits_player() {
     // No spin: nothing.
     body.run(&mut world, spin_attack_tick);
     assert!(world.context().events.entities.take().is_empty());
+}
+
+/// Item-use boundary vibrations: a started shield use posts `item_interact_start` at the
+/// player's feet and its release posts `item_interact_finish`; a spear (its use effects
+/// disable interaction vibrations) posts neither. A consumable that runs to completion
+/// posts start, then the eat event, then finish.
+#[test]
+fn item_use_boundary_vibrations() {
+    use crate::interaction::consume;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+
+    let mut shield = Body::new(stack("minecraft:shield", 1));
+    assert_eq!(shield.start(&mut world), UseStart::Started);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_START]
+    );
+    assert_eq!(posts[0].origin, FEET);
+    shield.release_after(&mut world, 1);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_FINISH]
+    );
+    assert_eq!(posts[0].origin, FEET);
+
+    let mut spear = Body::new(stack("minecraft:iron_spear", 1));
+    assert_eq!(spear.start(&mut world), UseStart::Started);
+    assert!(world.take_game_events().is_empty(), "a spear stays silent");
+    spear.release_after(&mut world, 1);
+    assert!(world.take_game_events().is_empty(), "a spear stays silent");
+
+    // Sneaking: both boundary posts carry the stepping-carefully flag (the events are
+    // in `#ignore_vibrations_sneaking`, so listeners do not hear a sneaking player).
+    let mut sneak_shield = Body::new(stack("minecraft:shield", 1));
+    sneak_shield.sneaking = true;
+    assert_eq!(sneak_shield.start(&mut world), UseStart::Started);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_START]
+    );
+    assert!(
+        posts[0].context.source_flags.stepping_carefully,
+        "the sneaking start is marked"
+    );
+    sneak_shield.release_after(&mut world, 1);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_FINISH]
+    );
+    assert!(
+        posts[0].context.source_flags.stepping_carefully,
+        "the sneaking finish is marked"
+    );
+
+    let mut eater = Body::new(stack("minecraft:bread", 2));
+    eater.state.food.food_level = 10;
+    let held = eater.main.clone();
+    let started = eater.run(&mut world, |state, _ctx| {
+        consume::start_consuming(state, Hand::Main, &held, false)
+    });
+    assert_eq!(
+        started.0,
+        consume::ConsumeStart::Started(32),
+        "bread starts its 32-tick use"
+    );
+    for _ in 0..32 {
+        eater.use_tick(&mut world);
+    }
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [
+            GameEvent::ITEM_INTERACT_START,
+            // Paper's forced restart in `completeUsingItem` posts the start again.
+            GameEvent::ITEM_INTERACT_START,
+            GameEvent::EAT,
+            GameEvent::ITEM_INTERACT_FINISH
+        ]
+    );
+}
+
+/// Consuming the last item of a stack posts no finish: the stack object the stop
+/// vibrates on was emptied by the consumption (its components read as empty), in
+/// survival; a remainder (the milk bucket's bucket) does not change that.
+#[test]
+fn last_consumable_posts_no_finish() {
+    use crate::interaction::consume;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    for (name, consumed) in [
+        ("minecraft:bread", GameEvent::EAT),
+        ("minecraft:milk_bucket", GameEvent::DRINK),
+    ] {
+        let mut eater = Body::new(stack(name, 1));
+        eater.state.food.food_level = 10;
+        let held = eater.main.clone();
+        let started = eater.run(&mut world, |state, _ctx| {
+            consume::start_consuming(state, Hand::Main, &held, false)
+        });
+        assert_eq!(
+            started.0,
+            consume::ConsumeStart::Started(32),
+            "{name} starts its use"
+        );
+        for _ in 0..32 {
+            eater.use_tick(&mut world);
+        }
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [
+                GameEvent::ITEM_INTERACT_START,
+                GameEvent::ITEM_INTERACT_START,
+                consumed
+            ],
+            "{name}: the forced restart posts, the emptied stack posts no finish"
+        );
+        world.context().events.drain().for_each(drop);
+    }
 }
 
 /// `FishingRodItem.use`: a cast posts `item_interact_start` only when the rod's

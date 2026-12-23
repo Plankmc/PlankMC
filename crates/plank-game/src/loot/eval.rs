@@ -68,6 +68,9 @@ pub struct EntityRoll<'a> {
     pub source: Option<&'a DamageSource>,
     /// Whether `LAST_DAMAGE_PLAYER` is set (the `killed_by_player` condition).
     pub killed_by_player: bool,
+    /// `LAST_DAMAGE_PLAYER` itself, the player of the kill window (the
+    /// `attacking_player` entity target), when the world knows its facts.
+    pub attacking_player: Option<&'a EntityFacts>,
 }
 
 /// A stack being produced.
@@ -503,6 +506,7 @@ fn apply(
         FunctionKind::EnchantRandomly {
             options,
             only_compatible,
+            ..
         } => enchant_randomly(&mut drop, options.as_deref(), *only_compatible, random),
         FunctionKind::SetOminousBottleAmplifier { amplifier } => {
             let value = int(amplifier, random);
@@ -542,7 +546,9 @@ fn apply(
                 );
             }
         }
-        FunctionKind::SetName { name, item_name } => {
+        FunctionKind::SetName {
+            name, item_name, ..
+        } => {
             if let Some(name) = name {
                 let ty = if *item_name {
                     ComponentType::ITEM_NAME
@@ -624,6 +630,8 @@ fn apply(
                 random,
                 ctx.maps.unwrap_or(&crate::exploration::NoExplorationMaps),
                 ctx.pos,
+                // A loot roll never has `additional_cost_component_allowed`.
+                false,
             );
             if outcome == Outcome::Discard {
                 drop.count = 0;
@@ -809,7 +817,7 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
                 EntityTarget::This => Some(roll.this),
                 EntityTarget::Attacker => roll.attacker,
                 EntityTarget::DirectAttacker => roll.direct_attacker,
-                EntityTarget::AttackingPlayer => roll.attacker.filter(|a| a.entity.is_player()),
+                EntityTarget::AttackingPlayer => roll.attacking_player,
             };
             facts.is_some_and(|f| entity_matches(predicate, f, Some(ctx.world)))
         }
@@ -1056,5 +1064,46 @@ mod tests {
             game_data::with_version(version, || (supports(frost, boot), supports(frost, stick)))
         });
         assert_eq!(results, [(true, false); 2]);
+    }
+
+    /// `attacking_player` is the last damage player of the kill window, not the entity
+    /// that dealt the last hit.
+    #[test]
+    fn attacking_player_is_the_player_of_the_kill_window() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let condition = crate::loot::table::decode_condition(&serde_json::json!({
+            "type": "minecraft:entity_properties",
+            "entity": "attacking_player",
+            "predicate": {"minecraft:entity_type": "minecraft:player"}
+        }))
+        .unwrap();
+        let world = crate::world::memory::MemoryWorld::new();
+        let ctx = LootContext {
+            world: &world,
+            pos: BlockPos::new(0, 0, 0),
+            state: 0,
+            block_entity: None,
+            tool: None,
+            entity_present: true,
+            luck: 0.0,
+            maps: None,
+        };
+        let this = EntityFacts::of_ref(crate::entity::EntityRef::Stored(1));
+        let player = EntityFacts::of_ref(crate::entity::EntityRef::Player(2));
+        let mut random = crate::loot::random::LegacyRandom::new(1);
+        for (last_player, expected) in [(Some(&player), true), (None, false)] {
+            let roll = EntityRoll {
+                this: &this,
+                attacker: None,
+                direct_attacker: None,
+                source: None,
+                killed_by_player: last_player.is_some(),
+                attacking_player: last_player,
+            };
+            assert_eq!(
+                test_with_entity(&condition, &ctx, Some(&roll), &mut random),
+                expected
+            );
+        }
     }
 }

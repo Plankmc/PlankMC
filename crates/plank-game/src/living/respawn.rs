@@ -267,7 +267,7 @@ pub fn find_respawn_with(
             }
             return RespawnTarget::Block {
                 pos: feet,
-                yaw: facing_yaw(feet, pos),
+                yaw: look_yaw(feet, pos),
                 pitch: 0.0,
                 anchor: true,
             };
@@ -281,7 +281,7 @@ pub fn find_respawn_with(
         return match bed_stand_up(world.as_dyn(), pos, facing, config.yaw) {
             Some(feet) => RespawnTarget::Block {
                 pos: feet,
-                yaw: facing_yaw(feet, pos),
+                yaw: look_yaw(feet, pos),
                 pitch: 0.0,
                 anchor: false,
             },
@@ -471,22 +471,83 @@ pub fn possible_to_respawn_in(state: u16) -> bool {
     !state::is_solid(state) && !liquid
 }
 
-/// `RespawnPosAngle.of(position, towards)`: the yaw from `feet` to the bottom centre of
-/// `towards`.
+/// The yaw of a body at `feet` looking at the bottom centre of `towards`
+/// (`RespawnPosAngle.of` and `LivingEntity.stopSleeping`): the 3D direction normalized,
+/// the official arc tangent, the FLOAT pi as divisor, narrowed to float at the end. A spot
+/// straight east of a bed therefore looks at 89.999992, not 90.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "vanilla narrows the angle to float"
 )]
-fn facing_yaw(feet: Vec3, towards: BlockPos) -> f32 {
+pub fn look_yaw(feet: Vec3, towards: BlockPos) -> f32 {
     let dx = f64::from(towards.x) + 0.5 - feet.x;
+    let dy = f64::from(towards.y) - feet.y;
     let dz = f64::from(towards.z) + 0.5 - feet.z;
-    let length = (dx * dx + dz * dz).sqrt();
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
     let (x, z) = if length < 1.0E-5 {
         (0.0, 0.0)
     } else {
         (dx / length, dz / length)
     };
-    wrap_degrees(z.atan2(x).to_degrees() - 90.0) as f32
+    let radians_to_degrees = f64::from(std::f32::consts::PI);
+    wrap_degrees(crate::util::mth::atan2(z, x) * 180.0 / radians_to_degrees - 90.0) as f32
+}
+
+/// `AbstractBedBlock.getSleepHeight` of the bed state `state` at `pos`, as an absolute Y:
+/// the top of the collision shape, `None` for an empty shape. A straw bed's head takes its
+/// foot's shape and has none without its foot (`StrawBedBlock.getSleepHeight`).
+pub fn bed_sleep_height(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<f64> {
+    let mut lies_on = state;
+    if name(state) == "minecraft:straw_bed" && state::get(state, "part") == Some("head") {
+        let (x, z) = match get_dir(state, "facing")? {
+            Direction::North => (0, 1),
+            Direction::South => (0, -1),
+            Direction::West => (1, 0),
+            Direction::East => (-1, 0),
+            Direction::Down | Direction::Up => return None,
+        };
+        lies_on = world.state(pos.offset(x, 0, z));
+        if name(lies_on) != "minecraft:straw_bed" || state::get(lies_on, "part") != Some("foot") {
+            return None;
+        }
+    }
+    let shape = crate::blocks::support::collision_shape(lies_on);
+    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
+    Some(f64::from(pos.y) + max_y)
+}
+
+/// The bed's part of `LivingEntity.stopSleeping` for a body of `who` facing `yaw`, whose
+/// sleeping position is `bed`: the bed is freed, then `onStopSleeping` (a straw bed breaks),
+/// then `findStandUpPosition`, or the spot above the bed when there is none. Returns where
+/// the body stands and the yaw looking back at the bed, `None` when `bed` holds no bed
+/// block (the body then gets up where it lies).
+pub fn leave_bed(
+    world: &mut dyn BlockWorld,
+    bed: BlockPos,
+    yaw: f32,
+    who: Dismount,
+) -> Option<(Vec3, f32)> {
+    let state = world.state(bed);
+    if crate::blocks::families::family(state) != crate::blocks::families::Family::Bed {
+        return None;
+    }
+    let awake = state::with_bool(state, "occupied", false);
+    world.set_block_default(bed, awake, UpdateFlags::ALL);
+    let dimension = world.context_ref().environment.dimension;
+    let straw = name(state) == "minecraft:straw_bed";
+    if bed_rule(dimension, straw).destroy_on_leave {
+        crate::blocks::sign::play_block_sound(world, bed, "minecraft:block.straw_bed.break_leave");
+        world.set_block_default(bed, 0, UpdateFlags::ALL);
+    }
+    let facing = get_dir(state, "facing").unwrap_or(Direction::North);
+    let stand = bed_stand_up_for(world.as_dyn(), bed, facing, yaw, who).unwrap_or_else(|| {
+        Vec3::new(
+            f64::from(bed.x) + 0.5,
+            f64::from(bed.y + 1) + 0.1,
+            f64::from(bed.z) + 0.5,
+        )
+    });
+    Some((stand, look_yaw(stand, bed)))
 }
 
 /// `Mth.wrapDegrees` for doubles.
@@ -518,6 +579,41 @@ pub fn bed_stand_up(
     facing: Direction,
     yaw: f32,
 ) -> Option<Vec3> {
+    bed_stand_up_for(world, pos, facing, yaw, Dismount::PLAYER)
+}
+
+/// What `findSafeDismountLocation` reads of the entity type that gets out: the box of its
+/// default dimensions and its dangers.
+#[derive(Debug, Clone, Copy)]
+pub struct Dismount {
+    /// The type's width.
+    pub width: f64,
+    /// The type's height.
+    pub height: f64,
+    /// Burning blocks are no danger to it (`fireImmune`).
+    pub fire_immune: bool,
+    /// A player also refuses the `invalid_spawn_inside` blocks.
+    pub player: bool,
+}
+
+impl Dismount {
+    /// A player's own dimensions and dangers.
+    pub const PLAYER: Self = Self {
+        width: 0.6,
+        height: 1.8,
+        fire_immune: false,
+        player: true,
+    };
+}
+
+/// `BedBlock.findStandUpPosition` for `who` ([`bed_stand_up`]).
+pub fn bed_stand_up_for(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    yaw: f32,
+    who: Dismount,
+) -> Option<Vec3> {
     let right = state::clockwise(facing);
     let side = if is_facing_angle(right, yaw) {
         state::counter_clockwise(facing)
@@ -529,15 +625,15 @@ pub fn bed_stand_up(
     if is_bed(world.state(pos.offset(0, -1, 0))) {
         // A bunk bed.
         let below = pos.offset(0, -1, 0);
-        return stand_up_at(world, pos, &surround, true)
-            .or_else(|| stand_up_at(world, below, &surround, true))
-            .or_else(|| stand_up_at(world, pos, &above, true))
-            .or_else(|| stand_up_at(world, pos, &surround, false))
-            .or_else(|| stand_up_at(world, below, &surround, false))
-            .or_else(|| stand_up_at(world, pos, &above, false));
+        return stand_up_at(world, pos, &surround, true, who)
+            .or_else(|| stand_up_at(world, below, &surround, true, who))
+            .or_else(|| stand_up_at(world, pos, &above, true, who))
+            .or_else(|| stand_up_at(world, pos, &surround, false, who))
+            .or_else(|| stand_up_at(world, below, &surround, false, who))
+            .or_else(|| stand_up_at(world, pos, &above, false, who));
     }
     let all: Vec<[i32; 2]> = surround.iter().chain(above.iter()).copied().collect();
-    stand_up_at(world, pos, &all, true).or_else(|| stand_up_at(world, pos, &all, false))
+    stand_up_at(world, pos, &all, true, who).or_else(|| stand_up_at(world, pos, &all, false, who))
 }
 
 /// `bedSurroundStandUpOffsets`.
@@ -570,10 +666,11 @@ fn stand_up_at(
     pos: BlockPos,
     offsets: &[[i32; 2]],
     avoid_danger: bool,
+    who: Dismount,
 ) -> Option<Vec3> {
     offsets
         .iter()
-        .find_map(|[x, z]| safe_dismount(world, pos.offset(*x, 0, *z), avoid_danger))
+        .find_map(|[x, z]| safe_dismount(world, pos.offset(*x, 0, *z), avoid_danger, who))
 }
 
 /// `RespawnAnchorBlock.findStandUpPosition`: the eight neighbours around the anchor, the same
@@ -595,22 +692,28 @@ pub fn anchor_stand_up(world: &dyn BlockWorld, pos: BlockPos) -> Option<Vec3> {
         .chain(std::iter::once([0, 1, 0]))
         .collect();
     let at = |avoid_danger: bool| {
-        offsets
-            .iter()
-            .find_map(|[x, y, z]| safe_dismount(world, pos.offset(*x, *y, *z), avoid_danger))
+        offsets.iter().find_map(|[x, y, z]| {
+            let at = pos.offset(*x, *y, *z);
+            safe_dismount(world, at, avoid_danger, Dismount::PLAYER)
+        })
     };
     at(true).or_else(|| at(false))
 }
 
-/// `DismountHelper.findSafeDismountLocation` for a player at the block `pos`.
-fn safe_dismount(world: &dyn BlockWorld, pos: BlockPos, avoid_danger: bool) -> Option<Vec3> {
+/// `DismountHelper.findSafeDismountLocation` for `who` at the block `pos`.
+fn safe_dismount(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    avoid_danger: bool,
+    who: Dismount,
+) -> Option<Vec3> {
     let here = world.state(pos);
-    if avoid_danger && is_dangerous(here) {
+    if avoid_danger && is_dangerous(here, who.fire_immune) {
         return None;
     }
     let below = pos.offset(0, -1, 0);
     let floor = floor_height(here, world.state(below))?;
-    if avoid_danger && floor <= 0.0 && is_dangerous(world.state(below)) {
+    if avoid_danger && floor <= 0.0 && is_dangerous(world.state(below), who.fire_immune) {
         return None;
     }
     let feet = Vec3::new(
@@ -618,11 +721,11 @@ fn safe_dismount(world: &dyn BlockWorld, pos: BlockPos, avoid_danger: bool) -> O
         f64::from(pos.y) + floor,
         f64::from(pos.z) + 0.5,
     );
-    if !no_collision(world, &player_box(feet), &CollisionContext::empty()) {
+    if !can_dismount_to(world, feet, who.width, who.height) {
         return None;
     }
     let invalid = |state: u16| in_tag(state, "minecraft:invalid_spawn_inside");
-    if invalid(here) || invalid(world.state(pos.offset(0, 1, 0))) {
+    if who.player && (invalid(here) || invalid(world.state(pos.offset(0, 1, 0)))) {
         return None;
     }
     Some(feet)
@@ -679,19 +782,21 @@ fn non_climbable_shape(state: u16) -> &'static [[f64; 6]] {
     plank_data::physics::state(state).map_or(&[], |p| p.collision_shape())
 }
 
-/// `EntityType.isBlockDangerous` for a player: burning blocks, wither roses, sweet berry
-/// bushes, cacti and powder snow.
-fn is_dangerous(state: u16) -> bool {
+/// `EntityType.isBlockDangerous`: burning blocks (unless the type is fire immune), wither
+/// roses, sweet berry bushes, cacti and powder snow.
+fn is_dangerous(state: u16, fire_immune: bool) -> bool {
     let block = name(state);
     let lit_campfire = block.ends_with("campfire") && state::get_bool(state, "lit");
-    in_tag(state, "minecraft:fire")
+    let burning = in_tag(state, "minecraft:fire")
         || lit_campfire
         || matches!(
             block,
-            "minecraft:lava"
-                | "minecraft:magma_block"
-                | "minecraft:lava_cauldron"
-                | "minecraft:wither_rose"
+            "minecraft:lava" | "minecraft:magma_block" | "minecraft:lava_cauldron"
+        );
+    (!fire_immune && burning)
+        || matches!(
+            block,
+            "minecraft:wither_rose"
                 | "minecraft:sweet_berry_bush"
                 | "minecraft:cactus"
                 | "minecraft:powder_snow"
@@ -867,7 +972,8 @@ pub fn world_spawn_unloaded_chunk(
             return None;
         }
     }
-    None
+    // No candidate: `fixupSpawnHeight` reads the spawn column.
+    (!world.is_loaded(BlockPos::new(spawn.x, world.min_y(), spawn.z))).then(|| spawn.chunk())
 }
 
 /// One candidate column of the spawn search (`getLevelRespawnPos` and

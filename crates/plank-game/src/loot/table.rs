@@ -1,4 +1,4 @@
-//! The loot table model and its decoder from `loot_blocks.json` (26.x keys: a single
+//! The loot table model and its decoder from the loot table JSON (26.x keys: a single
 //! `condition` per element, given inline or by predicate id; `modifier` as one function or a
 //! list; `term`/`terms` inside `inverted`/`any_of`/`all_of`).
 //!
@@ -310,6 +310,9 @@ pub enum FunctionKind {
         options: Option<Vec<u32>>,
         /// `only_compatible`.
         only_compatible: bool,
+        /// `include_additional_cost_component`: needs a parameter only trades offer, so a
+        /// loot roll never adds the cost (26.4's table check refuses it).
+        additional_cost: bool,
     },
     /// `set_ominous_bottle_amplifier`.
     SetOminousBottleAmplifier {
@@ -329,6 +332,8 @@ pub enum FunctionKind {
         name: Option<plank_items::components::text::Text>,
         /// Whether the target is `item_name` (else `custom_name`).
         item_name: bool,
+        /// `entity`: who resolves the name's selectors (26.4's table check needs it).
+        resolver: Option<EntityTarget>,
     },
     /// `set_instrument`: one of the instruments, at random.
     SetInstrument {
@@ -389,13 +394,24 @@ pub fn decode_table(value: &Value, predicates: &Map<String, Value>) -> Result<Lo
     decode_table_of(value, predicates, "minecraft:block")
 }
 
-/// Decodes an inline table value (the `loot_table` argument's SNBT form): the strict table
-/// codec with no `type` to match, as vanilla's direct codec reads it.
+/// Decodes an inline table value (the `loot_table` argument's SNBT form): the whole table
+/// codec with no `type` to match, as vanilla's direct codec reads it. A condition given by
+/// id is the built-in predicate.
 pub fn decode_inline_table(value: &Value) -> Result<LootTable> {
-    decode_table_with(value, &Map::new(), false, None)
+    let predicates = Map::new();
+    decode_table_with(
+        value,
+        &Decoder {
+            predicates: &predicates,
+            builtin: true,
+            lenient: true,
+            inline: true,
+        },
+        None,
+    )
 }
 
-/// Decodes an entity or gift table of `loot_entities.json` (`type` `minecraft:entity` or
+/// Decodes a table that is not a block table (`type` `minecraft:entity` or
 /// `minecraft:gift`). Entity sub-predicates of species the game does not simulate decode
 /// to a predicate that never matches.
 pub fn decode_entity_table(value: &Value, predicates: &Map<String, Value>) -> Result<LootTable> {
@@ -413,15 +429,16 @@ pub fn decode_function(value: &Value) -> Result<Function> {
     let predicates = Map::new();
     Decoder {
         predicates: &predicates,
+        builtin: true,
         lenient: true,
+        inline: false,
     }
     .function(value)
 }
 
-/// Decodes one standalone loot condition: an inline `LootItemCondition`, as the `predicate`
+/// Decodes one standalone loot condition: a `LootItemCondition`, as the `predicate`
 /// argument of `/execute if|unless` takes it. It is the table decoder's condition rule with
-/// entity sub-predicates enabled and no predicate registry, so a condition by id fails (there
-/// is no `minecraft:predicate` data to resolve it).
+/// entity sub-predicates enabled; a condition given by id is the built-in predicate.
 ///
 /// # Errors
 ///
@@ -430,7 +447,9 @@ pub fn decode_condition(value: &Value) -> Result<Condition> {
     let predicates = Map::new();
     Decoder {
         predicates: &predicates,
+        builtin: true,
         lenient: true,
+        inline: false,
     }
     .condition(value)
 }
@@ -440,22 +459,18 @@ fn decode_table_of(
     predicates: &Map<String, Value>,
     expected: &str,
 ) -> Result<LootTable> {
-    let lenient = expected != "minecraft:block";
-    decode_table_with(value, predicates, lenient, Some(expected))
+    let decoder = Decoder {
+        predicates,
+        builtin: false,
+        lenient: expected != "minecraft:block",
+        inline: false,
+    };
+    decode_table_with(value, &decoder, Some(expected))
 }
 
 /// [`decode_table_of`] with an optional `type` to check (`None` for an inline table value,
 /// which has no param set).
-fn decode_table_with(
-    value: &Value,
-    predicates: &Map<String, Value>,
-    lenient: bool,
-    expected: Option<&str>,
-) -> Result<LootTable> {
-    let d = Decoder {
-        predicates,
-        lenient,
-    };
+fn decode_table_with(value: &Value, d: &Decoder<'_>, expected: Option<&str>) -> Result<LootTable> {
     let object = obj(value, "table")?;
     if let Some(expected) = expected {
         expect_type(object, expected, "table")?;
@@ -485,8 +500,15 @@ fn decode_table_with(
 
 struct Decoder<'a> {
     predicates: &'a Map<String, Value>,
-    /// Entity tables: unknown entity sub-predicates never match instead of failing.
+    /// Whether an id missing from `predicates` is looked up among the built-in ones.
+    builtin: bool,
+    /// Entity tables and the like: the conditions, functions and entries beyond the block
+    /// tables' are decoded.
     lenient: bool,
+    /// An inline table value: a table it names by id must be loaded (its registry lookup),
+    /// and an entity sub-predicate the game does not model fails the parse, as the official
+    /// codec reads or refuses it; elsewhere such a predicate never matches.
+    inline: bool,
 }
 
 impl Decoder<'_> {
@@ -539,13 +561,15 @@ impl Decoder<'_> {
             "minecraft:group" => EntryKind::Group(children("children")?),
             "minecraft:sequence" => EntryKind::Sequence(children("children")?),
             "minecraft:loot_table" if self.lenient => match object.get("value") {
-                Some(Value::String(id)) => EntryKind::Table(id.clone()),
-                Some(value) => EntryKind::InlineTable(Box::new(decode_table_with(
-                    value,
-                    self.predicates,
-                    true,
-                    None,
-                )?)),
+                Some(Value::String(id)) => {
+                    if self.inline && super::table_by_id(id).is_none() {
+                        return Err(format!("no loot table {id}"));
+                    }
+                    EntryKind::Table(id.clone())
+                }
+                Some(value) => {
+                    EntryKind::InlineTable(Box::new(decode_table_with(value, self, None)?))
+                }
                 None => return Err("loot_table entry without a table id".to_owned()),
             },
             "minecraft:tag" if self.lenient => {
@@ -620,11 +644,15 @@ impl Decoder<'_> {
     #[allow(clippy::too_many_lines, reason = "one arm per vanilla condition")]
     fn condition(&self, value: &Value) -> Result<Condition> {
         if let Some(reference) = value.as_str() {
+            if let Some(predicate) = self.predicates.get(reference) {
+                return self.condition(predicate);
+            }
             let predicate = self
-                .predicates
-                .get(reference)
+                .builtin
+                .then(|| super::builtin_predicate(reference))
+                .flatten()
                 .ok_or_else(|| format!("unknown predicate {reference}"))?;
-            return self.condition(predicate);
+            return self.condition(&predicate);
         }
         let object = obj(value, "condition")?;
         let terms = |key: &str| -> Result<Vec<Condition>> {
@@ -721,7 +749,7 @@ impl Decoder<'_> {
                     return Err("entity_properties with a non-empty predicate".to_owned());
                 } else {
                     let predicate = match object.get("predicate") {
-                        Some(p) => entity_predicate_with(p, true)?,
+                        Some(p) => entity_predicate_with(p, !self.inline)?,
                         None => EntityPredicate::default(),
                     };
                     (
@@ -756,7 +784,7 @@ impl Decoder<'_> {
             ),
             "minecraft:damage_source_properties" if self.lenient => (
                 Condition::DamageSource(Box::new(match object.get("predicate") {
-                    Some(p) => damage_source_predicate_with(p, true)?,
+                    Some(p) => damage_source_predicate_with(p, !self.inline)?,
                     None => DamageSourcePredicate::default(),
                 })),
                 &["predicate"],
@@ -915,6 +943,8 @@ impl Decoder<'_> {
                         }),
                     },
                     only_compatible: bool_of(object.get("only_compatible")).unwrap_or(true),
+                    additional_cost: bool_of(object.get("include_additional_cost_component"))
+                        .unwrap_or(false),
                 },
                 &[
                     "options",
@@ -947,6 +977,10 @@ impl Decoder<'_> {
                     FunctionKind::SetName {
                         name: object.get("name").map(text_of).transpose()?,
                         item_name,
+                        resolver: object
+                            .get("entity")
+                            .map(|value| entity_target(string(Some(value), "entity")?))
+                            .transpose()?,
                     },
                     &["name", "target", "entity"],
                 )
@@ -1438,7 +1472,12 @@ pub struct LocationPredicate {
     pub can_see_sky: Option<bool>,
 }
 
-/// `PlayerPredicate`: experience level, food and game mode.
+/// The key names of `InputPredicate`, in the order of [`PlayerPredicate::input`].
+const INPUT_KEYS: [&str; 7] = [
+    "forward", "backward", "left", "right", "jump", "sneak", "sprint",
+];
+
+/// `PlayerPredicate`: experience level, food, game mode and input.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerPredicate {
     /// `level` (experience level).
@@ -1449,6 +1488,8 @@ pub struct PlayerPredicate {
     pub food_saturation: DoubleBounds,
     /// `gamemode`: any of these (any when absent).
     pub game_modes: Option<Vec<plank_types::GameMode>>,
+    /// `input`: each key that must be held or not, in the order of `INPUT_KEYS`.
+    pub input: [Option<bool>; 7],
 }
 
 /// `EntityPredicate` (26.x: a map of sub-predicates; every present one must hold).
@@ -1486,6 +1527,11 @@ pub struct EntityPredicate {
     /// `minecraft:components` with `minecraft:frog/variant`: the variant registry key
     /// (M11d FR: the magma cube's froglight loot).
     pub frog_variant: Option<String>,
+    /// `minecraft:components` with `minecraft:chicken/variant`: the variant registry key
+    /// (the chicken's egg loot).
+    pub chicken_variant: Option<String>,
+    /// `minecraft:components` with `minecraft:mooshroom/variant`: `red` or `brown`.
+    pub mooshroom_variant: Option<String>,
     /// `minecraft:type_specific/fishing_hook`'s `in_open_water`.
     pub fishing_in_open_water: Option<bool>,
     /// `minecraft:type_specific/raider`: `(has_raid, is_captain)`, each defaulting to false.
@@ -1577,10 +1623,7 @@ pub fn decode_effect_condition(value: &Value) -> Result<EffectCondition> {
         ),
         "minecraft:enchantment_active_check" => (
             EffectCondition::EnchantmentActive(
-                object
-                    .get("active")
-                    .and_then(Value::as_bool)
-                    .ok_or("enchantment_active_check without active")?,
+                bool_of(object.get("active")).ok_or("enchantment_active_check without active")?,
             ),
             &["active"],
         ),
@@ -1600,8 +1643,8 @@ pub fn decode_effect_condition(value: &Value) -> Result<EffectCondition> {
         ),
         "minecraft:weather_check" => (
             EffectCondition::WeatherCheck {
-                raining: object.get("raining").and_then(Value::as_bool),
-                thundering: object.get("thundering").and_then(Value::as_bool),
+                raining: bool_of(object.get("raining")),
+                thundering: bool_of(object.get("thundering")),
             },
             &["raining", "thundering"],
         ),
@@ -1681,7 +1724,7 @@ fn location_predicate(value: &Value) -> Result<LocationPredicate> {
     check_keys(object, &["block", "can_see_sky"], "location predicate")?;
     Ok(LocationPredicate {
         block: object.get("block").map(block_matcher).transpose()?,
-        can_see_sky: object.get("can_see_sky").and_then(Value::as_bool),
+        can_see_sky: bool_of(object.get("can_see_sky")),
     })
 }
 
@@ -1699,7 +1742,7 @@ fn flags_predicate(value: &Value) -> Result<FlagsPredicate> {
         "is_fall_flying",
     ];
     check_keys(object, &keys, "flags")?;
-    let flag = |key: &str| object.get(key).and_then(Value::as_bool);
+    let flag = |key: &str| bool_of(object.get(key));
     Ok(FlagsPredicate {
         on_ground: flag("is_on_ground"),
         on_fire: flag("is_on_fire"),
@@ -1748,7 +1791,24 @@ fn game_mode(name: &Value) -> Result<plank_types::GameMode> {
 
 fn player_predicate(value: &Value) -> Result<PlayerPredicate> {
     let object = obj(value, "player predicate")?;
-    check_keys(object, &["level", "food", "gamemode"], "player predicate")?;
+    check_keys(
+        object,
+        &["level", "food", "gamemode", "input"],
+        "player predicate",
+    )?;
+    let mut input = [None; 7];
+    if let Some(keys) = object.get("input") {
+        let keys = obj(keys, "input")?;
+        check_keys(keys, &INPUT_KEYS, "input")?;
+        for (slot, key) in input.iter_mut().zip(INPUT_KEYS) {
+            // An SNBT `true` arrives as a byte, which `bool_of` takes.
+            let value = keys.get(key);
+            *slot = bool_of(value);
+            if value.is_some() && slot.is_none() {
+                return Err(format!("input predicate: {key}"));
+            }
+        }
+    }
     let (food_level, food_saturation) = match object.get("food") {
         None => (IntBounds::default(), DoubleBounds::default()),
         Some(food) => {
@@ -1770,6 +1830,7 @@ fn player_predicate(value: &Value) -> Result<PlayerPredicate> {
         food_level,
         food_saturation,
         game_modes,
+        input,
     })
 }
 
@@ -1802,8 +1863,9 @@ fn entity_predicate(value: &Value) -> Result<EntityPredicate> {
     entity_predicate_with(value, false)
 }
 
-/// [`entity_predicate`]; with `lenient`, a sub-predicate of a species or component the game
-/// does not simulate makes the predicate never match.
+/// [`entity_predicate`]; with `lenient`, a sub-predicate or component the game does not
+/// simulate makes the predicate never match, without it the decode fails. A key that the
+/// official codec of a sub-predicate does not read is ignored.
 fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate> {
     let object = obj(value, "entity predicate")?;
     let mut predicate = EntityPredicate::default();
@@ -1831,20 +1893,15 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
             "type_specific/player" => predicate.player = Some(player_predicate(part)?),
             "type_specific/sheep" => {
                 let object = obj(part, "sheep predicate")?;
-                match object.get("sheared") {
-                    None => {}
-                    Some(Value::Bool(sheared)) => predicate.sheep_sheared = Some(*sheared),
-                    Some(_) => return Err("sheep predicate: sheared".to_owned()),
-                }
-                if object.keys().any(|key| key != "sheared") {
-                    predicate.unsupported = true;
+                if let Some(sheared) = object.get("sheared") {
+                    predicate.sheep_sheared = Some(
+                        bool_of(Some(sheared))
+                            .ok_or_else(|| "sheep predicate: sheared".to_owned())?,
+                    );
                 }
             }
             "type_specific/cube_mob" => {
                 let object = obj(part, "cube mob predicate")?;
-                if object.keys().any(|key| key != "size") {
-                    predicate.unsupported = true;
-                }
                 if let Some(size) = object.get("size") {
                     let bound = |key: &str| {
                         size.get(key)
@@ -1860,64 +1917,83 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
             }
             "type_specific/fishing_hook" => {
                 let object = obj(part, "fishing hook predicate")?;
-                if object.keys().any(|key| key != "in_open_water") {
-                    predicate.unsupported = true;
-                }
                 if let Some(open) = object.get("in_open_water") {
                     predicate.fishing_in_open_water = Some(
-                        open.as_bool()
+                        bool_of(Some(open))
                             .ok_or_else(|| "in_open_water: expected a boolean".to_owned())?,
                     );
                 }
             }
             "type_specific/raider" => {
-                let (flags, unsupported) = raider_flags(part)?;
-                predicate.raider = Some(flags);
-                predicate.unsupported |= unsupported;
+                predicate.raider = Some(raider_flags(part)?);
             }
-            "components" if lenient => {
-                for (component, value) in obj(part, "components")? {
-                    let name = value.as_str().unwrap_or("");
-                    match component.as_str() {
-                        "minecraft:sheep/color" => {
-                            let color = plank_items::components::scalar::DyeColor::ALL
-                                .iter()
-                                .position(|color| color.name() == name)
-                                .and_then(|id| u8::try_from(id).ok());
-                            match color {
-                                Some(color) => predicate.sheep_color = Some(color),
-                                None => predicate.unsupported = true,
-                            }
-                        }
-                        "minecraft:frog/variant" => {
-                            predicate.frog_variant = Some(name.to_owned());
-                        }
-                        _ => predicate.unsupported = true,
-                    }
-                }
-            }
+            "components" => component_predicates(part, &mut predicate)?,
             _ if lenient => predicate.unsupported = true,
             other => return Err(format!("unsupported entity sub-predicate {other}")),
         }
     }
+    if predicate.unsupported && !lenient {
+        return Err("entity predicate the game cannot evaluate".to_owned());
+    }
     Ok(predicate)
 }
 
-/// `minecraft:type_specific/raider`: `(has_raid, is_captain)` with their false defaults,
-/// and whether an unknown key made the predicate unsupported.
-fn raider_flags(part: &Value) -> Result<((bool, bool), bool)> {
+/// `minecraft:components` of an entity predicate: the variant and colour components the
+/// game has facts for. Another component, or a value its codec does not know, leaves the
+/// predicate unsupported.
+fn component_predicates(part: &Value, predicate: &mut EntityPredicate) -> Result<()> {
+    // An identifier without a namespace is a `minecraft:` one.
+    let full = |id: &str| {
+        if id.contains(':') {
+            id.to_owned()
+        } else {
+            format!("minecraft:{id}")
+        }
+    };
+    for (component, value) in obj(part, "components")? {
+        let name = value.as_str().unwrap_or("");
+        match full(component).as_str() {
+            "minecraft:sheep/color" => {
+                let color = plank_items::components::scalar::DyeColor::ALL
+                    .iter()
+                    .position(|color| color.name() == name)
+                    .and_then(|id| u8::try_from(id).ok());
+                match color {
+                    Some(color) => predicate.sheep_color = Some(color),
+                    None => predicate.unsupported = true,
+                }
+            }
+            // The mooshroom's variant is an enum name, the two others registry ids.
+            "minecraft:mooshroom/variant" if matches!(name, "red" | "brown") => {
+                predicate.mooshroom_variant = Some(name.to_owned());
+            }
+            "minecraft:frog/variant" if is_climate_variant(&full(name)) => {
+                predicate.frog_variant = Some(full(name));
+            }
+            "minecraft:chicken/variant" if is_climate_variant(&full(name)) => {
+                predicate.chicken_variant = Some(full(name));
+            }
+            _ => predicate.unsupported = true,
+        }
+    }
+    Ok(())
+}
+
+/// The entries of the built-in frog and chicken variant registries.
+fn is_climate_variant(id: &str) -> bool {
+    crate::entity::mob::species::CHICKEN_VARIANTS.contains(&id)
+}
+
+/// `minecraft:type_specific/raider`: `(has_raid, is_captain)` with their false defaults.
+fn raider_flags(part: &Value) -> Result<(bool, bool)> {
     let object = obj(part, "raider predicate")?;
-    let unsupported = object
-        .keys()
-        .any(|key| key != "has_raid" && key != "is_captain");
     let flag = |key: &str| -> Result<bool> {
         match object.get(key) {
             None => Ok(false),
-            Some(Value::Bool(value)) => Ok(*value),
-            Some(_) => Err(format!("raider predicate: {key}")),
+            value => bool_of(value).ok_or_else(|| format!("raider predicate: {key}")),
         }
     };
-    Ok(((flag("has_raid")?, flag("is_captain")?), unsupported))
+    Ok((flag("has_raid")?, flag("is_captain")?))
 }
 
 fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
@@ -1929,10 +2005,7 @@ fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
         tag: registry_tag("minecraft:damage_type", name)
             .map(IdSet::Tag)
             .ok_or_else(|| format!("no damage type tag #{name}"))?,
-        expected: entry
-            .get("expected")
-            .and_then(Value::as_bool)
-            .ok_or("tag predicate without expected")?,
+        expected: bool_of(entry.get("expected")).ok_or("tag predicate without expected")?,
     })
 }
 
@@ -1964,7 +2037,7 @@ fn damage_source_predicate_with(value: &Value, lenient: bool) -> Result<DamageSo
             .get("source_entity")
             .map(|p| entity_predicate_with(p, lenient))
             .transpose()?,
-        is_direct: object.get("is_direct").and_then(Value::as_bool),
+        is_direct: bool_of(object.get("is_direct")),
     })
 }
 
@@ -1976,6 +2049,39 @@ pub fn decode_id_set(value: &Value, registry: &str) -> Result<IdSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `PlayerPredicate.input`: the named keys must be held or not, the others are free.
+    #[test]
+    fn a_player_predicate_reads_the_input_keys() {
+        let value = serde_json::json!({"input": {"forward": true, "sneak": 0}});
+        let predicate = player_predicate(&value).unwrap();
+        let wanted = [Some(true), None, None, None, None, Some(false), None];
+        assert_eq!(predicate.input, wanted);
+        assert!(player_predicate(&serde_json::json!({"input": {"fly": true}})).is_err());
+    }
+
+    /// An inline predicate of a command writes booleans as SNBT bytes.
+    #[test]
+    fn sheep_and_raider_flags_read_command_booleans() {
+        let sheep = |sheared: Value| {
+            entity_predicate(&serde_json::json!({"type_specific/sheep": {"sheared": sheared}}))
+                .map(|predicate| predicate.sheep_sheared)
+        };
+        assert_eq!(sheep(serde_json::json!(1)), Ok(Some(true)));
+        assert_eq!(sheep(serde_json::json!(0)), Ok(Some(false)));
+        assert_eq!(sheep(serde_json::json!(false)), Ok(Some(false)));
+        assert!(sheep(serde_json::json!("yes")).is_err());
+        let raider = |part: Value| raider_flags(&part);
+        assert_eq!(
+            raider(serde_json::json!({"has_raid": 1, "is_captain": 0})),
+            Ok((true, false))
+        );
+        assert_eq!(
+            raider(serde_json::json!({"is_captain": true})),
+            Ok((false, true))
+        );
+        assert!(raider(serde_json::json!({"has_raid": "yes"})).is_err());
+    }
 
     #[test]
     fn standalone_functions_decode_like_table_modifiers() {

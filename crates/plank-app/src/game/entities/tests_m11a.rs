@@ -450,6 +450,115 @@ fn hurt_credit_drops_removed_and_expired_records() {
     assert_eq!(context.entities.records_stamp(), stamp);
 }
 
+/// A conversion's queued team move lands on the board (the new UUID joins the captured
+/// team, the old one leaves it), broadcasts the ADD and REMOVE team packets like
+/// `ServerScoreboard`, marks the board dirty so the saved state carries the move, and
+/// empties the queue.
+#[test]
+fn conversion_team_transfers_land_on_the_board() {
+    use plank_protocol::Decode;
+    use plank_protocol::packets::play::{SetPlayerTeam, TeamMode};
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(&mut state, "minecraft:cow", at);
+    let holder = plank_game::lockstep::java_uuid(
+        state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .uuid,
+    );
+    state
+        .scoreboard_change()
+        .add_team(plank_game::scoreboard::Team::new("red"));
+    state.scoreboard_change().join_team(&holder, "red");
+    // The setup itself dirties the board; clear that so only the drain's marks show.
+    assert!(state.scoreboard.take_changes().is_some(), "the setup saved");
+    assert!(
+        state.scoreboard.take_changes().is_none(),
+        "clean before the drain"
+    );
+    let replacement = "00000000-0000-0000-0000-000000000001".to_owned();
+    state
+        .block_changes
+        .context
+        .pending_team_transfers
+        .push(plank_game::scoreboard::TeamTransfer {
+            from: holder.clone(),
+            to: replacement.clone(),
+            team: "red".to_owned(),
+        });
+    clear(&recorder);
+    state.drain_team_transfers();
+    let board = &state.scoreboard.board;
+    assert_eq!(
+        board
+            .player_team(&replacement)
+            .map(|team| team.name.as_str()),
+        Some("red"),
+        "the replacement joined red"
+    );
+    assert!(
+        board.player_team(&holder).is_none(),
+        "the old UUID left red"
+    );
+    assert!(
+        state
+            .block_changes
+            .context
+            .pending_team_transfers
+            .is_empty(),
+        "the queue drained"
+    );
+    // The saved state (what the next save writes) carries the move.
+    let saved = state
+        .scoreboard
+        .take_changes()
+        .expect("the drain dirtied the board");
+    let restored = crate::game::scoreboard::read_board(&saved);
+    assert_eq!(
+        restored
+            .player_team(&replacement)
+            .map(|team| team.name.as_str()),
+        Some("red"),
+        "the saved board has the replacement on red"
+    );
+    assert!(
+        restored.player_team(&holder).is_none(),
+        "the saved board dropped the old UUID"
+    );
+    assert!(
+        state.scoreboard.take_changes().is_none(),
+        "clean after the save"
+    );
+    // Every client got ADD for the replacement and REMOVE for the old UUID, in that order.
+    let sent: Vec<(TeamMode, String, Vec<String>)> = packets(&recorder)
+        .into_iter()
+        .filter(|(packet_id, _)| *packet_id == cb::SET_PLAYER_TEAM)
+        .map(|(_, body)| {
+            let mut input: &[u8] = &body;
+            let packet = SetPlayerTeam::decode(&mut input).expect("a team packet");
+            (
+                packet.mode,
+                packet.team,
+                packet.players.expect("the player list"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (TeamMode::Join, "red".to_owned(), vec![replacement.clone()]),
+            (TeamMode::Leave, "red".to_owned(), vec![holder.clone()]),
+        ],
+        "the ADD and REMOVE broadcasts"
+    );
+}
+
 /// Paper's tracker order (Moonrise's `trackerEntities`): the tracker pass updates the store's
 /// entities in the order they were paired, not by id (a bred baby, paired after the orb whose
 /// id is higher, sends its data after the orb's).

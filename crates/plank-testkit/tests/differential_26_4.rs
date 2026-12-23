@@ -4194,7 +4194,7 @@ fn rich_26_3_world(dest: &Path) {
     });
     // Stop the random ticks first: from here only scheduled ticks (the placed fluids and the
     // repeater) may change blocks.
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     // Let the world come to rest before it becomes the input of two runs: fluids that still
     // flow break blocks and push entities, and the two runs would then differ by their tick
     // counts. Two saves in a row with the same block states are the witness, not a fixed wait.
@@ -4281,7 +4281,7 @@ fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     // Stop the clock and the random ticks: the runs then differ by as little as possible.
     let _ = server.rcon("tick freeze");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
         .expect("join the 26.4 oracle");
@@ -5696,7 +5696,7 @@ fn proof_26_3_world(dest: &Path) {
         }
     }
     let _ = server.rcon("forceload remove all");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     wait_for_block_states_to_rest(&server);
     let _ = server.rcon("tick freeze");
     runtime.block_on(session.disconnect()).unwrap();
@@ -5824,7 +5824,7 @@ fn official_26_4_run(
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the official 26.4");
     let reply = freeze_until_confirmed(|command| server.rcon(command));
     println!("official 26.4 frozen: {reply}");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     let chunks = join_26_4_for(server.addr(), Duration::from_secs(2));
     println!("official 26.4 (view {view}): {chunks} chunks arrived");
     for &pos in wait_chunks {
@@ -6535,6 +6535,50 @@ fn flat_generator_settings_partial_differential_26_4() {
 // Late joiner pairing against the official 26.4 server (tracking review 1 and 2)
 // ---------------------------------------------------------------------------------------------
 
+/// The UUIDs the pairing scenes give their own boat and cow: the scenes look their
+/// entities up by UUID only, never by type, so no other entity of the world can stand in.
+const SCENE_BOAT: uuid::Uuid = uuid::Uuid::from_u128(0x1a7e_0000_0000_4000_8000_0000_0000_b0a7);
+const SCENE_COW: uuid::Uuid = uuid::Uuid::from_u128(0x1a7e_0000_0000_4000_8000_0000_0000_0c03);
+
+/// A UUID as the int array of entity data.
+fn uuid_ints(uuid: uuid::Uuid) -> String {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        reason = "the four big-endian quarters of a UUID as signed ints"
+    )]
+    let quarter = |shift: u32| ((uuid.as_u128() >> shift) as u32) as i32;
+    format!(
+        "[I;{},{},{},{}]",
+        quarter(96),
+        quarter(64),
+        quarter(32),
+        quarter(0)
+    )
+}
+
+/// Turns natural spawning off and removes what is there, by commands of an operator, so
+/// that both servers build a pairing scene in the same conditions.
+async fn quiet_world(operator: &mut Session) -> anyhow::Result<()> {
+    for command in [
+        "gamerule spawn_mobs false",
+        "gamerule spawn_monsters false",
+        "gamerule mob_drops false",
+        "kill @e[type=!minecraft:player]",
+    ] {
+        operator.run_command(command).await?;
+    }
+    // Killed mobs are removed after their 20-tick death animation, and a slime splits then.
+    for _ in 0..2 {
+        operator.pump_for(Duration::from_secs(2)).await?;
+        operator
+            .run_command("kill @e[type=!minecraft:player]")
+            .await?;
+    }
+    Ok(())
+}
+
 /// What the late joiner was told about the leash and the boat ride, in role terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LatePairingFacts {
@@ -6553,38 +6597,27 @@ async fn late_joiner_pairing_26_4(addr: SocketAddr) -> anyhow::Result<LatePairin
     alpha.pump_for(Duration::from_millis(700)).await?;
     let spawn = alpha.position().context("Alpha has no position")?;
     alpha.run_command("gamemode creative Alpha").await?;
+    quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
-            "summon minecraft:oak_boat {} {} {}",
+            "summon minecraft:oak_boat {} {} {} {{UUID:{}}}",
             spawn[0] + 2.5,
             spawn[1],
-            spawn[2]
+            spawn[2],
+            uuid_ints(SCENE_BOAT)
         ))
         .await?;
     alpha
         .run_command("ride Alpha mount @e[type=minecraft:oak_boat,limit=1,sort=nearest]")
         .await?;
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_possible_wrap,
-        reason = "the four big-endian quarters of a UUID as signed ints"
-    )]
-    let quarter =
-        |shift: u32| ((plank_types::offline_uuid("Alpha").as_u128() >> shift) as u32) as i32;
-    let ints = format!(
-        "[I;{},{},{},{}]",
-        quarter(96),
-        quarter(64),
-        quarter(32),
-        quarter(0)
-    );
     alpha
         .run_command(&format!(
-            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,leash:{{UUID:{ints}}}}}",
+            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,UUID:{},leash:{{UUID:{}}}}}",
             spawn[0] - 2.5,
             spawn[1],
-            spawn[2]
+            spawn[2],
+            uuid_ints(SCENE_COW),
+            uuid_ints(plank_types::offline_uuid("Alpha"))
         ))
         .await?;
     alpha.pump_for(Duration::from_secs(2)).await?;
@@ -6608,18 +6641,15 @@ fn late_pairing_facts_26_4(trace: &JoinTrace) -> anyhow::Result<LatePairingFacts
             .filter(move |packet| packet.name_for(version) == name)
             .collect::<Vec<_>>()
     };
-    let alpha_uuid = plank_types::offline_uuid("Alpha");
-    let find_add = |uuid: Option<uuid::Uuid>, type_name: &str| -> Option<i32> {
-        let wanted = i32::from(plank_data::entities::entity_type_id(type_name).unwrap());
+    let find_add = |uuid: uuid::Uuid| -> Option<i32> {
         named("minecraft:add_entity").iter().find_map(|packet| {
             let add: AddEntity = decode_in(version, packet).ok()?;
-            (uuid.is_some_and(|u| add.uuid == u) || add.entity_type.0 == wanted)
-                .then_some(add.entity_id.0)
+            (add.uuid == uuid).then_some(add.entity_id.0)
         })
     };
-    let alpha_id = find_add(Some(alpha_uuid), "minecraft:player").context("no Alpha")?;
-    let boat_id = find_add(None, "minecraft:oak_boat").context("no boat")?;
-    let cow_id = find_add(None, "minecraft:cow").context("no cow")?;
+    let alpha_id = find_add(plank_types::offline_uuid("Alpha")).context("no Alpha")?;
+    let boat_id = find_add(SCENE_BOAT).context("no boat")?;
+    let cow_id = find_add(SCENE_COW).context("no cow")?;
     let leash = named("minecraft:set_entity_link").iter().any(|packet| {
         decode_in::<SetEntityLink>(version, packet)
             .is_ok_and(|link| link.source == cow_id && link.dest == alpha_id)

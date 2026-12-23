@@ -20,7 +20,7 @@
 //! # The hit (`onHit`)
 //!
 //! An entity hit hurts the entity with `thrown` 0 (refused by players). Then, with an owner
-//! that may teleport (in the level and alive; sleeping is not modelled): a connected player
+//! that may teleport (in the level and alive; on 26.3 not asleep, as Paper): a connected player
 //! owner is teleported to the pearl's **start-of-tick position** keeping the rotation
 //! ([`PlayerChange::Teleport`]; the application also resets the fall distance and the impulse
 //! context), Paper's endermite roll is drawn (no endermite in M10b, M11), a pearl on portal
@@ -68,6 +68,11 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let owner_uuid = projectile.common.owner;
     let owner = owner_uuid.and_then(|uuid| resolve_uuid(world.as_dyn(), players, uuid));
     let elsewhere = elsewhere_owner(players, owner, owner_uuid);
+    // The official server has moved such an owner before the pearl's next tick: the pearl
+    // waits for it.
+    if elsewhere.is_some_and(|other| other.changing_level) {
+        return;
+    }
     let dead_player_owner = match (owner, elsewhere) {
         (Some(EntityRef::Player(player)), _) => players.living(player).is_some_and(|l| !l.alive),
         (None, Some(other)) => !other.alive && !other.won_game,
@@ -129,11 +134,21 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
     else {
         return;
     };
+    // `ThrownEnderpearl.onHit` calls `super.onHit` first: the landing post precedes the
+    // teleport.
+    super::hurting::land_event(world, id, hit);
     let owner_uuid = get(world.as_dyn(), id).and_then(|p| p.common.owner);
     let owner = super::owner(world.as_dyn(), players, id);
     match owner {
         Some(EntityRef::Player(player)) => {
-            if let Some(before) = players.living(player).filter(|living| living.alive) {
+            // Paper's `ServerPlayer.teleport` refuses a sleeping player: the pearl is gone
+            // and nothing else happens.
+            let refused = plank_data::game_data::current() == plank_data::GameVersion::V26_3
+                && players.sleeping(player).is_some();
+            if let Some(before) = players
+                .living(player)
+                .filter(|living| living.alive && !refused)
+            {
                 players.apply(
                     world,
                     player,
@@ -165,6 +180,7 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                 entity.base.pos = destination;
                 entity.base.fall_distance = 0.0;
                 entity.base.sync_position = true;
+                entity.base.forget_known_position();
                 world.context().entities.moved(record);
                 teleport_sound(world, destination);
             }

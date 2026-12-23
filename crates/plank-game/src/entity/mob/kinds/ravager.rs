@@ -61,6 +61,7 @@ use crate::living::LivingCtx;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `Ravager`'s fields.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -436,6 +437,7 @@ pub fn roar(cx: &mut MobCtx<'_>) {
             push(cx, victim.entity, strong_knockback(from, at));
         }
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     cx.entity_event(69);
 }
 

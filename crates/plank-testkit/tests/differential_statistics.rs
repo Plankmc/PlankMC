@@ -8,7 +8,7 @@
 //! The session walks, opens one container of each counted kind, tunes and plays a note
 //! block, inserts a disc, pots a flower, takes it out and pots it again, rings a bell,
 //! equips a chestplate, talks to a villager, places a block, mines one, attacks and kills a
-//! zombie with a sword, and drops and picks an item back up.
+//! roofed zombie with a sword, and drops and picks an item back up.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -253,6 +253,10 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
 
     // A zombie hit with a sword, then killed by the player: the weapon's use, damage
     // dealt, the typed kill and mob kills.
+    // A roof over the zombie: under the open sky a zombie catches fire at a random tick (NoAI
+    // included), and a hit within 10 ticks of a fire tick deals only the difference to it (5
+    // of the 6 damage). Fire ticks count no statistic, so only `damage_dealt` would differ.
+    s.quietly("setblock 7 -57 1 minecraft:stone").await?;
     let from = s.session("Alpha")?.mark();
     s.quietly("summon minecraft:zombie 7 -60 1 {NoAI:1b,Silent:1b}")
         .await?;
@@ -264,6 +268,11 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     // A fully charged attack (the strength scale is tick-based, the crit tests are false on
     // the ground): a fixed 6 damage.
     s.wait(Duration::from_millis(1100)).await?;
+    // Nothing hurt the zombie before the hit.
+    let health = s
+        .quietly("data get entity @e[type=minecraft:zombie,limit=1] Health")
+        .await?;
+    s.put("zombie health before the hit", health);
     s.session("Alpha")?
         .send(&Attack {
             entity_id: VarInt(zombie),

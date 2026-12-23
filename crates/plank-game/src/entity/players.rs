@@ -204,6 +204,7 @@ pub struct SleepInfo {
 /// A connected player the level does not hold (M12 Q3): in another level, or out of every
 /// level (watching the end credits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "four independent facts")]
 pub struct PlayerElsewhere {
     /// `isAlive`: neither dead nor removed.
     pub alive: bool,
@@ -211,6 +212,9 @@ pub struct PlayerElsewhere {
     pub won_game: bool,
     /// `seenCredits`.
     pub seen_credits: bool,
+    /// Alive and on its way to another level, not there yet (the official server moves it
+    /// in one step).
+    pub changing_level: bool,
 }
 
 /// The entity phase's port to the players (B9); see the module documentation.
@@ -291,6 +295,11 @@ pub trait PlayerPort {
     fn set_jump_power(&mut self, player: i32, power: f32) {
         let _ = (player, power);
     }
+    /// `LivingEntity.rideTick` of the player rider `player`, with `Player.tick`'s ground
+    /// flag: no motion, no fall distance and not on the ground. Does nothing by default.
+    fn ride_tick(&mut self, player: i32) {
+        let _ = player;
+    }
     /// `Entity.setPos` of a player rider (M11d SK-R): follows the vehicle's attachment
     /// point with no packet (the client predicts it). Does nothing by default.
     fn move_rider(&mut self, player: i32, pos: Vec3) {
@@ -307,6 +316,29 @@ pub trait PlayerPort {
     /// nothing by default.
     fn teleport_rider(&mut self, player: i32) {
         let _ = player;
+    }
+    /// `ServerPlayer.startRiding`'s `sendActiveEffects` of a living vehicle. Does nothing
+    /// by default.
+    fn ride_effects(
+        &mut self,
+        player: i32,
+        vehicle: i32,
+        effects: &[crate::living::effects::EffectWire],
+    ) {
+        let _ = (player, vehicle, effects);
+    }
+    /// `ServerPlayer.removeVehicle`'s packets to the player that left `vehicle`: the
+    /// removal of each of its `effects`, then `set_passengers` with the `passengers` it
+    /// has now (the outbox drained first by the application). Does nothing by default.
+    fn left_vehicle(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        vehicle: i32,
+        passengers: &[i32],
+        effects: &[u32],
+    ) {
+        let _ = (world, player, vehicle, passengers, effects);
     }
     /// `ServerPlayer.startRiding`'s and `removeVehicle`'s own
     /// `ClientboundSetPassengersPacket` to the rider's client: `vehicle`'s passenger list

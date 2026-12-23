@@ -186,8 +186,12 @@ fn set_suffocating(cx: &mut MobCtx<'_>, flag: bool) {
     let Some(entity) = cx.world.context().entities.get_mut(cx.id) else {
         return;
     };
-    if let Some(slot) = index(entity.base.type_id, "DATA_SUFFOCATING") {
-        entity.base.data.set(slot, DataValue::Boolean(flag));
+    let type_id = entity.base.type_id;
+    if let Some(slot) = index(type_id, "DATA_SUFFOCATING") {
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(flag));
     }
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
@@ -714,7 +718,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     if super::super::saddle::try_equip_from_use(cx, player, hand) {
-        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
     InteractionResult::Pass
 }
@@ -724,30 +728,9 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     matches!(mob.species, Species::Strider(_))
 }
 
-/// `getRiddenInput`: forward only.
-pub fn ridden_input(_mob: &Mob, _input: crate::entity::riding::RideInput) -> Vec3 {
-    Vec3::new(0.0, 0.0, 1.0)
-}
-
-/// `getRiddenSpeed`: `movement_speed * (suffocating ? 0.35 : 0.55) * boostFactor`.
-pub fn ridden_speed(mob: &Mob) -> f32 {
-    let speed = mob.living.attributes.value("minecraft:movement_speed");
-    let cold = data(mob).is_some_and(|data| data.suffocating);
-    // Java's `0.35F` and `0.55F` are floats promoted to double: keep their exact value.
-    let factor = if cold {
-        f64::from(0.35_f32)
-    } else {
-        f64::from(0.55_f32)
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    {
-        (speed * factor * f64::from(super::super::steer::boost_factor(mob))) as f32
-    }
-}
-
 /// `tickRidden`: the rider's yaw and half its pitch, the body and head turned with it, then
 /// the boost ticks.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: Vec3) {
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let Some(rider_living) = cx.players.living(rider) else {
         return;
     };

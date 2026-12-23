@@ -285,7 +285,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         crate::interaction::use_on::use_item_with(world, &mut context, Hand::Main, stack, item_use)

@@ -44,11 +44,13 @@ fn jabber(weapon: ItemStack) -> StabAttacker {
         eyes: Vec3::new(0.5, Y + 1.62, 0.5),
         look: view_vector(0.0, -90.0),
         known_movement: Vec3::ZERO,
+        known_speed: Vec3::ZERO,
         creative: false,
         pitch: 0.0,
         interaction_range: 3.0,
         using_main_hand: false,
         food_level: 20,
+        wielder: Wielder::Player,
     }
 }
 
@@ -158,8 +160,14 @@ fn stab_creative_range_65() {
     assert!(hit_targets(&world, &creative).is_empty());
     creative.creative = true;
     assert_eq!(hit_targets(&world, &creative), [EntityRef::Player(2)]);
-    assert_eq!(reach(&iron_spear(), true, 5.0), (2.0, 6.5, 0.125));
-    assert_eq!(reach(&ItemStack::EMPTY, false, 3.0), (0.0, 3.0, 0.0));
+    assert_eq!(
+        reach(&iron_spear(), Wielder::Player, true, 5.0),
+        (2.0, 6.5, 0.125)
+    );
+    assert_eq!(
+        reach(&ItemStack::EMPTY, Wielder::Player, false, 3.0),
+        (0.0, 3.0, 0.0)
+    );
 }
 
 #[test]
@@ -437,12 +445,14 @@ fn stab_always_carries_knockback() {
 /// The kinetic attacker after 20 ticks of use, moving `per_tick` blocks east each tick.
 fn charger(per_tick: f64) -> KineticAttacker {
     let mut stab = jabber(iron_spear());
-    stab.known_movement = Vec3::new(per_tick, 0.0, 0.0);
+    stab.known_speed = Vec3::new(per_tick, 0.0, 0.0);
     stab.using_main_hand = true;
     KineticAttacker {
         stab,
         slot: EquipmentSlot::Mainhand,
         base_attack_damage: 1.0,
+        heading: view_vector(0.0, -90.0),
+        use_key: 0,
     }
 }
 
@@ -453,7 +463,9 @@ fn charge(
     ticks_used: i32,
     now: i64,
 ) -> Vec<AttackEffect> {
-    kinetic_hits(world, attacker, memory, ticks_used, now, &|_| Vec3::ZERO)
+    let mut attacker = attacker.clone();
+    attacker.use_key = now - i64::from(ticks_used);
+    kinetic_hits(world, &attacker, memory, ticks_used, now, &|_| Vec3::ZERO)
 }
 
 #[test]

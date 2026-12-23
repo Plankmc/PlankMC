@@ -65,7 +65,7 @@ mod tests {
         assert!(is_signal_source(state));
         assert_eq!(signal(&world, state, chest, Direction::West), 0);
         // One player opens it: 1 to every side, strongly into the block below only.
-        openers::start_open(&mut world, chest, 4.5);
+        openers::start_open(&mut world, chest, 4.5, None);
         assert_eq!(world.context_ref().block_entities.opener_count(chest), 1);
         for direction in Direction::ALL {
             assert_eq!(signal(&world, state, chest, direction), 1);
@@ -85,7 +85,7 @@ mod tests {
         ));
         // The count is clamped to 15.
         for _ in 0..20 {
-            openers::start_open(&mut world, chest, 4.5);
+            openers::start_open(&mut world, chest, 4.5, None);
         }
         assert_eq!(world.context_ref().block_entities.opener_count(chest), 21);
         assert_eq!(signal(&world, state, chest, Direction::North), 15);
