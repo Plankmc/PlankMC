@@ -275,7 +275,7 @@ const TIME_STATISTICS: [&str; 5] = [
 fn time_statistics(game: &Game) -> Vec<i32> {
     TIME_STATISTICS
         .iter()
-        .map(|id| game.0.players[&1].stats().get(&StatKey::custom(id)))
+        .map(|id| game.0.players[&1].stats().get(&StatKey::custom(*id)))
         .chain([game.0.players[&1].time_since_rest()])
         .collect()
 }
