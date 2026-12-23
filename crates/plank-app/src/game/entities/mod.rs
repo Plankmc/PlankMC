@@ -1320,7 +1320,7 @@ impl ServerState {
     /// saved wave (and leads it again when it is a patrol leader). The store is the level's
     /// saved data; the runtimes are its transient raid state, created on demand and seeded by
     /// raid id like the raid tick does.
-    fn rejoin_saved_raid(&mut self, id: i32) {
+    pub(in crate::game) fn rejoin_saved_raid(&mut self, id: i32) {
         let Some((uuid, raid_id, wave, patrol_leader)) = self
             .block_changes
             .context
