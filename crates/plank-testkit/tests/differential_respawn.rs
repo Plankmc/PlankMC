@@ -21,8 +21,8 @@
 //! * "`/data get entity` of a player": the inventory, ender chest, selected slot, recipe
 //!   book, previous game mode, abilities, shoulders and `seenCredits` are read from the saved
 //!   file, the live item probes and the packets instead;
-//! * "Attribute instances a saved player carries": `waypoint_transmit_range` and
-//!   `attack_damage` are left out of the saved attribute lists;
+//! * "Keys a saved player carries": `waypoint_transmit_range` and `attack_damage` are
+//!   left out of the saved attribute lists, and an empty `equipment` counts as none;
 //! * "Bee summoned angry at a player" and "Parrot saved on a player's shoulder": no stingers
 //!   and no shoulder entities (their synched values are masked).
 //!
@@ -176,8 +176,7 @@ const FILE_KEYS: &[&str] = &[
     "RootVehicle",
 ];
 
-/// The saved attribute list without the instances of the "Attribute instances a saved player
-/// carries" row of `docs/known-differences.md`.
+/// The saved attribute list without the instances of the "Keys a saved player carries" row of `docs/known-differences.md`.
 fn without_carried_instances(key: &str, tag: &Tag) -> Tag {
     let Tag::List(list) = tag else {
         return tag.clone();
@@ -623,6 +622,10 @@ impl Run<'_> {
             }
         }
         for (index, value) in latest {
+            // No flag set reads the same as no flags ever sent.
+            if index == 0 && value == "b0" {
+                continue;
+            }
             self.put(scene, &format!("own data {index}"), "before", value);
         }
     }
@@ -1030,7 +1033,11 @@ fn file_rows(world: &std::path::Path) -> Rows {
     ] {
         let data = read_player(world, name);
         for key in FILE_KEYS {
-            let value = data.get(key).map_or_else(
+            // "Keys a saved player carries": Paper writes an empty `equipment`.
+            let stored = data.get(key).filter(
+                |tag| !matches!(tag, Tag::Compound(c) if *key == "equipment" && c.is_empty()),
+            );
+            let value = stored.map_or_else(
                 || "absent".to_owned(),
                 |tag| {
                     let simple = match tag {
