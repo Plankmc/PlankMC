@@ -776,6 +776,25 @@ fn horse_fall_flags_only_the_rear_bit_is_ignored() {
     );
 }
 
+/// What the horse fall prints when the drop did no damage: the game time and the horse's
+/// position, ground flag and fall distance as the server holds them now.
+async fn horse_state(lab: &mut Lab<'_>) -> Result<String> {
+    let mut state = format!("game time {}", lab.s.game_time()?);
+    for path in ["Pos", "OnGround", "fall_distance"] {
+        let answer = lab
+            .cmd(&format!(
+                "execute at @a[name=Alpha] run data get entity \
+                 @e[type=minecraft:horse,tag=m,distance=..15,limit=1] {path}"
+            ))
+            .await?;
+        let value = answer
+            .split_once("entity data: ")
+            .map_or(answer.as_str(), |(_, value)| value);
+        state = format!("{state}, {path} {value}");
+    }
+    Ok(state)
+}
+
 async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
     lab.cmds(&[
@@ -817,7 +836,9 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         (lifted_pos[1] + 51.0).abs() < 0.01,
         "the lift did not put the horse at y -51: {lifted:?}"
     );
+    let before_drop = horse_state(lab).await?;
     move_vehicle(lab, "drop", [2.5, -60.0, 0.5], true).await?;
+    let after_drop = horse_state(lab).await?;
     lab.steps("landed", 4).await?;
     let after = lab
         .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
@@ -826,7 +847,8 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         .with_context(|| format!("the horse health after the fall: {after:?}"))?;
     anyhow::ensure!(
         health_after < health_before,
-        "the horse took no fall damage: {health_before} -> {health_after}"
+        "the horse took no fall damage: {health_before} -> {health_after}; after the lift: \
+         {before_drop}; after the drop: {after_drop}"
     );
     lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
     lab.require_lines(from, "the horse's fall damage", |l| {
