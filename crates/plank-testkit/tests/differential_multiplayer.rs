@@ -1018,6 +1018,50 @@ where
     (paper_out, plank_out)
 }
 
+/// The UUIDs the pairing scenes give their own boat and cow: the scenes look their
+/// entities up by UUID only, never by type, so no other entity of the world can stand in.
+const SCENE_BOAT: Uuid = Uuid::from_u128(0x1a7e_0000_0000_4000_8000_0000_0000_b0a7);
+const SCENE_COW: Uuid = Uuid::from_u128(0x1a7e_0000_0000_4000_8000_0000_0000_0c03);
+
+/// A UUID as the int array of entity data.
+fn uuid_ints(uuid: Uuid) -> String {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        reason = "the four big-endian quarters of a UUID as signed ints"
+    )]
+    let quarter = |shift: u32| ((uuid.as_u128() >> shift) as u32) as i32;
+    format!(
+        "[I;{},{},{},{}]",
+        quarter(96),
+        quarter(64),
+        quarter(32),
+        quarter(0)
+    )
+}
+
+/// Turns natural spawning off and removes what is there, by commands of an operator, so
+/// that both servers build a pairing scene in the same conditions.
+async fn quiet_world(operator: &mut Session) -> Result<()> {
+    for command in [
+        "gamerule spawn_mobs false",
+        "gamerule spawn_monsters false",
+        "gamerule mob_drops false",
+        "kill @e[type=!minecraft:player]",
+    ] {
+        operator.run_command(command).await?;
+    }
+    // Killed mobs are removed after their 20-tick death animation, and a slime splits then.
+    for _ in 0..2 {
+        operator.pump_for(Duration::from_secs(2)).await?;
+        operator
+            .run_command("kill @e[type=!minecraft:player]")
+            .await?;
+    }
+    Ok(())
+}
+
 /// What the late joiner was told about the leash and the boat ride, in role terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LateFacts {
@@ -1036,37 +1080,27 @@ async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
     settle_chunks(&mut alpha).await?;
     let spawn = spawn_of(alpha.trace())?;
     alpha.run_command("gamemode creative Alpha").await?;
+    quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
-            "summon minecraft:oak_boat {} {} {}",
+            "summon minecraft:oak_boat {} {} {} {{UUID:{}}}",
             spawn[0] + 2.5,
             spawn[1],
-            spawn[2]
+            spawn[2],
+            uuid_ints(SCENE_BOAT)
         ))
         .await?;
     alpha
         .run_command("ride Alpha mount @e[type=minecraft:oak_boat,limit=1,sort=nearest]")
         .await?;
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_possible_wrap,
-        reason = "the four big-endian quarters of a UUID as signed ints"
-    )]
-    let quarter = |shift: u32| ((offline_uuid("Alpha").as_u128() >> shift) as u32) as i32;
-    let ints = format!(
-        "[I;{},{},{},{}]",
-        quarter(96),
-        quarter(64),
-        quarter(32),
-        quarter(0)
-    );
     alpha
         .run_command(&format!(
-            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,leash:{{UUID:{ints}}}}}",
+            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,UUID:{},leash:{{UUID:{}}}}}",
             spawn[0] - 2.5,
             spawn[1],
-            spawn[2]
+            spawn[2],
+            uuid_ints(SCENE_COW),
+            uuid_ints(offline_uuid("Alpha"))
         ))
         .await?;
     alpha.pump_for(Duration::from_secs(2)).await?;
@@ -1085,22 +1119,20 @@ async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
 
 fn late_facts(trace: &JoinTrace) -> Result<LateFacts> {
     let packets = play(trace);
-    let alpha_uuid = offline_uuid("Alpha");
-    let find_add = |uuid: Option<Uuid>, type_name: &str| -> Result<Option<i32>> {
-        let wanted = i32::from(plank_data::entities::entity_type_id(type_name).unwrap());
+    let find_add = |uuid: Uuid| -> Result<Option<i32>> {
         for packet in &packets {
             if packet.id == cb::ADD_ENTITY {
                 let add: AddEntity = decode(packet)?;
-                if uuid.is_some_and(|u| add.uuid == u) || add.entity_type.0 == wanted {
+                if add.uuid == uuid {
                     return Ok(Some(add.entity_id.0));
                 }
             }
         }
         Ok(None)
     };
-    let alpha_id = find_add(Some(alpha_uuid), "minecraft:player")?.context("no Alpha")?;
-    let boat_id = find_add(None, "minecraft:oak_boat")?.context("no boat")?;
-    let cow_id = find_add(None, "minecraft:cow")?.context("no cow")?;
+    let alpha_id = find_add(offline_uuid("Alpha"))?.context("no Alpha")?;
+    let boat_id = find_add(SCENE_BOAT)?.context("no boat")?;
+    let cow_id = find_add(SCENE_COW)?.context("no cow")?;
     let leash = packets.iter().any(|packet| {
         packet.id == cb::SET_ENTITY_LINK
             && decode::<SetEntityLink>(packet)
@@ -1170,12 +1202,14 @@ async fn two_riders_pairing(addr: SocketAddr) -> Result<TwoRiderFacts> {
     settle_chunks(&mut alpha).await?;
     let spawn = spawn_of(alpha.trace())?;
     alpha.run_command("gamemode creative Alpha").await?;
+    quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
-            "summon minecraft:oak_boat {} {} {}",
+            "summon minecraft:oak_boat {} {} {} {{UUID:{}}}",
             spawn[0] + 2.5,
             spawn[1],
-            spawn[2]
+            spawn[2],
+            uuid_ints(SCENE_BOAT)
         ))
         .await?;
     let mut bravo = join_settled(addr, "Bravo").await?;
@@ -1225,27 +1259,13 @@ fn two_rider_facts(trace: &JoinTrace) -> Result<TwoRiderFacts> {
         }
         Ok(None)
     };
-    let by_type = |type_name: &str| -> Result<Option<i32>> {
-        let wanted = i32::from(plank_data::entities::entity_type_id(type_name).unwrap());
-        for packet in &packets {
-            if packet.id == cb::ADD_ENTITY {
-                let add: AddEntity = decode(packet)?;
-                if add.entity_type.0 == wanted {
-                    return Ok(Some(add.entity_id.0));
-                }
-            }
-        }
-        Ok(None)
-    };
     let alpha_id = by_uuid(offline_uuid("Alpha"))
         .context("no Alpha")?
         .context("no Alpha")?;
     let bravo_id = by_uuid(offline_uuid("Bravo"))
         .context("no Bravo")?
         .context("no Bravo")?;
-    let boat_id = by_type("minecraft:oak_boat")
-        .context("no boat")?
-        .context("no boat")?;
+    let boat_id = by_uuid(SCENE_BOAT).context("no boat")?.context("no boat")?;
     // The bundles Charlie received, as packet lists between delimiter pairs.
     let mut bundles: Vec<Vec<&Captured>> = Vec::new();
     let mut current: Option<Vec<&Captured>> = None;
