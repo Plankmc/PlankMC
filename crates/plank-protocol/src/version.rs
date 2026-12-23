@@ -188,7 +188,7 @@ impl IdTranslator {
             return Err(TranslateError::NoTranslation {
                 registry,
                 id,
-                version: self.target().name(),
+                version: self.target().family(),
             });
         };
         let mapped = match self.direction {
@@ -206,7 +206,7 @@ impl IdTranslator {
                 Err(TranslateError::NoTranslation {
                     registry,
                     id,
-                    version: self.target().name(),
+                    version: self.target().family(),
                 })
             },
             |mapped| Ok(mapped.cast_signed()),
@@ -234,7 +234,7 @@ impl IdTranslator {
                 Err(TranslateError::NoTranslation {
                     registry: "minecraft:block_state",
                     id,
-                    version: self.target().name(),
+                    version: self.target().family(),
                 })
             },
             |mapped| Ok(mapped.cast_signed()),
