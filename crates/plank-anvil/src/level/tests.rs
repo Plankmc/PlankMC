@@ -2004,6 +2004,84 @@ fn a_level_document_of_paper_keeps_its_values() {
     }
 }
 
+/// A vanilla world with the spawn elsewhere leaves the overworld not initialised, so that
+/// Paper searches there; a spawn then set in the overworld must not be searched away.
+#[test]
+fn a_spawn_set_in_the_overworld_marks_it_initialised() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = vanilla_layout();
+    world.edit_level_dat(|data| {
+        data.remove("paperSpawnDimension");
+        data.insert("spawn", dimension_spawn("minecraft:the_nether", 40));
+    });
+    let initialized =
+        || data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).boolean("initialized");
+    let (mut documents, info) = world.read();
+
+    // The autosave: the overworld holds the other level's coordinates.
+    let mut level_save = save(10);
+    level_save.spawn = Some(info.spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(initialized(), Some(false));
+
+    let mut level_save = save(20);
+    level_save.spawn = Some(SpawnPoint {
+        level: LevelId::OVERWORLD,
+        pos: BlockPos::new(-30, 70, -30),
+        ..info.spawn
+    });
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(initialized(), Some(true));
+}
+
+/// A level whose key and whose `level.dat` spawn disagree (a damaged world) is not marked as
+/// having the spawn that is only a filler.
+#[test]
+fn a_filler_spawn_of_another_dimension_is_not_initialised() {
+    for (dimension, expected) in [
+        ("minecraft:overworld", false),
+        ("minecraft:the_nether", true),
+    ] {
+        let level_data = Compound::new()
+            .with("paperSpawnDimension", "minecraft:the_nether")
+            .with("spawn", dimension_spawn(dimension, 40));
+        let mut data = Compound::new();
+        OtherLevelDocuments::complete_level_overrides(&mut data, LevelId::NETHER, &level_data);
+        assert_eq!(data.boolean("initialized"), Some(expected), "{dimension}");
+    }
+}
+
+/// The level that holds the spawn is written before `level.dat` names it: a process that dies
+/// between the two writes leaves no key pointing at the old spawn.
+#[test]
+fn the_overworld_write_stores_the_spawn_level_first() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::copy_of("flat");
+    // The nether's document holds an older spawn of its own.
+    let old = Compound::new()
+        .with("pos", vec![7, 71, 7])
+        .with("yaw", 0.0f32)
+        .with("pitch", 0.0f32);
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES),
+        &saved_data::wrap(Compound::new().with("spawn", old)),
+    );
+    let (mut documents, _) = world.read();
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(40, 70, 40),
+        yaw: 90.0,
+        pitch: 10.0,
+    };
+    let mut level_save = save(10);
+    level_save.spawn = Some(spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write_level(LevelId::OVERWORLD).unwrap();
+    assert_eq!(world.read().1.spawn, spawn);
+}
+
 /// A spawn dimension this server does not have: the players use the overworld's spawn, and
 /// saves that leave the spawn alone keep what the world stored.
 #[test]

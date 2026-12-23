@@ -763,6 +763,14 @@ impl LevelDocuments {
             let changed = spawn != self.spawn;
             level_dat::apply_spawn(self.level_dat.compound_entry("Data"), spawn, changed);
             self.spawn = spawn;
+            // Paper searches a new spawn in an overworld that is not initialised, and
+            // would lose one just set there. An unchanged spawn may be another level's.
+            if changed
+                && spawn.level == LevelId::OVERWORLD
+                && let Some(overrides) = &mut self.level_overrides
+            {
+                overrides.compound_entry("data").insert("initialized", true);
+            }
         }
     }
 
@@ -964,6 +972,11 @@ impl LevelDocuments {
         if let Some(overrides) = &self.level_overrides {
             record(write_saved_data(&self.level_overrides_path, overrides));
         }
+        // The level holding the world spawn goes before `level.dat` names it: a process
+        // that dies in between must not leave the key pointing at that level's old spawn.
+        if let Some(holder) = self.others.iter().find(|o| o.level == self.spawn.level) {
+            record(holder.write());
+        }
         if let Some(clocks) = &self.world_clocks {
             record(write_saved_data(&self.world_clocks_path, clocks));
         }
@@ -1136,14 +1149,20 @@ impl OtherLevelDocuments {
 
     /// Fills the fields a level's `paper/level_overrides` lacks with what Paper's import of
     /// this world puts there: Paper (26.3 and 26.4) rejects a document without all of them.
-    /// Only the level the world spawn is in is initialised; Paper searches a spawn in the
-    /// others. Fields already there stay.
+    /// Only the level the world spawn is in is initialised, and only when `level.dat`'s spawn,
+    /// the filler for a missing one, is in it too; Paper searches a spawn in the others.
+    /// Fields already there stay.
     fn complete_level_overrides(data: &mut Compound, level: LevelId, level_data: &Compound) {
         let respawn = respawn_dimension(level_data);
         let respawn = respawn.as_deref().or(LevelId::OVERWORLD.name());
         let mut imported = import::level_overrides_from(level_data);
         let initialized = level_data.boolean("initialized").unwrap_or(true);
-        imported.insert("initialized", initialized && level.name() == respawn);
+        let elsewhere = level_data
+            .compound("spawn")
+            .and_then(saved_data::spawn_dimension)
+            .is_some_and(|dimension| Some(dimension.as_str()) != level.name());
+        let initialized = initialized && level.name() == respawn && !elsewhere;
+        imported.insert("initialized", initialized);
         for (key, value) in imported.iter() {
             if !data.contains_key(key) {
                 data.insert(key, value.clone());
