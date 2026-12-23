@@ -653,6 +653,7 @@ impl Player {
             living.experience.force_sync();
         } else {
             living.experience.seed = old.experience.seed;
+            living.experience.score = old.experience.score;
             let items = &mut self.inventory.items;
             for index in INVENTORY_SLOTS {
                 items.set_stack(index, ItemStack::EMPTY);
