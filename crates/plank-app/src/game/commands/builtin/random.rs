@@ -11,7 +11,7 @@ use plank_types::text::TranslationArg;
 use plank_types::{Identifier, TextComponent};
 
 use super::admin_common::suggest_from;
-use crate::game::chat::broadcast_advancement;
+use crate::game::chat::broadcast_announcement;
 use crate::game::commands::arguments::{IdentifierArgument, IntBounds, IntRangeArgument};
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, CommandSource, Context, Exec,
@@ -148,7 +148,7 @@ fn sample(
                 TranslationArg::Int(max),
             ],
         );
-        broadcast_advancement(&mut exec.state().players, message);
+        broadcast_announcement(&mut exec.state().players, message);
     } else {
         exec.success(
             TextComponent::translatable_with(

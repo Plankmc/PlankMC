@@ -1035,6 +1035,93 @@ mod tests {
         }
     }
 
+    /// A line a plugin hook replaced is handed back through the same event, so it loses its
+    /// empty parts too.
+    #[test]
+    fn lines_replaced_by_a_hook_drop_the_empty_parts() {
+        use std::sync::Arc;
+
+        use plank_game::hooks::recording::{Answer, RecordingHooks};
+        use plank_game::hooks::{DeathChange, HookId};
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::TextComponent;
+
+        use super::super::kill::tests::{clear, decoded};
+        use super::super::setblock::test_support::join;
+
+        let line = |text: &str| {
+            TextComponent::text(text)
+                .append(TextComponent::text(""))
+                .append(TextComponent::text("!"))
+        };
+        let expected = |text: &str| TextComponent::text(text).append(TextComponent::text("!"));
+        let seen = |server: &super::super::setblock::test_support::Server| {
+            let lines: Vec<TextComponent> = decoded::<SystemChat>(&server.alex)
+                .into_iter()
+                .map(|chat| chat.content)
+                .collect();
+            clear(&server.alex);
+            lines
+        };
+
+        let (mut server, _bravo) = two();
+        let hooks = Arc::new(RecordingHooks::new());
+        server.state.ports.hooks = hooks.clone();
+        server.state.block_changes.context.hooks = hooks.clone();
+        hooks.answer(HookId::Join, Answer::Message(Some(line("in"))));
+        hooks.answer(HookId::Quit, Answer::Message(Some(line("out"))));
+        hooks.answer(
+            HookId::Death,
+            Answer::Death(DeathChange {
+                message: Some(line("dead")),
+                keep_inventory: false,
+                experience: 0,
+            }),
+        );
+        clear(&server.alex);
+        join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            3,
+            "Charlie",
+        );
+        assert_eq!(seen(&server), [expected("in")]);
+        server.state.handle(
+            crate::game::Inbound::Leave { connection: 3 },
+            std::time::Instant::now(),
+        );
+        assert_eq!(seen(&server), [expected("out")]);
+        server.run("kill Bravo");
+        assert!(seen(&server).contains(&expected("dead")));
+    }
+
+    /// `/random roll` announces with a system message, not through an event: the source's
+    /// name keeps the team's empty parts.
+    #[test]
+    fn a_random_roll_keeps_the_empty_team_parts() {
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::text::{Content, TranslationArg};
+
+        use super::super::kill::tests::{clear, decoded};
+
+        let (mut server, _bravo) = two();
+        server.run("team add red");
+        server.run("team join red Alex");
+        clear(&server.alex);
+        server.run("execute as Alex run random roll 1..6");
+        let parts = decoded::<SystemChat>(&server.alex)
+            .into_iter()
+            .find_map(|chat| match chat.content.content {
+                Content::Translatable { key, args, .. } if key == "commands.random.roll" => args
+                    .first()
+                    .and_then(TranslationArg::as_component)
+                    .map(|name| name.extra.len()),
+                _ => None,
+            });
+        assert_eq!(parts, Some(3));
+    }
+
     /// `/team empty` removes every member through the scoreboard, so each member gets its
     /// own team-leave packet (`ServerScoreboard.removePlayerFromTeam`), in both versions.
     #[test]

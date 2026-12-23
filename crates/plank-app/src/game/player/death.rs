@@ -427,7 +427,12 @@ impl ServerState {
             .modification();
         match change {
             None => (Some(message), !keep_inventory, experience),
-            Some(change) => (change.message, !change.keep_inventory, change.experience),
+            // A replaced message goes back through the event too.
+            Some(change) => (
+                change.message.map(crate::game::chat::event_form),
+                !change.keep_inventory,
+                change.experience,
+            ),
         }
     }
 
