@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(server.only_key(), "commands.rotate.success");
     }
 
-    /// `PositionMoveRotation.calculateAbsolute` clamps the pitch to Â±90 before
+    /// `PositionMoveRotation.calculateAbsolute` clamps the pitch to ±90 before
     /// `Entity.setXRot` sees it: 400 becomes 90 (and -400 becomes -90), while
     /// the client's packet keeps the raw value. `forceSetRotation` also turns a mob's head with its
     /// body (`setYHeadRot`): the head of a mob without AI follows at once.
