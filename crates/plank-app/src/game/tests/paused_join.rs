@@ -448,3 +448,37 @@ fn the_pause_save_writes_strays_unless_saving_is_off() {
         );
     }
 }
+
+/// On a running tick the records of an unloaded chunk leave the store with the chunk step
+/// itself, before any later phase of the tick can move another record into that chunk.
+#[test]
+fn a_chunk_step_takes_the_records_of_what_it_unloads() {
+    let (mut state, storage, rx) = state(2);
+    let pos = ChunkPos::new(20, 20);
+    console(&mut state, "forceload add 320 320");
+    run(&mut state, &storage, &rx, 10);
+    console(
+        &mut state,
+        "summon minecraft:pig 328.5 64 328.5 {NoGravity:1b,NoAI:1b}",
+    );
+    run(&mut state, &storage, &rx, 2);
+    let held = |state: &ServerState| {
+        state
+            .block_changes
+            .context
+            .entities
+            .entities_in_chunk(pos)
+            .len()
+    };
+    assert_eq!(held(&state), 1);
+    console(&mut state, "forceload remove 320 320");
+    for _ in 0..400 {
+        state.tick_count += 1;
+        state.step_chunks(crate::game::chunks::LifecycleStep::Running);
+        if !state.world.chunks.is_ready(pos) {
+            break;
+        }
+    }
+    assert!(!state.world.chunks.is_ready(pos), "unloaded");
+    assert_eq!(held(&state), 0);
+}
