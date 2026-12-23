@@ -1547,6 +1547,7 @@ async fn play_phase(
         cipher,
         state,
         adapter,
+        client_protocol: _,
         deadline: _,
     } = conn;
     let (read_cipher, write_cipher) = match cipher {
