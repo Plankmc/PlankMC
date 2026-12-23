@@ -290,6 +290,41 @@ pub(crate) fn apply_team_format(
         .append(team.suffix.clone())
 }
 
+/// `Player.getDisplayName()`: the decorated name in its team's format.
+pub(crate) fn player_display_name(
+    board: &Scoreboard,
+    name: &str,
+    uuid: uuid::Uuid,
+) -> TextComponent {
+    in_team_format(board, &super::chat::display_name(name, uuid))
+}
+
+/// A decorated display name (`Entity.getDisplayName` without its team) in its team's format.
+/// The holder is the name's insertion: a player's name, another entity's UUID. Not for a
+/// name already formatted.
+pub(crate) fn in_team_format(board: &Scoreboard, name: &TextComponent) -> TextComponent {
+    let holder = name.style.insertion.as_deref();
+    let Some(team) = holder.and_then(|holder| team_for_holder(board, holder)) else {
+        return name.clone();
+    };
+    let mut inner = name.clone();
+    inner.style.insertion = None;
+    inner.style.hover_event = None;
+    inner.style.click_event = None;
+    apply_team_format(name, inner, &team)
+}
+
+/// A message whose first argument is such a display name, with that name in its team's
+/// format.
+pub(crate) fn with_team_name(board: &Scoreboard, mut message: TextComponent) -> TextComponent {
+    if let plank_types::text::Content::Translatable { args, .. } = &mut message.content
+        && let Some(plank_types::text::TranslationArg::Component(name)) = args.first_mut()
+    {
+        *name = in_team_format(board, name);
+    }
+    message
+}
+
 /// The named colour of a team colour (wire order).
 fn named_color(color: TeamColor) -> plank_types::text::NamedColor {
     plank_types::text::NamedColor::ALL[usize::from(color.ordinal())]

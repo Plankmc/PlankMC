@@ -542,13 +542,20 @@ impl LivingCtx for PlayerCtx<'_> {
                     .ok()
                     .and_then(plank_data::entities::entity_type)
                     .is_some_and(plank_data::entities::EntityType::is_living);
+                let held_item_name = match &stored.kind {
+                    plank_game::entity::EntityKind::Mob(mob) => {
+                        custom_item_name(mob.mob.equipment.get(EquipmentSlot::Mainhand))
+                    }
+                    _ => None,
+                };
                 Some(SourceEntity {
                     position: stored.base.pos,
                     living,
                     player: false,
                     creative: false,
-                    name: TextComponent::text(""),
-                    held_item_name: None,
+                    name: crate::game::entities::record_display_name(stored)
+                        .unwrap_or_else(|| TextComponent::text("")),
+                    held_item_name,
                     weapon: plank_game::entity::projectile::weapon_of(stored),
                     hurt_knockback,
                     using_other_item: false,
@@ -597,9 +604,7 @@ impl LivingCtx for PlayerCtx<'_> {
 /// weapon does not disable a shield).
 pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
     let weapon = player.main_hand_stack();
-    let held_item_name = (!weapon.is_empty()
-        && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
-    .then(|| crate::game::commands::arguments::display_name(&weapon));
+    let held_item_name = custom_item_name(&weapon);
     SourceEntity {
         position: player.pos(),
         living: true,
@@ -611,6 +616,12 @@ pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
         hurt_knockback: None,
         using_other_item: using_other_item(player),
     }
+}
+
+/// The display name of a weapon with a custom name (the `.item` death messages).
+fn custom_item_name(weapon: &ItemStack) -> Option<TextComponent> {
+    (!weapon.is_empty() && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
+        .then(|| crate::game::commands::arguments::display_name(weapon))
 }
 
 /// Whether `player` is using an item that is not its main-hand stack (`getActiveItem` is

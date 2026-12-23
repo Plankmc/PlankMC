@@ -43,9 +43,11 @@ use plank_game::attribute::definitions::names;
 use plank_game::entity::item::player_drop;
 use plank_game::entity::orb;
 use plank_game::hooks::{self, Observed, PlayerRef};
+use plank_game::living::combat_tracker::CombatTracker;
 use plank_game::living::damage::{DamageSource, secondary_hurt_sound};
 use plank_game::living::death_message::death_message;
 use plank_game::living::effects::{self, Body};
+use plank_game::scoreboard::Scoreboard;
 use plank_game::stat::{StatKey, custom};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::command::EntityEvent;
@@ -187,13 +189,15 @@ impl ServerState {
         // pass, to the player and its viewers. Saved with the player, it exists from then on.
         player.living.attributes.touch(names::MAX_HEALTH);
         let pos = player.pos();
-        let victim = crate::game::chat::display_name(player.name(), player.uuid());
+        let board = &self.scoreboard.board;
+        let victim =
+            crate::game::scoreboard::player_display_name(board, player.name(), player.uuid());
         if let Some(name) = away_killer
             && let Some(blow) = player.living.combat.entries.last_mut()
         {
             blow.kill_credit.get_or_insert(name);
         }
-        let message = death_message(&player.living.combat, victim);
+        let message = death_message(&in_team_formats(board, &player.living.combat), victim);
         let experience =
             death_experience(player.living.experience.level, keep_inventory, spectator);
         let who = PlayerRef {
@@ -530,6 +534,27 @@ impl ServerState {
             player.living.death_time = player.living.death_time.max(20);
         }
     }
+}
+
+/// The fight with every name in its team's format: a death message shows the display names
+/// as they are at the death.
+fn in_team_formats(board: &Scoreboard, fight: &CombatTracker) -> CombatTracker {
+    let format = |name: &mut TextComponent| {
+        *name = crate::game::scoreboard::in_team_format(board, name);
+    };
+    let mut fight = fight.clone();
+    for entry in &mut fight.entries {
+        for entity in [&mut entry.causing, &mut entry.direct]
+            .into_iter()
+            .flatten()
+        {
+            format(&mut entity.name);
+        }
+        if let Some(killer) = &mut entry.kill_credit {
+            format(killer);
+        }
+    }
+    fight
 }
 
 /// The `minecraft:sound_event` id of `name`.

@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use plank_game::hooks::{self, GameHooks, Observed, PlayerRef, Scope};
+use plank_game::scoreboard::Scoreboard;
 use plank_ports::{ConnectionId, ProfileKeyAuthority};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{
@@ -22,6 +23,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use super::player::Player;
+use super::scoreboard::with_team_name;
 use super::secure_chat::{Decoded, SessionFailure, SessionUpdate, TRACKED_CAP};
 
 /// Vanilla's `PlayerList.tick` sends latencies when its counter exceeds this value, then
@@ -306,6 +308,7 @@ pub(crate) fn announce_join(
     players: &mut FxHashMap<ConnectionId, Player>,
     newcomer: ConnectionId,
     previous_name: Option<&str>,
+    board: &Scoreboard,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -326,6 +329,7 @@ pub(crate) fn announce_join(
         }
         _ => joined_message(&name, uuid),
     };
+    let message = with_team_name(board, message);
     let decision = hooks.ask(|hooks| {
         let event = hooks::Join {
             player: who,
@@ -375,6 +379,7 @@ pub(crate) fn announce_join(
 pub(crate) fn announce_quit(
     players: &mut FxHashMap<ConnectionId, Player>,
     leaver: &Player,
+    board: &Scoreboard,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -385,7 +390,17 @@ pub(crate) fn announce_quit(
             player.send_bytes(&removal);
         }
     }
-    let message = left_message(leaver.name(), leaver.uuid());
+    // A kicked player's leave line has the plain name (Paper's kick event); any other quit
+    // shows the display name.
+    let message = if leaver.was_kicked() {
+        TextComponent::translatable(
+            "multiplayer.player.left",
+            vec![TextComponent::text(leaver.name())],
+        )
+        .color(TextColor::Named(NamedColor::Yellow))
+    } else {
+        with_team_name(board, left_message(leaver.name(), leaver.uuid()))
+    };
     let decision = hooks.ask(|hooks| {
         let event = hooks::Quit {
             player: PlayerRef {

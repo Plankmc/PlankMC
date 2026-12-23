@@ -1819,14 +1819,6 @@ const KNOWN: &[Known] = &[
               Plank sends the event and the tree together, before the broadcast",
     },
     Known {
-        label: "rcon: kick Bravo Bye @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "after a kick Paper's leave message carries the plain name; Plank always sends \
-              the display name (as on a normal quit); on a loaded machine the message can \
-              reach Alpha after the row's quiet period on both servers (`-`)",
-    },
-    Known {
         label: "chat_type registry",
         paper: Expect::Is(
             "minecraft:chat minecraft:emote_command minecraft:msg_command_incoming \
@@ -1841,25 +1833,7 @@ const KNOWN: &[Known] = &[
         why: "Paper registers its own `paper:raw` chat type, which shifts the network ids of \
               the later types (each server's ids match its own registry, so clients agree)",
     },
-    Known {
-        label: "rcon: kick Bravo @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "as above",
-    },
-    Known {
-        label: "rcon: ban Bravo Griefing @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "as above",
-    },
 ];
-
-/// The leave message of a kicked player on Paper.
-const LEFT_PLAIN: &str =
-    r#"system {color: "yellow", translate: "multiplayer.player.left", with: ["Bravo"]}"#;
-/// The start of Plank's leave message (the name as a display name).
-const LEFT_DISPLAY: &str = r#"translate: "multiplayer.player.left", with: [{click_event"#;
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -4322,19 +4296,6 @@ const KNOWN_SB: &[Known] = &[
         label: "rcon: say @e[type=minecraft:villager] hello @Bravo",
         paper: Expect::Has("hello"),
         plank: Expect::Has("hello"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
-        paper: Expect::Has("death.attack.generic"),
-        plank: Expect::Has("death.attack.generic"),
-        why: "the death message agrees on the key; Paper styles the victim's name red with \
-              an empty root, Plank sends the plain display name",
-    },
-    Known {
-        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
-        paper: Expect::Has("death.attack.generic"),
-        plank: Expect::Has("death.attack.generic"),
         why: "as above, on Bravo",
     },
     Known {

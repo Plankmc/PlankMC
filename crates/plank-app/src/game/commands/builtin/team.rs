@@ -871,6 +871,107 @@ mod tests {
             .collect()
     }
 
+    /// Death, join and quit lines show the team's prefix, suffix and colour
+    /// (`Player.getDisplayName`); a kicked player's quit line has the plain name (Paper).
+    #[test]
+    fn death_join_and_quit_lines_show_the_team_format() {
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::TextComponent;
+        use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
+
+        use super::super::kill::tests::{clear, decoded};
+        use super::super::setblock::test_support::join;
+
+        /// The arguments of the only `key` line in `recorder`, which is then cleared.
+        fn line(recorder: &crate::game::tests::Recorder, key: &str) -> Vec<TextComponent> {
+            let mut lines: Vec<Vec<TextComponent>> = decoded::<SystemChat>(recorder)
+                .into_iter()
+                .filter_map(|chat| match chat.content.content {
+                    Content::Translatable { key: k, args, .. } if k == key => Some(
+                        args.iter()
+                            .filter_map(TranslationArg::as_component)
+                            .cloned()
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            clear(recorder);
+            assert_eq!(lines.len(), 1, "{key}: {lines:?}");
+            lines.remove(0)
+        }
+
+        /// Whether `name` is the team's format around `inner`, red.
+        fn formatted(name: &TextComponent, inner: &Content) {
+            assert_eq!(name.content, Content::Text(String::new()), "{name:?}");
+            assert_eq!(name.style.color, Some(TextColor::Named(NamedColor::Red)));
+            assert_eq!(name.extra.len(), 3, "{name:?}");
+            assert_eq!(name.extra[0], TextComponent::text("[R] "));
+            assert_eq!(&name.extra[1].content, inner);
+            assert_eq!(name.extra[2], TextComponent::text(" *"));
+            assert!(name.style.insertion.is_some() && name.style.hover_event.is_some());
+        }
+
+        let (mut server, _bravo) = two();
+        for command in [
+            "team add red",
+            "team modify red color red",
+            "team modify red prefix \"[R] \"",
+            "team modify red suffix \" *\"",
+            "team join red Alex",
+            "team join red Charlie",
+            "summon minecraft:zombie 2 -60 2 {NoAI:1b}",
+            "team join red @e[type=minecraft:zombie]",
+        ] {
+            server.run(command);
+        }
+        clear(&server.alex);
+        let charlie = Content::Text("Charlie".to_owned());
+
+        join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            3,
+            "Charlie",
+        );
+        formatted(
+            &line(&server.alex, "multiplayer.player.joined")[0],
+            &charlie,
+        );
+
+        server.state.handle(
+            crate::game::Inbound::Leave { connection: 3 },
+            std::time::Instant::now(),
+        );
+        formatted(&line(&server.alex, "multiplayer.player.left")[0], &charlie);
+
+        join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            4,
+            "Charlie",
+        );
+        clear(&server.alex);
+        server.run("kick Charlie");
+        server.state.tick(std::time::Instant::now());
+        let kicked = line(&server.alex, "multiplayer.player.left");
+        assert_eq!(kicked, [TextComponent::text("Charlie")]);
+
+        server.run("damage Alex 100 minecraft:mob_attack by @e[type=minecraft:zombie,limit=1]");
+        let death = line(&server.alex, "death.attack.mob");
+        formatted(&death[0], &Content::Text("Alex".to_owned()));
+        formatted(
+            &death[1],
+            &Content::Translatable {
+                key: "entity.minecraft.zombie".to_owned(),
+                args: Vec::new(),
+                fallback: None,
+            },
+        );
+    }
+
     /// `/team empty` removes every member through the scoreboard, so each member gets its
     /// own team-leave packet (`ServerScoreboard.removePlayerFromTeam`), in both versions.
     #[test]

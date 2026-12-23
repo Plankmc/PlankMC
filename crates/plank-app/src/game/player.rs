@@ -185,6 +185,8 @@ pub(crate) struct Player {
     ticket_chunk: ChunkPos,
     loaded: bool,
     disconnected: bool,
+    /// The server kicked the player (the leave line differs).
+    kicked: bool,
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
@@ -359,6 +361,7 @@ impl Player {
             ticket_chunk: chunk_of(pos),
             loaded: false,
             disconnected: false,
+            kicked: false,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
             recorded_criteria: super::scoreboard::RecordedCriteria::default(),
@@ -677,6 +680,11 @@ impl Player {
 
     pub fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// Whether the server kicked the player.
+    pub(in crate::game) fn was_kicked(&self) -> bool {
+        self.kicked
     }
 
     /// The portal cooldown and process (M12 Q2, `game::portal`).
@@ -1151,6 +1159,7 @@ impl Player {
         self.send(&play::Disconnect { reason });
         let _ = self.sink.send(Outbound::Close);
         self.disconnected = true;
+        self.kicked = true;
     }
 
     // -----------------------------------------------------------------------------------------

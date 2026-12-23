@@ -1324,6 +1324,7 @@ impl ServerState {
             }
         }
         for message in messages {
+            let message = super::scoreboard::with_team_name(&self.scoreboard.board, message);
             super::chat::broadcast_advancement(&mut self.players, message);
         }
     }
@@ -1500,6 +1501,7 @@ impl ServerState {
         };
         let messages = player.take_advancement_messages();
         for message in messages {
+            let message = super::scoreboard::with_team_name(&self.scoreboard.board, message);
             super::chat::broadcast_advancement(&mut self.players, message);
         }
     }
