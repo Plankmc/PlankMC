@@ -76,9 +76,9 @@ use super::{Entities, LEVEL_EVENT_RANGE, encode, projectile_view, tracked};
 /// Half the width of a player's box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// A standing player's height and eye height.
-const STANDING: (f64, f64) = (1.8, 1.62);
+const STANDING: (f64, f64) = (1.8, 1.62_f32 as f64);
 /// A crouching player's height and eye height.
-const CROUCHING: (f64, f64) = (1.5, 1.27);
+const CROUCHING: (f64, f64) = (1.5, 1.27_f32 as f64);
 /// The living flags' index (`LivingEntity.DATA_LIVING_ENTITY_FLAGS`).
 const LIVING_FLAGS: u8 = 8;
 

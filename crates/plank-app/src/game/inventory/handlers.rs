@@ -25,7 +25,7 @@ use super::{deliver_now, player_state};
 use crate::game::{ServerState, containers, recipes};
 
 /// Standing eye height.
-const EYE_HEIGHT: f64 = 1.62;
+const EYE_HEIGHT: f64 = 1.62_f32 as f64;
 /// `block_interaction_range` base value.
 const BLOCK_INTERACTION_RANGE: f64 = 4.5;
 /// The creative mode modifier of `block_interaction_range`.

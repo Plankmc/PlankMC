@@ -187,7 +187,11 @@ pub trait LivingCtx {
     /// The eye position (a player's eyes: feet + 1.62, crouching 1.27).
     fn eye_position(&self) -> Vec3 {
         let feet = self.position();
-        Vec3::new(feet.x, feet.y + 1.62, feet.z)
+        Vec3::new(
+            feet.x,
+            feet.y + crate::interaction::rules::STANDING_EYE_HEIGHT,
+            feet.z,
+        )
     }
     /// The known movement (`getKnownMovement`: a player's last accepted move delta; B11, B46).
     fn known_movement(&self) -> Vec3 {
