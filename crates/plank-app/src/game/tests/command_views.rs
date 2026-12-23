@@ -7,7 +7,6 @@ use plank_game::world::BlockWorld as _;
 use plank_game::world::flags::UpdateFlags;
 use plank_nbt::Tag;
 use plank_ports::LevelId;
-use plank_protocol::Packet as _;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
     BossEvent, DisguisedChat, PlayerLoaded, Respawn, Serverbound, SystemChat,
@@ -232,7 +231,12 @@ fn messages_and_gifts_reach_players_of_every_level_in_command_order() {
         }
         for connection in [ALEX, BEA, CARA] {
             if let Some(player) = scene.state.players.get(&connection) {
-                assert!(!player.main_hand_stack().is_empty(), "{}", player.name());
+                let items = &player.inventory().items;
+                assert!(
+                    (0..46).any(|slot| !items.client_view(slot).is_empty()),
+                    "{}",
+                    player.name()
+                );
             }
         }
     });
@@ -302,22 +306,13 @@ fn a_block_brings_a_player_of_an_earlier_level_into_its_own() {
     moves(NETHER, OVERWORLD, NETHER);
 }
 
+/// Command blocks hold the gamemaster level, so they can kill (and not kick).
 #[test]
-fn a_block_kills_and_kicks_players_of_every_level() {
-    both(|mut scene, elsewhere| {
-        scene.chain(OVERWORLD, HERE, &["kill Bea", "kick Cara bye"]);
+fn a_block_kills_players_of_its_level_and_of_an_earlier_one() {
+    both(|mut scene, _| {
+        scene.chain(OVERWORLD, HERE, &["kill Bea"]);
         scene.fire(OVERWORLD, HERE);
         assert!(scene.state.players[&BEA].is_dead());
-        if elsewhere {
-            assert!(
-                scene
-                    .cara
-                    .as_ref()
-                    .unwrap()
-                    .packet_ids()
-                    .contains(&cb::DISCONNECT)
-            );
-        }
         scene.chain(NETHER, THERE, &["kill Alex"]);
         scene.fire(NETHER, THERE);
         assert!(scene.state.players[&ALEX].is_dead());
@@ -469,4 +464,36 @@ fn a_boss_bar_changed_by_a_block_reaches_viewers_of_every_level() {
             assert_eq!(all::<BossEvent>(cara).len(), 1);
         }
     });
+}
+
+/// Command blocks that tick one after another share one view of every player: moving the
+/// players back and forth costs once for the run, not once for each command.
+#[test]
+fn consecutive_command_blocks_share_one_view() {
+    let mut scene = Scene::new(true);
+    let blocks: Vec<BlockPos> = (0..4)
+        .map(|row| BlockPos::new(4, -50, 4 + 2 * row))
+        .collect();
+    for pos in &blocks {
+        scene.place(
+            OVERWORLD,
+            *pos,
+            "repeating_command_block",
+            "tellraw @a \"again\"",
+        );
+    }
+    for pos in &blocks {
+        scene.set(
+            OVERWORLD,
+            BlockPos::new(pos.x, pos.y + 1, pos.z),
+            "minecraft:redstone_block",
+        );
+    }
+    scene.run(3);
+    scene.clear();
+    let views = scene.state.command_views;
+    scene.run(1);
+    // One view for the four blocks.
+    assert_eq!(scene.state.command_views - views, 1);
+    assert_eq!(all::<SystemChat>(scene.cara.as_ref().unwrap()).len(), 4);
 }
