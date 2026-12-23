@@ -2607,13 +2607,10 @@ fn older_saved_data_with_an_unchanged_form_is_read_and_written_back() {
     );
     // Files the 26.x layout conversion moved keep the version that last wrote them.
     let scoreboard = world.root_copy(saved_data::SCOREBOARD);
-    put(
-        &scoreboard,
-        &at_version(
-            4671,
-            scoreboard_with_hover(hovered("minecraft:stone", "minecraft:custom_name", "S")),
-        ),
-    );
+    let plain = Compound::new()
+        .with("id", "minecraft:stone")
+        .with("count", 1);
+    put(&scoreboard, &at_version(4671, scoreboard_with_hover(plain)));
     put(
         &world.root_copy("minecraft:maps/1"),
         &at_version(4325, map_data()),

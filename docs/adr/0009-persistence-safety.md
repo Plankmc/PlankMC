@@ -45,7 +45,8 @@ world border is data loss), so each kind has its own floor, read from the data f
 
 The one part of these files that later versions changed is an item shown by the hover event of a
 text (scoreboard, boss bar and map names): a file older than 26.3 whose hover item is stored in
-another form than 26.3's is refused like an older file. In 26.4 mode such an item gets the sounds
+another form than 26.3's is refused like an older file (before 4772, any hover item with
+components counts as one). In 26.4 mode such an item gets the sounds
 26.4 requires when it is read. A missing or newer `DataVersion` is never accepted, and Plank never
 re-stamps data it did not parse.
 
