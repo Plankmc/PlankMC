@@ -381,7 +381,8 @@ configuration 0 cookie_request, 5 ping, 6 reset_chat, 8 resource_pack_pop, 9 res
 81 resource_pack_pop, 82 resource_pack_push, 87 select_advancements_tab, 88 server_data,
 120 start_configuration, 122 store_cookie, 125 tab_list, 126 tag_query,
 129 test_instance_block_status, 137 update_tags, 139 custom_report_details, 140 server_links,
-142 clear_dialog, 143 show_dialog. These have no server send path in Plank today; the release
+142 clear_dialog, 143 show_dialog. These have no server send path in Plank today, except
+40 game_rule_values, which has one and still needs its case; the release
 checklist requires each to get a case if a path appears, and the per-id reasons are in
 [research/packet-oracle-never.md](research/packet-oracle-never.md).
 

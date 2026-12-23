@@ -205,6 +205,21 @@ fn common_tick_counts_down_the_cooldown_and_up_the_tick_count() {
     assert_eq!(body.tick_count, 1);
 }
 
+/// A wither rose spares a player who is invulnerable after a hurt.
+#[test]
+fn a_wither_rose_spares_a_temporarily_invulnerable_player() {
+    let wither = crate::living::effects::behaviour::effect_id("minecraft:wither");
+    for (invulnerable_time, withered) in [(0, true), (10, false)] {
+        let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+        rig.world
+            .put(BlockPos::new(0, 0, 0), state_of("minecraft:wither_rose"));
+        rig.state.invulnerable_time = invulnerable_time;
+        rig.tick();
+        let has = rig.state.effects.has(wither);
+        assert_eq!(has, withered, "{invulnerable_time}");
+    }
+}
+
 #[test]
 fn burning_every_20() {
     let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));

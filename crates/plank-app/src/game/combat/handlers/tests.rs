@@ -1443,3 +1443,164 @@ fn an_off_hand_charge_reads_the_main_hands_damage_enchantments() {
     assert!(plain < 20.0, "{plain}");
     assert!(plain - sharp > 2.5, "{plain} {sharp}");
 }
+
+/// The id of the entity `command` summons.
+fn summoned(scene: &mut Scene, command: &str) -> i32 {
+    scene.console(command);
+    scene
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .map(Entity::id)
+        .max()
+        .unwrap()
+}
+
+fn interaction_of(scene: &Scene, id: i32) -> plank_game::entity::interaction::Interaction {
+    let entity = scene.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Interaction(interaction) = &entity.kind else {
+        panic!("an interaction");
+    };
+    interaction.clone()
+}
+
+/// The sounds in `recorder`.
+fn sounds_heard(recorder: &Recorder) -> Vec<play::SoundEventRef> {
+    decoded::<play::Sound>(recorder)
+        .into_iter()
+        .map(|sound| sound.sound)
+        .collect()
+}
+
+fn sound_named(name: &str) -> play::SoundEventRef {
+    play::SoundEventRef::registry(sound_id(name).unwrap()).unwrap()
+}
+
+/// A click on an interaction is recorded with the player and the game time. Without a
+/// response nothing else happens; with one the attack goes on against a target that takes
+/// no harm: the cooldown restarts and everyone hears the harmless hit.
+#[test]
+fn an_interaction_records_clicks_and_answers_by_its_response() {
+    let mut scene = Scene::new(8.5);
+    let id = summoned(&mut scene, "summon minecraft:interaction 2.5 -60 0.5");
+    let alpha = GameProfile::offline("Alpha").id.as_u128();
+    scene.charge(30);
+    scene.clear();
+    let charged = scene.ticker();
+    scene.attack(id);
+    assert_eq!(scene.ticker(), charged);
+    assert!(sounds_heard(&scene.alpha).is_empty());
+    let attack = interaction_of(&scene, id).attack.expect("the attack");
+    assert_eq!(attack.player, alpha);
+    assert_eq!(attack.timestamp, scene.state.game_time());
+    assert_eq!(interaction_of(&scene, id).interaction, None);
+
+    scene.interact(1, id, false);
+    let used = interaction_of(&scene, id).interaction.expect("the use");
+    assert_eq!(used.player, alpha);
+    assert!(decoded::<SwingAnimation>(&scene.alpha).is_empty());
+    assert!(decoded::<SwingAnimation>(&scene.bravo).is_empty());
+
+    scene.console("data merge entity @e[type=interaction,limit=1] {response:1b}");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(id);
+    assert_eq!(scene.ticker(), 0);
+    let harmless = sound_named("minecraft:entity.player.attack.nodamage");
+    assert_eq!(sounds_heard(&scene.alpha), std::slice::from_ref(&harmless));
+    assert_eq!(sounds_heard(&scene.bravo), [harmless]);
+}
+
+/// A display takes no click a client can make: an attack sent for it only makes the
+/// harmless hit, and a spectator cannot watch from it, as it can from an interaction.
+#[test]
+fn a_display_is_not_picked_and_an_attack_on_it_is_harmless() {
+    let mut scene = Scene::new(8.5);
+    let display = summoned(&mut scene, "summon minecraft:block_display 2.5 -60 0.5");
+    let interaction = summoned(&mut scene, "summon minecraft:interaction 2.5 -60 1.5");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(display);
+    assert!(!closed(&scene.alpha));
+    assert_eq!(scene.ticker(), 0);
+    assert_eq!(
+        sounds_heard(&scene.bravo),
+        [sound_named("minecraft:entity.player.attack.nodamage")]
+    );
+
+    scene.console("gamemode spectator Alpha");
+    scene.ticks(1);
+    scene.clear();
+    for target in [display, interaction] {
+        scene.send(
+            1,
+            play::Serverbound::SpectatorAction(play::SpectatorAction {
+                target: OptionalVarInt(Some(target)),
+            }),
+        );
+    }
+    assert_eq!(
+        decoded::<SetCamera>(&scene.alpha),
+        [SetCamera {
+            camera_id: VarInt(interaction)
+        }]
+    );
+}
+
+/// `Cushion.hurtServer` refuses a player who may not build, so `Player.attack` goes on: the
+/// cooldown restarts and everyone hears the harmless hit.
+#[test]
+fn an_adventure_player_hitting_a_cushion_only_makes_the_harmless_hit() {
+    let mut scene = Scene::new(8.5);
+    scene.console("gamemode adventure Alpha");
+    let id = summoned(&mut scene, "summon minecraft:cushion 2.5 -60 0.5");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(id);
+    assert!(scene.state.block_changes.context.entities.get(id).is_some());
+    assert_eq!(scene.ticker(), 0);
+    let harmless = sound_named("minecraft:entity.player.attack.nodamage");
+    assert_eq!(sounds_heard(&scene.alpha), std::slice::from_ref(&harmless));
+    assert_eq!(sounds_heard(&scene.bravo), [harmless]);
+}
+
+/// `Wolf.mobInteract` equips a copy of one held armour: its components go with it.
+#[test]
+fn wolf_armor_keeps_the_components_of_the_held_stack() {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::components::text::Text;
+
+    let mut scene = Scene::new(8.5);
+    let uuid = GameProfile::offline("Alpha").id.as_u128();
+    let ints: Vec<String> = (0..4)
+        .rev()
+        .map(|word| {
+            #[allow(clippy::cast_possible_truncation, reason = "one word of the uuid")]
+            let word = (uuid >> (32 * word)) as u32;
+            word.cast_signed().to_string()
+        })
+        .collect();
+    let id = summoned(
+        &mut scene,
+        &format!(
+            "summon minecraft:wolf 2.5 -60 0.5 {{NoAI:1b,NoGravity:1b,Owner:[I;{}]}}",
+            ints.join(",")
+        ),
+    );
+    let mut armor = stack("minecraft:wolf_armor");
+    armor.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::literal("Plate"))),
+    );
+    scene.hold(1, armor.clone());
+    scene.interact(1, id, false);
+    let entity = scene.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("a wolf");
+    };
+    let body = mob.mob.equipment.get(EquipmentSlot::Body);
+    assert_eq!(*body, armor);
+    assert!(scene.state.players[&1].main_hand_stack().is_empty());
+}

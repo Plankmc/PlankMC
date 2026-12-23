@@ -1391,7 +1391,7 @@ mod tests {
             panic!("an item decodes");
         };
         item.base.id = 7;
-        let opaque = Compound::new().with("id", "minecraft:marker");
+        let opaque = Compound::new().with("id", "minecraft:mannequin");
         let mut base = EntityBase::new(0, 0, 0, Vec3::default(), 0.0, 0.0);
         base.passenger_ids = vec![7, 99]; // 99 is a player: no stored record
         base.passengers = vec![opaque.clone()];
@@ -1417,7 +1417,7 @@ mod tests {
     /// With no live change, the root-save form keeps a canonical stored list's bytes.
     #[test]
     fn root_save_keeps_unchanged_storage() {
-        let opaque = Compound::new().with("id", "minecraft:marker");
+        let opaque = Compound::new().with("id", "minecraft:mannequin");
         let stored = stored("minecraft:oak_boat")
             .with("Passengers", Tag::List(vec![Tag::Compound(opaque.clone())]));
         let (base, vehicle) = decode_with_base(&stored).unwrap();

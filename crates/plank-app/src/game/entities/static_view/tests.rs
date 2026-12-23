@@ -12,7 +12,8 @@ use plank_ports::{EntityLoadResult, StoredEntities};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::entity::{SetEquipment, entity_data_serializer, equipment_slot};
 use plank_protocol::packets::play::{
-    AddEntity, EntityDataValue, EntityPositionSync, SetEntityData, UpdateAttributes, pack_degrees,
+    AddEntity, EntityDataValue, EntityPositionSync, SetEntityData, SetPassengers, UpdateAttributes,
+    pack_degrees,
 };
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
@@ -509,19 +510,19 @@ fn world_static_entities_visible_and_saved() {
         .with("UUID", uuid(3))
         .with("id", "minecraft:oak_boat")
         .with("NoGravity", true);
-    let display = Compound::new()
+    let posed = Compound::new()
         .with("Pos", doubles([0.5, -58.0, 5.5]))
         .with("UUID", uuid(4))
         .with(
             "block_state",
             Compound::new().with("Name", "minecraft:stone"),
         )
-        .with("id", "minecraft:block_display");
-    let marker = Compound::new()
+        .with("id", "minecraft:mannequin");
+    let plain = Compound::new()
         .with("Pos", doubles([0.5, -58.0, 6.5]))
         .with("UUID", uuid(5))
-        .with("id", "minecraft:marker");
-    let stored = vec![frame, stand, display, boat, marker];
+        .with("id", "minecraft:mannequin");
+    let stored = vec![frame, stand, posed, boat, plain];
     let root = Compound::new()
         .with("DataVersion", 4790_i32)
         .with("Position", Tag::IntArray(vec![0, 0]))
@@ -550,9 +551,8 @@ fn world_static_entities_visible_and_saved() {
     ] {
         assert!(types.contains(&type_of(name)), "{name}: {types:?}");
     }
-    for name in ["minecraft:block_display", "minecraft:marker"] {
-        assert!(!types.contains(&type_of(name)), "{name}: {types:?}");
-    }
+    let unsent = "minecraft:mannequin";
+    assert!(!types.contains(&type_of(unsent)), "{unsent}: {types:?}");
     assert_eq!(state.block_changes.context.entities.len(), 3);
 
     storage.clear_requests();
@@ -600,12 +600,20 @@ fn assert_saved_entities(saved: &[Compound], stored: &[Compound]) {
         assert_eq!(stand_saved.get(key), stand_in.get(key), "{key}");
     }
     assert_eq!(stand_saved.numbers("Pos"), stand_in.numbers("Pos"));
-    for name in [
-        "minecraft:oak_boat",
-        "minecraft:block_display",
-        "minecraft:marker",
-    ] {
-        assert_eq!(bytes(saved_of(name)), bytes(input_of(name)), "{name}");
+    assert_eq!(
+        bytes(saved_of("minecraft:oak_boat")),
+        bytes(input_of("minecraft:oak_boat"))
+    );
+    let mannequins: Vec<&Compound> = stored
+        .iter()
+        .filter(|entity| entity.string("id") == Some("minecraft:mannequin"))
+        .collect();
+    assert_eq!(mannequins.len(), 2);
+    for input in mannequins {
+        assert!(
+            saved.iter().any(|entity| bytes(entity) == bytes(input)),
+            "mannequin changed: {input:?}"
+        );
     }
 }
 
@@ -664,4 +672,57 @@ fn a_stand_equipment_change_resyncs_attributes() {
     // Nothing changed since: no further packets.
     let again = equipment_changes(world.context().entities.get_mut(id).unwrap());
     assert!(again.equipment.is_none() && again.attributes.is_none());
+}
+
+/// A cushion pairs at its own position with its color (none for white), and tells who sits
+/// on it.
+#[test]
+fn a_cushion_pairs_with_its_color_and_rider() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let feet = state.players[&1].pos();
+    let at = Vec3::new(feet.x + 1.25, feet.y, feet.z + 0.25);
+    let id = summon(
+        &mut state,
+        "minecraft:cushion",
+        at,
+        &Compound::new().with("color", "red"),
+    );
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!((add.x, add.y, add.z, add.data.0), (at.x, at.y, at.z, 0));
+    assert_eq!(
+        data_of(&sent[2].1),
+        [(
+            8,
+            EntityDataValue::Enum {
+                serializer: entity_data_serializer::DYE_COLOR,
+                id: 14
+            }
+        )]
+    );
+
+    let white = summon(&mut state, "minecraft:cushion", feet, &Compound::new());
+    assert!(!kinds(&about(&recorder, white)).contains(&cb::SET_ENTITY_DATA));
+
+    clear(&recorder);
+    state.handle_interact(1, id, 0, Vec3::default(), false);
+    state.tick(Instant::now());
+    let rider = state.players[&1].entity_id();
+    let seated: Vec<Vec<i32>> = packets(&recorder)
+        .into_iter()
+        .filter(|(kind, _)| *kind == cb::SET_PASSENGERS)
+        .map(|(_, body)| decode::<SetPassengers>(&body))
+        .filter(|packet| packet.vehicle.0 == id)
+        .map(|packet| packet.passengers.iter().map(|p| p.0).collect())
+        .collect();
+    assert_eq!(seated.last(), Some(&vec![rider]), "{seated:?}");
 }

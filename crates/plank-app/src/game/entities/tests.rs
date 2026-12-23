@@ -358,7 +358,7 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
         // A living entity that is no mob stays opaque (every mob type has a species now).
         opaque("minecraft:mannequin", 1.0),
         stored_item([2.5, -50.0, 2.5], [1, 2, 3, 4]),
-        opaque("minecraft:marker", 3.0),
+        opaque("minecraft:mannequin", 3.0),
     ];
     let (mut state, storage, _channel, _recorder) = ready(|storage| {
         storage.script_entities(
@@ -2188,5 +2188,458 @@ fn an_entity_summoned_into_an_unloaded_chunk_is_saved() {
             ["minecraft:pig"],
             "{level:?}"
         );
+    }
+}
+
+/// Displays, interactions and markers through commands, packets and stored chunks.
+mod displays {
+    use plank_game::entity::{Entity, nbt};
+    use plank_protocol::packets::play::{InteractionHand, SetPassengers, UseItem};
+
+    use super::*;
+
+    fn run(state: &mut ServerState, command: &str) -> String {
+        let (reply, answer) = flume::unbounded();
+        state.rcon_command(1, command, reply);
+        answer.try_recv().unwrap_or_default()
+    }
+
+    /// The ids of the records of type `name`, in id order.
+    fn ids_of(state: &ServerState, name: &str) -> Vec<i32> {
+        let type_id = plank_game::entity::types::type_id(name).unwrap();
+        let mut ids: Vec<i32> = state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|e| e.base.type_id == type_id)
+            .map(Entity::id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn only(state: &ServerState, name: &str) -> i32 {
+        match ids_of(state, name).as_slice() {
+            [id] => *id,
+            ids => panic!("one {name}, found {ids:?}"),
+        }
+    }
+
+    fn entity(state: &ServerState, id: i32) -> &Entity {
+        state.block_changes.context.entities.get(id).unwrap()
+    }
+
+    fn saved(state: &ServerState, id: i32) -> Compound {
+        nbt::encode(entity(state, id)).unwrap()
+    }
+
+    fn clear(recorder: &Recorder) {
+        recorder.0.lock().unwrap().clear();
+    }
+
+    /// The indices of each `set_entity_data` of `id` since the last clear.
+    fn data_sent(recorder: &Recorder, id: i32) -> Vec<Vec<u8>> {
+        packets(recorder)
+            .into_iter()
+            .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+            .map(|(_, body)| decode::<SetEntityData>(&body))
+            .filter(|data| data.entity_id.0 == id)
+            .map(|data| data.items.iter().map(|item| item.index).collect())
+            .collect()
+    }
+
+    fn passengers_sent(recorder: &Recorder, vehicle: i32) -> Option<Vec<i32>> {
+        packets(recorder)
+            .into_iter()
+            .filter(|(kind, _)| *kind == cb::SET_PASSENGERS)
+            .map(|(_, body)| decode::<SetPassengers>(&body))
+            .filter(|packet| packet.vehicle.0 == vehicle)
+            .map(|packet| packet.passengers.iter().map(|id| id.0).collect())
+            .next_back()
+    }
+
+    #[test]
+    fn a_display_pairs_with_its_settings_and_sends_each_change_once() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:block_display 0.5 -59 0.5 \
+             {block_state:\"minecraft:stone\",view_range:2f,Rotation:[90f,0f]}",
+        );
+        let id = only(&state, "minecraft:block_display");
+        let sent = packets(&recorder);
+        let kinds: Vec<i32> = sent.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                cb::BUNDLE_DELIMITER,
+                cb::ADD_ENTITY,
+                cb::SET_ENTITY_DATA,
+                cb::BUNDLE_DELIMITER
+            ]
+        );
+        let add: AddEntity = decode(&sent[1].1);
+        assert_ne!(add.yaw, 0);
+        assert_eq!(add.head_yaw, 0, "a display has no head yaw");
+        assert_eq!(data_sent(&recorder, id), [vec![17, 23]]);
+
+        clear(&recorder);
+        state.tick(Instant::now());
+        assert_eq!(data_sent(&recorder, id), [vec![8, 17, 23]]);
+        clear(&recorder);
+        for _ in 0..70 {
+            state.tick(Instant::now());
+        }
+        assert!(data_sent(&recorder, id).is_empty());
+
+        // A value back at its default is still sent, with the interpolation start.
+        run(
+            &mut state,
+            "data merge entity @e[type=block_display,limit=1] {view_range:1f}",
+        );
+        clear(&recorder);
+        state.tick(Instant::now());
+        assert_eq!(data_sent(&recorder, id), [vec![8, 17]]);
+    }
+
+    #[test]
+    fn a_marker_is_never_sent() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:marker 0.5 -59 0.5 {data:{a:1}}",
+        );
+        let id = only(&state, "minecraft:marker");
+        state.tick(Instant::now());
+        run(
+            &mut state,
+            "data merge entity @e[type=marker,limit=1] {data:{b:2}}",
+        );
+        run(&mut state, "tp @e[type=marker] 2 -59 2");
+        state.tick(Instant::now());
+        let data = saved(&state, id);
+        assert_eq!(data.compound("data").and_then(|d| d.int("b")), Some(2));
+        assert_eq!(data.numbers("Pos").unwrap(), [2.5, -59.0, 2.5]);
+        run(&mut state, "kill @e[type=marker]");
+        state.tick(Instant::now());
+        assert!(ids_of(&state, "minecraft:marker").is_empty());
+        let about_entities: Vec<i32> = ids(&recorder)
+            .into_iter()
+            .filter(|kind| {
+                [
+                    cb::ADD_ENTITY,
+                    cb::REMOVE_ENTITIES,
+                    cb::ENTITY_POSITION_SYNC,
+                    cb::SET_ENTITY_MOTION,
+                ]
+                .contains(kind)
+            })
+            .collect();
+        assert!(about_entities.is_empty(), "{about_entities:?}");
+        assert!(data_sent(&recorder, id).is_empty());
+
+        // A display in the same place is sent.
+        run(&mut state, "summon minecraft:block_display 0.5 -59 0.5");
+        assert!(ids(&recorder).contains(&cb::ADD_ENTITY));
+    }
+
+    #[test]
+    fn a_text_display_resolves_its_text_on_load_and_keeps_it() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:text_display 0.5 -59 0.5 {text:{selector:\"@s\"}}",
+        );
+        let id = only(&state, "minecraft:text_display");
+        let text = |state: &ServerState| format!("{:?}", saved(state, id).get("text").unwrap());
+        let resolved = text(&state);
+        assert!(!resolved.contains("selector"), "{resolved}");
+        assert!(
+            resolved.contains("entity.minecraft.text_display"),
+            "{resolved}"
+        );
+
+        run(
+            &mut state,
+            "data remove entity @e[type=text_display,limit=1] text",
+        );
+        assert_eq!(text(&state), resolved, "a load without a text keeps it");
+
+        run(&mut state, "scoreboard objectives add pts dummy");
+        run(
+            &mut state,
+            "scoreboard players set @e[type=text_display] pts 4711",
+        );
+        run(
+            &mut state,
+            "data modify entity @e[type=text_display,limit=1] text set value \
+             {score:{name:\"*\",objective:\"pts\"}}",
+        );
+        let scored = text(&state);
+        assert!(scored.contains("4711"), "{scored}");
+        assert!(!scored.contains("objective"), "{scored}");
+
+        run(
+            &mut state,
+            "summon minecraft:marker 0 0 0 {CustomName:\"atorigin\"}",
+        );
+        run(
+            &mut state,
+            "summon minecraft:text_display 0.5 -59 3.5 \
+             {Tags:[\"near\"],text:{selector:\"@e[type=marker,distance=..1]\"}}",
+        );
+        let near = run(&mut state, "data get entity @e[tag=near,limit=1] text");
+        assert!(near.contains("atorigin"), "{near}");
+    }
+
+    #[test]
+    fn stored_entities_of_a_chunk_load_show_and_save_their_keys() {
+        let home = ChunkPos::new(0, 0);
+        let base = |id: &str, x: f64| {
+            Compound::new()
+                .with("id", id)
+                .with("Pos", doubles([x, -59.0, 1.5]))
+                .with("Paper.Origin", doubles([x, -59.0, 1.5]))
+                .with("Tags", Tag::List(vec![Tag::String("kept".to_owned())]))
+        };
+        let click = Compound::new()
+            .with("player", Tag::IntArray(vec![1, 2, 3, 4]))
+            .with("timestamp", 9_i64);
+        let stored = vec![
+            base("minecraft:block_display", 1.5)
+                .with("block_state", "minecraft:stone")
+                .with("teleport_duration", 90_i32),
+            base("minecraft:item_display", 2.5)
+                .with(
+                    "item",
+                    Compound::new()
+                        .with("id", "minecraft:apple")
+                        .with("count", 1_i32),
+                )
+                .with("item_display", "head"),
+            base("minecraft:text_display", 3.5)
+                .with("text", Compound::new().with("selector", "@s"))
+                .with("alignment", "left"),
+            base("minecraft:interaction", 4.5)
+                .with("width", 2.0_f32)
+                .with("attack", click.clone()),
+            base("minecraft:marker", 5.5).with("data", Compound::new().with("n", 5_i32)),
+        ];
+        let (mut state, storage, _channel, recorder) = ready(|storage| {
+            storage.script_entities(
+                key(home),
+                EntityLoadResult::Loaded(Box::new(StoredEntities {
+                    entities: stored.clone(),
+                    raw: Arc::new(Compound::new().with("DataVersion", 4790_i32)),
+                })),
+            );
+        });
+        clear(&recorder);
+        state.tick(Instant::now());
+        for name in [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+            "minecraft:interaction",
+        ] {
+            let id = only(&state, name);
+            assert_eq!(state.tracking.entity_viewers(id), [1], "{name}");
+        }
+        only(&state, "minecraft:marker");
+
+        state.refresh_store_records();
+        storage.clear_requests();
+        save_and_write(&mut state, &storage);
+        let written = storage.entities(key(home)).expect("entity save").entities;
+        assert_eq!(written.len(), stored.len());
+        for before in &stored {
+            let name = before.string("id").unwrap();
+            let after = written
+                .iter()
+                .find(|c| c.string("id") == Some(name))
+                .unwrap();
+            for (key, _) in before.iter() {
+                assert!(after.contains_key(key), "{name} lost {key}");
+            }
+        }
+        let of = |name: &str| {
+            written
+                .iter()
+                .find(|c| c.string("id") == Some(name))
+                .unwrap()
+        };
+        assert_eq!(
+            of("minecraft:block_display").int("teleport_duration"),
+            Some(59)
+        );
+        assert_eq!(
+            of("minecraft:item_display").string("item_display"),
+            Some("head")
+        );
+        assert_eq!(
+            of("minecraft:text_display").string("alignment"),
+            Some("left")
+        );
+        let text = format!("{:?}", of("minecraft:text_display").get("text"));
+        assert!(!text.contains("selector"), "{text}");
+        assert_eq!(of("minecraft:interaction").compound("attack"), Some(&click));
+        assert_eq!(
+            of("minecraft:marker")
+                .compound("data")
+                .and_then(|d| d.int("n")),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn displays_carry_and_ride_and_nothing_rides_a_marker() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:item_display 0.5 -59 0.5 \
+             {Passengers:[{id:\"minecraft:block_display\"},{id:\"minecraft:interaction\"}]}",
+        );
+        let vehicle = only(&state, "minecraft:item_display");
+        let riders = entity(&state, vehicle).base.passenger_ids.clone();
+        assert_eq!(riders.len(), 2);
+        state.tick(Instant::now());
+        state.tick(Instant::now());
+        assert_eq!(passengers_sent(&recorder, vehicle), Some(riders.clone()));
+        for rider in riders {
+            assert_eq!(entity(&state, rider).base.vehicle, Some(vehicle));
+            assert_eq!(
+                entity(&state, rider).base.pos,
+                entity(&state, vehicle).base.pos
+            );
+        }
+
+        run(
+            &mut state,
+            "summon minecraft:marker 2.5 -59 2.5 {Passengers:[{id:\"minecraft:text_display\"}]}",
+        );
+        let marker = only(&state, "minecraft:marker");
+        assert!(ids_of(&state, "minecraft:text_display").is_empty());
+        run(
+            &mut state,
+            "summon minecraft:pig 4.5 -59 4.5 {NoAI:1b,NoGravity:1b}",
+        );
+        let pig = only(&state, "minecraft:pig");
+        run(
+            &mut state,
+            "ride @e[type=pig,limit=1] mount @e[type=marker,limit=1]",
+        );
+        assert_eq!(entity(&state, pig).base.vehicle, None);
+        clear(&recorder);
+        run(
+            &mut state,
+            "ride @e[type=marker,limit=1] mount @e[type=pig,limit=1]",
+        );
+        assert_eq!(entity(&state, marker).base.vehicle, Some(pig));
+        state.tick(Instant::now());
+        assert_eq!(passengers_sent(&recorder, pig), Some(vec![marker]));
+    }
+
+    #[test]
+    fn an_item_command_changes_an_item_display_and_always_resends_the_stack() {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        run(&mut state, "summon minecraft:item_display 0.5 -59 0.5");
+        let id = only(&state, "minecraft:item_display");
+        state.tick(Instant::now());
+        for _ in 0..2 {
+            run(
+                &mut state,
+                "item replace entity @e[type=item_display,limit=1] contents with minecraft:apple",
+            );
+            clear(&recorder);
+            state.tick(Instant::now());
+            assert_eq!(data_sent(&recorder, id), [vec![23]]);
+        }
+        let data = saved(&state, id);
+        let item = data.compound("item").expect("the item is saved");
+        assert_eq!(item.string("id"), Some("minecraft:apple"));
+    }
+
+    #[test]
+    fn selectors_take_the_box_of_an_interaction_from_its_size() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        run(
+            &mut state,
+            "summon minecraft:interaction 10.5 -59 10.5 {width:4f,height:2f,Tags:[\"wide\"]}",
+        );
+        run(
+            &mut state,
+            "summon minecraft:interaction 4.5 -59 10.5 {Tags:[\"small\"]}",
+        );
+        let found = |state: &mut ServerState, tag: &str, x: i32| {
+            let target = BlockPos::new(x, -50, 0);
+            run(
+                state,
+                &format!(
+                    "execute positioned {x} -58 10 if entity @e[tag={tag},dx=0,dy=0,dz=0] \
+                     run setblock {x} -50 0 minecraft:stone"
+                ),
+            );
+            state_at(state, target) == stone_state()
+        };
+        // Past the one-block box an interaction has by default.
+        assert!(found(&mut state, "wide", 11));
+        assert!(!found(&mut state, "small", 6));
+    }
+
+    #[test]
+    fn an_interaction_over_the_eyes_keeps_a_boat_from_being_placed() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        let feet = state.players[&1].pos();
+        #[allow(clippy::cast_possible_truncation, reason = "a small block position")]
+        let (x, y, z) = (
+            feet.x.floor() as i32,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        run(
+            &mut state,
+            &format!(
+                "fill {} {} {} {} {} {} minecraft:stone",
+                x - 5,
+                y - 1,
+                z - 5,
+                x + 5,
+                y - 1,
+                z + 5
+            ),
+        );
+        run(
+            &mut state,
+            "item replace entity Alex weapon.mainhand with minecraft:oak_boat",
+        );
+        run(
+            &mut state,
+            &format!(
+                "summon minecraft:interaction {} {} {} {{width:2f,height:3f}}",
+                feet.x, feet.y, feet.z
+            ),
+        );
+        let place = |state: &mut ServerState| {
+            state.handle(
+                Inbound::Packet {
+                    connection: 1,
+                    packet: play::Serverbound::UseItem(UseItem {
+                        hand: InteractionHand::MainHand,
+                        sequence: VarInt(1),
+                        yaw: 0.0,
+                        pitch: 45.0,
+                    }),
+                },
+                Instant::now(),
+            );
+            state.tick(Instant::now());
+        };
+        place(&mut state);
+        assert!(ids_of(&state, "minecraft:oak_boat").is_empty());
+        run(&mut state, "kill @e[type=interaction]");
+        state.tick(Instant::now());
+        place(&mut state);
+        assert_eq!(ids_of(&state, "minecraft:oak_boat").len(), 1);
     }
 }

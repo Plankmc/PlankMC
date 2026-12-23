@@ -360,7 +360,6 @@ pub fn player_tick(
     detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
-    super::arrows::tick_stingers(state);
 
     if body.tick_count % 20 == 0 {
         report.steps.push(TickStep::CombatRecheck);
@@ -668,6 +667,10 @@ impl ContactHost for TickHost<'_> {
             body.alive = false;
         }
         outcome.hurt
+    }
+
+    fn is_invulnerable_to(&mut self, _: &ContactBody, source: &DamageSource) -> bool {
+        damage::is_invulnerable_to(self.state, self.ctx, source, None)
     }
 }
 

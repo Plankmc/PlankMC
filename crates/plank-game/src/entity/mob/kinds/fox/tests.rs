@@ -752,7 +752,89 @@ fn m11d_fo_eats_consumable_food_from_its_mouth() {
         1,
         "one item is used"
     );
-    assert!(mob.living.health > 4.0, "food heals");
+    assert!(
+        (mob.living.health - 4.0).abs() < f32::EPSILON,
+        "only a player is fed by food"
+    );
+}
+
+/// `Consumable.onConsume` of a fox: the consume sound with its draws and the particle draws,
+/// then `FoodProperties.onConsume`'s sound.
+#[test]
+fn a_fox_finishing_its_food_plays_the_consume_sounds() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let eat = crate::entity::mob::sounds::sound_id("minecraft:entity.generic.eat").unwrap();
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut h = harness();
+            let apple = ItemId::from_name("minecraft:apple").unwrap();
+            edit(&mut h, |data| data.ticks_since_eaten = 600);
+            if let EntityKind::Mob(mob) =
+                &mut h.world.context().entities.get_mut(h.id).unwrap().kind
+            {
+                mob.mob
+                    .equipment
+                    .set(EquipmentSlot::Mainhand, ItemStack::of(apple, 2));
+            }
+            let base = &mut h.world.context().entities.get_mut(h.id).unwrap().base;
+            base.on_ground = true;
+            h.world.context().entity_random = JavaRandom::new(3);
+            h.world.context().events.entities.take();
+            crate::entity::mob::kinds::pre_ai_step(&mut MobCtx {
+                world: &mut h.world,
+                players: &mut crate::entity::players::NoPlayers,
+                id: h.id,
+            });
+            let heard: Vec<(u32, f32, f32)> = h
+                .world
+                .context()
+                .events
+                .entities
+                .take()
+                .into_iter()
+                .filter_map(|event| match event {
+                    crate::entity::events::EntityEvent::Sound {
+                        sound,
+                        volume,
+                        pitch,
+                        ..
+                    } => Some((sound, volume, pitch)),
+                    _ => None,
+                })
+                .collect();
+
+            let mut random = JavaRandom::new(3);
+            let triangle = |random: &mut JavaRandom, deviation: f32| {
+                1.0 + deviation * (random.next_float() - random.next_float())
+            };
+            let particles = |random: &mut JavaRandom| {
+                for _ in 0..16 * 4 {
+                    random.next_float();
+                }
+            };
+            let old = version == plank_data::GameVersion::V26_3;
+            if !old {
+                particles(&mut random);
+            }
+            let volume = if random.next_boolean() { 0.5 } else { 1.0 };
+            let pitch = triangle(&mut random, 0.2);
+            if old {
+                // The drink pitch is drawn whatever the animation is.
+                random.next_float();
+                particles(&mut random);
+            }
+            let food = (eat, 1.0, triangle(&mut random, 0.4));
+            assert_eq!(heard, [(eat, volume, pitch), food], "{version:?}");
+            assert_eq!(
+                h.world.context().entity_random.next_long(),
+                random.next_long(),
+                "{version:?}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -1418,4 +1500,38 @@ fn the_melee_bite_plays_and_the_pounce_is_silent() {
     let mut pounce = PounceGoal::default();
     h.run(|cx| pounce.tick(cx));
     assert_eq!(bites(&mut h), 0, "the pounce is silent");
+}
+
+/// `Consumable.onConsume`: the fox that finishes the food in its mouth posts `eat`.
+#[test]
+fn an_eating_fox_posts_the_eat_event() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness();
+    edit(&mut h, |data| data.ticks_since_eaten = 600);
+    let apple = ItemId::from_name("minecraft:apple").unwrap();
+    mob(&mut h)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, ItemStack::of(apple, 1));
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .on_ground = true;
+    h.world.listen(BlockPos::new(0, 64, 0), 16);
+    crate::entity::mob::kinds::pre_ai_step(&mut MobCtx {
+        world: &mut h.world,
+        players: &mut crate::entity::players::NoPlayers,
+        id: h.id,
+    });
+    let posts: Vec<_> = h
+        .world
+        .take_game_events()
+        .into_iter()
+        .map(|post| (post.event, post.context.source))
+        .collect();
+    assert_eq!(posts, [(GameEvent::EAT, Some(EntityRef::Stored(h.id)))]);
 }

@@ -17,10 +17,13 @@ use crate::entity::mob::spawn::{self, SpawnGroupData, ZombieGroup};
 use crate::entity::mob::species::Species;
 use crate::entity::nbt::{self, Decoded};
 use crate::entity::players::{PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
-use crate::entity::{Entity, EntityKind, RemovalReason};
+use crate::entity::static_entity::cushion::interact;
+use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason};
 use crate::hooks::{Decision, EntitySpawn, GameHooks, Scope, SpawnReason};
+use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::HurtOutcome;
 use crate::loot::random::RandomSource;
+use crate::world::game_event::GameEvent;
 use crate::world::memory::{MemoryPlayers, MemoryWorld};
 use crate::world::{BlockWorld, PlayerFacts};
 
@@ -1188,4 +1191,169 @@ fn a_passenger_of_an_armor_stand_is_ticked() {
     *world.memory_players_mut() = players;
     let base = &world.context_ref().entities.get(cow).unwrap().base;
     assert_eq!(base.fall_distance, 0.0);
+}
+
+/// A cushion record at [`AT`].
+fn cushion(world: &mut MemoryWorld, silent: bool) -> i32 {
+    world.listen(BlockPos::new(8, 64, 8), 16);
+    let pos = [AT.x, AT.y, AT.z];
+    let raw = plank_nbt::Compound::new()
+        .with("id", "minecraft:cushion")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(pos.map(plank_nbt::Tag::Double).to_vec()),
+        )
+        .with("Silent", silent);
+    crate::entity::static_entity::place::spawn(world, raw).unwrap()
+}
+
+/// How many times the sound `name` is queued since the last take.
+fn heard(world: &MemoryWorld, name: &str) -> usize {
+    let wanted = crate::blocks::sign::sound_id(name).unwrap();
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(event, crate::entity::events::EntityEvent::Sound { sound, .. }
+                if *sound == wanted)
+        })
+        .count()
+}
+
+/// The captured posts of `event` made by the player, as their origins.
+fn posted(world: &MemoryWorld, event: GameEvent) -> Vec<Vec3> {
+    world
+        .game_events()
+        .iter()
+        .filter(|post| {
+            post.event == event && post.context.source == Some(EntityRef::Player(PLAYER))
+        })
+        .map(|post| post.origin)
+        .collect()
+}
+
+fn sneaking(players: &mut RidingPlayers, player: i32) {
+    players.set_ride_input(
+        player,
+        crate::entity::riding::RideInput {
+            sneak: true,
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn a_player_sits_on_a_cushion_and_sneaks_off() {
+    let (mut world, mut players) = riding_world();
+    let cushion = cushion(&mut world, false);
+    let _ = world.context().events.entities.take();
+    assert_eq!(
+        interact(&mut world, &mut players, cushion, PLAYER, true),
+        InteractionResult::Pass,
+        "a sneaking click"
+    );
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert_eq!(
+        interact(&mut world, &mut players, cushion, PLAYER, false),
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert_eq!(players.vehicle(PLAYER), Some(cushion));
+    assert_eq!(passengers(entity(&world, cushion)), &[PLAYER]);
+    assert_eq!(heard(&world, "minecraft:entity.cushion.sit"), 1);
+    assert_eq!(posted(&world, GameEvent::ENTITY_MOUNT), [AT]);
+    let seat = Vec3::new(AT.x, AT.y + 0.25 - f64::from(0.6_f32), AT.z);
+    let feet = players.living(PLAYER).unwrap().feet;
+    assert!((feet.y - seat.y).abs() < 1.0e-6, "{feet:?}");
+    assert_eq!(
+        interact(&mut world, &mut players, cushion, OTHER, false),
+        InteractionResult::Pass,
+        "one seat"
+    );
+
+    tick_passengers(&mut world, &mut players, cushion, true);
+    assert_eq!(players.vehicle(PLAYER), Some(cushion), "still seated");
+    sneaking(&mut players, PLAYER);
+    tick_passengers(&mut world, &mut players, cushion, true);
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert!(passengers(entity(&world, cushion)).is_empty());
+    assert_eq!(heard(&world, "minecraft:entity.cushion.get_up"), 1);
+    assert_eq!(posted(&world, GameEvent::ENTITY_DISMOUNT), [AT]);
+}
+
+#[test]
+fn a_boarding_cooldown_consumes_the_click_on_a_cushion() {
+    let (mut world, mut players) = riding_world();
+    let cushion = cushion(&mut world, false);
+    let _ = world.context().events.entities.take();
+    players.set_boarding_cooldown(PLAYER, 5);
+    assert_eq!(
+        interact(&mut world, &mut players, cushion, PLAYER, false),
+        InteractionResult::Consume
+    );
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert_eq!(heard(&world, "minecraft:entity.cushion.sit"), 0);
+}
+
+#[test]
+fn breaking_a_cushion_ejects_its_rider_without_the_get_up_sound() {
+    let (mut world, mut players) = riding_world();
+    let cushion = cushion(&mut world, false);
+    assert_eq!(
+        interact(&mut world, &mut players, cushion, PLAYER, false),
+        InteractionResult::Success(SwingSource::Server)
+    );
+    let _ = world.context().events.entities.take();
+    let hit = crate::living::damage::DamageSource::of("minecraft:generic");
+    assert!(crate::entity::static_entity::hurt(
+        &mut world, cushion, &hit
+    ));
+    let releases: Vec<_> = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::RiderRelease(release) => Some(release.clone()),
+            _ => None,
+        })
+        .collect();
+    let [release] = releases.as_slice() else {
+        panic!("one release: {releases:?}")
+    };
+    super::release_player(&mut world, &mut players, release);
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert_eq!(heard(&world, "minecraft:entity.cushion.get_up"), 0);
+    assert_eq!(posted(&world, GameEvent::ENTITY_DISMOUNT), [AT]);
+}
+
+#[test]
+fn a_passenger_that_leaves_a_cushion_makes_it_sound_unless_silent() {
+    for silent in [false, true] {
+        let (mut world, mut players) = riding_world();
+        let seat = cushion(&mut world, silent);
+        let get_up = "minecraft:entity.cushion.get_up";
+        // A mob that is removed.
+        let cow = world.add_mob("minecraft:cow", AT);
+        assert!(mount_force(&mut world, cow, seat));
+        let _ = world.context().events.entities.take();
+        crate::entity::mob::remove_mob(&mut world, cow, RemovalReason::Discarded);
+        assert_eq!(heard(&world, get_up), usize::from(!silent), "removed");
+        // A mob that gets off.
+        let pig = world.add_mob("minecraft:pig", AT);
+        assert!(mount_force(&mut world, pig, seat));
+        let _ = world.context().events.entities.take();
+        assert!(dismount(&mut world, pig));
+        assert_eq!(heard(&world, get_up), usize::from(!silent), "dismounted");
+        // A player that takes another seat.
+        let chicken = world.add_mob("minecraft:chicken", AT);
+        assert!(mount_player(&mut world, &mut players, PLAYER, seat));
+        let _ = world.context().events.entities.take();
+        assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+        assert_eq!(heard(&world, get_up), usize::from(!silent), "moved");
+        assert!(!posted(&world, GameEvent::ENTITY_DISMOUNT).is_empty());
+    }
 }

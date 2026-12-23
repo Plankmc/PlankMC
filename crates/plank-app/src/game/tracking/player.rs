@@ -23,7 +23,7 @@ use plank_protocol::packets::play::SetPassengers;
 pub(in crate::game) struct LivingData {
     /// Arrows stuck in the player (index 12, M10b B16).
     pub arrow_count: i32,
-    /// Stingers stuck in the player.
+    /// Bee stingers in the player (index 13).
     pub stinger_count: i32,
     /// Health.
     pub health: f32,
@@ -78,7 +78,7 @@ pub(super) struct AvatarData {
     pub(super) health: f32,
     /// Index 12: stuck arrows (M10b B16).
     pub(super) arrow_count: i32,
-    /// Index 13: stuck stingers.
+    /// Index 13: bee stingers.
     pub(super) stinger_count: i32,
     /// Index 14: the bed the player sleeps in.
     pub(super) sleeping_pos: Option<BlockPos>,
@@ -1058,7 +1058,8 @@ impl Tracking {
         }
     }
 
-    /// The synched stinger count (index 13) when a bee stings.
+    /// The synched stinger count (index 13) when a bee stings the player
+    /// (`setStingerCount`): it goes out with the hurt's health in the next data sync.
     pub(in crate::game) fn sync_stinger_count(&mut self, connection: ConnectionId, count: i32) {
         if let Some(tracked) = self.tracked.get_mut(&connection) {
             tracked.data.set(STINGER_COUNT, |v| v.stinger_count = count);

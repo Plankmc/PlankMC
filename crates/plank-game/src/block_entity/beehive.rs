@@ -273,14 +273,13 @@ pub fn is_sedated(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     false
 }
 
-/// `BeehiveBlockEntity.isFireNearby`: a fire block in the 3×3×3 box around `pos`.
+/// `BeehiveBlockEntity.isFireNearby`: a fire block (not soul fire) in the 3×3×3 box around `pos`.
 pub fn is_fire_nearby(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     (pos.y - 1..=pos.y + 1).any(|y| {
         (pos.z - 1..=pos.z + 1).any(|z| {
             (pos.x - 1..=pos.x + 1).any(|x| {
-                plank_data::blocks::block_of_state(world.state(BlockPos::new(x, y, z))).is_some_and(
-                    |block| matches!(block.name, "minecraft:fire" | "minecraft:soul_fire"),
-                )
+                plank_data::blocks::block_of_state(world.state(BlockPos::new(x, y, z)))
+                    .is_some_and(|block| block.name == "minecraft:fire")
             })
         })
     })
@@ -594,8 +593,53 @@ pub fn empty_all_living(
     release_all(world, pos, state, occupants, player, status, flower)
 }
 
-/// Releases `occupants` (taken out of the live hive) in order, returning the spawned bee
-/// ids; a refused one goes back.
+/// `BeehiveBlock.getDrops`: whether the drops of an explosion or a block break by the stored
+/// entity `entity` let the occupants out (primed TNT, a creeper, a wither, a wither skull or
+/// a TNT minecart).
+pub fn releases_on_drops(world: &dyn BlockWorld, entity: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(entity)
+        .is_some_and(|entity| {
+            matches!(
+                crate::entity::types::type_name(entity.base.type_id),
+                Some(
+                    "minecraft:tnt"
+                        | "minecraft:creeper"
+                        | "minecraft:wither"
+                        | "minecraft:wither_skull"
+                        | "minecraft:tnt_minecart"
+                )
+            )
+        })
+}
+
+/// `emptyAllLivingFromHive` as an emergency for a hive whose block is already gone, from the
+/// data `nbt` it had. Returns how many occupants stayed (they are lost with it).
+pub fn release_removed(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    nbt: &Compound,
+    player: Option<i32>,
+) -> usize {
+    let hive = BeehiveLive::decode(nbt);
+    let stored = hive.stored.len();
+    let spawned = release_all(
+        world,
+        pos,
+        state,
+        hive.stored,
+        player,
+        BeeReleaseStatus::Emergency,
+        hive.saved_flower_pos,
+    );
+    stored - spawned.len()
+}
+
+/// Releases `occupants` (taken out of the hive) in order, returning the spawned bee ids; a
+/// refused one goes back into the live hive.
 fn release_all(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -631,8 +675,10 @@ fn release_all(
     if spawned.is_empty() {
         return spawned;
     }
-    world.context().block_entities.set_changed(pos);
-    super::commit(world, pos);
+    if world.block_entity(pos).is_some() {
+        world.context().block_entities.set_changed(pos);
+        super::commit(world, pos);
+    }
     let Some(player) = player else {
         return spawned;
     };

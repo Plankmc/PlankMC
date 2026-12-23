@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use plank_brigadier::arguments::greedy_string;
 use plank_brigadier::{Requirement, argument, literal};
+use plank_game::entity::static_entity::StaticEntity;
 use plank_items::codec::Codec;
 use plank_items::ops::NbtOps;
-use plank_ports::{IoCompletion, ProfileLookup, ResolvedProfile};
+use plank_ports::{ConnectionId, IoCompletion, ProfileLookup, ResolvedProfile};
 use plank_types::text::{
     ClickEvent, Content, NamedColor, ObjectContent, ObjectInfo, TextColor, TranslationArg,
 };
@@ -20,11 +21,12 @@ use plank_types::{GameProfile, ProfileBody, ResolvableProfile, SkinPatch, TextCo
 use uuid::Uuid;
 
 use super::admin_common::tr;
+use crate::game::ServerState;
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{EntityArgument, EntitySelector, UuidArgument};
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
-    BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Context, Exec,
+    BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Context, Exec, Feedback,
     command_error_key_with,
 };
 use crate::game::entities::SelectorTarget;
@@ -195,12 +197,70 @@ fn mannequin_profile(
         let plank_game::entity::EntityKind::Static(stored) = &record.kind else {
             return empty_profile();
         };
-        stored
-            .raw
-            .get("profile")
-            .and_then(|tag| ResolvableProfile::decode(&NbtOps, tag).ok())
-            .unwrap_or_else(empty_profile)
+        stored_profile(stored)
     })
+}
+
+/// The `profile` of a stored mannequin, the empty static profile when it has none.
+fn stored_profile(stored: &StaticEntity) -> ResolvableProfile {
+    stored
+        .raw
+        .get("profile")
+        .and_then(|tag| ResolvableProfile::decode(&NbtOps, tag).ok())
+        .unwrap_or_else(empty_profile)
+}
+
+/// `FetchProfileCommand.printForAvatar` for pick block with data.
+impl ServerState {
+    /// Sends `to` the profile of the player on `avatar`.
+    pub(in crate::game) fn print_player_profile(&mut self, to: ConnectionId, avatar: ConnectionId) {
+        let Some(source) = self.player_source(avatar) else {
+            return;
+        };
+        let Some(player) = self.players.get(&avatar) else {
+            return;
+        };
+        let profile = resolved_game_profile(player.game_profile());
+        self.send_avatar_profile(to, &source.display_name, &profile);
+    }
+
+    /// Sends `to` the profile of the entity `id` when it is a mannequin.
+    pub(in crate::game) fn print_mannequin_profile(&mut self, to: ConnectionId, id: i32) {
+        let Some(record) = self.block_changes.context.entities.get(id) else {
+            return;
+        };
+        let plank_game::entity::EntityKind::Static(stored) = &record.kind else {
+            return;
+        };
+        if stored.type_name() != Some("minecraft:mannequin") {
+            return;
+        }
+        let profile = stored_profile(stored);
+        let Some(display) = self.entity_display_name(id) else {
+            return;
+        };
+        self.send_avatar_profile(to, &display, &profile);
+    }
+
+    fn send_avatar_profile(
+        &mut self,
+        to: ConnectionId,
+        display: &TextComponent,
+        profile: &ResolvableProfile,
+    ) {
+        let Some(source) = self.player_source(to) else {
+            return;
+        };
+        let feedback =
+            match profile_message("commands.fetchprofile.entity.success", display, profile) {
+                Ok(message) => Feedback::Success {
+                    message,
+                    broadcast: false,
+                },
+                Err(error) => Feedback::Failure(serialize_message(&error)),
+            };
+        self.deliver_feedback(&source, feedback, &mut String::new());
+    }
 }
 
 /// `ResolvableProfile.createResolved(gameProfile)`.
@@ -220,18 +280,28 @@ fn resolved_profile(found: &ResolvedProfile) -> ResolvableProfile {
     })
 }
 
-/// `reportResolvedProfile`: the success message with its four click actions,
-/// or the serialization failure.
+/// `reportResolvedProfile`: the success message, or the serialization failure.
 fn report(
     exec: &mut Exec<'_>,
     message_key: &str,
     argument: &TextComponent,
     profile: &ResolvableProfile,
 ) {
-    let encoded_profile = match profile.encode(&NbtOps) {
-        Ok(tag) => plank_nbt::snbt::tag_to_string(&tag),
-        Err(error) => return serialize_failure(exec, &error.to_string()),
-    };
+    match profile_message(message_key, argument, profile) {
+        Ok(message) => exec.success(message, false),
+        Err(error) => serialize_failure(exec, &error),
+    }
+}
+
+/// The success message with its four click actions, or why the profile cannot be written.
+fn profile_message(
+    message_key: &str,
+    argument: &TextComponent,
+    profile: &ResolvableProfile,
+) -> Result<TextComponent, String> {
+    let encoded_profile = plank_nbt::snbt::tag_to_string(
+        &profile.encode(&NbtOps).map_err(|error| error.to_string())?,
+    );
     let mut head = TextComponent::text("");
     head.content = Content::Object(Box::new(ObjectContent {
         info: ObjectInfo::Player {
@@ -274,26 +344,27 @@ fn report(
             )],
         ));
     }
-    exec.success(
-        TextComponent::translatable_with(
-            message_key,
-            vec![
-                TranslationArg::Component(argument.clone()),
-                TranslationArg::Component(clickable),
-            ],
-        ),
-        false,
-    );
+    Ok(TextComponent::translatable_with(
+        message_key,
+        vec![
+            TranslationArg::Component(argument.clone()),
+            TranslationArg::Component(clickable),
+        ],
+    ))
 }
 
 /// The `commands.fetchprofile.failed_to_serialize` failure.
 fn serialize_failure(exec: &mut Exec<'_>, message: &str) {
-    exec.failure(TextComponent::translatable_with(
+    exec.failure(serialize_message(message));
+}
+
+fn serialize_message(message: &str) -> TextComponent {
+    TextComponent::translatable_with(
         "commands.fetchprofile.failed_to_serialize",
         vec![TranslationArg::Component(TextComponent::text(
             message.to_owned(),
         ))],
-    ));
+    )
 }
 
 /// The empty static profile (`ResolvableProfile.Static.EMPTY`).

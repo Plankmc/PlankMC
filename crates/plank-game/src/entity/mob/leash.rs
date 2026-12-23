@@ -1885,6 +1885,30 @@ mod tests {
         assert_eq!(dropped_leads(&world), 1);
     }
 
+    /// The tying sound plays at the knot (`playPlacementSound`), 0.375 above the block.
+    #[test]
+    fn fence_tying_sounds_at_the_knot() {
+        let mut world = flat();
+        let pos = BlockPos::new(2, 64, 2);
+        world.put(pos, fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        store_leash(&mut world, mob, Some(LeashData::new(Holder::Entity(42))));
+
+        assert!(bind_player_mobs(&mut world, 42, pos));
+        let heard: Vec<[f64; 3]> = world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                crate::world::events::WorldEvent::Sound { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heard, [[2.5, 64.375, 2.5]]);
+    }
+
     /// Tying a led mob to a fence posts `block_attach` at the fence centre with the
     /// player (`LeadItem.bindPlayerMobs`); using the knot posts it again at the knot,
     /// both when the mob moves to the player and when it moves back to the knot

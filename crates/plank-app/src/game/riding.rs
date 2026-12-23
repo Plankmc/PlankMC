@@ -395,14 +395,21 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
     let Some(ridden) = player.vehicle() else {
         return;
     };
-    let (saved, ids) = match ridden_stack(state, player) {
+    let stack = ridden_stack(state, player);
+    let leaver = player.entity_id();
+    if !matches!(stack, RiddenStack::None) {
+        // `PlayerList.remove`: the player stops riding, before the stack of a lone rider
+        // leaves.
+        plank_game::entity::mount::leave_at_logout(&mut state.level_blocks(), leaver, ridden);
+        state.drain_entity_events();
+    }
+    let (saved, ids) = match stack {
         RiddenStack::None => return,
         // Not the root's only player: nothing is saved with the leaver and the stack
         // stays; the detach gives up only the leaver's seat (vanilla's `unRide`).
         RiddenStack::Shared => {
             player.set_root_vehicle(None);
             player.set_vehicle(None);
-            let leaver = player.entity_id();
             if let Some(direct) = state.block_changes.context.entities.get_mut(ridden) {
                 direct.base.passenger_ids.retain(|id| *id != leaver);
             }
@@ -501,6 +508,6 @@ pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: Connecti
         return;
     };
     let (mut world, mut players) = state.entity_phase_parts();
-    plank_game::entity::mount::mount_player(&mut world, &mut players, player_id, target);
+    plank_game::entity::mount::mount_player_on_join(&mut world, &mut players, player_id, target);
     state.refresh_store_records();
 }

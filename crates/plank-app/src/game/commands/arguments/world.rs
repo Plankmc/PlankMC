@@ -149,6 +149,14 @@ pub trait CommandWorld {
         Vec::new()
     }
 
+    /// The saved NBT without the id of the non-player entity `entity`.
+    fn entity_nbt(
+        &self,
+        entity: &crate::game::entities::EntityTargetView,
+    ) -> Option<plank_nbt::Compound> {
+        entity.nbt.clone()
+    }
+
     /// Every tracked score holder (`Scoreboard.getTrackedPlayers`): the names with a score
     /// somewhere, for the `*` wildcard of `score_holder`.
     fn tracked_holders(&self) -> Vec<String> {

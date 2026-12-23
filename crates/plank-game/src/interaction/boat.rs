@@ -109,7 +109,8 @@ pub fn use_item(
 /// The entities the pick ray may stop at (`EntitySelector.CAN_BE_PICKED`, `isPickable`),
 /// each with its box inflated by its pick radius: living entities (a marker armor stand is
 /// not), vehicles, primed TNT, falling blocks, hanging entities, end crystals, shulker
-/// bullets and redirectable projectiles (radius 1), and players that are not spectators.
+/// bullets and redirectable projectiles (radius 1), interactions, and players that are not
+/// spectators.
 fn pickable_box(
     world: &dyn BlockWorld,
     entry: IndexEntry,
@@ -121,7 +122,8 @@ fn pickable_box(
                 EntityKind::Mob(_)
                 | EntityKind::Vehicle(_)
                 | EntityKind::PrimedTnt(_)
-                | EntityKind::FallingBlock(_) => 0.0,
+                | EntityKind::FallingBlock(_)
+                | EntityKind::Interaction(_) => 0.0,
                 EntityKind::Static(entity)
                     if !(entity.kind() == Some(StaticKind::ArmorStand)
                         && armor_stand::is_marker(&entity.raw)) =>

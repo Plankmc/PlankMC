@@ -1862,6 +1862,10 @@ fn a_sting_is_sting_damage_and_leaves_a_stinger() {
     let (source, _) = mob.living.last_damage.as_ref().unwrap();
     assert_eq!(source.kind, "minecraft:sting");
     assert_eq!(mob.living.stinger_count, 1);
+    let entity = h.world.context_ref().entities.get(cow).unwrap();
+    let slot = index(entity.base.type_id, "DATA_STINGER_COUNT_ID").unwrap();
+    assert_eq!(slot, 13);
+    assert_eq!(entity.base.data.get(slot), Some(&DataValue::Int(1)));
 
     let mut h = harness();
     h.world.context().environment.difficulty = 2;
@@ -1881,4 +1885,55 @@ fn a_sting_is_sting_damage_and_leaves_a_stinger() {
     assert_eq!(source.kind, "minecraft:sting");
     assert_eq!(source.causing, Some(EntityRef::Stored(h.id)));
     assert_eq!(victim.stinger_count, 1);
+}
+
+/// A mob's stuck arrows and stingers fall out as it lives, and only a count that changed is
+/// sent: a count back at 0 is the default again, so a new viewer gets neither.
+#[test]
+fn a_mob_loses_its_stingers_and_arrows_over_time() {
+    for (stingers, arrows) in [(1, 1), (1, 0), (0, 1)] {
+        let mut h = harness();
+        // A player nearby keeps the cow inside its activation range.
+        h.world.add_player(crate::world::PlayerFacts::standing(
+            5,
+            Vec3::new(4.5, 64.0, 0.5),
+        ));
+        let cow = h.world.add_mob("minecraft:cow", Vec3::new(2.5, 64.0, 0.5));
+        let entity = h.world.context().entities.get_mut(cow).unwrap();
+        let type_id = entity.base.type_id;
+        let arrow_slot = index(type_id, "DATA_ARROW_COUNT_ID").unwrap();
+        let stinger_slot = index(type_id, "DATA_STINGER_COUNT_ID").unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        mob.living.stinger_count = stingers;
+        mob.living.remove_stinger_time = 2;
+        mob.living.arrow_count = arrows;
+        mob.living.remove_arrow_time = 2;
+        // As the hits would have synched them.
+        for (slot, count) in [(arrow_slot, arrows), (stinger_slot, stingers)] {
+            if count != 0 {
+                entity.base.data.set(slot, DataValue::Int(count));
+            }
+        }
+        entity.base.data.pack_dirty_typed(type_id);
+
+        h.world.step(2);
+        let entity = h.world.context().entities.get_mut(cow).unwrap();
+        assert_eq!(entity.base.data.get(arrow_slot), None);
+        assert_eq!(entity.base.data.get(stinger_slot), None);
+        let sent: Vec<_> = entity
+            .base
+            .data
+            .pack_dirty_typed(type_id)
+            .into_iter()
+            .filter(|(slot, _)| [arrow_slot, stinger_slot].contains(slot))
+            .collect();
+        let expected: Vec<_> = [(arrow_slot, arrows), (stinger_slot, stingers)]
+            .into_iter()
+            .filter(|(_, count)| *count != 0)
+            .map(|(slot, _)| (slot, DataValue::Int(0)))
+            .collect();
+        assert_eq!(sent, expected, "{stingers} {arrows}");
+    }
 }

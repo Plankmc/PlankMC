@@ -347,6 +347,7 @@ impl ServerState {
                 }
                 packet => {
                     self.block_changes.context.events.push(packet);
+                    // One event at a time, so no late sounds to defer.
                     let items = broadcast::dispatch_events(
                         &mut self.block_changes,
                         &mut self.players,

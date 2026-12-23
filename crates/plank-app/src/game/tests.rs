@@ -22,6 +22,8 @@ mod block_entity_load;
 mod boss;
 /// Commands run by a level's tick reach every level.
 mod command_views;
+/// Cushions through the game loop.
+mod cushion;
 /// The debug world: flags, fixed blocks, refused writes and no block ticks.
 mod debug_level;
 /// Changing level and respawning across levels (M12).

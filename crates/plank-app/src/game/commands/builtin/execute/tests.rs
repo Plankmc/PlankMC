@@ -1846,6 +1846,92 @@ fn if_blocks_ignores_block_entity_positions() {
     );
 }
 
+/// `on attacker` and `on target` of an interaction name the player of its last attack and
+/// its last use, while that player is in the same level.
+#[test]
+fn on_attacker_and_target_name_the_players_of_an_interaction() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add hit dummy");
+    levels.rcon("summon minecraft:interaction 0.5 -60 2.5");
+    let click = |name: &str| {
+        let uuid = GameProfile::offline(name).id.as_u128().to_be_bytes();
+        let words: Vec<String> = uuid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_be_bytes(*word).to_string())
+            .collect();
+        format!("{{player:[I;{}],timestamp:0L}}", words.join(","))
+    };
+    let score = |levels: &Levels, name: &str| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("hit", name)
+            .map(|score| score.value)
+    };
+    let run = |levels: &mut Levels, relation: &str, add: i32| {
+        levels.rcon(&format!(
+            "execute as @e[type=interaction] on {relation} run scoreboard players add @s hit {add}"
+        ));
+    };
+    levels.rcon(&format!(
+        "data merge entity @e[type=interaction,limit=1] {{attack:{}}}",
+        click("Alex")
+    ));
+    run(&mut levels, "attacker", 1);
+    run(&mut levels, "target", 10);
+    assert_eq!(score(&levels, "Alex"), Some(1), "no use yet");
+
+    levels.rcon(&format!(
+        "data merge entity @e[type=interaction,limit=1] {{interaction:{}}}",
+        click("Alex")
+    ));
+    run(&mut levels, "target", 10);
+    assert_eq!(score(&levels, "Alex"), Some(11));
+
+    // Bravo is in the nether.
+    levels.rcon(&format!(
+        "data merge entity @e[type=interaction,limit=1] {{attack:{},interaction:{}}}",
+        click("Bravo"),
+        click("Bravo")
+    ));
+    run(&mut levels, "attacker", 1);
+    run(&mut levels, "target", 10);
+    assert_eq!(score(&levels, "Bravo"), None);
+    assert_eq!(score(&levels, "Alex"), Some(11));
+}
+
+/// Selectors serialise no entity until something reads its NBT: an `nbt=` filter and an
+/// `nbt` text component still see the saved data.
+#[test]
+fn selector_views_encode_nbt_only_when_it_is_read() {
+    use crate::game::commands::builtin::setblock::test_support::server;
+
+    let mut server = server();
+    server.run("summon minecraft:marker 0 -60 0 {data:{a:1}}");
+    server.chats();
+    assert!(
+        server
+            .state
+            .command_entities()
+            .iter()
+            .all(|view| view.nbt.is_none())
+    );
+    server.run("execute if entity @e[type=marker,nbt={data:{a:1}}]");
+    assert_eq!(server.only_key(), "commands.execute.conditional.pass_count");
+    server.run("execute if entity @e[type=marker,nbt={data:{a:2}}]");
+    assert_eq!(server.only_key(), "commands.execute.conditional.fail");
+    server.run("execute as @e[type=marker] if entity @s[nbt={data:{a:1}}]");
+    assert_eq!(server.only_key(), "commands.execute.conditional.pass_count");
+    server.run("tellraw @a {nbt:\"data.a\",entity:\"@e[type=marker,limit=1]\"}");
+    let chats = server.chats();
+    assert_eq!(chats.len(), 1);
+    let shown = format!("{:?}", chats[0]);
+    assert!(shown.contains("\"1\""), "{shown}");
+}
+
 /// `PlayerList.getPlayer` finds a killer in any level: each level's view holds the players of
 /// the others, with the main-hand stack their Looting is read from.
 #[test]

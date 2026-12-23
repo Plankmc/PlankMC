@@ -45,7 +45,7 @@
 //!
 //! # Gaps
 //!
-//! The arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
+//! The combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
 //! adjustments), and the impulse of a non-player entity.
 
 use plank_items::ItemStack;
@@ -327,6 +327,33 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     reattach(world, players, id, ai);
 }
 
+/// The stuck arrows and stingers of the stored mob `id` fall out one by one, their synched
+/// counts following.
+fn decay_stuck(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if !crate::living::arrows::tick(&mut mob.living) {
+        return;
+    }
+    let counts = [
+        ("DATA_ARROW_COUNT_ID", mob.living.arrow_count),
+        ("DATA_STINGER_COUNT_ID", mob.living.stinger_count),
+    ];
+    let type_id = entity.base.type_id;
+    for (name, count) in counts {
+        if let Some(slot) = crate::entity::data::index(type_id, name) {
+            entity
+                .base
+                .data
+                .set_typed(type_id, slot, DataValue::Int(count));
+        }
+    }
+}
+
 /// The tick with the AI out of the record.
 fn run(
     world: &mut dyn BlockWorld,
@@ -346,6 +373,7 @@ fn run(
     });
     // `KineticWeapon.damageEntities`, the use tick of a charging mob.
     super::stab::kinetic_charge(world, players, id);
+    decay_stuck(world, id);
     // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
     // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
     let (refreshed, changed) = world.context().entities.get_mut(id).map_or(
@@ -511,15 +539,7 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     super::living::with_living(world, id, |state, ctx| {
         crate::living::effects::tick_effects(state, ctx);
     });
-    let (base, mob) = mob_mut(world, id)?;
-    if crate::living::arrows::tick_stingers(&mut mob.living)
-        && let Some(slot) = crate::entity::data::index(base.type_id, "DATA_STINGER_COUNT_ID")
-    {
-        base.data.set(
-            slot,
-            crate::entity::data::DataValue::Int(mob.living.stinger_count),
-        );
-    }
+    let (_, mob) = mob_mut(world, id)?;
     let body = &mut mob.mob.body;
     body.old_head_yaw = body.head_yaw;
     body.old_body_yaw = body.body_yaw;

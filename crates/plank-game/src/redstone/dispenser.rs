@@ -1082,19 +1082,21 @@ fn execute_unit(
             let spawned = match stack.get(ComponentType::ENTITY_DATA) {
                 Some(ComponentValue::EntityData(data)) => {
                     i32::try_from(data.kind.id()).ok().and_then(|kind| {
-                        crate::entity::mob::spawn::spawn_from_egg(
+                        crate::entity::mob::spawn::spawn_from_egg_with_stack(
                             world,
                             kind,
                             target,
                             source.facing != Direction::Up,
                             false,
                             crate::hooks::SpawnReason::DispenseEgg,
+                            dispensed_egg(&stack),
                         )
                     })
                 }
                 _ => None,
             };
             if spawned.is_some() {
+                crate::entity::mob::egg_config::strip_protected_data(&mut stack);
                 world.post_game_event(
                     GameEvent::ENTITY_PLACE,
                     block_center(source.pos),
@@ -1843,7 +1845,9 @@ fn execute(
                 return (stack, Outcome::Success);
             }
             let target = source.target();
-            let Some(waxed) = waxed(world.state(target)) else {
+            let Some(waxed) =
+                crate::blocks::families::tier2_tools::waxed_state(world.state(target))
+            else {
                 return (default_execute(world, source, stack), Outcome::Success);
             };
             world.set_block_default(target, waxed, UpdateFlags::ALL);
@@ -1892,19 +1896,21 @@ fn execute(
                 Some(ComponentValue::EntityData(data)) => {
                     i32::try_from(data.kind.id()).ok().and_then(|kind| {
                         // `EntityType.spawn(.., DISPENSER, tryMoveDown, false)`.
-                        crate::entity::mob::spawn::spawn_from_egg(
+                        crate::entity::mob::spawn::spawn_from_egg_with_stack(
                             world,
                             kind,
                             source.target(),
                             source.facing != Direction::Up,
                             false,
                             crate::hooks::SpawnReason::DispenseEgg,
+                            dispensed_egg(&stack),
                         )
                     })
                 }
                 _ => None,
             };
             if spawned.is_some() {
+                crate::entity::mob::egg_config::strip_protected_data(&mut stack);
                 stack.shrink(1);
                 world.post_game_event(
                     GameEvent::ENTITY_PLACE,
@@ -2611,18 +2617,12 @@ fn potion(
     }
 }
 
-/// `HoneycombItem.getWaxed`: the waxed form of a copper block (`waxed_` + its name) with the
-/// same properties; `None` for a block without one.
-fn waxed(block: u16) -> Option<u16> {
-    let name = state::name(block).strip_prefix("minecraft:")?;
-    if name.starts_with("waxed_") {
-        return None;
+/// The egg as a dispenser uses it: for no player.
+fn dispensed_egg(stack: &ItemStack) -> crate::entity::mob::egg_config::Egg<'_> {
+    crate::entity::mob::egg_config::Egg {
+        stack,
+        may_place_nbt: false,
     }
-    let mut waxed = state::default_of(&format!("minecraft:waxed_{name}"))?;
-    for (property, value) in state::block(block)?.property_values(block)? {
-        waxed = state::with(waxed, property, value);
-    }
-    Some(waxed)
 }
 
 /// The placer a dispenser's `DirectionalPlaceContext` stands for: no player.
@@ -4302,6 +4302,92 @@ mod tests {
         });
     }
 
+    /// A dispensed egg's components configure the mob (`DispenseItemBehavior` of spawn
+    /// eggs passes the stack to `EntityType.spawn`).
+    #[test]
+    fn a_dispensed_spawn_egg_names_its_mob() {
+        use plank_data::GameVersion;
+        use plank_items::components::text::Text;
+        use std::sync::Arc;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let mut egg = stack("cow_spawn_egg", 1);
+                egg.set(
+                    ComponentType::CUSTOM_NAME,
+                    ComponentValue::Text(Arc::new(Text::literal("Bella"))),
+                );
+                let mut world = MemoryWorld::new();
+                dispenser(&mut world, "north", &[(0, egg)]);
+                fire(&mut world);
+                let names: Vec<_> = world
+                    .context_ref()
+                    .entities
+                    .iter()
+                    .map(|entity| entity.base.custom_name.clone())
+                    .collect();
+                assert_eq!(
+                    names,
+                    [Some(plank_nbt::Tag::String("Bella".into()))],
+                    "{version:?}"
+                );
+            });
+        }
+    }
+
+    /// Paper strips `Pos`, `Motion` and `sleeping_pos` from an egg's `entity_data` when no
+    /// player holding `minecraft.nbt.place` used it; the eggs left in the slot lose them too.
+    #[test]
+    fn a_dispensed_egg_cannot_move_its_mob() {
+        use plank_data::GameVersion;
+        use plank_items::components::nbt::TypedData;
+        use plank_items::registry::{EntityTypes, Ref};
+        use plank_nbt::{Compound, Tag};
+        use std::sync::Arc;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let doubles =
+                    |v: [f64; 3]| Tag::List(v.into_iter().map(Tag::Double).collect::<Vec<_>>());
+                let data = Compound::new()
+                    .with("Pos", doubles([1_000_000.0, 100.0, 0.0]))
+                    .with("Motion", doubles([0.0, 5.0, 0.0]))
+                    .with("sleeping_pos", Tag::IntArray(vec![1, 2, 3]))
+                    .with("NoAI", true);
+                let kind = Ref::from_name("minecraft:pig").unwrap();
+                let mut egg = stack("pig_spawn_egg", 2);
+                egg.set(
+                    ComponentType::ENTITY_DATA,
+                    ComponentValue::EntityData(Arc::new(TypedData::<EntityTypes>::new(kind, data))),
+                );
+                let mut world = MemoryWorld::new();
+                dispenser(&mut world, "north", &[(0, egg)]);
+                fire(&mut world);
+
+                let pig = world.context_ref().entities.iter().next().expect("a pig");
+                assert!(
+                    pig.base.pos.x.abs() < 2.0,
+                    "{version:?}: {:?}",
+                    pig.base.pos
+                );
+                assert_eq!(pig.base.motion, Vec3::new(0.0, 0.0, 0.0), "{version:?}");
+                let EntityKind::Mob(mob) = &pig.kind else {
+                    panic!("a mob");
+                };
+                assert!(mob.mob.sleeping_pos.is_none(), "{version:?}");
+                assert!(mob.mob.no_ai, "the rest of the data still applies");
+
+                let left = slots(&mut world, P)[0].stack().unwrap().clone();
+                let Some(ComponentValue::EntityData(left)) = left.get(ComponentType::ENTITY_DATA)
+                else {
+                    panic!("the egg keeps its entity data");
+                };
+                let keys: Vec<_> = left.tag.iter().map(|(key, _)| key).collect();
+                assert_eq!(keys, ["NoAI"], "{version:?}");
+            });
+        }
+    }
+
     /// 26.3's stale optional-behaviour flags (Paper keeps the quirk): a failed brush
     /// turns the shared brush instance's success off for good, so later successful
     /// brushes still play the failed click; a refused TNT does the same to sulfur-eaten
@@ -4577,6 +4663,8 @@ mod tests {
 
     #[test]
     fn honeycomb_waxes_copper() {
+        use crate::blocks::families::tier2_tools::waxed_state;
+
         let mut world = MemoryWorld::new();
         let front = BlockPos::new(0, 64, -1);
         world.put(
@@ -4613,10 +4701,10 @@ mod tests {
                     name.contains("copper") || name.contains("lightning_rod"),
                     "{name}"
                 );
-                assert_eq!(waxed(unwaxed).map(state::name), Some(block.name));
+                assert_eq!(waxed_state(unwaxed).map(state::name), Some(block.name));
             }
         }
-        assert_eq!(waxed(sw("stone", &[])), None);
+        assert_eq!(waxed_state(sw("stone", &[])), None);
     }
 
     #[test]

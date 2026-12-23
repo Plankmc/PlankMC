@@ -659,12 +659,12 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
                 .set(impact, plank_game::living::impulse::IMPACT_GRACE);
         }
         PlayerChange::AddArrow
+        | PlayerChange::AddStinger
         | PlayerChange::AddEffect { .. }
         | PlayerChange::RemoveEffect { .. }
         | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
         | PlayerChange::DamageEquipment { .. }
-        | PlayerChange::AddStinger
         | PlayerChange::Teleport { .. } => {}
     }
 }
@@ -1499,6 +1499,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::PetDied { .. }
             | EntityEvent::PlayerFall { .. }
+            | EntityEvent::PlayerGeyser { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::StructureBlockTrigger { .. }
@@ -1559,6 +1560,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::SoundEntity { .. } => true,
         EntityEvent::AddTransientBlock { .. }
         | EntityEvent::Explode(_)
+        | EntityEvent::PlayerGeyser { .. }
         | EntityEvent::PlayerMove { .. }
         | EntityEvent::PlayerTeleportRelative { .. }
         | EntityEvent::ReleasePoi { .. }

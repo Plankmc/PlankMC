@@ -299,6 +299,17 @@ impl ServerState {
         if self.mob_health(id).is_some() {
             return self.stab_mob(connection, id, hit);
         }
+        // `skipAttackInteraction`: an interaction records the stab, and only one with a
+        // response takes the rest of it.
+        let interaction = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|e| matches!(e.kind, EntityKind::Interaction(_)));
+        if interaction && !self.record_interaction_attack(connection, id) {
+            return false;
+        }
         let redirectable = self.block_changes.context.entities.get(id).is_some_and(
             |e| matches!(&e.kind, EntityKind::Projectile(p) if p.kind.is_redirectable()),
         );

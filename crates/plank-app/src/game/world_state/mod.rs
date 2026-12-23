@@ -18,7 +18,7 @@ use plank_game::environment::attributes;
 use plank_ports::{ConnectionId, LevelId, SpawnPoint};
 use plank_protocol::packets::play::{self, GameEvent, game_event};
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, Difficulty, TextComponent};
+use plank_types::{BlockPos, Difficulty, Identifier, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::warn;
 
@@ -155,6 +155,38 @@ impl ServerState {
                 self.tracking.set_locator_bar(on, &mut self.players);
             }
             _ => {}
+        }
+    }
+
+    /// `ServerGamePacketListenerImpl.sendGameRuleValues`: every rule of the level with its
+    /// value, for a gamemaster's game rules screen; anyone else gets nothing (the official
+    /// server only logs it).
+    pub(crate) fn send_game_rule_values(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if self.op_level(player.uuid()) < GAMEMASTER_LEVEL {
+            warn!(
+                "Player {} tried to request game rule values without required permissions",
+                player.name()
+            );
+            return;
+        }
+        let values = self
+            .world
+            .level_state
+            .rules()
+            .iter()
+            .filter_map(|(rule, value)| {
+                let game_rule = Identifier::parse(&format!("minecraft:{}", rule.name)).ok()?;
+                Some(play::GameRuleEntry {
+                    game_rule,
+                    value: value.serialize(),
+                })
+            })
+            .collect();
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.send(&play::GameRuleValues { values });
         }
     }
 

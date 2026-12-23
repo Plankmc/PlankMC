@@ -1,5 +1,5 @@
 //! Static entities in the game loop (M10 design D41): the tracker view of item frames,
-//! paintings, armor stands, end crystals and leash knots, built from the stored compound
+//! paintings, armor stands, end crystals, leash knots and cushions, built from the stored compound
 //! ([`plank_game::entity::static_entity`]) every tracker pass. Boats and minecarts left this
 //! path for the live vehicle view in M11d (SK-V).
 //!
@@ -17,8 +17,9 @@
 //!   sync; an item frame sends them before it (its `sendChanges` branch). A painting is tracked
 //!   at its block's corner.
 //!
-//! Static records of other types (`/summon`'s cushions and mannequins) fall back to the
-//! generic view.
+//! A cushion is paired at its own position, with its color and its rider (`set_passengers`,
+//! diffed by the tracker as a mob's is). Static records of other types (`/summon`'s
+//! mannequins) fall back to the generic view.
 
 use bytes::Bytes;
 use plank_game::entity::static_entity::{StaticEntity, StaticKind, StaticValue};
@@ -28,7 +29,9 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_protocol::packets::play::entity::{
     EquipmentEntry, SetEquipment, entity_data_serializer, equipment_slot,
 };
-use plank_protocol::packets::play::{EntityDataItem, EntityDataValue, UpdateAttributes};
+use plank_protocol::packets::play::{
+    EntityDataItem, EntityDataValue, SetPassengers, UpdateAttributes,
+};
 use plank_protocol::types::{EncodedStack, VarInt};
 use plank_types::Vec3;
 use tracing::warn;
@@ -64,8 +67,10 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         is_item: false,
         pairing: Pairing::default(),
     };
+    // A cushion belongs to a block too, but is paired at its own position.
     view.pairing.spawn_pos = stored
         .block_pos()
+        .filter(|_| kind != StaticKind::Cushion)
         .map(|block| Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z)));
     view.pairing.dirty_on_add = true;
     view.pairing.data_before_move = kind.is_item_frame();
@@ -78,6 +83,7 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
             | StaticKind::GlowItemFrame
             | StaticKind::Painting
             | StaticKind::ArmorStand
+            | StaticKind::Cushion
     ) {
         view.pairing.kind_values = Some(
             stored
@@ -104,6 +110,16 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         view.pairing.add_attributes(base.id, &map);
     }
     if let Some(packet) = equipment_packet(base.id, &stored.equipment()) {
+        view.pairing.packets.push(packet);
+    }
+    view.pairing.passengers.clone_from(&base.passenger_ids);
+    view.pairing.vehicle = base.vehicle;
+    if !base.passenger_ids.is_empty()
+        && let Some(packet) = encode(&SetPassengers {
+            vehicle: VarInt(base.id),
+            passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
+        })
+    {
         view.pairing.packets.push(packet);
     }
     Some(view)
@@ -148,6 +164,10 @@ pub(super) fn wire_value(value: StaticValue) -> Option<EntityDataValue> {
         // (0 would be an inline variant), M10 W4 capture.
         StaticValue::PaintingVariant(id) => EntityDataValue::Variant {
             serializer: entity_data_serializer::PAINTING_VARIANT,
+            id,
+        },
+        StaticValue::DyeColor(id) => EntityDataValue::Enum {
+            serializer: entity_data_serializer::DYE_COLOR,
             id,
         },
     })

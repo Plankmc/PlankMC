@@ -75,6 +75,7 @@ pub mod gateway;
 pub mod hopper;
 pub mod jukebox;
 pub mod lectern;
+pub mod potent_sulfur;
 pub mod sculk;
 pub mod shulker;
 pub mod spawner;

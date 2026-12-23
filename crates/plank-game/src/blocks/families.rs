@@ -828,6 +828,19 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     if reactor(state) == Reactor::Jukebox {
         return jukebox::update_shape(world, update);
     }
+    // `BeehiveBlock.updateShape`: a fire beside a hive drives its bees out.
+    if plank_data::blocks::block_of_state(world.state(update.neighbor_pos))
+        .is_some_and(|block| block.name == "minecraft:fire")
+        && super::beehive::is_hive(state)
+    {
+        crate::block_entity::beehive::empty_all_living(
+            world,
+            update.pos,
+            state,
+            None,
+            crate::block_entity::beehive::BeeReleaseStatus::Emergency,
+        );
+    }
     let water_after_survival = waterlogged(state) && water_tick_after_survival(state);
     if waterlogged(state) && !water_after_survival {
         schedule_water_tick(world, update.pos);
@@ -854,7 +867,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::Crafter
         | F::DaylightDetector
         | F::Shelf => state,
-        F::PotentSulfur => potent_sulfur::valid_block_state(world, state, update.pos),
+        F::PotentSulfur => potent_sulfur::update_shape(world, state, update.pos),
         F::BigDripleaf => crate::blocks::dripleaf::update_shape(world, update),
         F::Chest if tier2_tools::is_copper_chest(state) => tier2_tools::copper_chest_update(update),
         F::Anvil | F::Falling | F::ConcretePowder | F::Chest | F::AmethystCluster => {
@@ -965,6 +978,31 @@ fn water_tick_after_survival(state: u16) -> bool {
     }
 }
 
+/// `BeehiveBlock.onExplosionHit`: the base hit, whose drops let the bees out for some
+/// sources, then the anger of the bees around (a wind charge's too).
+fn hive_explosion_hit(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    explosion: &ExplosionParams,
+    drops: &mut ExplosionDrops,
+) {
+    if explosion.interaction != BlockInteraction::TriggerBlock
+        && let Some(crate::entity::EntityRef::Stored(source)) = explosion.source
+        && crate::block_entity::beehive::releases_on_drops(world.as_dyn(), source)
+    {
+        crate::block_entity::beehive::empty_all_living(
+            world,
+            pos,
+            state,
+            None,
+            crate::block_entity::beehive::BeeReleaseStatus::Emergency,
+        );
+    }
+    crate::world::explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
+    crate::blocks::beehive::anger_nearby_bees(world, pos);
+}
+
 /// `onPlace`: falling blocks schedule their fall tick, scaffolding its distance check, potent
 /// sulfur starts its geyser.
 pub fn on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
@@ -973,7 +1011,7 @@ pub fn on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
             facing::schedule_fall(world, state, pos);
         }
         Family::Scaffolding => tier2_scaffolding::schedule_check(world, pos),
-        Family::PotentSulfur => potent_sulfur::on_place(world, state, pos),
+        Family::PotentSulfur => crate::block_entity::potent_sulfur::on_place(world, state, pos),
         _ => {}
     }
 }
@@ -1441,7 +1479,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
             Reactor::Jukebox => jukebox::set_placed_by(world, state, pos),
             _ if tripwire::is_hook(state) => tripwire::hook_set_placed_by(world, state, pos),
-            _ if family(state) == Family::StandingSkull => {
+            _ if matches!(family(state), Family::StandingSkull | Family::WallSkull) => {
                 crate::blocks::wither_build::check_spawn(world, state, pos);
             }
             _ if is_growth_plant(family(state)) => {
@@ -1669,6 +1707,8 @@ impl BlockBehaviour for FamiliesBehaviour {
         } else if crate::blocks::creaking_heart::is_heart(state) {
             // M11c2 CK: the explosion kills the heart's protector and may award experience.
             crate::blocks::creaking_heart::on_explosion_hit(world, state, pos, explosion, drops);
+        } else if crate::blocks::beehive::is_hive(state) {
+            hive_explosion_hit(world, state, pos, explosion, drops);
         } else {
             crate::world::explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
         }

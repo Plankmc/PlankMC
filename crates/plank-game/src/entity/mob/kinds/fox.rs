@@ -33,7 +33,10 @@
 //! `GoalKind::Fox`; the mouth item is the main-hand equipment (pickup and death drop here),
 //! and the avoid goals carry the fox's own predicates.
 
+use plank_items::components::consume::{Consumable, ItemUseAnimation};
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::records::SoundHolder;
+use plank_items::registry::Holder;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -49,9 +52,11 @@ use crate::entity::ai::goal::combat::LeapAtTargetGoal;
 use crate::entity::ai::goal::movement::{AvoidEntityGoal, AvoidPredicate, RandomStrollGoal};
 use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::events::EntityEvent;
 use crate::entity::mob::anger::{uuid_from_ints, uuid_to_ints};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 use goals::{
     ClimbOnTopOfPowderSnowGoal, DefendTrustedTargetGoal, EatBerriesGoal, FaceplantGoal,
     FoxBreedGoal, FoxFloatGoal, FoxFollowParentGoal, FoxGoal, FoxLookAtPlayerGoal,
@@ -827,26 +832,119 @@ fn can_eat(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
         && !data(&cx.mob().species).is_some_and(FoxData::sleeping)
 }
 
-/// `ItemStack.finishUsingItem`'s fox-visible part: food heals by its nutrition; the other
-/// consumable effects (totem, chorus teleport) are a known gap. One item is used.
+/// `Consumable.onConsume` of the fox: the consume sounds and the event, then one item is
+/// used. A food does not heal a mob; the other consumable effects (stews, chorus teleport)
+/// are a known gap.
 fn finish_eating(cx: &mut MobCtx<'_>, stack: &ItemStack) {
-    if let Some(ComponentValue::Food(food)) = stack.get(ComponentType::FOOD) {
-        #[allow(clippy::cast_precision_loss, reason = "a nutrition of a few points")]
-        let amount = food.nutrition as f32;
-        let mob = cx.mob_mut();
-        let max = mob.living.max_health();
-        mob.living.health = (mob.living.health + amount).min(max);
-        let health = mob.living.health;
-        if let Some(slot) = index(cx.type_id(), "DATA_HEALTH_ID") {
-            cx.base_mut().data.set(slot, DataValue::Float(health));
-        }
-    }
+    let Some(ComponentValue::Consumable(consumable)) = stack.get(ComponentType::CONSUMABLE) else {
+        return;
+    };
+    consume_sounds(cx, consumable, stack.get(ComponentType::FOOD).is_some());
+    // `drink` or `eat`, by the animation.
+    cx.game_event(if consumable.animation == ItemUseAnimation::Drink {
+        GameEvent::DRINK
+    } else {
+        GameEvent::EAT
+    });
     let mut stack = stack.clone();
     stack.shrink(1);
     cx.mob_mut()
         .mob
         .equipment
         .set(EquipmentSlot::Mainhand, stack);
+}
+
+/// The draws of the 16 item particles of a consume (four each); only a client shows them.
+fn particle_draws(cx: &mut MobCtx<'_>) {
+    for _ in 0..16 * 4 {
+        cx.e().next_float();
+    }
+}
+
+/// `emitParticlesAndSounds`, then `FoodProperties.onConsume`'s sound, all drawn from the
+/// mob's random. 26.3 draws the eat volume, eat pitch and drink pitch before the particles
+/// and plays the food sound through the level, a silent fox included; 26.4 draws the
+/// particles first, only the chosen branch and nothing without a sound.
+fn consume_sounds(cx: &mut MobCtx<'_>, consumable: &Consumable, food: bool) {
+    let old = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    let drink = consumable.animation == ItemUseAnimation::Drink;
+    let sound = consumable.sound.as_ref();
+    if !old && consumable.has_consume_particles {
+        particle_draws(cx);
+    }
+    let (volume, pitch) = if old {
+        let volume = if cx.e().next_boolean() { 0.5 } else { 1.0 };
+        let pitch = triangle(cx, 0.2);
+        let drink_pitch = cx.e().next_float() * 0.1 + 0.9;
+        if consumable.has_consume_particles {
+            particle_draws(cx);
+        }
+        if drink {
+            (0.5, drink_pitch)
+        } else {
+            (volume, pitch)
+        }
+    } else if sound.is_none() {
+        return;
+    } else if drink {
+        (0.5, cx.e().next_float() * 0.1 + 0.9)
+    } else {
+        let volume = if cx.e().next_boolean() { 0.5 } else { 1.0 };
+        (volume, triangle(cx, 0.2))
+    };
+    let Some(sound) = sound else {
+        return;
+    };
+    holder_sound(cx, sound, volume, pitch, false);
+    if food {
+        let pitch = triangle(cx, 0.4);
+        holder_sound(cx, sound, 1.0, pitch, old);
+    }
+}
+
+/// `RandomSource.triangle(1, deviation)` in floats.
+fn triangle(cx: &mut MobCtx<'_>, deviation: f32) -> f32 {
+    1.0 + deviation * (cx.e().next_float() - cx.e().next_float())
+}
+
+/// `sound` at the mob in its sound category; a silent mob plays it only `through_level`.
+fn holder_sound(
+    cx: &mut MobCtx<'_>,
+    sound: &SoundHolder,
+    volume: f32,
+    pitch: f32,
+    through_level: bool,
+) {
+    let Some(entity) = cx.entity() else {
+        return;
+    };
+    if entity.base.silent && !through_level {
+        return;
+    }
+    let pos = entity.base.pos;
+    let source = cx.mob().sound_source();
+    let event = match sound {
+        Holder::Reference(sound) => EntityEvent::Sound {
+            sound: sound.id(),
+            source,
+            pos,
+            volume,
+            pitch,
+            except: None,
+        },
+        Holder::Direct(direct) => EntityEvent::DirectSound {
+            sound: crate::world::events::DirectSound {
+                location: direct.sound_id.clone(),
+                fixed_range: direct.range,
+            },
+            source,
+            pos,
+            volume,
+            pitch,
+            except: None,
+        },
+    };
+    cx.world.context().events.entities.push(event);
 }
 
 /// `Fox.aiStep`: the eat counter, the cleared states when it has no target, the zeroed

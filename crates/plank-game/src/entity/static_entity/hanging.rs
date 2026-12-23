@@ -405,13 +405,15 @@ pub fn is_hanging(entity: &Entity) -> bool {
     matches!(&entity.kind, EntityKind::Static(stored) if Spec::of(stored).is_some())
 }
 
-/// The tick of a hanging entity (`BlockAttachedEntity.tick`): every 101 ticks of its life the
-/// entity checks that it survives, else it is discarded with its drops.
+/// The tick of a hanging entity (`BlockAttachedEntity.tick`): every 101 ticks of its life,
+/// the first one offset by its id (Paper), the entity checks that it survives, else it is
+/// discarded with its drops.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
-    if !entity.base.is_alive() || entity.base.tick_count % (CHECK_INTERVAL + 1) != 0 {
+    let offset = entity.base.id.rem_euclid(CHECK_INTERVAL);
+    if !entity.base.is_alive() || (entity.base.tick_count + offset) % (CHECK_INTERVAL + 1) != 0 {
         return;
     }
     if record_survives(world, id) {
@@ -576,8 +578,13 @@ fn invulnerable_to_base(world: &dyn BlockWorld, entity: &Entity, source: &Damage
 }
 
 /// `BlockAttachedEntity.hurtServer`: refused when invulnerable (or when a mob caused it and
-/// `mob_griefing` is off), else the entity is killed and drops.
-fn block_attached_hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+/// `mob_griefing` is off), else the entity is killed and drops through `drop`.
+pub(super) fn block_attached_hurt(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    source: &DamageSource,
+    drop: fn(&mut dyn BlockWorld, &Entity, Option<EntityRef>),
+) -> bool {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return false;
     };
@@ -600,7 +607,7 @@ fn block_attached_hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSourc
         record_last_damage(world, id, source);
         kill(world, id, source.causing);
         // `markHurt`: nothing to send for an entity that is gone.
-        drop_item(world, &snapshot, source.causing);
+        drop(world, &snapshot, source.causing);
     }
     true
 }
@@ -618,13 +625,13 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
         return false;
     };
     if !spec.kind.is_item_frame() {
-        return block_attached_hurt(world, id, source);
+        return block_attached_hurt(world, id, source, drop_item);
     }
     let creative = is_creative_player(world.as_dyn(), source.causing);
     if spec.fixed {
         // `canHurtWhenFixed`: only what bypasses invulnerability, or a creative player.
         return (source.is_tagged("minecraft:bypasses_invulnerability") || creative)
-            && block_attached_hurt(world, id, source);
+            && block_attached_hurt(world, id, source, drop_item);
     }
     if invulnerable_to_base(world.as_dyn(), entity, source) {
         return false;
@@ -651,7 +658,7 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
         );
         return true;
     }
-    block_attached_hurt(world, id, source)
+    block_attached_hurt(world, id, source, drop_item)
 }
 
 /// What a player's use of a frame did.

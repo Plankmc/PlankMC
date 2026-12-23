@@ -211,6 +211,10 @@ fn player_controller(world: &dyn BlockWorld, entity: &super::Entity, first: i32)
     }
 }
 
+/// The motion the server holds for a player riding a vehicle: the level zeroes it before the
+/// rider's tick, and the player's own tick then leaves one tick of gravity and drag.
+pub(crate) const RIDING_PLAYER_MOTION: Vec3 = Vec3::new(0.0, -0.078_400_001_525_878_9, 0.0);
+
 /// The stored input of the player controlling `vehicle`: empty when no player controls it.
 pub fn rider_input_of(world: &dyn BlockWorld, players: &dyn PlayerPort, vehicle: i32) -> RideInput {
     controlling_player(world, players, vehicle)

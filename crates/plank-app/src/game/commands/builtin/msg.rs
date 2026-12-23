@@ -18,11 +18,12 @@ use plank_types::TextComponent;
 use plank_types::text::{NamedColor, TextColor};
 
 use super::admin_common::players;
+use super::version::send_system;
 use crate::game::chat::{CommandMessage, chat_type_id, send_command_chat};
 use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{EntityArgument, MessageArgument, ParsedMessage};
 use crate::game::commands::world_impl::StateWorld;
-use crate::game::commands::{BuilderExt, CommandRegistry, Context, Exec, Sender};
+use crate::game::commands::{BuilderExt, CommandRegistry, Context, Exec};
 
 pub(super) fn register(registry: &mut CommandRegistry) {
     let message = argument("message", MessageArgument).runs(registry, |context, exec| {
@@ -75,26 +76,23 @@ fn send(exec: &mut Exec<'_>, targets: &[PlayerView], message: &CommandMessage) {
     for target in targets {
         let mut outgoing = bind(exec, "minecraft:msg_command_outgoing");
         outgoing.target_name = Some(target.display_name.clone());
-        // `source.sendChatMessage(tracked, false, outgoing)`.
+        // `source.sendChatMessage(tracked, false, outgoing)`: to the source's player
+        // whatever receives its feedback, else to the sender.
         let source = exec.source().clone();
         if !source.silent {
-            match source.sender {
-                Sender::Player(connection) => {
-                    if let Some(player) = exec.state().players.get_mut(&connection) {
-                        send_command_chat(player, message, &outgoing);
-                    }
+            if let Some(connection) = source.entity {
+                if let Some(player) = exec.state().players.get_mut(&connection) {
+                    send_command_chat(player, message, &outgoing);
                 }
-                Sender::Console | Sender::Rcon(_) | Sender::CommandBlock { .. } => {
-                    // `chatType.decorate(content)`: the outgoing type's text and style.
-                    let mut decorated = TextComponent::translatable(
-                        "commands.message.display.outgoing",
-                        vec![target.display_name.clone(), message.decorated()],
-                    )
-                    .color(TextColor::Named(NamedColor::Gray));
-                    decorated.style.italic = Some(true);
-                    exec.success(decorated, false);
-                }
-                Sender::Null => {}
+            } else {
+                // `chatType.decorate(content)`: the outgoing type's text and style.
+                let mut decorated = TextComponent::translatable(
+                    "commands.message.display.outgoing",
+                    vec![target.display_name.clone(), message.decorated()],
+                )
+                .color(TextColor::Named(NamedColor::Gray));
+                decorated.style.italic = Some(true);
+                send_system(exec, decorated);
             }
         }
         if let Some(player) = exec.state().players.get_mut(&target.connection) {

@@ -803,6 +803,7 @@ fn entity_stack(entity: &mut Entity, id: i32) -> Option<ItemStack> {
             _ => None,
         },
         EntityKind::Mob(mob) => mob_stack(mob, id),
+        EntityKind::Display(display) => display.item().filter(|_| id == 0).cloned(),
         _ => None,
     }
 }
@@ -835,6 +836,7 @@ fn set_entity_stack(entity: &mut Entity, id: i32, stack: ItemStack) -> bool {
             _ => false,
         },
         EntityKind::Mob(mob) => set_mob_stack(mob, id, stack),
+        EntityKind::Display(display) => id == 0 && display.set_item(&mut entity.base, stack),
         _ => false,
     }
 }

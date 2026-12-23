@@ -823,3 +823,36 @@ fn an_unparsable_or_unknown_game_rule_entry_changes_nothing() {
     assert!(!state.game_rule_bool("keep_inventory"));
     assert!(game_rule_chats(&client).is_empty());
 }
+
+#[test]
+fn a_gamemaster_asking_gets_every_game_rule_with_its_current_value() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let request = || {
+        play::Serverbound::ClientCommand(play::ClientCommand {
+            action: play::ClientCommandAction::RequestGameruleValues,
+        })
+    };
+    state.handle_packet(1, request());
+    assert!(
+        sent::<play::GameRuleValues>(&client).is_empty(),
+        "not an operator"
+    );
+
+    state
+        .admin
+        .op(plank_ports::NameAndId::of(&GameProfile::offline("Alex")));
+    state.handle_packet(
+        1,
+        play::Serverbound::SetGameRule(play::SetGameRule {
+            entries: vec![game_rule_entry("minecraft:keep_inventory", "true")],
+        }),
+    );
+    state.handle_packet(1, request());
+    let answers = sent::<play::GameRuleValues>(&client);
+    assert_eq!(answers.len(), 1);
+    let values = &answers[0].values;
+    assert_eq!(values.len(), state.world.level_state.rules().iter().count());
+    assert!(values.contains(&game_rule_entry("minecraft:keep_inventory", "true")));
+    assert!(values.contains(&game_rule_entry("minecraft:random_tick_speed", "3")));
+}

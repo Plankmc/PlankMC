@@ -746,6 +746,21 @@ impl ArgumentType<CommandSource> for DialogArgument {
     }
 }
 
+/// Whether a client can decode `tag` as an inline dialog: a registered `type` and the
+/// fields the dialog codec asks for.
+pub(in crate::game) fn is_readable_dialog(tag: &plank_nbt::Tag) -> bool {
+    let registered = match tag {
+        plank_nbt::Tag::Compound(compound) => compound
+            .string("type")
+            .and_then(|kind| Identifier::parse(kind).ok())
+            .is_some_and(|kind| {
+                plank_data::registry::name_in_version("minecraft:dialog_type", kind.as_str())
+            }),
+        _ => false,
+    };
+    registered && validate_dialog(tag).is_ok()
+}
+
 /// The dialog codec's validation of an inline dialog (both versions run the
 /// same `Dialog.DIRECT_CODEC`): the `type` dispatch picks the record, whose
 /// required fields, ranges and nested codecs must all hold. The error text

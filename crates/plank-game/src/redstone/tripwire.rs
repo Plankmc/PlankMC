@@ -21,7 +21,7 @@
 //! `skip-tripwire-hook-placement-validation` being off by default);
 //! when the attachment changed every string of the line gets `attached` (flags 3). A hook
 //! told by its source string re-checks in 10 ticks. Hooks are signal sources: 15 when
-//! powered, strongly into the wall. Game events are not sent (no listener in Plank).
+//! powered, strongly into the wall. Presses, releases and (de)attachments post game events.
 //!
 //! Who ignores block triggers: see [`crate::redstone::plate`].
 
@@ -760,5 +760,31 @@ mod tests {
             world.context().random.next_float(),
             seeded().context().random.next_float()
         );
+    }
+
+    /// An entity that ignores block triggers does not trip a string.
+    #[test]
+    fn tripwire_ignores_entities_that_ignore_block_triggers() {
+        let (mut world, _, _) = line(3);
+        let string = p(2, 64, 0);
+        let ids =
+            crate::redstone::plate::tests::non_triggering(&mut world, Vec3::new(2.5, 64.0, 0.5));
+        for id in ids {
+            let state = world.state(string);
+            let mut collector = InsideEffectCollector::new();
+            entity_inside(
+                &mut world,
+                state,
+                string,
+                EntityRef::Stored(id),
+                &mut collector,
+            );
+        }
+        assert!(!get_bool(world.state(string), "powered"));
+        // The scheduled re-check of a string that was powered releases it too.
+        let powered = with_bool(world.state(string), "powered", true);
+        world.put(string, powered);
+        tick(&mut world, powered, string);
+        assert!(!get_bool(world.state(string), "powered"));
     }
 }

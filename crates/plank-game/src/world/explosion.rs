@@ -817,16 +817,12 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 let base = &entity.base;
                 let aim = match &entity.kind {
                     // `ignoreExplosion`: an end crystal is never ignored (it has no
-                    // override); frames and paintings, and visible armor stands, are hit
+                    // override); block-like entities, and visible armor stands, are hit
                     // when the explosion reaches block-like entities; the rest never.
                     EntityKind::Static(stored) => {
                         let hit = match stored.kind() {
                             Some(StaticKind::EndCrystal) => true,
-                            Some(
-                                StaticKind::ItemFrame
-                                | StaticKind::GlowItemFrame
-                                | StaticKind::Painting,
-                            ) => blocklike,
+                            Some(kind) if kind.is_blocklike() => blocklike,
                             Some(StaticKind::ArmorStand) => blocklike && !stored.is_invisible(),
                             _ => false,
                         };
@@ -1172,7 +1168,12 @@ pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSo
             }
             return;
         }
-        EntityKind::AreaEffectCloud(_) | EntityKind::Lightning(_) | EntityKind::Fangs(_) => return,
+        EntityKind::AreaEffectCloud(_)
+        | EntityKind::Lightning(_)
+        | EntityKind::Fangs(_)
+        | EntityKind::Display(_)
+        | EntityKind::Interaction(_)
+        | EntityKind::Marker => return,
         // v1.0: frames, paintings and armor stands take their own rules.
         EntityKind::Static(_) => {
             crate::entity::static_entity::hurt(world, id, source);

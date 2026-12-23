@@ -26,6 +26,7 @@ pub mod crossbow;
 pub mod death;
 pub mod despawn;
 pub mod drops;
+pub mod egg_config;
 pub mod equipment;
 pub mod equipment_shear;
 pub mod held;
@@ -49,6 +50,7 @@ pub mod species;
 pub mod stab;
 pub mod state;
 pub mod steer;
+pub mod step_sounds;
 pub mod tame;
 #[cfg(test)]
 mod tests;
@@ -404,6 +406,7 @@ pub fn eye_height_of(entity: &crate::entity::Entity) -> f32 {
         {
             crate::entity::static_entity::armor_stand::eye_height(stored, entity.base.type_id)
         }
+        crate::entity::EntityKind::Interaction(interaction) => interaction.eye_height(),
         _ => crate::entity::types::info(entity.base.type_id).map_or(0.0, |info| info.eye_height),
     }
 }

@@ -1343,3 +1343,306 @@ fn no_block_change_removes_an_undecodable_stack() {
         assert!(s.world.block_entity(POS).is_some(), "{block}");
     }
 }
+
+/// Every stored bee with its target.
+fn bees(world: &MemoryWorld) -> Vec<Option<crate::entity::EntityRef>> {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob)
+                if crate::entity::mob::kinds::bee::is_bee(&mob.species) =>
+            {
+                Some(mob.mob.target)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A bee nest at `POS` with `stored` bees inside and `honey`, its digger standing by it.
+fn hive_session(stored: usize, honey: i32) -> Session {
+    let mut s = Session::new("minecraft:air");
+    let nest =
+        crate::blocks::families::state::with_int(state("minecraft:bee_nest"), "honey_level", honey);
+    s.world
+        .set_block_default(POS, nest, crate::world::flags::UpdateFlags::ALL);
+    crate::block_entity::ensure(&mut s.world, POS);
+    {
+        let live = s.world.context().block_entities.get_mut(POS).unwrap();
+        let crate::block_entity::LiveState::Beehive(hive) = &mut live.state else {
+            panic!("a beehive live state");
+        };
+        hive.stored = (0..stored)
+            .map(|_| crate::block_entity::beehive::Occupant {
+                entity_data: plank_nbt::Compound::new().with("id", "minecraft:bee"),
+                ticks_in_hive: 0,
+                min_ticks_in_hive: 600,
+                exit_tick_counter: 0,
+            })
+            .collect();
+    }
+    crate::block_entity::write_through(&mut s.world, POS);
+    s.world.add_player(crate::world::PlayerFacts::standing(
+        ID,
+        Vec3::new(0.5, 64.0, 0.5),
+    ));
+    events(&mut s.world);
+    s
+}
+
+fn silk_touch_pickaxe() -> ItemStack {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    let mut pickaxe = stack("minecraft:diamond_pickaxe");
+    let levels = BTreeMap::from([(
+        plank_items::registry::Ref::from_name("minecraft:silk_touch").unwrap(),
+        1,
+    )]);
+    pickaxe.set(
+        plank_items::ComponentType::ENCHANTMENTS,
+        plank_items::ComponentValue::Enchantments(Arc::new(
+            plank_items::components::records::Enchantments { levels },
+        )),
+    );
+    pickaxe
+}
+
+/// Mines the block at `POS` in survival; whether it broke.
+fn mine(s: &mut Session, tool: &ItemStack) -> bool {
+    let d = digger(GameMode::Survival, tool);
+    if s.act(&d, DigAction::Start).broke {
+        return true;
+    }
+    s.tick(&d, START + 200);
+    s.act(&d, DigAction::Stop).broke
+}
+
+fn spawned_stacks(events: &[WorldEvent]) -> Vec<ItemStack> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            WorldEvent::SpawnItem { stack, .. } => Some(stack.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn bees_in(stack: &ItemStack) -> usize {
+    match stack.get(plank_items::ComponentType::BEES) {
+        Some(plank_items::ComponentValue::Bees(bees)) => bees.len(),
+        _ => 0,
+    }
+}
+
+/// `BeehiveBlock.playerDestroy`: without Silk Touch the stored bees come out after the
+/// digger and the idle bees around take them as their target; the trigger counts the bees
+/// that stayed inside.
+#[test]
+fn breaking_a_hive_releases_and_angers_its_bees() {
+    let mut s = hive_session(2, 0);
+    s.world.add_mob("minecraft:bee", Vec3::new(5.5, 64.0, 2.5));
+    let awards = crate::award::RecordingAwards::default();
+    s.world.context().award = Box::new(awards.clone());
+    assert!(mine(&mut s, &ItemStack::EMPTY));
+    let angry = Some(crate::entity::EntityRef::Player(ID));
+    assert_eq!(bees(&s.world), [angry, angry, angry]);
+    let facts = awards.facts.lock().unwrap().clone();
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    assert_eq!(facts[0].2.num_bees, Some(0));
+}
+
+/// With Silk Touch the bees stay in the dropped nest, and nobody is angered.
+#[test]
+fn silk_touch_keeps_the_bees_in_the_dropped_nest() {
+    let mut s = hive_session(2, 0);
+    s.world.add_mob("minecraft:bee", Vec3::new(5.5, 64.0, 2.5));
+    assert!(mine(&mut s, &silk_touch_pickaxe()));
+    assert_eq!(bees(&s.world), [None], "no release and no anger");
+    let drops = spawned_stacks(&events(&mut s.world));
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0].item().name(), "minecraft:bee_nest");
+    assert_eq!(bees_in(&drops[0]), 2);
+}
+
+/// `BeehiveBlock.playerWillDestroy`: a creative break releases and angers nothing; a nest
+/// with bees or honey drops itself with them, an empty one drops nothing.
+#[test]
+fn a_creative_break_drops_a_filled_nest_with_its_bees() {
+    let hand = ItemStack::EMPTY;
+    let mut s = hive_session(2, 3);
+    s.world.add_mob("minecraft:bee", Vec3::new(5.5, 64.0, 2.5));
+    assert!(
+        s.act(&digger(GameMode::Creative, &hand), DigAction::Start)
+            .broke
+    );
+    assert_eq!(bees(&s.world), [None]);
+    let drops = spawned_stacks(&events(&mut s.world));
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0].item().name(), "minecraft:bee_nest");
+    assert_eq!(bees_in(&drops[0]), 2);
+    let Some(plank_items::ComponentValue::BlockState(props)) =
+        drops[0].get(plank_items::ComponentType::BLOCK_STATE)
+    else {
+        panic!("the honey level: {drops:?}");
+    };
+    assert_eq!(
+        props.properties.get("honey_level").map(String::as_str),
+        Some("3")
+    );
+
+    // Honey alone is enough; nothing at all, or no block drops, is not.
+    for (stored, honey, block_drops, dropped) in
+        [(0, 1, true, 1), (0, 0, true, 0), (2, 0, false, 0)]
+    {
+        let mut s = hive_session(stored, honey);
+        let mut d = digger(GameMode::Creative, &hand);
+        d.block_drops = block_drops;
+        assert!(s.act(&d, DigAction::Start).broke);
+        assert_eq!(
+            spawned_stacks(&events(&mut s.world)).len(),
+            dropped,
+            "{stored} bees, honey {honey}, drops {block_drops}"
+        );
+    }
+}
+
+fn clutch(eggs: i32) -> u16 {
+    use crate::blocks::families::state::with_int;
+    with_int(
+        with_int(state("minecraft:turtle_egg"), "eggs", eggs),
+        "hatch",
+        1,
+    )
+}
+
+/// The block break particles (level event 2001), without the digging progress events.
+fn break_particles(events: &[WorldEvent]) -> Vec<(i32, Option<i32>)> {
+    level_events(events)
+        .into_iter()
+        .filter(|(event, _)| *event == 2001)
+        .collect()
+}
+
+fn egg_breaks(events: &[WorldEvent]) -> usize {
+    let sound = crate::blocks::sign::sound_id("minecraft:entity.turtle.egg_break").unwrap();
+    events
+        .iter()
+        .filter(|e| matches!(e, WorldEvent::Sound { sound: s, .. } if *s == sound))
+        .count()
+}
+
+/// `TurtleEggBlock.playerDestroy`: a survival break puts the clutch back with one egg less,
+/// with Silk Touch or without block drops too; the last egg only sounds; a creative break
+/// takes the whole block.
+#[test]
+fn breaking_a_turtle_egg_clutch_takes_one_egg() {
+    use crate::world::game_event::GameEvent;
+
+    let silk = silk_touch_pickaxe();
+    let hand = ItemStack::EMPTY;
+    for (tool, block_drops, dropped) in [(&hand, true, 0), (&silk, true, 1), (&hand, false, 0)] {
+        let mut s = Session::new("minecraft:air");
+        s.world.put(POS, clutch(4));
+        s.world.listen(POS, 16);
+        let mut d = digger(GameMode::Survival, tool);
+        d.block_drops = block_drops;
+        s.act(&d, DigAction::Start);
+        s.tick(&d, START + 200);
+        assert!(s.act(&d, DigAction::Stop).broke);
+        assert_eq!(s.block(), clutch(3), "one egg less, the hatch stage kept");
+        let happened = events(&mut s.world);
+        assert_eq!(egg_breaks(&happened), 1);
+        assert_eq!(spawned_stacks(&happened).len(), dropped);
+        // The breaker's own client plays its particles; the put-back ones go to everyone.
+        assert_eq!(break_particles(&happened), [(2001, Some(ID)), (2001, None)]);
+        let posts: Vec<_> = s
+            .world
+            .take_game_events()
+            .into_iter()
+            .filter(|post| post.event == GameEvent::BLOCK_DESTROY)
+            .map(|post| post.context.source)
+            .collect();
+        assert_eq!(posts, [Some(crate::entity::EntityRef::Player(ID)), None]);
+    }
+
+    let mut s = Session::new("minecraft:air");
+    s.world.put(POS, clutch(1));
+    assert!(mine(&mut s, &hand));
+    assert_eq!(s.block(), 0);
+    let happened = events(&mut s.world);
+    assert_eq!(egg_breaks(&happened), 1);
+    assert_eq!(break_particles(&happened), [(2001, Some(ID))]);
+
+    let mut s = Session::new("minecraft:air");
+    s.world.put(POS, clutch(4));
+    assert!(
+        s.act(&digger(GameMode::Creative, &hand), DigAction::Start)
+            .broke
+    );
+    assert_eq!(s.block(), 0);
+    assert_eq!(egg_breaks(&events(&mut s.world)), 0);
+}
+
+/// Paper captures what a break spawns and drops none of it once `block.break` turned the
+/// drops off: the creative hive and shulker box drops too, and no `bee_nest_destroyed`.
+#[test]
+fn a_break_without_drop_items_spawns_and_triggers_nothing() {
+    use crate::hooks::recording::{Answer, RecordingHooks};
+    use crate::hooks::{BreakChange, HookId};
+    use plank_nbt::{Compound, Tag};
+
+    let no_drops = || {
+        let hooks = std::sync::Arc::new(RecordingHooks::new());
+        hooks.answer(
+            HookId::BlockBreak,
+            Answer::Break(BreakChange { drop_items: false }),
+        );
+        hooks
+    };
+    let hand = ItemStack::EMPTY;
+
+    let mut hive = hive_session(2, 3);
+    hive.world.context().hooks = no_drops();
+    assert!(
+        hive.act(&digger(GameMode::Creative, &hand), DigAction::Start)
+            .broke
+    );
+    assert!(spawned_stacks(&events(&mut hive.world)).is_empty());
+
+    let mut shulker = Session::new("minecraft:shulker_box");
+    shulker.world.put(POS, 0);
+    shulker.world.set_block_default(
+        POS,
+        state("minecraft:shulker_box"),
+        crate::world::flags::UpdateFlags::ALL,
+    );
+    crate::block_entity::ensure(&mut shulker.world, POS);
+    let stone = Compound::new()
+        .with("Slot", Tag::Byte(0))
+        .with("id", "minecraft:stone")
+        .with("count", 1_i32);
+    shulker
+        .world
+        .block_entity_mut(POS)
+        .unwrap()
+        .nbt
+        .insert("Items", Tag::List(vec![Tag::Compound(stone)]));
+    events(&mut shulker.world);
+    shulker.world.context().hooks = no_drops();
+    assert!(
+        shulker
+            .act(&digger(GameMode::Creative, &hand), DigAction::Start)
+            .broke
+    );
+    assert!(spawned_stacks(&events(&mut shulker.world)).is_empty());
+
+    let mut mined = hive_session(2, 0);
+    let awards = crate::award::RecordingAwards::default();
+    mined.world.context().award = Box::new(awards.clone());
+    mined.world.context().hooks = no_drops();
+    assert!(mine(&mut mined, &hand));
+    let facts = awards.facts.lock().unwrap().clone();
+    assert!(facts.is_empty(), "{facts:?}");
+}
