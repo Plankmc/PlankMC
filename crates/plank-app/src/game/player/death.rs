@@ -159,6 +159,8 @@ impl ServerState {
                 .map(|player| crate::game::chat::display_name(player.name(), player.uuid())),
             _ => None,
         };
+        // Paper records the death location where the player sits, not where it gets off.
+        let died_at = self.players.get(&connection).map(Player::pos);
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);
         {
@@ -306,11 +308,12 @@ impl ServerState {
                 duration: VarInt(duration),
             });
         }
+        let died_at = died_at.unwrap_or(pos);
         #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
         let block = BlockPos::new(
-            pos.x.floor() as i32,
-            pos.y.floor() as i32,
-            pos.z.floor() as i32,
+            died_at.x.floor() as i32,
+            died_at.y.floor() as i32,
+            died_at.z.floor() as i32,
         );
         // M12: the death location is in the player's level.
         let dimension = player.level().name().unwrap_or(self.world.name());
