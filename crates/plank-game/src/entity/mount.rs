@@ -202,7 +202,7 @@ fn mount_player_impl(
     }
     // `canRide`: a sneaking player, or one still on its boarding cooldown
     // after leaving a vehicle, does not board without force.
-    if !force && (players.ride_input(player).sneak || players.boarding_cooldown(player) > 0) {
+    if !force && (players.shift_key_down(player) || players.boarding_cooldown(player) > 0) {
         return false;
     }
     if !could_accept_passenger(ridden) || !type_serializable(ridden) {
@@ -872,7 +872,7 @@ fn tick_passenger(
     if players.living(rider).is_some() {
         if players.vehicle(rider) != Some(vehicle) {
             drop_passenger(world, vehicle, rider);
-        } else if players.ride_input(rider).sneak {
+        } else if players.shift_key_down(rider) {
             // `Player.rideTick`: a sneaking rider stops riding (the dismount places it) and,
             // once off, lets go of the shift key (Paper), so it stands up.
             if dismount_player(world, players, rider) {

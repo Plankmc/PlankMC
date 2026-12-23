@@ -517,12 +517,6 @@ impl Player {
         self.ride_input = input;
     }
 
-    /// `setShiftKeyDown` from an interact packet: the shared shift flag the
-    /// rider input and `canRide` read, written by both input packets.
-    pub(crate) fn set_ride_sneak(&mut self, sneak: bool) {
-        self.ride_input.sneak = sneak;
-    }
-
     /// The boarding cooldown left (`Entity.boardingCooldown`).
     pub(crate) fn boarding_cooldown(&self) -> i32 {
         self.boarding_cooldown

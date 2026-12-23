@@ -215,13 +215,19 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn shift_key_down(&self, player: i32) -> bool {
+        self.players
+            .iter()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+            .is_some_and(|(connection, _)| self.tracking.is_holding_shift(*connection))
+    }
+
     fn release_sneak(&mut self, player: i32) {
-        if let Some((connection, p)) = self
+        if let Some((connection, _)) = self
             .players
-            .iter_mut()
+            .iter()
             .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
         {
-            p.set_ride_sneak(false);
             self.tracking.set_shift_key(*connection, false);
         }
     }

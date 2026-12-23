@@ -397,14 +397,63 @@ fn a_sneaking_interact_dismounts_the_rider() {
         None,
         "the sneaking interact dismounted the rider"
     );
-    // Paper clears the shift key after that dismount (`Player.rideTick`), so the player
+    // Paper clears the shift flag after that dismount (`Player.rideTick`), so the player
     // stands again although no `player_input` packet said so.
-    assert!(!state.players[&1].ride_input().sneak);
+    assert!(!state.tracking.is_holding_shift(1));
     state.tick(Instant::now());
     assert_eq!(
         state.players[&1].eye_height().to_bits(),
         f64::from(1.62_f32).to_bits()
     );
+}
+
+/// After the dismount the client still holds shift: its next input, the same shift with
+/// another key, leaves the player standing (Paper sets the flag only when the shift bit
+/// changes); releasing and pressing again sneaks. The last input keeps the shift key.
+#[test]
+fn a_held_shift_key_sneaks_again_only_after_a_release() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let chicken = state.summon_entity("minecraft:chicken", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    let input = |state: &mut ServerState, flags: u8| {
+        state.handle(
+            crate::game::Inbound::Packet {
+                connection: 1,
+                packet: plank_protocol::packets::play::Serverbound::PlayerInput(
+                    plank_protocol::packets::play::PlayerInput { flags },
+                ),
+            },
+            Instant::now(),
+        );
+        state.tick(Instant::now());
+    };
+    state.handle_packet(
+        1,
+        plank_protocol::packets::play::Serverbound::PlayerLoaded(
+            plank_protocol::packets::play::PlayerLoaded,
+        ),
+    );
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            chicken
+        ));
+    }
+    let shift = plank_protocol::packets::play::input_flags::SHIFT;
+    let forward = plank_protocol::packets::play::input_flags::FORWARD;
+    input(&mut state, shift);
+    assert_eq!(state.players[&1].vehicle(), None);
+    assert!(!state.tracking.is_holding_shift(1));
+    assert!(state.players[&1].ride_input().sneak);
+    input(&mut state, shift | forward);
+    assert!(!state.tracking.is_holding_shift(1));
+    input(&mut state, forward);
+    input(&mut state, shift | forward);
+    assert!(state.tracking.is_holding_shift(1));
 }
 
 #[test]
