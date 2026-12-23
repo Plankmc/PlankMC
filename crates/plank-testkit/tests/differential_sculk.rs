@@ -93,7 +93,11 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
     lab.steps("registered", 3).await?;
     let from = lab.s.records().len();
-    // A placed and a destroyed block, one block beside the sensor.
+    // A destroyed block one block beside the sensor is the one vibration: `setblock` emits no
+    // game event. Without drops: the destroyed block's item is thrown at random, and one
+    // that comes to rest on the sensor steps on it again after the cooldown
+    // (`SculkSensorBlock.stepOn`), a second activation that only some runs have.
+    lab.cmd("gamerule block_drops false").await?;
     lab.cmd("setblock 4 -60 2 minecraft:stone").await?;
     lab.s.run_ticks("place", 12).await?;
     lab.cmd("setblock 4 -60 2 minecraft:air destroy").await?;
