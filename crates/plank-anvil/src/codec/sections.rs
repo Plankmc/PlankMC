@@ -9,7 +9,7 @@
 //! palette past that. The noise biomes live in a second key, `noise_biomes`, while a chunk is
 //! being generated. A container is a palette of biome names plus an optional long array of
 //! indices packed without an entry spanning two longs; a missing container is all plains.
-//! The data version is 5136. The 26.4 data fixer moves an old `biomes` into `noise_biomes`,
+//! The data version is 5141 (5136 in 26.4). The 26.4 data fixer moves an old `biomes` into `noise_biomes`,
 //! sets the chunk back to the `noise_biomes` status and records a `retrogen` entry, so the
 //! biomes step runs again with the chunk's neighbours: the codec reads and writes the
 //! finished form and treats the old one as a pending upgrade, never as damage.

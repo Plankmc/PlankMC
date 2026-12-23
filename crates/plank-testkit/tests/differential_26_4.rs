@@ -2441,10 +2441,10 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         .unwrap()
         .unwrap();
     let data = level.compound("Data").unwrap();
-    if data.int("DataVersion") != Some(5136) {
+    if data.int("DataVersion") != Some(5141) {
         differences.add("level", || {
             format!(
-                "level.dat DataVersion is {:?}, not 5136",
+                "level.dat DataVersion is {:?}, not 5141",
                 data.int("DataVersion")
             )
         });
@@ -2629,7 +2629,7 @@ fn compare_one_record(
             let right_status = stored_status(&right);
             let both_full = left_status == "minecraft:full" && right_status == "minecraft:full";
             let both_current =
-                left.int("DataVersion") == Some(5136) && right.int("DataVersion") == Some(5136);
+                left.int("DataVersion") == Some(5141) && right.int("DataVersion") == Some(5141);
             // A proof comparison (`must_compare_all`) compares a proto pair by its content
             // instead of skipping it: the status and the retrogen record are generation
             // progress (one server ran the steps the other side still owes), while the
@@ -2762,7 +2762,7 @@ fn compare_one_record(
         RecordKind::Entities => {
             let left_version = left.int("DataVersion");
             let right_version = right.int("DataVersion");
-            if allowed.records && (left_version != Some(5136) || right_version != Some(5136)) {
+            if allowed.records && (left_version != Some(5141) || right_version != Some(5141)) {
                 *positions_skipped += 1;
                 println!(
                     "{name} ({dimension}): entities {pos:?} skipped (DataVersion \
