@@ -1,6 +1,7 @@
 //! What a take from a station's result slot records.
 
 use plank_game::recipe::manager;
+use plank_game::stat::{StatKey, StatKind};
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::types::BlockHitResult;
 
@@ -113,6 +114,96 @@ fn a_stonecutter_take_learns_its_recipe() {
         &game,
         &format!("minecraft:{short}_from_stone_stonecutting")
     ));
+}
+
+/// The takes of a result slot: label, button, input.
+const TAKES: [(&str, i8, ClickType); 7] = [
+    ("left click", 0, ClickType::Pickup),
+    ("right click", 1, ClickType::Pickup),
+    ("shift click", 0, ClickType::QuickMove),
+    ("number key", 1, ClickType::Swap),
+    ("off-hand key", 40, ClickType::Swap),
+    ("drop key", 0, ClickType::Throw),
+    ("ctrl drop key", 1, ClickType::Throw),
+];
+
+const BOTH: [plank_data::GameVersion; 2] = [
+    plank_data::GameVersion::V26_3,
+    plank_data::GameVersion::V26_4,
+];
+
+fn crafted(game: &Game, item: &str) -> i32 {
+    game.state.players[&ALEX]
+        .stats()
+        .get(&StatKey::new(StatKind::Crafted, item))
+}
+
+/// A click in window 0, or in the open menu.
+fn click_window(game: &mut Game, window: i32, slot: i16, button: i8, input: ClickType) {
+    game.packet(
+        ALEX,
+        play::Serverbound::ContainerClick(ContainerClick {
+            container_id: VarInt(window),
+            state_id: VarInt(0),
+            slot,
+            button,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        }),
+    );
+}
+
+/// `ResultSlot.remove` adds the amount asked for to `removeCount` while the whole result
+/// leaves; `onQuickCraft` and `onSwapCraft` add what moved.
+#[test]
+fn a_crafting_take_counts_what_was_asked_for() {
+    // Two logs in the grid, four planks a craft.
+    let expected = [4, 2, 8, 4, 4, 1, 8];
+    for version in BOTH {
+        plank_data::game_data::with_version(version, || {
+            for ((label, button, input), expected) in TAKES.into_iter().zip(expected) {
+                let mut game = Game::new();
+                game.packet(ALEX, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+                game.set_item(ALEX, 0, stack("minecraft:oak_log", 2));
+                click_window(&mut game, 0, 36, 0, ClickType::Pickup);
+                click_window(&mut game, 0, 1, 0, ClickType::Pickup);
+                click_window(&mut game, 0, 0, button, input);
+                assert_eq!(
+                    crafted(&game, "minecraft:oak_planks"),
+                    expected,
+                    "{version} {label}"
+                );
+            }
+        });
+    }
+}
+
+/// `FurnaceResultSlot` removes only what is asked for; a number key counts nothing.
+#[test]
+fn a_furnace_take_counts_what_was_asked_for() {
+    let expected = [4, 2, 4, 0, 0, 1, 4];
+    for version in BOTH {
+        plank_data::game_data::with_version(version, || {
+            for ((label, button, input), expected) in TAKES.into_iter().zip(expected) {
+                let mut game = Game::new();
+                game.packet(ALEX, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+                let pos = game.base;
+                game.place(pos, state_of("minecraft:furnace", &[]));
+                game.edit_nbt(pos, |nbt| {
+                    nbt.insert(ITEMS, items_list(&[(2, "minecraft:iron_ingot", 4)]));
+                });
+                assert!(game.use_block(ALEX, pos));
+                let window = game.open_id(ALEX).unwrap();
+                click_window(&mut game, window, 2, button, input);
+                assert_eq!(
+                    crafted(&game, "minecraft:iron_ingot"),
+                    expected,
+                    "{version} {label}"
+                );
+            }
+        });
+    }
 }
 
 #[test]
