@@ -800,13 +800,21 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     // decoded), so a bad one stops the start here, before the world opens,
     // instead of failing at the first crafting lookup. An idle server carries
     // only the compact block; the manager is built at the first use.
-    plank_game::recipe::validate_recipes(running)
-        .map_err(|error| anyhow!("validating the recipes of {}: {error}", running.release_name()))?;
+    plank_game::recipe::validate_recipes(running).map_err(|error| {
+        anyhow!(
+            "validating the recipes of {}: {error}",
+            running.release_name()
+        )
+    })?;
     // The same for the running release's advancements: each decodes on its own, every
     // parent exists and no parent chain loops, and nothing stays decoded until a
     // player loads and the advancement manager is built from the compact block.
-    plank_game::advancement::AdvancementManager::validate_installed(running)
-        .map_err(|error| anyhow!("validating the advancements of {}: {error}", running.release_name()))?;
+    plank_game::advancement::AdvancementManager::validate_installed(running).map_err(|error| {
+        anyhow!(
+            "validating the advancements of {}: {error}",
+            running.release_name()
+        )
+    })?;
     // The same for every loot table and trial spawner config: each decodes on its own
     // and is dropped again; the maps are built at the first use.
     plank_game::loot::validate_installed(running)

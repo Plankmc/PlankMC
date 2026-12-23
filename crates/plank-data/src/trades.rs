@@ -114,7 +114,8 @@ mod tests {
     /// into is a different one, as in the provider tests).
     fn install() {
         for version in crate::game_version::ALL {
-            let release = plank_mojang::game_version(version.release_name()).expect("a listed release");
+            let release =
+                plank_mojang::game_version(version.release_name()).expect("a listed release");
             let loaded = plank_mojang::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()

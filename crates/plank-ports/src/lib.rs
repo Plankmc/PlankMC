@@ -194,7 +194,10 @@ impl ConfigurationPlan {
             .find(|offer| offer.protocol == protocol);
         match (alternate, self.initial.split_last()) {
             (Some(offer), Some((_, before))) => (
-                before.iter().chain(std::iter::once(&offer.request)).collect(),
+                before
+                    .iter()
+                    .chain(std::iter::once(&offer.request))
+                    .collect(),
                 &offer.known_packs,
             ),
             _ => (self.initial.iter().collect(), &self.known_packs),

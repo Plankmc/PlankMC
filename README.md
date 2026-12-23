@@ -6,9 +6,10 @@ Java Edition server in Rust.
 Goals:
 
 - **Vanilla clients join unmodified.** Plank speaks the Java Edition protocol of one Minecraft
-  version per start, like Paper. One build serves **26.3** and **26.4**; the version is chosen
-  with `game-version` in the `[world]` table of `plank.toml` or with `--game-version` (26.3 by
-  default).
+  version per start, like Paper. One build serves **26.3**, **26.4** and **26.4.1**; the
+  version is chosen with `game-version` in the `[world]` table of `plank.toml` or with
+  `--game-version` (26.3 by default). `26.4` and `26.4.1` name one mode, whose canonical release
+  is 26.4.1: clients of both releases join the same server.
 - **Behaves like Paper.** Parity is proven by *differential tests* that drive a real Paper
   server (in Docker) and Plank with the same scripted client and compare the results.
 - **Low resource usage.** No JVM, no garbage collector, compact data layouts.
@@ -65,7 +66,7 @@ The first start writes `eula.txt` in the server directory (the folder with
 and stops. Set `eula=true` in that file (this accepts the
 [Minecraft EULA](https://www.minecraft.net/eula)) and run the command again. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
-(26.3 unless `game-version` or `--game-version` says 26.4).
+(26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
 
 ## First start
 
@@ -165,21 +166,30 @@ and otherwise acts as `N`, so an incompatible world never blocks forever.
 
 ## Worlds from another game version
 
-One build serves both Minecraft 26.3 and 26.4. The version is configured in `plank.toml`
-(`game-version = "26.3"` or `"26.4"` in the `[world]` table) or with `--game-version`; the
-command-line flag wins. A world stores its own `DataVersion`, and Plank compares it with the
-configured version before the world opens:
+One build serves Minecraft 26.3, 26.4 and 26.4.1. The version is configured in `plank.toml`
+(`game-version = "26.3"`, `"26.4"` or `"26.4.1"` in the `[world]` table) or with
+`--game-version`; the command-line flag wins. `26.4` and `26.4.1` are one mode: it writes
+26.4.1 worlds (DataVersion 5141) and accepts players on protocol 778 (26.4) and 779 (26.4.1).
+A world stores its own `DataVersion`, and Plank compares it with the configured version before
+the world opens:
 
 * **Equal**: the world opens normally.
-* **26.3 world on a 26.4 server**: Plank offers to upgrade a numbered copy. The original is
-  never modified, so it stays as the backup, and only the copy (`world_v2`, then `world_v3`, ...)
-  is upgraded from DataVersion 5023 to 5136.
-* **26.4 world on a 26.3 server**: refused, with a message saying so; Plank never downgrades.
-* **Any other version**: refused too. The upgrade is only for the adjacent 26.3 -> 26.4 step;
-  open a world from an older release once in vanilla or Paper of the target version first.
+* **26.3 or 26.4 world on a 26.4.1 server**: Plank offers to upgrade a numbered copy. The
+  original is never modified, so it stays as the backup, and only the copy (`world_v2`, then
+  `world_v3`, ...) is upgraded to DataVersion 5141. A 26.4 world (5136) only gets the one fix
+  26.4.1 added: the stored heightmaps of every chunk are dropped and recomputed on load, which
+  cures rain falling in caves and monsters not spawning there. A 26.3 world gets the 26.3 to
+  26.4 fixes and then that one. A world saved by a 26.4.1 pre-release (5137 to 5140) is treated
+  as 26.4 data.
+* **26.4 or 26.4.1 world on a 26.3 server**: refused, with a message saying so; Plank never
+  downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a 26.4
+  server.
+* **Any other version**: refused too (newer than 26.4.1 included). The upgrade is only for
+  26.3 and 26.4; open a world from an older release once in vanilla or Paper of the target
+  version first.
 
 ```
-Create a copy named world_v2, upgrade it from Minecraft 26.3 to 26.4 and start it? The original world is left untouched. [Y/N]
+Create a copy named world_v2, upgrade it from Minecraft 26.3 to 26.4.1 and start it? The original world is left untouched. [Y/N]
 ```
 
 The answer comes from `--world-copy=yes|no`, then `world-copy-on-incompatible` in `plank.toml`
@@ -192,7 +202,7 @@ While it runs, the copy holds a `.plank-upgrade` marker. If the process is inter
 next start refuses that copy with a clear message instead of opening it half-upgraded; delete
 the copy and let Plank copy the original again. Chunk, entity and POI records older than 26.3
 are kept untouched and counted (the prompt shows the count before you accept): they stay on
-disk but are not shown in 26.4 until the Minecraft version that wrote them upgrades them. An
+disk but are not shown in 26.4.1 until the Minecraft version that wrote them upgrades them. An
 unreadable record, or a `level.dat`, player or saved-data document at another version, stops
 the upgrade and the copy is refused.
 

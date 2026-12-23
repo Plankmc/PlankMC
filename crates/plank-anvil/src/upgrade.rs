@@ -2370,14 +2370,15 @@ mod heightmap_tests {
     #[test]
     fn a_26_4_level_file_is_stamped_without_touching_its_items() {
         let dir = tempfile::tempdir().unwrap();
-        let player = Compound::new().with("Inventory", Tag::List(vec![Tag::Compound(
-            Compound::new()
-                .with("id", "minecraft:leather_boots")
-                .with(
+        let player = Compound::new().with(
+            "Inventory",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:leather_boots").with(
                     "components",
                     Compound::new().with("minecraft:equippable", Compound::new()),
                 ),
-        )]));
+            )]),
+        );
         let level = Compound::new().with(
             "Data",
             Compound::new()

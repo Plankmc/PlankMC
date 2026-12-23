@@ -1349,11 +1349,12 @@ fn a_chunk_whose_heightmaps_the_upgrade_dropped_recomputes_them() {
     with_version(GameVersion::V26_4, || {
         let mut root = flat_root_26_4();
         plank_anvil::upgrade::clear_heightmaps(&mut root);
-        assert!(
-            HeightmapKind::FINAL
-                .iter()
-                .all(|kind| root.compound("Heightmaps").unwrap().get(kind.nbt_name()).is_none())
-        );
+        assert!(HeightmapKind::FINAL.iter().all(|kind| {
+            root.compound("Heightmaps")
+                .unwrap()
+                .get(kind.nbt_name())
+                .is_none()
+        }));
         let chunk = loaded(decode_flat(root));
         for kind in HeightmapKind::FINAL {
             let map = chunk.heightmaps().get(kind).unwrap();
@@ -1363,7 +1364,13 @@ fn a_chunk_whose_heightmaps_the_upgrade_dropped_recomputes_them() {
         // Written back, the four are there again, freshly computed.
         let encoded = encode(&chunk, 0, overworld());
         for kind in HeightmapKind::FINAL {
-            assert!(encoded.compound("Heightmaps").unwrap().long_array(kind.nbt_name()).is_some());
+            assert!(
+                encoded
+                    .compound("Heightmaps")
+                    .unwrap()
+                    .long_array(kind.nbt_name())
+                    .is_some()
+            );
         }
         // Below the full status the stored heightmaps are not kept: the terrain is replaced.
         let carry = not_full(decode_flat(

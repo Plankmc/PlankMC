@@ -159,7 +159,8 @@ mod tests {
     /// copy of the crate (see the lang tests for why the install is local).
     fn install() {
         let canonical = crate::translation::canonical_version();
-        let release = plank_mojang::game_version(canonical.release_name()).expect("a listed release");
+        let release =
+            plank_mojang::game_version(canonical.release_name()).expect("a listed release");
         let loaded = plank_mojang::testing::assets_for(release)
             .expect("official server jar")
             .registry_data()

@@ -509,7 +509,13 @@ fn a_26_4_world_upgrades_on_a_copy_in_26_4_mode() {
     set_data_version(&dir.path().join("world"), 5136);
     let before = snapshot(&dir.path().join("world"));
 
-    let args = ["--game-version", "26.4.1", "--world-copy=yes", "--port", "0"];
+    let args = [
+        "--game-version",
+        "26.4.1",
+        "--world-copy=yes",
+        "--port",
+        "0",
+    ];
     let output = run(dir.path(), &args, true);
     assert!(output.status.success(), "{}", text_of(&output));
     assert_eq!(snapshot(&dir.path().join("world")), before);

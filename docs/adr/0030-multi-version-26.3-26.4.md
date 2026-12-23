@@ -145,6 +145,38 @@ for v1.0 by a cheaper and safer shape:
 - The `plank-datapack` snapshot (v1.1) stays independent of the version: it carries the
   version's built-in layer but does not own id translation.
 
+## Amendment A2 (2026-12-23): 26.4.1 joins the 26.4 mode
+
+26.4.1 (protocol 779, data version 5141, build time 2026-12-17) changed no data file and no
+packet id; the changed classes are the version constants, the set game rule packet, the
+heightmap handling of the chunk, one data fix and a few size limits (see
+`docs/research/26.4-diff.md`). So it is not a third version:
+
+- **One mode, two releases.** `GameVersion::V26_4` stays the only variant of the family. Its
+  canonical release is 26.4.1: the facts, the `data/26.4/version.json`, the data version written
+  to worlds (5141), the official server jar and the Paper reference are 26.4.1's. The
+  configuration accepts both names (`26.4`, `26.4.1`) and selects the same mode.
+- **Family key and release name are separate.** The family key (`GameVersion::family`, `26.4`)
+  selects the tables and `data/26.4`; the release name (`release_name`, `26.4.1`) is what the
+  status, messages, stored `Version.Name` and the jar pin use. No table was renamed.
+- **Both protocols join.** The mode accepts protocols 778 and 779; every other protocol gets the
+  same outdated client or server answer as before. The connection remembers the client's own
+  protocol and uses it wherever the number enters a computation: the login key derivation, the
+  known packs offer (each client is offered the core pack of its own release, so both skip the
+  registry contents), the status answer (an accepted client gets its own number back, anyone
+  else 779) and the decoding of the set game rule packet. That packet's 26.4.1 form (a registry
+  id, a value of at most 64 characters, at most 256 entries) is translated to the internal
+  identifier form at the session boundary.
+- **Worlds.** The mode writes 5141 and reads 5141. A 26.3 world (5016 to 5023) or a 26.4 world
+  (5136) is upgraded on a numbered copy as before, with the one new fix (5138: the stored
+  `WORLD_SURFACE`, `OCEAN_FLOOR`, `MOTION_BLOCKING` and `MOTION_BLOCKING_NO_LEAVES` heightmaps
+  of a chunk are dropped and recomputed on load). The pre-releases 5137 to 5140 are treated as
+  26.4 data: the same one fix runs on the records older than 5138 and nothing else changes.
+  Anything newer than 5141 is refused. A world opened by the mode is in 26.4.1 format and
+  cannot go back to a 26.4 server.
+- **Not modelled.** The mod list payload and the client debug information limits do not apply:
+  Plank decodes neither.
+
 ## Consequences
 
 ### Entries only 26.3 has

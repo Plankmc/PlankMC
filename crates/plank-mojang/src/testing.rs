@@ -238,7 +238,8 @@ fn install_loot_tables(
     version: plank_data::GameVersion,
     loot: Option<crate::registry_data::LoadedLoot>,
 ) -> Result<()> {
-    let loot = loot.ok_or_else(|| anyhow!("the loot of {} was not read", version.release_name()))?;
+    let loot =
+        loot.ok_or_else(|| anyhow!("the loot of {} was not read", version.release_name()))?;
     plank_data::loot::BLOCK_TABLES.install(version, loot.block_tables);
     plank_data::loot::OTHER_TABLES.install(version, loot.other_tables);
     plank_data::loot::TRIAL_SPAWNERS.install(version, loot.trial_spawners);

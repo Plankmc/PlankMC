@@ -220,7 +220,9 @@ fn main() -> anyhow::Result<()> {
                 "no cached server.jar in {}: run `cargo xtask extract-data` first",
                 dir.display()
             );
-            let out = util::workspace_root().join("data").join(util::family_of(&version));
+            let out = util::workspace_root()
+                .join("data")
+                .join(util::family_of(&version));
             probe::run(&dir, &version, &out, force)
         }
         Command::WorldgenProbe {

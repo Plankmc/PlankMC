@@ -281,11 +281,15 @@ fn guard_game_version(
     let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
         WorldCopyPolicy::Yes => true,
         WorldCopyPolicy::No => false,
-        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name, &survey, stored_release)) {
-            PromptAnswer::Line(answer) if is_yes(&answer) => true,
-            PromptAnswer::Line(_) => false,
-            PromptAnswer::NoInput => return Err(upgrade_stopping(config, stored_release, true)),
-        },
+        WorldCopyPolicy::Ask => {
+            match prompt.ask(&upgrade_proposal(&copy_name, &survey, stored_release)) {
+                PromptAnswer::Line(answer) if is_yes(&answer) => true,
+                PromptAnswer::Line(_) => false,
+                PromptAnswer::NoInput => {
+                    return Err(upgrade_stopping(config, stored_release, true));
+                }
+            }
+        }
     };
     if !accepted {
         return Err(upgrade_stopping(config, stored_release, false));
@@ -367,11 +371,7 @@ fn upgrade_proposal(
 }
 
 /// The error that stops the server when an upgrade is declined.
-fn upgrade_stopping(
-    config: &LaunchConfig,
-    stored_release: &str,
-    no_input: bool,
-) -> anyhow::Error {
+fn upgrade_stopping(config: &LaunchConfig, stored_release: &str, no_input: bool) -> anyhow::Error {
     let mut text = format!(
         "stopping the server: the world \"{}\" was saved by Minecraft {stored_release} and this \
          server runs Minecraft {}, so it is upgraded only on a copy; the world was not modified",

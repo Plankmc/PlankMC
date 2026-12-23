@@ -228,7 +228,10 @@ fn stage_probe_source(source: &Path, version: &str) -> Result<PathBuf> {
     }
     fs::create_dir_all(&staged)?;
     fs::copy(source, staged.join(file_name))?;
-    let version_dir = parent.join("version").join(util::family_of(version)).join(&*name);
+    let version_dir = parent
+        .join("version")
+        .join(util::family_of(version))
+        .join(&*name);
     if version_dir.is_dir() {
         for entry in fs::read_dir(&version_dir)? {
             let entry = entry?;

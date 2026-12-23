@@ -16,13 +16,21 @@ pub const DEFAULT_IMAGE: &str = "itzg/minecraft-server:java25";
 /// Minecraft version the containers run (`VERSION`).
 pub const MINECRAFT_VERSION: &str = "26.3";
 
-/// The experimental Paper 26.4 build used as the 26.4 oracle (Paper's downloads API,
-/// `fill.papermc.io/v3`; ALPHA channel). Bump deliberately with every 26.4 suite re-run.
-pub const PAPER_26_4_BUILD: &str = "67";
+/// The Paper release that is the oracle of the 26.4 mode (its canonical release).
+pub const PAPER_26_4_RELEASE: &str = "26.4.1";
 
-/// SHA-256 of `paper-26.4-67.jar`, from Paper's downloads API.
+/// The Paper 26.4.1 build used as the 26.4 oracle (Paper's downloads API,
+/// `fill.papermc.io/v3`; BETA channel). Bump deliberately with every 26.4 suite re-run.
+pub const PAPER_26_4_BUILD: &str = "88";
+
+/// Whether `version` names the 26.4 mode (`26.4` or `26.4.1`).
+pub fn is_26_4(version: &str) -> bool {
+    plank_data::GameVersion::parse(version) == Some(plank_data::GameVersion::V26_4)
+}
+
+/// SHA-256 of `paper-26.4.1-88.jar`, from Paper's downloads API.
 pub const PAPER_26_4_SHA256: &str =
-    "ad51e20a08f65ba808db3a7d22e39c780a6e26c948232262a23ffcd7715e7215";
+    "063a920abf3c9ee50c1e17dae69cf6b15716790c3bd7c033f799d0e52052c06c";
 /// The dimension compared by default.
 pub const OVERWORLD: &str = "minecraft:overworld";
 /// The seed of the reference worlds (same as `docker/paper/compose.yml`).
@@ -199,9 +207,15 @@ impl PaperOptions {
     /// pin lives in `docker/paper/compose.yml`).
     #[must_use]
     pub fn for_version(version: &str) -> Self {
+        // Both names of the 26.4 mode run on Paper 26.4.1, the mode's canonical release.
+        let release = if is_26_4(version) {
+            PAPER_26_4_RELEASE
+        } else {
+            version
+        };
         Self {
-            version: version.to_owned(),
-            paper_build: (version == "26.4").then(|| PAPER_26_4_BUILD.to_owned()),
+            version: release.to_owned(),
+            paper_build: is_26_4(version).then(|| PAPER_26_4_BUILD.to_owned()),
             ..Self::default()
         }
     }

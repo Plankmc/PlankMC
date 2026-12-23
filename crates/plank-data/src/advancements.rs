@@ -53,8 +53,9 @@ pub fn install_advancements(version: GameVersion, entries: Vec<(String, String)>
     if slot.is_some() {
         return false;
     }
-    let block = crate::packed::pack_entries(entries)
-        .unwrap_or_else(|error| panic!("packing the advancements of {}: {error}", version.family()));
+    let block = crate::packed::pack_entries(entries).unwrap_or_else(|error| {
+        panic!("packing the advancements of {}: {error}", version.family())
+    });
     *slot = Some(block);
     true
 }

@@ -291,7 +291,10 @@ mod tests {
             assert_eq!(version.to_string(), version.release_name());
             assert_eq!(version.release_name().parse(), Ok(version));
         }
-        assert_eq!(GameVersion::from_data_version(5141), Some(GameVersion::V26_4));
+        assert_eq!(
+            GameVersion::from_data_version(5141),
+            Some(GameVersion::V26_4)
+        );
         assert_eq!(GameVersion::from_data_version(5136), None);
         assert!("26.5".parse::<GameVersion>().is_err());
     }

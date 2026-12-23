@@ -67,7 +67,8 @@ mod tests {
     #[test]
     fn every_supported_release_is_listed_once() {
         for version in plank_data::game_version::ALL {
-            let entry = game_version(version.release_name()).expect("the supported release is listed");
+            let entry =
+                game_version(version.release_name()).expect("the supported release is listed");
             assert_eq!(GAME_VERSIONS.iter().filter(|v| v.id == entry.id).count(), 1);
             for sha1 in [entry.server_sha1, entry.inner_sha1] {
                 assert_eq!(sha1.len(), 40);

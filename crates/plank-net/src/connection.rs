@@ -413,9 +413,15 @@ fn protocol_mismatch(
     let outdated = protocol < oldest;
     Some(match game_version {
         plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
-            format!("Outdated client! Please use {}", game_version.release_name())
+            format!(
+                "Outdated client! Please use {}",
+                game_version.release_name()
+            )
         } else {
-            format!("Outdated server! I'm still on {}", game_version.release_name())
+            format!(
+                "Outdated server! I'm still on {}",
+                game_version.release_name()
+            )
         }),
         plank_data::GameVersion::V26_4 => TextComponent::translatable(
             if outdated {
@@ -472,7 +478,10 @@ pub(crate) async fn handle(
     conn.client_protocol = intention.protocol_version.0;
     // The adapter learns the client's own protocol too, for the packets whose wire form
     // differs between the protocols one mode accepts.
-    conn.adapter = conn.adapter.clone().with_client_protocol(conn.client_protocol);
+    conn.adapter = conn
+        .adapter
+        .clone()
+        .with_client_protocol(conn.client_protocol);
     trace!(
         "connection {id} ({}): protocol={} intent={:?} host_len={}",
         shared.settings.loggable_address(peer),
@@ -2283,8 +2292,16 @@ mod protocol_tests {
         assert!(older.contains("26.4.1"), "{older}");
         // The 26.3 mode still takes its one protocol and refuses 26.4 clients.
         assert_eq!(refusal(777, GameVersion::V26_3), None);
-        assert!(refusal(778, GameVersion::V26_3).unwrap().contains("still on"));
-        assert!(refusal(776, GameVersion::V26_3).unwrap().contains("Outdated client"));
+        assert!(
+            refusal(778, GameVersion::V26_3)
+                .unwrap()
+                .contains("still on")
+        );
+        assert!(
+            refusal(776, GameVersion::V26_3)
+                .unwrap()
+                .contains("Outdated client")
+        );
     }
 
     #[test]

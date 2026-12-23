@@ -638,7 +638,8 @@ fn build_packet_mappings() -> Vec<Vec<PacketMapping>> {
     for source in [GameVersion::V26_3, GameVersion::V26_4] {
         for target in [GameVersion::V26_3, GameVersion::V26_4] {
             for &(state, direction) in PACKET_ID_COMBINATIONS {
-                let Some(source_table) = version_ids::table(source.family(), state, direction) else {
+                let Some(source_table) = version_ids::table(source.family(), state, direction)
+                else {
                     mappings.push(Vec::new());
                     continue;
                 };

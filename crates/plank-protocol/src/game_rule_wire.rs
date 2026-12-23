@@ -47,7 +47,9 @@ pub fn from_registry_ids(body: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let count = VarInt::decode(&mut input)?.0;
     let count = usize::try_from(count).map_err(|_| DecodeError::InvalidLength(count.into()))?;
     if count > MAX_ENTRIES {
-        return Err(DecodeError::InvalidLength(i64::try_from(count).unwrap_or(i64::MAX)));
+        return Err(DecodeError::InvalidLength(
+            i64::try_from(count).unwrap_or(i64::MAX),
+        ));
     }
     let registry = rules()?;
     let mut entries = Vec::with_capacity(count.min(input.len()));
@@ -83,7 +85,8 @@ pub fn from_registry_ids(body: &[u8]) -> Result<Vec<u8>, DecodeError> {
 /// When the body is malformed, a rule is not in the registry, or the packet exceeds the
 /// 26.4.1 limits.
 pub fn to_registry_ids(body: &[u8]) -> Result<Vec<u8>, EncodeError> {
-    let packet: SetGameRule = crate::decode_exact(body).map_err(|_| EncodeError::InvalidValue("set game rule body"))?;
+    let packet: SetGameRule =
+        crate::decode_exact(body).map_err(|_| EncodeError::InvalidValue("set game rule body"))?;
     if packet.entries.len() > MAX_ENTRIES {
         return Err(EncodeError::CollectionTooLarge(packet.entries.len()));
     }

@@ -74,7 +74,12 @@ pub fn runtime(version: GameVersion) -> (PathBuf, String) {
         .into_iter()
         .flatten()
         .find(|candidate| candidate["id"].as_str() == Some(version.release_name()))
-        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {}", version.release_name()));
+        .unwrap_or_else(|| {
+            panic!(
+                "Mojang's manifest lists no version {}",
+                version.release_name()
+            )
+        });
     let details = get_json(entry["url"].as_str().expect("a version url"));
     let server = &details["downloads"]["server"];
     let url = server["url"].as_str().expect("a server download");

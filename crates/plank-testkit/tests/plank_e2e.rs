@@ -90,8 +90,8 @@ fn both_26_4_releases_join_one_server() {
     let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
     let addr = server.local_addr();
     for (protocol, release) in [(778, "26.4"), (779, "26.4.1")] {
-        let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4)
-            .with_protocol(protocol);
+        let login =
+            LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(protocol);
         let trace = runtime()
             .block_on(TestClient::join_with_login(
                 addr,
@@ -128,8 +128,8 @@ fn both_26_4_releases_join_one_server() {
         (777, "multiplayer.disconnect.outdated_client"),
         (780, "multiplayer.disconnect.outdated_server"),
     ] {
-        let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4)
-            .with_protocol(protocol);
+        let login =
+            LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(protocol);
         let error = runtime()
             .block_on(TestClient::join_with_login(
                 addr,
@@ -142,7 +142,11 @@ fn both_26_4_releases_join_one_server() {
         let kicked = error
             .downcast_ref::<Kicked>()
             .unwrap_or_else(|| panic!("expected a login disconnect, got {error:#}"));
-        assert!(kicked.reason.starts_with(key), "{protocol}: {}", kicked.reason);
+        assert!(
+            kicked.reason.starts_with(key),
+            "{protocol}: {}",
+            kicked.reason
+        );
     }
     server.shutdown();
 }
@@ -154,13 +158,16 @@ fn the_status_answers_each_clients_own_protocol() {
     let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
     let addr = server.local_addr();
     for (client, expected) in [(778, 778), (779, 779), (777, 779), (780, 779)] {
-        let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4)
-            .with_protocol(client);
+        let login =
+            LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(client);
         let status = runtime()
             .block_on(TestClient::status_with(addr, &login))
             .unwrap();
         assert!(status.pong_matches);
-        assert_eq!(status.json["version"]["protocol"], expected, "client {client}");
+        assert_eq!(
+            status.json["version"]["protocol"], expected,
+            "client {client}"
+        );
         assert_eq!(status.json["version"]["name"], "26.4.1");
     }
     server.shutdown();
