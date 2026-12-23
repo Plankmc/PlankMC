@@ -80,6 +80,8 @@ impl ServerState {
         {
             self.command_views += 1;
         }
+        // Level changes asked for earlier in this tick happen before the command's own.
+        self.run_queued_level_work();
         true
     }
 
