@@ -378,3 +378,18 @@ fn m11c2_ck_transient_mode_and_twitch_death() {
     world.step(10);
     assert!(world.context_ref().entities.get(id).is_none());
 }
+
+/// `Creaking.knockback`: only a creaking that may move is pushed.
+#[test]
+fn a_frozen_creaking_takes_no_knockback() {
+    let (mut world, id) = watch_world(Vec3::new(0.5, 64.0, -5.5), 0.0);
+    for can_move in [false, true] {
+        if let Species::Creaking(data) = &mut mob_mut(&mut world, id).species {
+            data.can_move = can_move;
+        }
+        let pushed = crate::entity::mob::living::with_living(&mut world, id, |state, ctx| {
+            crate::living::knockback::apply_knockback(state, ctx, 0.4, -1.0, 0.0)
+        });
+        assert_eq!(pushed, Some(can_move));
+    }
+}

@@ -190,9 +190,13 @@ pub fn is_pushable(mob: &Mob) -> bool {
     can_move(mob)
 }
 
-/// Whether the knockback of a hurt applies (only while it may move).
-pub fn takes_knockback(mob: &Mob) -> bool {
-    can_move(mob)
+/// `Creaking.knockback`: a frozen creaking (the stored mob `id`) refuses every knockback.
+pub fn refuses_knockback(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| matches!(&entity.kind, EntityKind::Mob(mob) if !can_move(mob)))
 }
 
 // =============================================================================================

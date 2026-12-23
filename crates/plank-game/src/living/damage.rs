@@ -1318,8 +1318,11 @@ fn full_hurt_events(
         // DE: a sitting dragon refuses knockback (`EnderDragon.knockback`'s override): the
         // motion is left as it is, without the random direction draw.
         let hurt_id = ctx.entity_id();
+        // A frozen creaking refuses it too.
         let custom =
-            if crate::entity::mob::kinds::ender_dragon::refuses_knockback(ctx.world(), hurt_id) {
+            if crate::entity::mob::kinds::ender_dragon::refuses_knockback(ctx.world(), hurt_id)
+                || crate::entity::mob::kinds::creaking::refuses_knockback(ctx.world(), hurt_id)
+            {
                 Some(motion)
             } else {
                 // CU: a sulfur cube with a body item overrides the knockback.

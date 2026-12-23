@@ -82,6 +82,10 @@ pub fn apply_knockback(
     x: f64,
     z: f64,
 ) -> bool {
+    let id = ctx.entity_id();
+    if crate::entity::mob::kinds::creaking::refuses_knockback(ctx.world(), id) {
+        return false;
+    }
     let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
     let motion = ctx.motion();
     let on_ground = ctx.on_ground();
