@@ -155,16 +155,14 @@ pub(crate) fn event_form(mut message: TextComponent) -> TextComponent {
             }
         }
     }
-    match &mut message.style.hover_event {
-        Some(
-            HoverEvent::ShowText(text)
-            | HoverEvent::ShowEntity {
-                name: Some(text), ..
-            },
-        ) => {
-            **text = event_form(std::mem::take(&mut **text));
-        }
-        _ => {}
+    if let Some(
+        HoverEvent::ShowText(text)
+        | HoverEvent::ShowEntity {
+            name: Some(text), ..
+        },
+    ) = &mut message.style.hover_event
+    {
+        **text = event_form(std::mem::take(&mut **text));
     }
     message
 }
