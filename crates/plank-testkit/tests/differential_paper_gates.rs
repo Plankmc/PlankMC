@@ -18,6 +18,8 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::Result;
+use plank_protocol::packets::play::{InteractionHand, UseItem};
+use plank_protocol::types::VarInt;
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::Kind;
 use plank_types::BlockPos;
@@ -85,6 +87,7 @@ async fn scenes(lab: &mut Lab<'_>) -> Result<()> {
     knockback_full_resistance_player(lab).await?;
     cooldown_with_helmet(lab).await?;
     freezing_in_cooldown(lab).await?;
+    cooldown_behind_a_shield(lab).await?;
     stacked_armor_one_ulp(lab).await?;
     zero_damage_on_a_sleeper(lab).await?;
     zero_damage_snowball_on_a_player(lab).await?;
@@ -188,8 +191,9 @@ async fn knockback_full_resistance_player(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
-/// A small hit, then an anvil inside the hurt cooldown, on a carved pumpkin wearer: the helmet
-/// factor before the cooldown subtraction (health 12.5) or after it (12).
+/// A small hit, then an anvil and a third hit inside the hurt cooldown, on a carved pumpkin
+/// wearer. Paper stores 8 as the last damage after the anvil (health 11); the official order
+/// would store 7.5 (10.5), and the anvil's whole 10 would refuse the third hit (12).
 async fn cooldown_with_helmet(lab: &mut Lab<'_>) -> Result<()> {
     fresh(lab, "cooldown with a helmet").await?;
     lab.cmds(&["item replace entity Alpha armor.head with minecraft:carved_pumpkin"])
@@ -199,16 +203,22 @@ async fn cooldown_with_helmet(lab: &mut Lab<'_>) -> Result<()> {
         .commands(&[
             "damage Alpha 2 minecraft:generic",
             "damage Alpha 10 minecraft:falling_anvil",
+            "damage Alpha 9 minecraft:generic",
         ])
         .await?;
-    row(lab, "health", "data get entity Alpha Health")
+    row(
+        lab,
+        "health after three hits",
+        "data get entity Alpha Health",
+    )
 }
 
 /// Freezing damage inside the cooldown on a blaze (five times freezing damage): which amount
-/// the cooldown gate compares and what it subtracts from.
+/// the cooldown gate compares, what it subtracts from and, with a third hit, what it stores
+/// (Paper 7 after 2 and freeze 3; the factored 15 would refuse the third hit).
 async fn freezing_in_cooldown(lab: &mut Lab<'_>) -> Result<()> {
     fresh(lab, "freezing in the cooldown").await?;
-    for (tag, first, second) in [("f1", 2, 3), ("f2", 6, 2)] {
+    for (tag, first, second, third) in [("f1", 2, 3, Some(10)), ("f2", 6, 2, None)] {
         lab.summon(
             tag,
             "blaze",
@@ -217,18 +227,61 @@ async fn freezing_in_cooldown(lab: &mut Lab<'_>) -> Result<()> {
         )
         .await?;
         lab.steps("settle", 2).await?;
+        let target = format!("damage @e[tag={tag},limit=1]");
+        let mut hits = vec![
+            format!("{target} {first} minecraft:generic"),
+            format!("{target} {second} minecraft:freeze"),
+        ];
+        hits.extend(third.map(|third| format!("{target} {third} minecraft:generic")));
+        let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
+        lab.s.commands(&hits).await?;
+        row(
+            lab,
+            &format!("health after {first}, freeze {second}, then {third:?}"),
+            &format!("data get entity @e[tag={tag},limit=1] Health"),
+        )?;
+        lab.cmds(&[&format!("kill @e[tag={tag}]")]).await?;
+    }
+    Ok(())
+}
+
+/// A shield that blocks half of any damage from the front.
+const HALF_SHIELD: &str = "minecraft:shield[minecraft:blocks_attacks={block_delay_seconds:0.25f,\
+    damage_reductions:[{base:0.0f,factor:0.5f}]}]";
+
+/// Two blocked hits and an unblocked third one inside one cooldown. Paper stores 6.5 as the
+/// last damage after the second (the third of 6 is refused at health 13.5, the third of 7
+/// deals 0.5); the official order would give 14 and 13.
+async fn cooldown_behind_a_shield(lab: &mut Lab<'_>) -> Result<()> {
+    for third in [6, 7] {
+        fresh(lab, &format!("cooldown behind a shield, then {third}")).await?;
+        lab.cmds(&[&format!(
+            "item replace entity Alpha weapon.offhand with {HALF_SHIELD}"
+        )])
+        .await?;
+        lab.steps("held", 3).await?;
+        lab.s
+            .session(ALPHA)?
+            .send(&UseItem {
+                hand: InteractionHand::OffHand,
+                sequence: VarInt(100 + third),
+                yaw: 0.0,
+                pitch: 0.0,
+            })
+            .await?;
+        lab.steps("raised", 10).await?;
         lab.s
             .commands(&[
-                &format!("damage @e[tag={tag},limit=1] {first} minecraft:generic"),
-                &format!("damage @e[tag={tag},limit=1] {second} minecraft:freeze"),
+                "damage Alpha 6 minecraft:mob_attack at 0.5 -60 3.5",
+                "damage Alpha 10 minecraft:mob_attack at 0.5 -60 3.5",
+                &format!("damage Alpha {third} minecraft:generic"),
             ])
             .await?;
         row(
             lab,
-            &format!("health after {first} then freeze {second}"),
-            &format!("data get entity @e[tag={tag},limit=1] Health"),
+            "health after three hits",
+            "data get entity Alpha Health",
         )?;
-        lab.cmds(&[&format!("kill @e[tag={tag}]")]).await?;
     }
     Ok(())
 }
@@ -337,43 +390,37 @@ async fn zero_damage_on_a_mob(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Difficulty-scaled hits of a non-player on a sleeper on peaceful: with a snowball as the
-/// direct entity (26.4's zero-damage tag) and without.
+/// A golem's snowball (26.4's zero-damage tag) on a sleeper on peaceful: it wakes and is
+/// knocked back, or nothing happens.
 async fn peaceful_on_a_sleeper(lab: &mut Lab<'_>) -> Result<()> {
-    for (scene, damage) in [
-        (
-            "peaceful, a mob attack on a sleeper",
-            "damage Alpha 3 minecraft:mob_attack by @e[tag=golem,limit=1]",
-        ),
-        (
-            "peaceful, a golem's snowball on a sleeper",
+    fresh(lab, "peaceful, a golem's snowball on a sleeper").await?;
+    lie_down(lab).await?;
+    lab.cmds(&["difficulty peaceful"]).await?;
+    lab.summon(
+        "golem",
+        "snow_golem",
+        [6.5, -60.0, 6.5],
+        "{Tags:[\"golem\"],NoAI:1b,Silent:1b}",
+    )
+    .await?;
+    lab.summon(
+        "ball",
+        "snowball",
+        [-2.5, -59.0, 0.5],
+        "{Tags:[\"ball\"],NoGravity:1b}",
+    )
+    .await?;
+    let from = lab.s.records().len();
+    lab.s
+        .command_step(
+            "hit",
             "damage Alpha 3 minecraft:thrown by @e[tag=ball,limit=1] from @e[tag=golem,limit=1]",
-        ),
-    ] {
-        fresh(lab, scene).await?;
-        lie_down(lab).await?;
-        lab.cmds(&["difficulty peaceful"]).await?;
-        lab.summon(
-            "golem",
-            "snow_golem",
-            [6.5, -60.0, 6.5],
-            "{Tags:[\"golem\"],NoAI:1b,Silent:1b}",
         )
         .await?;
-        lab.summon(
-            "ball",
-            "snowball",
-            [-2.5, -59.0, 0.5],
-            "{Tags:[\"ball\"],NoGravity:1b}",
-        )
-        .await?;
-        let from = lab.s.records().len();
-        lab.s.command_step("hit", damage).await?;
-        lab.steps("after", 3).await?;
-        row(lab, "position after", "data get entity Alpha Pos")?;
-        row(lab, "health after", "data get entity Alpha Health")?;
-        received(lab, "received", from);
-    }
+    lab.steps("after", 3).await?;
+    row(lab, "position after", "data get entity Alpha Pos")?;
+    row(lab, "health after", "data get entity Alpha Health")?;
+    received(lab, "received", from);
     Ok(())
 }
 
@@ -404,10 +451,11 @@ async fn pearl_of_a_sleeper(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Shears on a wandering trader's and a villager's shearable head item: Paper 26.3 refuses the
-/// villager only; the official 26.4 server refuses both.
+/// Shears on the shearable head item of a wandering trader, a villager and, as the positive
+/// control, a zombie: Paper 26.3 refuses the villager only; the official 26.4 server
+/// refuses the trader too.
 async fn shear_trader_equipment(lab: &mut Lab<'_>) -> Result<()> {
-    for kind in ["wandering_trader", "villager"] {
+    for kind in ["wandering_trader", "villager", "zombie"] {
         fresh(lab, &format!("shearing a {kind}'s equipment")).await?;
         lab.cmds(&["item replace entity Alpha weapon.mainhand with minecraft:shears"])
             .await?;

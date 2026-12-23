@@ -33,8 +33,8 @@ pub(super) fn guard_far_source(x: f64, z: f64, random: &mut JavaRandom) -> (f64,
 /// `LivingEntity.knockback(strength, x, z)`: the new motion of an entity with `motion`.
 ///
 /// The strength is scaled by `1 − knockback_resistance`. Paper's guard is entered even
-/// when that is not positive ("call event even when force is 0"; measured on the Paper 26.3
-/// and 26.4 servers, `differential_paper_gates`): the motion still halves and a degenerate
+/// when that is not positive, so that its event also fires for a zero force (measured on the
+/// Paper 26.3 and 26.4 servers, `differential_paper_gates`): the motion still halves and a degenerate
 /// direction still draws. A
 /// direction shorter than `1e-5` squared is replaced by small random ones (two
 /// `nextDouble` differences per try, x then z, from the entity random) until it is not. The

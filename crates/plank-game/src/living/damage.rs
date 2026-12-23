@@ -367,7 +367,8 @@ pub fn hurt(
     if ctx.is_player() && amount == 0.0 && !knocks_back_at_zero_damage(&entities) {
         return refused;
     }
-    let mut amount = amount.max(0.0);
+    // Only a negative amount becomes 0 here: NaN stays for the clamp below.
+    let mut amount = if amount < 0.0 { 0.0 } else { amount };
     // M10b (B40): Paper's dry run of `applyItemBlocking` on the raw amount decides the
     // outcome; the item in use is read now (`itemInUse`, the block sound's item).
     let raw = amount;
@@ -384,16 +385,17 @@ pub fn hurt(
         entities.direct.as_ref().map(|d| &d.weapon),
     )
     .is_some();
-    // Paper disables vanilla's freezing and helmet factors here (`if (false && ...)`):
-    // they are modifiers inside its damage event, applied to the cooldown-reduced amount
-    // in [`deal`] (measured on the Paper 26.3 and 26.4 servers).
+    // The official server multiplies in the freezing and helmet factors here. Paper does
+    // not: they are modifiers inside its damage event, applied to the cooldown-reduced
+    // amount in [`deal`] (measured on the Paper 26.3 and 26.4 servers).
     let helmet =
         source.is_tagged(tags::DAMAGES_HELMET) && !ctx.equipment(EquipmentSlot::Head).is_empty();
+    // Paper clamps a NaN or infinite amount before the cooldown gate and its event.
     if !amount.is_finite() {
         amount = f32::MAX;
     }
     let hit = Hit {
-        raw,
+        amount,
         helmet,
         source_position,
     };
@@ -811,7 +813,7 @@ fn observe_damage(ctx: &mut dyn LivingCtx, source: &DamageSource, dealt: f32) {
 /// The amounts of a hurt past the gates.
 struct Hit {
     /// The amount clamped at 0 (Paper's `originalDamage` of the blocking).
-    raw: f32,
+    amount: f32,
     /// The helmet takes durability and a quarter off.
     helmet: bool,
     /// `getSourcePosition` (the raw position, else the direct entity's).
@@ -846,7 +848,7 @@ fn deal(
 ) -> Option<Applied> {
     // Paper gates on the raw amount (its hurtServer disables the freezing and helmet
     // factors before the gate); the official server gates on the factored amount.
-    let amount = hit.raw;
+    let amount = hit.amount;
     let cooldown = state.damage_cooldown > 10 && !source.is_tagged(tags::BYPASSES_COOLDOWN);
     if cooldown && amount <= state.last_hurt {
         return None;
@@ -1038,7 +1040,7 @@ fn deal_paper(
 
 /// Paper's `actuallyHurt(level, source, (float) event.getFinalDamage(), event)`: the
 /// helmet's and armor's durability from the event's partial sums, the blocking item's
-/// effects, then absorption, the health branch (`dmg > 0 || !human`) and, for a player
+/// effects, then absorption, the health branch (entered for damage above zero, and always for a non-player) and, for a player
 /// it left at zero, the duplicate blocked triggers. Returns the damage after the magic
 /// step, whether the blocking item broke, the absorbed share and the health damage.
 #[allow(
@@ -1759,6 +1761,7 @@ mod tests {
         sources: Vec<(EntityRef, SourceEntity)>,
         scoreboard_name: Option<&'static str>,
         silent: bool,
+        woken: bool,
     }
 
     impl TestCtx {
@@ -1777,6 +1780,7 @@ mod tests {
                 motion: Vec3::new(0.0, -0.0784, 0.0),
                 scoreboard_name: None,
                 silent: false,
+                woken: false,
                 sources: vec![
                     (
                         EntityRef::Player(ATTACKER),
@@ -1820,6 +1824,9 @@ mod tests {
     }
 
     impl LivingCtx for TestCtx {
+        fn stop_sleeping(&mut self) {
+            self.woken = true;
+        }
         fn entity_id(&self) -> i32 {
             VICTIM
         }
@@ -2239,6 +2246,52 @@ mod tests {
             )
             .hurt
         );
+    }
+
+    /// Paper's peaceful refusal comes before the wake, also for the snowball that 26.4
+    /// would let through at zero damage (the Paper 26.4 server leaves the sleeper asleep).
+    #[test]
+    fn peaceful_refuses_a_scaled_hit_before_the_wake() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let mut ctx = TestCtx::new();
+                ctx.sources
+                    .iter_mut()
+                    .find(|(entity, _)| *entity == EntityRef::Stored(STAND))
+                    .expect("the stand's source")
+                    .1
+                    .weapon = item("minecraft:snowball");
+                ctx.world.context().environment.difficulty = 0;
+                let thrown = by("minecraft:thrown", EntityRef::Stored(STAND));
+                let (outcome, _, events) = fresh(&mut ctx, &thrown, 3.0);
+                assert!(!outcome.hurt, "{version:?}");
+                assert!(events.is_empty(), "{version:?}: {events:?}");
+                assert!(!ctx.woken, "{version:?}");
+                ctx.world.context().environment.difficulty = 2;
+                fresh(&mut ctx, &thrown, 3.0);
+                assert!(ctx.woken, "{version:?}: the same hit wakes on normal");
+            });
+        }
+    }
+
+    /// Paper turns a NaN or infinite amount into the largest float before the cooldown
+    /// gate (only a negative amount becomes 0 before that).
+    #[test]
+    fn a_non_finite_amount_is_clamped_before_the_cooldown() {
+        for amount in [f32::NAN, f32::INFINITY] {
+            let mut ctx = TestCtx::new();
+            let mut state = LivingState::new_player();
+            let generic = DamageSource::of("minecraft:generic");
+            assert!(hurt(&mut state, &mut ctx, &generic, 5.0).hurt);
+            assert!(
+                hurt(&mut state, &mut ctx, &generic, amount).hurt,
+                "{amount}"
+            );
+            assert_eq!(state.last_hurt, f32::MAX, "{amount}");
+            assert_eq!(state.health, 0.0, "{amount}");
+        }
     }
 
     /// D23 (S21): 5, 5, 7 in one burst: one full hurt with its events, a refused one with
