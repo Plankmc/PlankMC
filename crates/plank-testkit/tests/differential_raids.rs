@@ -379,7 +379,7 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn raiders_join_a_running_raid() {
-    let tick_setup = setup().with_dimensions(FLAT_ALL);
+    let tick_setup = setup().with_dimensions(FLAT);
     differential_with(&tick_setup, "raids_join_a_running_raid", |lab| {
         Box::pin(joining_raiders_body(lab))
     });
@@ -389,15 +389,16 @@ fn raiders_join_a_running_raid() {
 #[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
 fn raiders_join_a_running_raid_26_4() {
     plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
-    let mut tick_setup = setup().with_dimensions(FLAT_ALL);
+    let mut tick_setup = setup().with_dimensions(FLAT);
     tick_setup.version = plank_data::GameVersion::V26_4;
     differential_with(&tick_setup, "raids_join_a_running_raid_26_4", |lab| {
         Box::pin(joining_raiders_body(lab))
     });
 }
 
-/// Flat levels for all three dimensions: a raider has to be able to leave the overworld.
-const FLAT_ALL: &str = "minecraft:flat_all_dimensions";
+/// The flat overworld with the nether and the end loaded too: a raider has to be able to
+/// leave the overworld.
+const FLAT: &str = "minecraft:flat";
 
 /// The raider kinds the scene summons; the ravager carries a pillager (`rider`).
 const JOINERS: [&str; 6] = [
