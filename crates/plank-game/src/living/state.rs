@@ -20,7 +20,7 @@ use crate::inventory::cooldowns::ItemCooldowns;
 use crate::inventory::use_state::UseState;
 
 /// The keys of the living state itself (the components own the others).
-pub const OWN_KEYS: [&str; 10] = [
+pub const OWN_KEYS: [&str; 13] = [
     "Health",
     "HurtTime",
     "DeathTime",
@@ -31,7 +31,23 @@ pub const OWN_KEYS: [&str; 10] = [
     "fall_distance",
     "invulnerable_time",
     "locator_bar_icon",
+    "entered_nether_pos",
+    "last_explosion_impact_pos",
+    RAID_OMEN_POSITION_KEY,
 ];
+
+/// Every key the living state owns in a player's file, those [`LivingState::write_nbt`] can
+/// emit and [`LivingState::from_nbt`] reads: a save takes each from the state, and removes the
+/// ones the state has no value for.
+pub fn saved_keys() -> impl Iterator<Item = &'static str> {
+    OWN_KEYS
+        .into_iter()
+        .chain([crate::attribute::map::KEY, super::effects::KEY])
+        .chain(super::food::KEYS)
+        .chain(super::experience::KEYS)
+        .chain(super::respawn::KEYS)
+        .chain([super::impulse::IMPACT_KEY, super::impulse::GRACE_KEY])
+}
 
 /// `LivingEntity`'s state (and `Player`'s parts of it); see the module documentation.
 #[derive(Debug, Clone, PartialEq)]
@@ -398,6 +414,7 @@ impl Default for LivingState {
 #[allow(clippy::float_cmp, reason = "exact stored values")]
 mod tests {
     use super::*;
+    use crate::living::impulse::{GRACE_KEY, IMPACT_KEY};
 
     /// D22: the own keys round-trip with vanilla's types; `TicksFrozen` and
     /// `invulnerable_time` only when positive; the health is clamped to the maximum.
@@ -437,6 +454,89 @@ mod tests {
         high.insert("Health", Tag::Float(40.0));
         assert_eq!(LivingState::from_nbt(&high).health, 20.0);
         assert_eq!(LivingState::from_nbt(&Compound::new()).health, 20.0);
+    }
+
+    /// A state with every optional value set writes exactly [`saved_keys`], and each of those
+    /// keys is read back: without it the state written again differs.
+    #[test]
+    fn saved_keys_are_the_keys_written_and_read() {
+        let mut nbt = Compound::new();
+        nbt.insert("Health", Tag::Float(13.0));
+        for key in ["HurtTime", "DeathTime", "Fire", "Air"] {
+            nbt.insert(key, Tag::Short(7));
+        }
+        for key in [
+            "TicksFrozen",
+            "invulnerable_time",
+            "foodLevel",
+            "foodTickTimer",
+        ] {
+            nbt.insert(key, Tag::Int(3));
+        }
+        for key in ["XpLevel", "XpTotal", "XpSeed", "Score", GRACE_KEY] {
+            nbt.insert(key, Tag::Int(5));
+        }
+        for key in [
+            "AbsorptionAmount",
+            "foodSaturationLevel",
+            "foodExhaustionLevel",
+            "XpP",
+        ] {
+            nbt.insert(key, Tag::Float(0.5));
+        }
+        nbt.insert("fall_distance", Tag::Double(1.5));
+        let position = Tag::List(vec![Tag::Double(1.0), Tag::Double(2.0), Tag::Double(3.0)]);
+        for key in [
+            "entered_nether_pos",
+            "last_explosion_impact_pos",
+            IMPACT_KEY,
+        ] {
+            nbt.insert(key, position.clone());
+        }
+        nbt.insert(RAID_OMEN_POSITION_KEY, Tag::IntArray(vec![1, 2, 3]));
+        nbt.insert(
+            "locator_bar_icon",
+            Compound::new()
+                .with("style", "minecraft:default")
+                .with("color", 255),
+        );
+        let place = Compound::new()
+            .with("dimension", "minecraft:overworld")
+            .with("pos", Tag::IntArray(vec![4, 5, 6]));
+        nbt.insert("respawn", Tag::Compound(place.clone()));
+        nbt.insert("LastDeathLocation", Tag::Compound(place));
+        nbt.insert(
+            "attributes",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:max_health")
+                    .with("base", 30.0),
+            )]),
+        );
+        nbt.insert(
+            "active_effects",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:speed")
+                    .with("duration", 100),
+            )]),
+        );
+        let written = |from: &Compound| {
+            let mut out = Compound::new();
+            LivingState::from_nbt(from).write_nbt(&mut out);
+            out
+        };
+        let full = written(&nbt);
+        let mut emitted: Vec<&str> = full.iter().map(|(key, _)| key).collect();
+        let mut listed: Vec<&str> = saved_keys().collect();
+        emitted.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(emitted, listed);
+        for key in saved_keys() {
+            let mut without = full.clone();
+            without.remove(key);
+            assert_ne!(written(&without), full, "{key} is not read");
+        }
     }
 
     /// D22: the kill credit lasts 100 ticks.

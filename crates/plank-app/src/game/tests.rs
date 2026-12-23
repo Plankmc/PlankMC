@@ -46,6 +46,8 @@ mod living_save;
 mod movement;
 /// What a caught panic leaves behind across levels.
 mod panic;
+/// The keys a player's living state owns, through a save and load.
+mod living_save;
 /// Joins and the chunk lifecycle on a server paused because it is empty.
 mod paused_join;
 /// A tamed animal's death tells its owner.

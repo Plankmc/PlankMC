@@ -53,6 +53,7 @@ const MOB_KEYS: &[&str] = &[
     "PersistenceRequired",
     "drop_chances",
     "leash",
+    "locator_bar_icon",
     "home_radius",
     "home_pos",
     "LeftHanded",
