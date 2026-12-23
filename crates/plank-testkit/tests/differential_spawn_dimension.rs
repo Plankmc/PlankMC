@@ -429,8 +429,6 @@ fn run(
 
 /// Differences the scene shows but does not judge, as `(step, row)` parts.
 const KNOWN: &[(&str, &str)] = &[
-    // The success message's text is another package's (fix/client-state-2).
-    ("setworldspawn", "reply to execute"),
     // On its import of a vanilla world, Paper searches a spawn for the levels the world
     // spawn is not in; Plank writes them not initialised and leaves the search to Paper.
     ("vanilla nether: open", "stored overworld overrides"),
