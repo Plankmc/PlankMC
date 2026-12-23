@@ -1,14 +1,16 @@
 //! What the Paper, Spigot and Bukkit files of a server ask for that Plank does not do.
 //!
-//! Nothing here changes how the server runs. A setting is listed only when its value differs
-//! both from Paper's default and from what Plank does.
+//! Nothing here changes how the server runs. Every value of the files is compared with the one
+//! Paper writes by default (`defaults/`), and a setting is listed only when it differs both
+//! from that default and from what Plank does. Keys Paper does not write are not looked at,
+//! except the entries of the sections an administrator fills in.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use plank_data::game_version::GameVersion;
 
-use crate::yaml::{self, Node};
+use crate::yaml::{self, Kind, Node};
 use crate::{NetherCeilingHeight, PlankConfig, paper};
 
 /// What the server does for settings it takes from its own files.
@@ -69,507 +71,443 @@ impl fmt::Display for IgnoredReport {
     }
 }
 
-/// How a value is compared with the default and with what Plank does.
-#[derive(Clone)]
-enum Rule {
-    Switch {
-        default: bool,
-        ours: bool,
-    },
-    /// A number; `default` as a word and negative numbers stand for the default.
-    Number {
-        default: f64,
-        ours: f64,
-    },
-    /// A number whose default is the word `default`.
-    Unset {
-        ours: f64,
-    },
-    /// A seed, which may be negative; `None` when the default is the word `default`.
-    Seed(Option<i64>),
-    Word {
-        default: &'static str,
-        ours: String,
-    },
-    /// A section or list that is empty by default.
-    Entries,
-    /// A key that is absent by default.
-    Present,
+/// The kinds of file, each with its own defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// `paper-global.yml`.
+    Global,
+    /// `paper-world-defaults.yml` and each `paper-world.yml`.
+    World,
+    /// `spigot.yml`.
+    Spigot,
+    /// `bukkit.yml`.
+    Bukkit,
 }
 
-impl Rule {
-    #[allow(clippy::float_cmp)] // configured values are compared as written
-    fn differs(&self, node: &Node) -> bool {
+impl Source {
+    fn defaults(self) -> &'static str {
         match self {
-            Self::Switch { default, ours } => node
-                .truth()
-                .is_some_and(|value| value != *default && value != *ours),
-            Self::Number { default, ours } => node
-                .number()
-                .is_some_and(|value| value >= 0.0 && value != *default && value != *ours),
-            Self::Unset { ours } => node
-                .number()
-                .is_some_and(|value| value >= 0.0 && value != *ours),
-            Self::Seed(default) => node.integer().is_some_and(|value| Some(value) != *default),
-            Self::Word { default, ours } => match node {
-                Node::Scalar { text, .. } => text != default && text != ours,
-                _ => false,
-            },
-            Self::Entries => match node {
-                Node::Map(entries) => !entries.is_empty(),
-                Node::Seq(items) => !items.is_empty(),
-                _ => false,
-            },
-            Self::Present => !matches!(node, Node::Null),
+            Self::Global => include_str!("defaults/paper-global.yml"),
+            Self::World => include_str!("defaults/paper-world.yml"),
+            Self::Spigot => include_str!("defaults/spigot.yml"),
+            Self::Bukkit => include_str!("defaults/bukkit.yml"),
         }
     }
-}
 
-/// One key to look at. `*` in `key` stands for every entry of a section.
-struct Check {
-    key: String,
-    rule: Rule,
-    effect: &'static str,
-    terrain: bool,
-}
-
-fn check(key: impl Into<String>, rule: Rule, effect: &'static str) -> Check {
-    Check {
-        key: key.into(),
-        rule,
-        effect,
-        terrain: false,
+    /// Whether Bukkit's reader takes the file, where a dotted key is a path.
+    fn dotted(self) -> bool {
+        matches!(self, Self::Spigot | Self::Bukkit)
     }
 }
 
-fn terrain(key: impl Into<String>, rule: Rule, effect: &'static str) -> Check {
-    Check {
-        terrain: true,
-        ..check(key, rule, effect)
-    }
-}
+/// Sections an administrator adds entries to: an entry Paper does not write is a setting.
+const OPEN_SECTIONS: [&str; 14] = [
+    "anticheat.obfuscation.items.model-overrides",
+    "attributes.overrides",
+    "chunks.entity-per-chunk-save-limit",
+    "entities.behavior.door-breaking-difficulty",
+    "entities.spawning.alt-item-despawn-rate.items",
+    "entities.spawning.despawn-time",
+    "feature-seeds.features",
+    "packet-limiter.overrides",
+    "stats.forced-custom-stat-values",
+    "stats.forced-stats",
+    "structure-seeds.structure-sets",
+    "tick-rates.behavior",
+    "tick-rates.sensor",
+    "world-generators",
+];
 
-/// A switch whose Paper default is also what Plank does.
-fn fixed(default: bool) -> Rule {
-    Rule::Switch {
-        default,
-        ours: default,
-    }
-}
+const STRUCTURE_SETS: &str = "structure-seeds.structure-sets.";
 
-/// A number whose Paper default is also what Plank does.
-fn same(default: f64) -> Rule {
-    Rule::Number {
-        default,
-        ours: default,
-    }
-}
-
-const SEED: &str = "the custom seed is ignored, the vanilla one is used";
-const CAPS: &str = "the vanilla mob caps are used";
-const RATE: &str = "mobs spawn at the vanilla rate";
-
-/// Spigot's `seed-<name>`, the structure set 26.4 files it under, and the vanilla value.
-/// Mineshafts and strongholds have none.
-const STRUCTURE_SEEDS: [(&str, &str, Option<i64>); 21] = [
-    ("village", "villages", Some(10_387_312)),
-    ("desert", "desert_pyramids", Some(14_357_617)),
-    ("igloo", "igloos", Some(14_357_618)),
-    ("jungle", "jungle_temples", Some(14_357_619)),
-    ("swamp", "swamp_huts", Some(14_357_620)),
-    ("monument", "ocean_monuments", Some(10_387_313)),
-    ("shipwreck", "shipwrecks", Some(165_745_295)),
-    ("ocean", "ocean_ruins", Some(14_357_621)),
-    ("outpost", "pillager_outposts", Some(165_745_296)),
-    ("endcity", "end_cities", Some(10_387_313)),
-    ("nether", "nether_complexes", Some(30_084_232)),
-    ("mansion", "woodland_mansions", Some(10_387_319)),
-    ("fossil", "nether_fossils", Some(14_357_921)),
-    ("portal", "ruined_portals", Some(34_222_645)),
-    ("ancientcity", "ancient_cities", Some(20_083_232)),
-    ("trailruins", "trail_ruins", Some(83_469_867)),
-    ("trialchambers", "trial_chambers", Some(94_251_327)),
-    ("abandonedcamp", "abandoned_camp", Some(91_231_127)),
-    ("buriedtreasure", "buried_treasures", Some(10_387_320)),
-    ("mineshaft", "mineshafts", None),
-    ("stronghold", "strongholds", None),
+/// The vanilla seed of each structure set, which also changes nothing. Mineshafts and
+/// strongholds have none.
+const STRUCTURE_SEEDS: [(&str, i64); 19] = [
+    ("villages", 10_387_312),
+    ("desert_pyramids", 14_357_617),
+    ("igloos", 14_357_618),
+    ("jungle_temples", 14_357_619),
+    ("swamp_huts", 14_357_620),
+    ("ocean_monuments", 10_387_313),
+    ("shipwrecks", 165_745_295),
+    ("ocean_ruins", 14_357_621),
+    ("pillager_outposts", 165_745_296),
+    ("end_cities", 10_387_313),
+    ("nether_complexes", 30_084_232),
+    ("woodland_mansions", 10_387_319),
+    ("nether_fossils", 14_357_921),
+    ("ruined_portals", 34_222_645),
+    ("ancient_cities", 20_083_232),
+    ("trail_ruins", 83_469_867),
+    ("trial_chambers", 94_251_327),
+    ("abandoned_camp", 91_231_127),
+    ("buried_treasures", 10_387_320),
 ];
 
 const SLIME_SEED: i64 = 987_234_911;
+const THROTTLE_MS: f64 = 4000.0;
 
-/// The mob categories: the name in Paper's files, in `bukkit.yml`'s `spawn-limits` and
-/// `ticks-per`, and the vanilla cap and interval.
-const CATEGORIES: [(&str, &str, &str, f64, f64); 7] = [
-    ("monster", "monsters", "monster-spawns", 70.0, 1.0),
-    ("creature", "animals", "animal-spawns", 10.0, 400.0),
-    ("water_creature", "water-animals", "water-spawns", 5.0, 1.0),
-    (
-        "water_ambient",
-        "water-ambient",
-        "water-ambient-spawns",
-        20.0,
-        1.0,
-    ),
-    (
-        "underground_water_creature",
-        "water-underground-creature",
-        "water-underground-creature-spawns",
-        5.0,
-        1.0,
-    ),
-    ("axolotls", "axolotls", "axolotl-spawns", 5.0, 1.0),
-    ("ambient", "ambient", "ambient-spawns", 15.0, 1.0),
-];
+const SEED: &str = "the custom seed is ignored, the vanilla one is used";
+const GENERATOR: &str = "plugin generators do not run, the world is generated as vanilla";
 
-fn ceiling(config: &PlankConfig) -> String {
-    match config.portals.nether_ceiling_void_damage_height {
-        NetherCeilingHeight::Disabled => "disabled".to_owned(),
-        NetherCeilingHeight::Height(height) => height.to_string(),
+fn scalar(value: &dyn fmt::Display, kind: Kind) -> Node {
+    Node::Scalar {
+        text: value.to_string(),
+        kind,
     }
 }
 
-fn proxied(config: &PlankConfig) -> bool {
-    config.effective_velocity_enabled() || config.effective_bungee_enabled()
+/// A name without the namespace Paper may or may not write.
+fn plain(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
-/// `paper-global.yml`.
-fn global_checks(config: &PlankConfig, ours: &EffectiveSettings) -> Vec<Check> {
-    let mut checks = vec![
-        check(
-            "misc.enable-nether",
-            Rule::Switch {
-                default: true,
-                ours: ours.allow_nether,
-            },
-            "the nether is loaded; set allow-nether in server.properties",
-        ),
-        check(
-            "misc.enable-end",
-            Rule::Switch {
-                default: true,
-                ours: ours.allow_end,
-            },
-            "the end is loaded; set [levels] allow-end in plank.toml",
-        ),
-        check(
-            "misc.below-zero-generation-in-existing-chunks",
-            fixed(true),
-            "old chunks are still extended below y 0",
-        ),
-        check(
-            "anticheat.obfuscation.items.enable-item-obfuscation",
-            fixed(false),
-            "the extra item obfuscation is not applied",
-        ),
-        check(
-            "anticheat.moved-wrongly-threshold",
-            same(0.0625),
-            "movement is checked with the vanilla limit",
-        ),
-        check(
-            "anticheat.moved-too-quickly-multiplier",
-            same(10.0),
-            "movement is checked with the vanilla limit",
-        ),
-        check(
-            "packet-limiter.all-packets.interval",
-            same(7.0),
-            "packets are limited at Paper's default rate",
-        ),
-        check(
-            "packet-limiter.all-packets.max-packet-rate",
-            same(500.0),
-            "packets are limited at Paper's default rate",
-        ),
-    ];
-    for block in ["noteblock", "tripwire", "chorus-plant", "mushroom-block"] {
-        checks.push(check(
-            format!("block-updates.disable-{block}-updates"),
-            fixed(false),
-            "these blocks still update",
-        ));
-    }
-    if !proxied(config) {
-        checks.push(check(
-            "misc.connection-throttle",
-            throttle(config),
-            "set [network] connection-throttle in plank.toml",
-        ));
-    }
-    checks
+/// The entry `name` of a section of the defaults, namespaced or not.
+fn named<'d>(section: &'d Node, name: &str) -> Option<&'d Node> {
+    section
+        .get(name)
+        .or_else(|| section.get(&format!("minecraft:{name}")))
 }
 
-fn throttle(config: &PlankConfig) -> Rule {
-    #[allow(clippy::cast_precision_loss)]
-    let ours = config.network.connection_throttle as f64;
-    Rule::Number {
-        default: 4000.0,
-        ours,
-    }
-}
-
-/// `paper-world-defaults.yml` and each `paper-world.yml`.
-fn world_checks(config: &PlankConfig, ours: &EffectiveSettings) -> Vec<Check> {
-    let mut checks = vec![
-        check(
-            "anticheat.anti-xray.enabled",
-            fixed(false),
-            "anti-xray is NOT active: players are sent the hidden ores",
-        ),
-        terrain(
-            "feature-seeds.generate-random-seeds-for-all",
-            fixed(false),
-            "features are placed with the vanilla seeds",
-        ),
-        terrain("feature-seeds.features", Rule::Entries, SEED),
-        terrain(
-            "structure-seeds.generate-random-seeds-for-all",
-            fixed(false),
-            "structures are placed with the vanilla seeds",
-        ),
-        terrain(
-            "environment.generate-flat-bedrock",
-            fixed(false),
-            "new chunks get the vanilla rough bedrock",
-        ),
-        terrain(
-            "environment.fix-missing-tree-snow",
-            fixed(false),
-            "new chunks are generated without this fix",
-        ),
-        check(
-            "environment.nether-ceiling-void-damage-height",
-            Rule::Word {
-                default: "disabled",
-                ours: ceiling(config),
-            },
-            "set [portals] nether-ceiling-void-damage-height in plank.toml",
-        ),
-        check(
-            "command-blocks.permissions-level",
-            Rule::Number {
-                default: 2.0,
-                ours: f64::from(config.command_blocks.permissions_level),
-            },
-            "set [command-blocks] permissions-level in plank.toml",
-        ),
-        check(
-            "chunks.view-distance",
-            Rule::Unset {
-                ours: f64::from(ours.view_distance),
-            },
-            "every world uses view-distance of server.properties",
-        ),
-        check(
-            "chunks.simulation-distance",
-            Rule::Unset {
-                ours: f64::from(ours.simulation_distance),
-            },
-            "every world uses simulation-distance of server.properties",
-        ),
-    ];
-    checks.extend(spawning_checks(config));
-    for (_, set, vanilla) in STRUCTURE_SEEDS {
-        checks.push(terrain(
-            format!("structure-seeds.structure-sets.minecraft:{set}"),
-            Rule::Seed(vanilla),
-            SEED,
-        ));
-    }
-    checks
-}
-
-/// The mob spawning keys of the two world files.
-fn spawning_checks(config: &PlankConfig) -> Vec<Check> {
-    let mut checks = vec![
-        check(
-            "entities.spawning.per-player-mob-spawns",
-            fixed(true),
-            "mob caps are counted per player",
-        ),
-        check(
-            "entities.spawning.count-all-mobs-for-spawning",
-            fixed(false),
-            "only naturally spawned mobs count towards the caps",
-        ),
-        check(
-            "entities.spawning.mob-spawn-range",
-            same(8.0),
-            "mobs spawn within the default range",
-        ),
-        check(
-            "entities.spawning.monster-spawn-max-light-level",
-            Rule::Unset { ours: -1.0 },
-            "monsters spawn at the vanilla light level",
-        ),
-        check(
-            "entities.spawning.all-chunks-are-slime-chunks",
-            fixed(false),
-            "only the vanilla slime chunks spawn slimes",
-        ),
-        check(
-            "entities.spawning.slime-chunk-seed",
-            Rule::Seed(Some(SLIME_SEED)),
-            "slime chunks use the default seed",
-        ),
-        check(
-            "entities.behavior.pillager-patrols.disable",
-            fixed(false),
-            "pillager patrols still spawn",
-        ),
-        check(
-            "entities.spawning.portal-zombified-piglins.enabled",
-            Rule::Switch {
-                default: true,
-                ours: config.portals.enable_zombie_pigmen_portal_spawns,
-            },
-            "set [portals] enable-zombie-pigmen-portal-spawns in plank.toml",
-        ),
-    ];
-    for bound in ["hard", "soft"] {
-        checks.push(check(
-            format!("entities.spawning.despawn-ranges.*.{bound}"),
-            Rule::Unset { ours: -1.0 },
-            "mobs despawn at the vanilla distances",
-        ));
-    }
-    for (name, _, _, cap, interval) in CATEGORIES {
-        checks.push(check(
-            format!("entities.spawning.spawn-limits.{name}"),
-            same(cap),
-            CAPS,
-        ));
-        checks.push(check(
-            format!("entities.spawning.ticks-per-spawn.{name}"),
-            same(interval),
-            RATE,
-        ));
-    }
-    checks
-}
-
-/// `spigot.yml`.
-fn spigot_checks(config: &PlankConfig, ours: &EffectiveSettings) -> Vec<Check> {
-    let mut checks = vec![
-        check(
-            "settings.moved-wrongly-threshold",
-            same(0.0625),
-            "movement is checked with the vanilla limit",
-        ),
-        check(
-            "settings.moved-too-quickly-multiplier",
-            same(10.0),
-            "movement is checked with the vanilla limit",
-        ),
-        check(
-            "world-settings.*.view-distance",
-            Rule::Unset {
-                ours: f64::from(ours.view_distance),
-            },
-            "every world uses view-distance of server.properties",
-        ),
-        check(
-            "world-settings.*.simulation-distance",
-            Rule::Unset {
-                ours: f64::from(ours.simulation_distance),
-            },
-            "every world uses simulation-distance of server.properties",
-        ),
-        check(
-            "world-settings.*.mob-spawn-range",
-            same(8.0),
-            "mobs spawn within the default range",
-        ),
-        check(
-            "world-settings.*.enable-zombie-pigmen-portal-spawns",
-            Rule::Switch {
-                default: true,
-                ours: config.portals.enable_zombie_pigmen_portal_spawns,
-            },
-            "set [portals] enable-zombie-pigmen-portal-spawns in plank.toml",
-        ),
-        check(
-            "world-settings.*.below-zero-generation-in-existing-chunks",
-            fixed(true),
-            "old chunks are still extended below y 0",
-        ),
-        check(
-            "world-settings.*.seed-slime",
-            Rule::Seed(Some(SLIME_SEED)),
-            "slime chunks use the default seed",
-        ),
-    ];
-    for (name, _, vanilla) in STRUCTURE_SEEDS {
-        checks.push(terrain(
-            format!("world-settings.*.seed-{name}"),
-            Rule::Seed(vanilla),
-            SEED,
-        ));
-    }
-    checks
-}
-
-/// `bukkit.yml`.
-fn bukkit_checks(config: &PlankConfig, ours: &EffectiveSettings) -> Vec<Check> {
-    let mut checks = vec![
-        check(
-            "settings.allow-end",
-            Rule::Switch {
-                default: true,
-                ours: ours.allow_end,
-            },
-            "the end is loaded; set [levels] allow-end in plank.toml",
-        ),
-        terrain(
-            "worlds.*.generator",
-            Rule::Present,
-            "plugin generators do not run, the world is generated as vanilla",
-        ),
-        terrain(
-            "worlds.*.biome-provider",
-            Rule::Present,
-            "plugin biome providers do not run, biomes are vanilla",
-        ),
-    ];
-    if !proxied(config) {
-        checks.push(check(
-            "settings.connection-throttle",
-            throttle(config),
-            "set [network] connection-throttle in plank.toml",
-        ));
-    }
-    for (_, limit, ticks, cap, interval) in CATEGORIES {
-        checks.push(check(format!("spawn-limits.{limit}"), same(cap), CAPS));
-        checks.push(check(format!("ticks-per.{ticks}"), same(interval), RATE));
-    }
-    checks
-}
-
-/// Every value of `node` at `parts`, with the path that reaches it.
-fn find<'a>(
-    node: &'a Node,
-    parts: &[&str],
-    path: &mut Vec<&'a str>,
-    found: &mut Vec<(String, &'a Node)>,
-) {
-    let Some((part, rest)) = parts.split_first() else {
-        found.push((path.join("."), node));
-        return;
-    };
-    let Node::Map(entries) = node else {
-        return;
-    };
-    for (key, value) in entries {
-        if *part == "*" || key == part {
-            path.push(key);
-            find(value, rest, path, found);
-            path.pop();
+/// Whether `node` says what `default` says, as Paper reads the two.
+#[allow(clippy::float_cmp)] // configured values are compared as written
+fn same(node: &Node, default: &Node) -> bool {
+    match (node, default) {
+        // An empty value leaves Paper's default.
+        (Node::Null, _) => true,
+        (Node::Seq(items), Node::Seq(defaults)) => {
+            items.len() == defaults.len()
+                && items
+                    .iter()
+                    .zip(defaults)
+                    .all(|(item, default)| same(item, default))
         }
+        (
+            Node::Scalar { text, .. },
+            Node::Scalar {
+                text: expected,
+                kind,
+            },
+        ) => {
+            if *kind == Kind::Bool {
+                // A value that is no switch is an error Paper answers with the default.
+                return node
+                    .truth()
+                    .is_none_or(|value| Some(value) == default.truth());
+            }
+            if let Some(expected) = default.number() {
+                return match node.number() {
+                    Some(value) => value == expected,
+                    None => text == "default",
+                };
+            }
+            // Paper takes its choices in any case.
+            if expected
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b == b'_')
+            {
+                text.eq_ignore_ascii_case(expected)
+            } else {
+                plain(text) == plain(expected)
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Keys where Paper reads a negative number as "the default".
+fn negative_is_default(key: &str) -> bool {
+    key.starts_with("entities.spawning.spawn-limits.")
+        || key.starts_with("entities.spawning.ticks-per-spawn.")
+        || (key.starts_with("ticks-per.") && key.ends_with("-spawns"))
+        || matches!(
+            key,
+            "entities.spawning.monster-spawn-max-light-level"
+                | "entities.spawning.skeleton-horse-thunder-spawn-chance"
+                | "entities.behavior.zombie-villager-infection-chance"
+        )
+}
+
+/// Whether `node` is one of the other spellings of the default at `key`.
+fn spells_default(key: &str, node: &Node) -> bool {
+    let Some(value) = node.number() else {
+        return false;
+    };
+    if key.ends_with("view-distance") || key.ends_with("simulation-distance") {
+        return value <= 0.0;
+    }
+    if key.starts_with("world-settings.*.growth.") {
+        return value == 0.0;
+    }
+    value < 0.0 && negative_is_default(key)
+}
+
+/// What the server does for a key it takes from its own files.
+fn followed(key: &str, config: &PlankConfig, ours: &EffectiveSettings) -> Option<Node> {
+    let switch = |on: bool| scalar(&on, Kind::Bool);
+    let number = |value: i64| scalar(&value, Kind::Int);
+    let portals = &config.portals;
+    Some(match key {
+        "misc.enable-nether" => switch(ours.allow_nether),
+        "misc.enable-end" | "settings.allow-end" => switch(ours.allow_end),
+        "chunks.view-distance" | "world-settings.*.view-distance" => {
+            number(ours.view_distance.into())
+        }
+        "chunks.simulation-distance" | "world-settings.*.simulation-distance" => {
+            number(ours.simulation_distance.into())
+        }
+        "world-settings.*.enable-zombie-pigmen-portal-spawns"
+        | "entities.spawning.portal-zombified-piglins.enabled" => {
+            switch(portals.enable_zombie_pigmen_portal_spawns)
+        }
+        "entities.behavior.nerf-pigmen-from-nether-portals"
+        | "entities.spawning.portal-zombified-piglins.nerf" => {
+            switch(portals.nerf_pigmen_from_nether_portals)
+        }
+        "misc.disable-end-credits" => switch(portals.disable_end_credits),
+        "environment.portal-search-radius" => number(portals.portal_search_radius.into()),
+        "environment.portal-create-radius" => number(portals.portal_create_radius.into()),
+        "environment.portal-search-vanilla-dimension-scaling" => {
+            switch(portals.portal_search_vanilla_dimension_scaling)
+        }
+        "environment.nether-ceiling-void-damage-height" => {
+            match portals.nether_ceiling_void_damage_height {
+                NetherCeilingHeight::Disabled => scalar(&"disabled", Kind::Text),
+                NetherCeilingHeight::Height(height) => number(height.into()),
+            }
+        }
+        "environment.max-block-ticks" => number(config.ticks.max_block_ticks.get().into()),
+        "environment.max-fluid-ticks" => number(config.ticks.max_fluid_ticks.get().into()),
+        "command-blocks.permissions-level" => {
+            number(config.command_blocks.permissions_level.into())
+        }
+        // Paper also writes this seed as "default".
+        "entities.spawning.slime-chunk-seed" => number(SLIME_SEED),
+        _ => return None,
+    })
+}
+
+/// The value of an entry of an open section that would change nothing.
+fn entry_default(key: &str) -> Option<Node> {
+    if let Some(set) = key.strip_prefix(STRUCTURE_SETS) {
+        return STRUCTURE_SEEDS
+            .iter()
+            .find(|(name, _)| *name == set)
+            .map(|(_, seed)| scalar(seed, Kind::Int));
+    }
+    if key.starts_with("chunks.entity-per-chunk-save-limit.") {
+        return Some(scalar(&-1, Kind::Int));
+    }
+    key.starts_with("entities.spawning.despawn-time.")
+        .then(|| scalar(&"disabled", Kind::Text))
+}
+
+/// What the server does instead of the setting at `key`, and whether new terrain differs.
+fn effect(key: &str) -> (&'static str, bool) {
+    let key = key.strip_prefix("world-settings.*.").unwrap_or(key);
+    let text = match key {
+        "anticheat.anti-xray.enabled" => {
+            "anti-xray is NOT active: players are sent the hidden ores"
+        }
+        "seed-slime" | "entities.spawning.slime-chunk-seed" => "slime chunks use the default seed",
+        "environment.generate-flat-bedrock" => {
+            return ("new chunks get the vanilla rough bedrock", true);
+        }
+        "environment.fix-missing-tree-snow" => {
+            return ("new chunks are generated without this fix", true);
+        }
+        _ if key.starts_with("seed-")
+            || key.starts_with("structure-seeds.")
+            || key.starts_with("feature-seeds.") =>
+        {
+            return (SEED, true);
+        }
+        _ if key.starts_with("world-generators.") || key.starts_with("worlds.") => {
+            return (GENERATOR, true);
+        }
+        "misc.enable-nether" => "the nether is loaded; set allow-nether in server.properties",
+        "misc.enable-end" | "settings.allow-end" => {
+            "the end is loaded; set [levels] allow-end in plank.toml"
+        }
+        "misc.connection-throttle" | "settings.connection-throttle" => {
+            "set [network] connection-throttle in plank.toml"
+        }
+        "command-blocks.permissions-level" => {
+            "set [command-blocks] permissions-level in plank.toml"
+        }
+        "environment.max-block-ticks" | "environment.max-fluid-ticks" => {
+            "set [ticks] in plank.toml"
+        }
+        "environment.nether-ceiling-void-damage-height"
+        | "environment.portal-search-radius"
+        | "environment.portal-create-radius"
+        | "environment.portal-search-vanilla-dimension-scaling"
+        | "misc.disable-end-credits"
+        | "enable-zombie-pigmen-portal-spawns"
+        | "entities.spawning.portal-zombified-piglins.enabled"
+        | "entities.spawning.portal-zombified-piglins.nerf"
+        | "entities.behavior.nerf-pigmen-from-nether-portals" => "set [portals] in plank.toml",
+        "view-distance" | "chunks.view-distance" => {
+            "every world uses view-distance of server.properties"
+        }
+        "simulation-distance" | "chunks.simulation-distance" => {
+            "every world uses simulation-distance of server.properties"
+        }
+        _ if key.starts_with("entities.spawning.spawn-limits.")
+            || key.starts_with("spawn-limits.") =>
+        {
+            "the vanilla mob caps are used"
+        }
+        _ if key.starts_with("entities.spawning.ticks-per-spawn.")
+            || (key.starts_with("ticks-per.") && key.ends_with("-spawns")) =>
+        {
+            "mobs spawn at the vanilla rate"
+        }
+        _ if key.starts_with("packet-limiter.") => "packets are limited at Paper's default rate",
+        _ => "not applied",
+    };
+    (text, false)
+}
+
+/// The comparison of one file with its defaults.
+struct Walk<'a> {
+    source: Source,
+    file: String,
+    config: &'a PlankConfig,
+    ours: &'a EffectiveSettings,
+    report: &'a mut IgnoredReport,
+    /// The keys down to the value being looked at, as the file writes them.
+    shown: Vec<String>,
+    /// The same without namespaces and with `*` for the name of a world.
+    keys: Vec<String>,
+}
+
+impl Walk<'_> {
+    fn section(&mut self, node: &Node, default: &Node) {
+        match (node, default) {
+            (Node::Map(entries), Node::Map(_)) => {
+                for (name, value) in entries {
+                    let per_world = self.source == Source::Spigot
+                        && self.keys.last().is_some_and(|key| key == "world-settings");
+                    let key = if per_world { "*" } else { plain(name) };
+                    let known = if per_world {
+                        default.get("default")
+                    } else if self.source.dotted() {
+                        key.split('.').try_fold(default, named)
+                    } else {
+                        named(default, key)
+                    };
+                    let open = known.is_none() && self.in_open_section();
+                    self.shown.push(name.clone());
+                    self.keys.push(key.to_owned());
+                    if let Some(known) = known {
+                        self.section(value, known);
+                    } else if open {
+                        self.entry(value);
+                    }
+                    self.shown.pop();
+                    self.keys.pop();
+                }
+            }
+            // A range written as `horizontal` and `vertical` instead of one value.
+            (Node::Map(entries), Node::Scalar { .. }) => {
+                for (name, value) in entries {
+                    self.shown.push(name.clone());
+                    self.keys.push(name.clone());
+                    self.section(value, default);
+                    self.shown.pop();
+                    self.keys.pop();
+                }
+            }
+            // A single value where a section belongs says nothing.
+            (_, Node::Map(_)) => {}
+            _ => {
+                let key = self.keys.join(".");
+                if self.differs(&key, node, default) {
+                    self.list(&key);
+                }
+            }
+        }
+    }
+
+    fn in_open_section(&self) -> bool {
+        let parent = self.keys.join(".");
+        OPEN_SECTIONS.iter().any(|section| {
+            parent
+                .strip_prefix(section)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    }
+
+    /// An entry Paper does not write by itself.
+    fn entry(&mut self, node: &Node) {
+        let key = self.keys.join(".");
+        let changes = match entry_default(&key) {
+            Some(default) => !same(node, &default),
+            None => !matches!(node, Node::Null),
+        };
+        if changes {
+            self.list(&key);
+        }
+    }
+
+    #[allow(clippy::float_cmp)] // configured values are compared as written
+    fn differs(&self, key: &str, node: &Node, default: &Node) -> bool {
+        if matches!(
+            key,
+            "misc.connection-throttle" | "settings.connection-throttle"
+        ) {
+            // Behind a proxy neither server throttles; 0 and below switch the throttle off.
+            #[allow(clippy::cast_precision_loss)]
+            let ours = self.config.network.connection_throttle.max(0) as f64;
+            let proxied =
+                self.config.effective_velocity_enabled() || self.config.effective_bungee_enabled();
+            return !proxied
+                && node
+                    .number()
+                    .map(|value| value.max(0.0))
+                    .is_some_and(|value| value != THROTTLE_MS && value != ours);
+        }
+        if same(node, default) || spells_default(key, node) {
+            return false;
+        }
+        followed(key, self.config, self.ours).is_none_or(|ours| !same(node, &ours))
+    }
+
+    fn list(&mut self, key: &str) {
+        let (effect, terrain) = effect(key);
+        self.report.new_terrain_differs |= terrain;
+        self.report.settings.push(IgnoredSetting {
+            file: self.file.clone(),
+            key: self.shown.join("."),
+            effect,
+        });
+    }
+
+    /// The world generators of `bukkit.yml`, which Paper writes no default for.
+    fn generators(&mut self, root: &Node) {
+        let Some(Node::Map(worlds)) = root.get("worlds") else {
+            return;
+        };
+        for (world, settings) in worlds {
+            for name in ["generator", "biome-provider"] {
+                if settings
+                    .get(name)
+                    .is_some_and(|value| !matches!(value, Node::Null))
+                {
+                    self.shown = vec!["worlds".to_owned(), world.clone(), name.to_owned()];
+                    self.list("worlds.*");
+                }
+            }
+        }
+        self.shown.clear();
     }
 }
 
 struct Scan<'a> {
     server_dir: &'a Path,
+    config: &'a PlankConfig,
+    ours: &'a EffectiveSettings,
     report: IgnoredReport,
 }
 
@@ -592,25 +530,32 @@ impl Scan<'_> {
         }
     }
 
-    fn file(&mut self, path: &Path, checks: &[Check]) {
+    fn file(&mut self, path: &Path, source: Source) {
         let Some(root) = self.load(path) else {
             return;
         };
         let file = self.name(path);
-        for check in checks {
-            let parts: Vec<&str> = check.key.split('.').collect();
-            let mut found = Vec::new();
-            find(&root, &parts, &mut Vec::new(), &mut found);
-            for (key, node) in found {
-                if check.rule.differs(node) {
-                    self.report.new_terrain_differs |= check.terrain;
-                    self.report.settings.push(IgnoredSetting {
-                        file: file.clone(),
-                        key,
-                        effect: check.effect,
-                    });
-                }
+        let defaults = match yaml::parse(source.defaults()) {
+            Ok(defaults) => defaults,
+            Err(error) => {
+                self.report
+                    .unread
+                    .push(format!("{file}: the built-in defaults: {error}"));
+                return;
             }
+        };
+        let mut walk = Walk {
+            source,
+            file,
+            config: self.config,
+            ours: self.ours,
+            report: &mut self.report,
+            shown: Vec::new(),
+            keys: Vec::new(),
+        };
+        walk.section(&root, &defaults);
+        if source == Source::Bukkit {
+            walk.generators(&root);
         }
     }
 }
@@ -638,26 +583,24 @@ pub fn ignored_settings(
 ) -> IgnoredReport {
     let mut scan = Scan {
         server_dir,
+        config,
+        ours,
         report: IgnoredReport::default(),
     };
+    scan.file(&server_dir.join(paper::GLOBAL_FILE), Source::Global);
     scan.file(
-        &server_dir.join(paper::GLOBAL_FILE),
-        &global_checks(config, ours),
+        &server_dir.join("config/paper-world-defaults.yml"),
+        Source::World,
     );
-    let world = world_checks(config, ours);
-    scan.file(&server_dir.join("config/paper-world-defaults.yml"), &world);
     for folder in world_folders(world_dir) {
-        scan.file(&folder.join("paper-world.yml"), &world);
+        scan.file(&folder.join("paper-world.yml"), Source::World);
     }
     // 26.4 stops reading these two once paper-global.yml holds their settings.
     let merged =
         config.world.game_version == GameVersion::V26_4 && paper::merged_format(server_dir);
     if !merged {
-        scan.file(
-            &server_dir.join(paper::SPIGOT_FILE),
-            &spigot_checks(config, ours),
-        );
-        scan.file(&server_dir.join("bukkit.yml"), &bukkit_checks(config, ours));
+        scan.file(&server_dir.join(paper::SPIGOT_FILE), Source::Spigot);
+        scan.file(&server_dir.join("bukkit.yml"), Source::Bukkit);
     }
     let permissions = server_dir.join("permissions.yml");
     if let Some(Node::Map(entries)) = scan.load(&permissions)

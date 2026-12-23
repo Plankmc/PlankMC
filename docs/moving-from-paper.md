@@ -66,9 +66,10 @@ default and from what Plank does, with the file, the key and the effect:
 - `config/paper-global.yml`, `config/paper-world-defaults.yml` and each `paper-world.yml`,
 - `spigot.yml`, `bukkit.yml` (on 26.4, only while they are not converted) and `permissions.yml`.
 
-The list covers, among others: anti-xray, structure and feature seeds, plugin world generators,
-mob spawn limits and intervals, despawn ranges, view and simulation distance per world, disabled
-nether or end, packet limits and movement thresholds.
+Every key that Paper 26.3 and 26.4 write in these files is compared, with the entries you add to
+its open sections (structure and feature seeds, packet limiter overrides, attribute overrides,
+world generators and the like). A key Paper does not write is not looked at, and of the old
+`paper.yml` only the proxy settings are read.
 
 **Custom seeds and generators matter for the world.** Chunks that already exist stay as they
 are, but Plank generates new chunks with the vanilla seeds, so structures and features there
@@ -83,5 +84,7 @@ Some settings have a counterpart that you can set:
 | `settings.connection-throttle`, `misc.connection-throttle` | `[network] connection-throttle` (off behind a proxy) |
 | `environment.nether-ceiling-void-damage-height`, zombified piglin portal spawns | `[portals]` |
 | `command-blocks.permissions-level` | `[command-blocks] permissions-level` |
+| portal search and creation radius, `disable-end-credits`, nerfed portal piglins | `[portals]` |
+| `environment.max-block-ticks`, `max-fluid-ticks` | `[ticks]` |
 
 The other differences from Paper are listed in [known-differences.md](known-differences.md).
