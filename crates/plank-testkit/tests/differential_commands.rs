@@ -5043,7 +5043,7 @@ fn the_rules_keep_everything_else_of_a_row() {
     let op = Filter::PlankOrder("e | c");
     assert_eq!(with_rule(op, "c | e", "e | c | s").len(), 1);
     assert!(with_rule(op, "s | c | e", "e | c | s").is_empty());
-    assert_eq!(with_rule(op, "e | c", "c | e").len(), 1);
+    assert!(with_rule(op, "e | c", "c | e")[0].contains("not in the order"));
     assert!(with_rule(Filter::NoWaypoints, "a | waypoint Track x", "a").is_empty());
     assert_eq!(
         with_rule(Filter::NoWaypoints, "a | waypoint Track x", "b").len(),
