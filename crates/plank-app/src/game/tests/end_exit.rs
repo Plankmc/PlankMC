@@ -378,6 +378,9 @@ fn a_waiting_player_neither_moves_nor_leaves_twice() {
     }
     assert_eq!(state.player_level(1), Some(LevelId::END));
     assert!(state.players[&1].body_removed());
+    state.console_command("kill Alex");
+    state.tick(Instant::now());
+    assert!(!state.players[&1].is_dead());
     let before = state.players[&1].pos();
     state.handle(
         Inbound::Packet {

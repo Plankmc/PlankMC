@@ -350,7 +350,9 @@ impl<'a> PlayerCtx<'a> {
             // packets, else the client flag (see `Player::facts_on_ground`).
             on_ground: player.facts_on_ground(),
             in_water: vitals.body.was_touching_water,
-            client_loaded: player.has_client_loaded(),
+            // `ServerPlayer.isInvulnerableTo` also covers a change of level: nothing hurts a
+            // player on its way out of the end.
+            client_loaded: player.has_client_loaded() && !player.awaiting_exit(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
             sneaking: player.shift_key_down(),
             sleeping: player.sleeping().map(|sleep| sleep.pos),

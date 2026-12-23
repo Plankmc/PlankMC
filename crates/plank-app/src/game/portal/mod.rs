@@ -28,7 +28,9 @@
 //!   charge) or the world spawn; another entity to the world spawn's level and column, above its
 //!   motion-blocking (no leaves) height. A player that never saw the end credits does not
 //!   start a journey: touching the end portal shows them (`showEndCredits`), and the client's
-//!   respawn request after them moves the player (M12 Q3, `game::player::respawn`);
+//!   respawn request after them moves the player (M12 Q3, `game::player::respawn`). A player
+//!   waits for the chunks its position is read from out of the end
+//!   (`game::player::respawn_hold`);
 //! * end gateway: to its stored exit, or, in the end, to the exit found by the chunk walk of
 //!   [`end`], which builds the island and the return gateway once the chunks it reads are
 //!   loaded; the arrival puts a portal ticket on the arrival block.
