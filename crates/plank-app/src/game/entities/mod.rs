@@ -2372,6 +2372,17 @@ pub(crate) fn mob_resync_packets(context: &plank_game::world::WorldContext, id: 
     packets
 }
 
+/// `set_equipment` of every slot of the mob `id`.
+pub(crate) fn mob_all_equipment_packet(
+    context: &plank_game::world::WorldContext,
+    id: i32,
+) -> Option<Bytes> {
+    match &context.entities.get(id)?.kind {
+        EntityKind::Mob(mob) => mob_view::all_equipment(id, mob),
+        _ => None,
+    }
+}
+
 /// `Entity.getDisplayName`: the name (`Entity.getName`) with the entity's hover
 /// (`show_entity`) and its UUID as the insertion (no teams, D4).
 fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextComponent {
@@ -2395,6 +2406,8 @@ mod tests_leash;
 mod tests_m10;
 #[cfg(test)]
 mod tests_m11a;
+#[cfg(test)]
+mod tests_mob_items;
 #[cfg(test)]
 mod tests_mount;
 #[cfg(test)]

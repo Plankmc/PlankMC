@@ -1385,7 +1385,7 @@ pub fn interact(
         && !is_baby(world.as_dyn(), id)
         && tie_held_mobs(world, id, player, player_uuid, main_hand)
     {
-        return Some(LeashOutcome::plain(InteractionResult::Success(
+        return Some(LeashOutcome::plain(InteractionResult::SuccessWithoutItem(
             SwingSource::Server,
         )));
     }
@@ -1412,7 +1412,7 @@ pub fn interact(
             post_by_player(world, GameEvent::ENTITY_INTERACT, pos, player);
             play_sound_at(world, "minecraft:item.lead.untied", pos);
         }
-        return Some(LeashOutcome::plain(InteractionResult::Success(
+        return Some(LeashOutcome::plain(InteractionResult::SuccessWithoutItem(
             SwingSource::Server,
         )));
     }

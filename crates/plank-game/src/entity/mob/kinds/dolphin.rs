@@ -263,6 +263,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if let Some(sound) = sound_id("minecraft:entity.dolphin.eat") {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.consume_held();
     if breeding::can_age_up(cx.mob()) {
         let age = breeding::age(cx.mob());
         breeding::age_up(cx, breeding::speed_up_seconds_when_feeding(-age), true);

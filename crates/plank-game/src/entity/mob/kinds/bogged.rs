@@ -214,6 +214,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         position,
         &GameEventContext::of(EntityRef::Player(player)),
     );
+    cx.wear_held(1);
     InteractionResult::Success(SwingSource::Server)
 }
 

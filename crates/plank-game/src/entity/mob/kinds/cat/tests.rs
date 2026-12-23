@@ -237,13 +237,13 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     )]);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert!(cat_data(&mut h).tame.sitting);
     assert!(cat_data(&mut h).in_sitting_pose);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert!(!cat_data(&mut h).tame.sitting);
 
@@ -259,7 +259,7 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     give(&mut h, "minecraft:cod");
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server),
+        InteractionResult::Success(SwingSource::Client),
         "the toggle does not use the cod"
     );
     assert!(cat_data(&mut h).tame.sitting, "the sit toggle ran");

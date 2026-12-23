@@ -407,6 +407,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     };
     if !data.tame.tame && item_tagged(item, "minecraft:parrot_food") {
+        cx.use_player_item();
         if let Some(eat) = sound_id("minecraft:entity.parrot.eat") {
             let a = cx.e().next_float();
             let b = cx.e().next_float();
@@ -422,6 +423,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Success(SwingSource::Server);
     }
     if item_tagged(item, "minecraft:parrot_poisonous_food") {
+        cx.use_player_item();
         if let Some(poison) = plank_data::effects::mob_effect_id("minecraft:poison") {
             let effect = crate::living::effects::MobEffectInstance::new(u32::from(poison), 900, 0);
             let id = cx.id;
@@ -465,8 +467,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             sync_data(type_id, &data, &mut cx.base_mut().data);
         }
         cx.mob_mut().mob.body.jumping = false;
-        // The sitting toggle uses no item officially, whatever the hand holds.
-        return InteractionResult::SuccessWithoutItem(SwingSource::Server);
+        // The sitting toggle uses no item up.
+        return InteractionResult::Success(SwingSource::Client);
     }
     // `super.mobInteract`: the dispatcher's animal fallback runs the breeding core (a
     // parrot's food is never breeding food, so only the age lock there can answer).

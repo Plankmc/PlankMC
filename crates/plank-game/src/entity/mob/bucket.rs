@@ -120,7 +120,7 @@ pub fn mob_empty_sound(item: &str) -> Option<&'static str> {
 
 /// `Bucketable.bucketMobPickup` for the axolotl or tadpole in `cx`: `Pass` unless the hand
 /// holds a water bucket and the mob is alive. The Paper `player.bucket_entity` event can
-/// cancel it; the bucket item itself is granted by the application from the event's result.
+/// cancel it; the hand takes the bucket ([`super::held`]).
 pub fn mob_bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::kinds::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
@@ -154,13 +154,27 @@ pub fn mob_bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
         hooks.ask(|hooks| hooks.bucket_entity(scope, &event)),
         Decision::Cancel
     ) {
+        cx.refuse_held_bucket();
         return InteractionResult::Fail;
     }
     if let Some(sound) = mob_pickup_sound(bucket.item().name()).and_then(super::sounds::sound_id) {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.fill_bucket_with_mob(bucket);
     super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
+}
+
+/// `saveDefaultDataToBucketTag`'s name: the entity's custom name on its bucket.
+pub(crate) fn name_bucket(stack: &mut ItemStack, entity: &Entity) {
+    if let Some(custom) = &entity.base.custom_name
+        && let Ok(text) = decode_component(&NbtOps, custom, 0)
+    {
+        stack.set(
+            ComponentType::CUSTOM_NAME,
+            ComponentValue::Text(Arc::new(Text::Component(text))),
+        );
+    }
 }
 
 /// `getBucketItemStack` filled by `saveToBucketTag` for the axolotl or tadpole `entity`: the
@@ -172,14 +186,7 @@ pub fn mob_bucket_stack(entity: &Entity) -> Option<ItemStack> {
     };
     let name = mob_bucket_item(&mob.species)?;
     let mut stack = ItemStack::of(ItemId::from_name(name)?, 1);
-    if let Some(custom) = &entity.base.custom_name
-        && let Ok(text) = decode_component(&NbtOps, custom, 0)
-    {
-        stack.set(
-            ComponentType::CUSTOM_NAME,
-            ComponentValue::Text(Arc::new(Text::Component(text))),
-        );
-    }
+    name_bucket(&mut stack, entity);
     let mut tag = Compound::new();
     save_default_data(&entity.base, mob, &mut tag);
     if let Species::Tadpole(tadpole) = &mob.species {

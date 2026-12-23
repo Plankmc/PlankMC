@@ -36,7 +36,7 @@
 //!
 //! **Buckets** (`Bucketable`): a water bucket on a live fish asks Paper's
 //! `player.bucket_entity` hook (a cancel fails and keeps everything), then plays the pickup
-//! sound, and the fish leaves the level (cause `PICKUP`); the application swaps the hand for
+//! sound, and the fish leaves the level (cause `PICKUP`); the hand takes
 //! [`bucket_stack`]: the bucket item with `bucket_entity_data` (`NoAI`, `Silent`, `NoGravity`,
 //! `Glowing`, `Invulnerable`, `PersistenceRequired` when set, and `Health`), the custom name
 //! and the species' components. Emptying a fish bucket spawns the fish with
@@ -872,12 +872,14 @@ pub fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Interactio
         hooks.ask(|hooks| hooks.bucket_entity(scope, &event)),
         Decision::Cancel
     ) {
+        cx.refuse_held_bucket();
         return InteractionResult::Fail;
     }
     // `getPickupSound`: `item.bucket.fill_fish`, at volume and pitch 1.
     if let Some(sound) = super::super::sounds::sound_id("minecraft:item.bucket.fill_fish") {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.fill_bucket_with_mob(bucket);
     super::super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
 }

@@ -703,3 +703,290 @@ async fn hand_items_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     Ok(())
 }
+
+// =============================================================================================
+// Items used on mobs
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn item_use_on_mobs() {
+    differential("pets_item_use", |lab| Box::pin(item_use_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn item_use_on_mobs_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "pets_item_use_26_4", |lab| {
+        Box::pin(item_use_26_4_body(lab))
+    });
+}
+
+/// Alpha in survival beside one still mob with `extra` in its data.
+async fn item_mob(lab: &mut Lab<'_>, label: &str, kind: &str, extra: &str) -> Result<String> {
+    // A use may have mounted Alpha: off the mob and back to the start.
+    lab.cmds(&[
+        "kill @e[type=!minecraft:player]",
+        "clear Alpha",
+        "ride Alpha dismount",
+        "tp Alpha 0.5 -60 0.5 -90 0",
+    ])
+    .await?;
+    lab.steps("clear", 22).await?;
+    lab.cmd("kill @e[type=minecraft:item]").await?;
+    let nbt = format!("{{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b{extra}}}");
+    let mob = lab.summon(label, kind, [1.5, -60.0, 0.5], &nbt).await?;
+    lab.steps("settle", 2).await?;
+    Ok(mob)
+}
+
+async fn hold(lab: &mut Lab<'_>, item: &str) -> Result<()> {
+    lab.cmd(&format!(
+        "item replace entity Alpha weapon.mainhand with minecraft:{item}"
+    ))
+    .await?;
+    lab.steps("hold", 2).await
+}
+
+/// What both servers report after `label`: the held item, the items on the ground, and each
+/// of `checks` (NBT of the mob, or of Alpha for `SelectedItem`), which must hold. The checks
+/// are `if data` tests because Paper cuts a long `data get` reply; a check starting with
+/// `get ` is a short value both servers must report alike, one starting with `unless ` must
+/// not hold.
+async fn report(lab: &mut Lab<'_>, label: &str, checks: &[&str]) -> Result<()> {
+    for query in [
+        "data get entity Alpha SelectedItem.id",
+        "data get entity Alpha SelectedItem.count",
+        "execute if entity @e[type=minecraft:item]",
+    ] {
+        let answer = lab.cmd(query).await?;
+        lab.out.push(format!("[{label}] {query} -> {answer}"));
+    }
+    for check in checks {
+        if let Some(path) = check.strip_prefix("get ") {
+            let query = format!("data get entity {path}");
+            let answer = lab.cmd(&query).await?;
+            lab.out.push(format!("[{label}] {query} -> {answer}"));
+            continue;
+        }
+        let target = if check.starts_with("SelectedItem") {
+            "Alpha"
+        } else {
+            "@e[tag=m,limit=1]"
+        };
+        let (condition, path) = match check.strip_prefix("unless ") {
+            Some(path) => ("unless", path),
+            None => ("if", *check),
+        };
+        let answer = lab
+            .cmd(&format!("execute {condition} data entity {target} {path}"))
+            .await?;
+        ensure!(answer.contains("passed"), "{label}: {check}: {answer}");
+        lab.out.push(format!("[{label}] {check} -> {answer}"));
+    }
+    Ok(())
+}
+
+async fn use_on(lab: &mut Lab<'_>, label: &str, mob: &str, checks: &[&str]) -> Result<()> {
+    lab.interact(label, mob).await?;
+    lab.steps("use tick", 2).await?;
+    report(lab, label, checks).await
+}
+
+async fn item_use_start(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 -90 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await
+}
+
+async fn item_use_body(lab: &mut Lab<'_>) -> Result<()> {
+    item_use_start(lab).await?;
+    let tame = ",Tame:1b";
+    let owned = format!(",Owner:{}", owner());
+
+    let horse = item_mob(lab, "horse", "horse", tame).await?;
+    hold(
+        lab,
+        "leather_horse_armor[custom_name=\"Mine\",enchantments={\"minecraft:protection\":2},\
+         dyed_color=255]",
+    )
+    .await?;
+    use_on(
+        lab,
+        "horse armor",
+        &horse,
+        &[
+            "equipment.body{id:\"minecraft:leather_horse_armor\",components:\
+           {\"minecraft:custom_name\":\"Mine\",\"minecraft:dyed_color\":255,\
+           \"minecraft:enchantments\":{\"minecraft:protection\":2}}}",
+        ],
+    )
+    .await?;
+
+    let llama = item_mob(lab, "llama", "llama", tame).await?;
+    hold(lab, "red_carpet[custom_name=\"Mine\"] 2").await?;
+    use_on(
+        lab,
+        "llama carpet",
+        &llama,
+        &["equipment.body{id:\"minecraft:red_carpet\",components:{\"minecraft:custom_name\":\"Mine\"}}"],
+    )
+    .await?;
+
+    let donkey = item_mob(lab, "donkey", "donkey", tame).await?;
+    hold(lab, "chest 2").await?;
+    use_on(lab, "donkey chest", &donkey, &["{ChestedHorse:1b}"]).await?;
+
+    // The allay takes one item and gives it back, with an empty and with a full inventory.
+    for (label, full) in [("allay", false), ("allay full", true)] {
+        let allay = item_mob(lab, label, "allay", "").await?;
+        if full {
+            for slot in 0..27 {
+                lab.cmd(&format!(
+                    "item replace entity Alpha inventory.{slot} with minecraft:stone 64"
+                ))
+                .await?;
+            }
+            for slot in 1..9 {
+                lab.cmd(&format!(
+                    "item replace entity Alpha hotbar.{slot} with minecraft:stone 64"
+                ))
+                .await?;
+            }
+        }
+        hold(lab, "diamond_sword[custom_name=\"Mine\",damage=7]").await?;
+        let sword = "{id:\"minecraft:diamond_sword\",components:\
+                     {\"minecraft:custom_name\":\"Mine\",\"minecraft:damage\":7}}";
+        use_on(lab, label, &allay, &[&format!("equipment.mainhand{sword}")]).await?;
+        use_on(lab, label, &allay, &[&format!("SelectedItem{sword}")]).await?;
+    }
+
+    let wolf = item_mob(lab, "wolf", "wolf", &owned).await?;
+    hold(lab, "wolf_armor[custom_name=\"Mine\",damage=10]").await?;
+    use_on(
+        lab,
+        "wolf armor",
+        &wolf,
+        &["equipment.body{components:{\"minecraft:custom_name\":\"Mine\",\"minecraft:damage\":10}}"],
+    )
+    .await?;
+
+    let hurt = format!(
+        "{owned},Sitting:1b,equipment:{{body:{{id:\"minecraft:wolf_armor\",count:1,\
+         components:{{\"minecraft:damage\":20}}}}}}"
+    );
+    let wolf = item_mob(lab, "wolf repair", "wolf", &hurt).await?;
+    hold(lab, "armadillo_scute 2").await?;
+    use_on(
+        lab,
+        "wolf repair",
+        &wolf,
+        &["equipment.body{components:{\"minecraft:damage\":12}}"],
+    )
+    .await?;
+
+    // Armour a wolf is not allowed to wear stays in the hand.
+    let wolf = item_mob(lab, "wolf wrong armour", "wolf", &owned).await?;
+    hold(lab, "diamond_horse_armor").await?;
+    let equipment = "get @e[tag=m,limit=1] equipment";
+    use_on(lab, "wolf wrong armour", &wolf, &[equipment]).await?;
+
+    // The husk and the zombie horse have their own food.
+    // Both kinds heal on their own now and then, so only the item count tells what they ate.
+    for (label, kind, extra, item) in [
+        ("husk cactus", "camel_husk", ",Health:2f", "cactus 2"),
+        (
+            "husk rabbit foot",
+            "camel_husk",
+            ",Health:2f",
+            "rabbit_foot 2",
+        ),
+        (
+            "zombie horse wheat",
+            "zombie_horse",
+            ",Tame:1b,Health:2f",
+            "wheat 2",
+        ),
+        (
+            "zombie horse mushroom",
+            "zombie_horse",
+            ",Tame:1b,Health:2f",
+            "red_mushroom 2",
+        ),
+    ] {
+        let mob = item_mob(lab, label, kind, extra).await?;
+        hold(lab, item).await?;
+        use_on(lab, label, &mob, &[]).await?;
+    }
+
+    // A dead mob takes nothing.
+    for (label, kind, extra, item) in [
+        (
+            "dead horse",
+            "horse",
+            ",Tame:1b,Health:0f",
+            "diamond_horse_armor",
+        ),
+        ("dead donkey", "donkey", ",Tame:1b,Health:0f", "chest 2"),
+        (
+            "dead cow",
+            "cow",
+            ",Health:0f",
+            "name_tag[custom_name=\"Mine\"]",
+        ),
+    ] {
+        let mob = item_mob(lab, label, kind, extra).await?;
+        hold(lab, item).await?;
+        use_on(lab, label, &mob, &[]).await?;
+    }
+    Ok(())
+}
+
+async fn item_use_26_4_body(lab: &mut Lab<'_>) -> Result<()> {
+    item_use_start(lab).await?;
+    let golem = item_mob(
+        lab,
+        "golem",
+        "copper_golem",
+        ",equipment:{saddle:{id:\"minecraft:poppy\",count:1}}",
+    )
+    .await?;
+    // The unwaxed golem's weathering time is a random draw: only waxed or not is compared.
+    let held = "get Alpha SelectedItem.components";
+    let antenna = "get @e[tag=m,limit=1] equipment.saddle.id";
+    hold(lab, "honeycomb 2").await?;
+    let waxed = "{next_weather_age:-2L}";
+    use_on(lab, "golem wax", &golem, &[held, waxed, antenna]).await?;
+    hold(lab, "iron_axe").await?;
+    let unwaxed = "unless {next_weather_age:-2L}";
+    use_on(lab, "golem unwax", &golem, &[held, unwaxed, antenna]).await?;
+    hold(lab, "shears").await?;
+    use_on(lab, "golem shear", &golem, &[held, unwaxed, antenna]).await?;
+
+    let owned = format!(",Owner:{}", owner());
+    let nautilus = item_mob(lab, "nautilus", "nautilus", &owned).await?;
+    hold(lab, "iron_nautilus_armor[custom_name=\"Mine\"]").await?;
+    let armor = "equipment.body{id:\"minecraft:iron_nautilus_armor\",components:\
+                 {\"minecraft:custom_name\":\"Mine\"}}";
+    use_on(lab, "nautilus armor", &nautilus, &[armor]).await?;
+    hold(lab, "saddle[custom_name=\"Mine\"]").await?;
+    use_on(
+        lab,
+        "nautilus saddle",
+        &nautilus,
+        &[
+            armor,
+            "equipment.saddle{id:\"minecraft:saddle\",components:{\"minecraft:custom_name\":\"Mine\"}}",
+        ],
+    )
+    .await?;
+    Ok(())
+}

@@ -270,33 +270,17 @@ fn skeleton_horse_on_foot_mounts_instead_of_eating() {
 }
 
 #[test]
-fn zombie_horse_golden_food_sets_love_through_fed_food_but_never_through_the_shared_path() {
-    // `ZombieHorse.canFallInLove` is false, so the shared `Animal` path never sets love;
-    // its own `fedFood` (`AbstractHorse.handleEating`) still does for golden food.
-    let (mut world, id) = world_with("zombie_horse", "golden_carrot");
-    tame(&mut world, id);
-    assert!(
-        !can_fall(&world, id),
-        "the zombie horse itself never falls in love"
-    );
-    let result = seeded_interact(&mut world, id, 42);
-    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
-    assert_eq!(in_love(&world, id), 600);
-    assert_eq!(sounds(&world).len(), 1);
-    assert_eq!(
-        sounds(&world)[0].0,
-        eat_sound("minecraft:entity.zombie_horse.eat")
-    );
-
-    let (mut world, id) = world_with("zombie_horse", "wheat");
-    tame(&mut world, id);
-    let result = feed(&mut world, id);
-    assert!(!result.consumes_action(), "{result:?}");
-    assert_eq!(
-        in_love(&world, id),
-        0,
-        "wheat must not reach the shared love path"
-    );
+fn zombie_horse_takes_horse_food_as_no_food() {
+    // `ZombieHorse.isFood` is `#zombie_horse_food` only: a golden carrot or wheat on a
+    // tamed one reaches `AbstractHorse.mobInteract`, which mounts the player.
+    for food in ["golden_carrot", "wheat"] {
+        let (mut world, id) = world_with("zombie_horse", food);
+        tame(&mut world, id);
+        let result = seeded_interact(&mut world, id, 42);
+        assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+        assert_eq!(in_love(&world, id), 0);
+        assert!(sounds(&world).is_empty(), "nothing is eaten");
+    }
 }
 
 #[test]

@@ -262,6 +262,15 @@ pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
     })
 }
 
+/// `set_equipment` of every slot of `mob`, the empty ones too.
+pub(super) fn all_equipment(id: i32, mob: &Mob) -> Option<Bytes> {
+    let entries: Vec<_> = SLOTS
+        .iter()
+        .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
+        .collect();
+    equipment_packet(id, &entries)
+}
+
 /// `EquipmentSlot.ordinal()`, the `set_equipment` slot.
 const fn slot_ordinal(slot: EquipmentSlot) -> u8 {
     match slot {
