@@ -104,8 +104,8 @@ use anyhow::{Context, Result};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
-    Act, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind, KnownCombat,
-    assert_combat, comparable_log, healths,
+    Act, COMBAT_QUIET, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind,
+    KnownCombat, assert_combat, comparable_log, healths,
 };
 use plank_testkit::inventory_cases::{Report, rows, side_by_side};
 
@@ -1197,6 +1197,9 @@ async fn smash(
     require_lines(r, label)
 }
 
+/// The quiet period of the Wind Burst's record (see where it is used).
+const WIND_BURST_QUIET: Duration = Duration::from_millis(1500);
+
 async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     s.also_record(&[cb::LEVEL_EVENT, cb::EXPLODE]);
     arena(s).await?;
@@ -1279,7 +1282,12 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 3), Act::wait_ticks(40)],
     )
     .await?;
+    // The pushed players step half a second later, as their server travel comes down. A
+    // client's record closes after a quiet period of its own, and no earlier sound holds the
+    // Victim's open (its own steps are not sent to it), so this action waits longer.
+    s.set_quiet(WIND_BURST_QUIET);
     smash(s, r, "wind burst 1 smash 3", v, 3.0).await?;
+    s.set_quiet(COMBAT_QUIET);
     heal_ticks(s, &[A, V, O], 40).await?;
 
     // A smash on a victim off the ground (`smash_air`).

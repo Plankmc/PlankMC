@@ -528,6 +528,17 @@ fn wind_burst_explodes_inside_the_attack() {
         ),
     );
     assert_eq!(arena.health(VICTIM), 2.0);
+
+    // The bystander's server travel steps as it comes down, about half a second later: the
+    // Victim hears both steps, where the official server plays them (eighths of a block).
+    arena.ticks(30);
+    let heard: Vec<(i32, i32)> = decoded::<Sound>(&arena.take(VICTIM))
+        .iter()
+        .map(|sound| (sound.x, sound.z))
+        .collect();
+    for step in [(20, 22), (20, 21)] {
+        assert!(heard.contains(&step), "{step:?} in {heard:?}");
+    }
 }
 
 #[test]
