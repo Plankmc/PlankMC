@@ -209,3 +209,38 @@ fn spectators_get_no_beacon_effects() {
         .collect();
     assert_eq!(targets, [1]);
 }
+
+fn removal_sounds(lit: bool) -> (usize, bool) {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    let flags = crate::world::flags::UpdateFlags::ALL;
+    world.set_block_default(pos, state::default_of("minecraft:beacon").unwrap(), flags);
+    if lit {
+        let iron = state::default_of("minecraft:iron_block").unwrap();
+        for x in pos.x - 1..=pos.x + 1 {
+            for z in pos.z - 1..=pos.z + 1 {
+                world.put(BlockPos::new(x, pos.y - 1, z), iron);
+            }
+        }
+    }
+    ticker(&mut world, pos);
+    world.set_game_time(80);
+    ticker(&mut world, pos);
+    assert_eq!(levels(&world, pos), i32::from(lit));
+    let before = world.context_ref().events.entities.events().len();
+    world.set_block_default(pos, state::default_of("minecraft:air").unwrap(), flags);
+    let deactivate = crate::blocks::sign::sound_id("minecraft:block.beacon.deactivate").unwrap();
+    let sounds = world.context_ref().events.entities.events()[before..]
+        .iter()
+        .filter(|event| matches!(event, EntityEvent::Sound { sound, .. } if *sound == deactivate))
+        .count();
+    (sounds, world.context_ref().beacon_beams.contains_key(&pos))
+}
+
+/// `setRemoved`: a lit beacon with a beam sounds its deactivation (Paper asks for both), and
+/// the removed beacon's beam goes with it.
+#[test]
+fn removing_a_lit_beacon_sounds_its_deactivation() {
+    assert_eq!(removal_sounds(true), (1, false));
+    assert_eq!(removal_sounds(false), (0, false));
+}
