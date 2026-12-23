@@ -179,6 +179,14 @@ fn both_26_4_releases_join_one_server() {
         assert!(trace.own_entity_id().is_some(), "{own} reaches play");
         assert!(trace.chunks >= 1, "{own}");
     }
+    server.shutdown();
+}
+
+/// The protocols next to the two accepted ones get the usual outdated answers in 26.4 mode.
+#[test]
+fn the_neighbours_of_the_26_4_protocols_are_refused() {
+    let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
+    let addr = server.local_addr();
     for (protocol, key) in [
         (777, "multiplayer.disconnect.outdated_client"),
         (780, "multiplayer.disconnect.outdated_server"),

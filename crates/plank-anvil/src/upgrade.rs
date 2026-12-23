@@ -2265,9 +2265,9 @@ mod heightmap_tests {
     }
 
     fn kinds(root: &Compound) -> Vec<String> {
-        root.compound("Heightmaps")
-            .map(|maps| maps.iter().map(|(key, _)| key.to_owned()).collect())
-            .unwrap_or_default()
+        root.compound("Heightmaps").map_or_else(Vec::new, |maps| {
+            maps.iter().map(|(key, _)| key.to_owned()).collect()
+        })
     }
 
     #[test]
