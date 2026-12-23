@@ -147,21 +147,30 @@ fn is_own(l: &str) -> bool {
 }
 
 /// An `add_entity` line whose yaw the official server draws at the spawn: the yaw shows `~`,
-/// the pitch stays. With `head`, the head yaw is drawn too. A line without a rotation is one
-/// whose three values are zero (the draw can give a zero yaw), so it gets the same form.
+/// the pitch stays. A head yaw equal to the drawn yaw shows `=yaw`, a compared fact; any other
+/// head yaw shows its value, unless `head_drawn` says the head has a draw of its own (`~`). A
+/// line without a rotation is one whose three values are zero (the draw can give a zero yaw),
+/// so it gets the same form.
 ///
-/// * Spawners and trial spawners turn the mob by a random yaw after loading it, and the load
-///   left the head at 0 (`BaseSpawner.serverTick`, `TrialSpawner.spawnMob`).
+/// * Spawners and trial spawners turn the mob by a random yaw after loading it
+///   (`BaseSpawner.serverTick`, `TrialSpawner.spawnMob`), and Paper's `Entity.snapTo` copies
+///   that yaw to the head (its "Update head rotation" change).
 /// * A spawn egg draws the yaw and copies it to the head (`EntityType.create`).
-/// * A slime split draws the yaw (`AbstractCubeMob.setUpSplitCube`); the head keeps the one
-///   the new mob's constructor drew.
-fn drawn_yaw(line: &str, head: bool) -> String {
+/// * A slime split draws the yaw (`AbstractCubeMob.setUpSplitCube`); the head stays hidden,
+///   being the one the new mob's constructor drew in vanilla.
+fn drawn_yaw(line: &str, head_drawn: bool) -> String {
     let (spawn, rotation) = line.split_once(" rot ").unwrap_or((line, "0 0 head 0"));
     let words: Vec<&str> = rotation.split(' ').collect();
-    let [_, pitch, "head", head_yaw] = words[..] else {
+    let [yaw, pitch, "head", head_yaw] = words[..] else {
         return line.to_owned();
     };
-    let head_yaw = if head { "~" } else { head_yaw };
+    let head_yaw = if head_drawn {
+        "~"
+    } else if head_yaw == yaw {
+        "=yaw"
+    } else {
+        head_yaw
+    };
     format!("{spawn} rot ~ {pitch} head {head_yaw}")
 }
 
@@ -171,16 +180,6 @@ fn spawn_shape(l: &str) -> Option<String> {
     let line = mob_shape(l)?;
     Some(if line.starts_with("add_entity") {
         drawn_yaw(&line, false)
-    } else {
-        line
-    })
-}
-
-/// [`spawn_shape`] for a mob a spawn egg places: its head yaw is drawn too.
-fn egg_shape(l: &str) -> Option<String> {
-    let line = mob_shape(l)?;
-    Some(if line.starts_with("add_entity") {
-        drawn_yaw(&line, true)
     } else {
         line
     })
@@ -842,7 +841,7 @@ async fn egg_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
         .use_on_step("egg on grass", ALPHA, BlockPos { x: 5, y: -61, z: 1 }, 1)
         .await?;
     lab.steps("after", 3).await?;
-    lab.window("an egg on grass", from, Style::QUIET, &|l| egg_shape(l));
+    lab.window("an egg on grass", from, Style::QUIET, &|l| spawn_shape(l));
     Ok(())
 }
 
@@ -1303,16 +1302,24 @@ async fn inhabited_body(lab: &mut Lab<'_>) -> Result<()> {
 #[test]
 fn only_the_drawn_parts_of_a_spawn_rotation_are_hidden() {
     let spawn = "add_entity <e> pig at (<mask>) data 0";
+    // The head equals the drawn yaw: hidden value, compared equality.
+    assert_eq!(
+        drawn_yaw(&format!("{spawn} rot 90 0 head 90"), false),
+        format!("{spawn} rot ~ 0 head =yaw")
+    );
+    // A drawn yaw of zero leaves no rotation on the line.
+    assert_eq!(
+        drawn_yaw(spawn, false),
+        format!("{spawn} rot ~ 0 head =yaw")
+    );
+    // A head that differs from the yaw and a pitch still show.
     assert_eq!(
         drawn_yaw(&format!("{spawn} rot 90 0 head 0"), false),
         format!("{spawn} rot ~ 0 head 0")
     );
-    // A drawn yaw of zero leaves no rotation on the line.
-    assert_eq!(drawn_yaw(spawn, false), format!("{spawn} rot ~ 0 head 0"));
-    // A head that should be 0 and a pitch still show.
     assert_eq!(
-        drawn_yaw(&format!("{spawn} rot 90 45 head 90"), false),
-        format!("{spawn} rot ~ 45 head 90")
+        drawn_yaw(&format!("{spawn} rot 90 45 head -90"), false),
+        format!("{spawn} rot ~ 45 head -90")
     );
     assert_eq!(
         drawn_yaw(&format!("{spawn} rot 90 0 head 90"), true),
