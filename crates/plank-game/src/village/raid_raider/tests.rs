@@ -903,8 +903,37 @@ fn a_raider_that_picks_up_the_banner_leads_a_leaderless_wave() {
             wave_leader(&mut harness.world, 2, 1),
             Some(leader_before.unwrap_or(uuid))
         );
-        let flag = harness.mob(|mob| mob.mob().species.raider().unwrap().patrol_leader);
+        let (flag, patrolling) = harness.mob(|mob| {
+            let raider = mob.mob().species.raider().unwrap();
+            (raider.patrol_leader, raider.patrolling)
+        });
         assert_eq!(flag, leads, "leader before: {leader_before:?}");
+        assert_eq!(patrolling, leads, "`setPatrolLeader` sets patrolling");
+    }
+}
+
+/// `HoldGroundAttackGoal.canUse` asks for no current raid: a patrol member that joined a
+/// raid shoots and advances like any raider.
+#[test]
+fn a_patrolling_raider_holds_its_ground_only_without_a_raid() {
+    use crate::entity::ai::goal::raider::RaiderGoal;
+
+    for (raid, holds) in [(Some(2), false), (None, true)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        harness
+            .world
+            .add_player(crate::world::PlayerFacts::standing(
+                1,
+                Vec3::new(8.5, 64.0, 0.5),
+            ));
+        harness.mob(|mob| {
+            mob.mob_mut().mob.target = Some(crate::entity::EntityRef::Player(1));
+            let data = mob.mob_mut().species.raider_mut().unwrap();
+            data.patrolling = true;
+            data.raid = raid;
+        });
+        let mut goal = RaiderGoal::HoldGroundAttack;
+        assert_eq!(harness.run(|cx| goal.can_use(cx)), holds, "raid {raid:?}");
     }
 }
 

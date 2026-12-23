@@ -1309,7 +1309,6 @@ pub fn before_hurt(
     source: &DamageSource,
     amount: f32,
 ) -> Option<HurtOutcome> {
-    crate::village::raid_live::raider_hurt(world, id);
     let entity = world.context_ref().entities.get(id)?;
     match &entity.kind {
         crate::entity::EntityKind::Mob(mob) if matches!(mob.species, Species::Enderman(_)) => {

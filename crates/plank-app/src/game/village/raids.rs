@@ -129,6 +129,17 @@ const HORN_RANGE: f64 = 64.0;
 const HORN_DISTANCE: f64 = 13.0;
 
 impl ServerState {
+    /// The player `uuid` left: no raid bar of any level tracks it, so it is added anew when
+    /// it joins again.
+    pub(in crate::game) fn forget_raid_viewer(&mut self, uuid: u128) {
+        self.block_changes.context.raids.forget_player(uuid);
+        for level in self.level_ids() {
+            if level != self.world.level {
+                self.with_parked_raids(level, |raids| raids.forget_player(uuid));
+            }
+        }
+    }
+
     /// One tick of the level's raids (`Raids.tick`): the domain tick over the live level, then
     /// its outputs: the boss bar's packets, the horn and the hero effect.
     pub(in crate::game) fn tick_raids(&mut self) {

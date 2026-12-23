@@ -67,6 +67,12 @@ pub trait LivingCtx {
     /// a context without sleeping; a player's leaves the bed here and raises
     /// [`LivingEvent::StoppedSleeping`] for the rest.
     fn stop_sleeping(&mut self) {}
+    /// What a kind does first in its `hurtServer`, before the living one judges the hit and
+    /// also for one it refuses (`Raider.hurtServer`: the raid's bar), `health` being the
+    /// body's health before the hit.
+    fn hurt_server(&mut self, health: f32) {
+        let _ = health;
+    }
     /// The level: its rules, environment (difficulty), entity random, block reads and the
     /// entity outbox.
     fn world(&mut self) -> &mut dyn BlockWorld;

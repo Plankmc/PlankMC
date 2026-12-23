@@ -475,7 +475,7 @@ fn hold_ground_can_use(cx: &mut AiCx<'_, '_>) -> bool {
     let patrolling = record
         .species
         .raider()
-        .is_some_and(|raider| raider.patrolling);
+        .is_some_and(|raider| raider.raid.is_none() && raider.patrolling);
     let aggressive = record.mob.aggressive;
     let hurt_by_player = matches!(record.mob.last_hurt_by_mob, Some((EntityRef::Player(_), _)));
     patrolling && !aggressive && !hurt_by_player && cx.mob.target().is_some()
@@ -875,6 +875,7 @@ pub(crate) fn take_leader_banner(
         let me = mob.id;
         if let Some(data) = raider_data(mob.world, me) {
             data.patrol_leader = true;
+            data.patrolling = true;
         }
     }
     true

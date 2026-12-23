@@ -553,6 +553,12 @@ impl RaidBossBar {
         self.players.contains(&player)
     }
 
+    /// Stops tracking a player that left the server, with no packet: the source's bar keeps
+    /// the departed player object, and the one that joins again is new to it.
+    pub fn forget_player(&mut self, player: u128) {
+        self.players.retain(|tracked| *tracked != player);
+    }
+
     /// `setName`: an `UPDATE_NAME` packet when the name differs and the bar is visible.
     pub fn set_name(&mut self, name: BossBarName, out: &mut Vec<BossBarPacket>) {
         if name != self.name {
@@ -768,6 +774,13 @@ impl RaidRuntimes {
         self.raids.insert(id, runtime)
     }
 
+    /// [`RaidBossBar::forget_player`] on every raid's bar.
+    pub fn forget_player(&mut self, player: u128) {
+        for runtime in self.raids.values_mut() {
+            runtime.boss_bar.forget_player(player);
+        }
+    }
+
     /// Removes the runtime of raid `id`.
     pub fn remove(&mut self, id: i32) -> Option<RaidRuntime> {
         self.raids.remove(&id)
@@ -953,6 +966,8 @@ pub struct RaiderLoss {
     pub entity: i32,
     /// Its health (subtracted from the raid's total).
     pub health: f32,
+    /// `isPatrolLeader`: its wave loses its leader with it.
+    pub patrol_leader: bool,
 }
 
 /// What the raid tick asks of the packages that own the rest (`Raid`'s call sites outside RS):
@@ -1185,7 +1200,11 @@ impl Raid<'_> {
             tick.host
                 .update_raiders(self.data.id, self.data.center, self.runtime.membership());
         for loss in losses {
+            let wave = self.runtime.membership.wave_of(loss.uuid);
             if self.runtime.membership.leave(loss.uuid) {
+                if let Some(wave) = wave.filter(|_| loss.patrol_leader) {
+                    let _ = self.runtime.membership.remove_leader(wave);
+                }
                 self.data.total_health -= loss.health;
                 tick.host.left(self.data.id, loss.entity);
                 self.update_bossbar(tick);

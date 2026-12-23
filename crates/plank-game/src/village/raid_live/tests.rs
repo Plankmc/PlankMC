@@ -5,9 +5,12 @@ use plank_types::Vec3;
 
 use super::*;
 use crate::entity::EntityRef;
+use crate::entity::mob::living::{hurt_stored, with_living};
 use crate::entity::mob::species::RaiderData;
 use crate::entity::mob::{MobCtx, death, kinds};
 use crate::entity::players::NoPlayers;
+use crate::hooks::HookId;
+use crate::hooks::recording::{Answer, RecordingHooks};
 use crate::living::damage::DamageSource;
 use crate::village::poi::PoiKind;
 use crate::village::raid::{RaidData, RaidStatus};
@@ -106,6 +109,10 @@ fn the_first_wave_spawns_raiders_that_join_the_raid() {
         let raider = mob.species.raider().expect("a raider");
         assert!(raider.can_join_raid);
         assert_eq!(raider.wave, 1);
+        assert_eq!(
+            raider.patrolling, raider.patrol_leader,
+            "`setPatrolLeader` sets patrolling too"
+        );
     }
     // One of them leads its wave with the ominous banner.
     let leaders = spawned
@@ -396,20 +403,108 @@ fn the_bar_follows_a_raiders_join_hurt_and_death() {
     assert_eq!(joined.len(), 1, "{joined:?}");
     assert!(joined[0] > 0.0 && joined[0] < 1.0, "{joined:?}");
     // `hurtServer` reads the health before this hit: the last one shows on the next.
-    mob_of(&mut world, id).living.health = 1.0;
-    raider_hurt(&mut world, id);
+    mob_of(&mut world, id).living.health = 3.0;
+    let _ = hurt_stored(&mut world, id, &generic(), 1.0);
     let hurt = bar_progress(&mut world);
     assert!(hurt.len() == 1 && hurt[0] < joined[0], "{hurt:?}");
     mob_of(&mut world, id).living.health = 0.0;
-    let source = DamageSource {
-        kind: "minecraft:generic".to_owned(),
-        direct: None,
-        causing: None,
-        position: None,
-    };
-    death::die(&mut world, id, &source);
+    death::die(&mut world, id, &generic());
     let died = bar_progress(&mut world);
     assert!(died.len() == 1 && died[0] < hurt[0], "{died:?}");
     assert_eq!(raider_mut(&mut world, id).raid, None);
     assert_eq!(member_of(&world, id), None);
+}
+
+fn generic() -> DamageSource {
+    DamageSource::of("minecraft:generic")
+}
+
+/// A vindicator that joined the raid of [`level_with_a_wave`].
+fn joined_raider(world: &mut MemoryWorld) -> i32 {
+    let id = lone_raider(world, "minecraft:vindicator");
+    world.set_game_time(40);
+    ai_step(world, id);
+    let _ = bar_progress(world);
+    id
+}
+
+#[test]
+fn damage_from_the_surroundings_moves_the_bar_too() {
+    let mut world = level_with_a_wave();
+    let id = joined_raider(&mut world);
+    // Fire, fall and the other surroundings go straight into the living pipeline.
+    for (health, kind) in [(20.0, "minecraft:on_fire"), (10.0, "minecraft:fall")] {
+        mob_of(&mut world, id).living.health = health;
+        mob_of(&mut world, id).living.invulnerable_time = 0;
+        let _ = with_living(&mut world, id, |state, ctx| {
+            crate::living::damage::hurt(state, ctx, &DamageSource::of(kind), 1.0)
+        });
+        assert_eq!(bar_progress(&mut world).len(), 1, "{kind}");
+    }
+}
+
+#[test]
+fn a_removed_raider_takes_its_health_out_of_the_total_at_the_cleanup() {
+    let mut world = level_with_a_wave();
+    let id = joined_raider(&mut world);
+    let total = raid_data(&world).total_health;
+    let health = mob_of(&mut world, id).living.health;
+    let uuid = world
+        .context_ref()
+        .entities
+        .get(id)
+        .expect("raider")
+        .base
+        .uuid;
+    crate::entity::mob::remove_mob(&mut world, id, crate::entity::RemovalReason::Discarded);
+    // Until the cleanup the raid still counts it, in the bar too.
+    update_bossbar(&mut world, 1);
+    assert!(bar_progress(&mut world).is_empty(), "nothing changed yet");
+    let _ = tick_until(&mut world, |world| {
+        !world
+            .context_ref()
+            .raids
+            .get(1)
+            .is_some_and(|runtime| runtime.membership().contains(uuid))
+    });
+    let after = raid_data(&world).total_health;
+    assert!(
+        (total - after - health).abs() < 1e-3,
+        "{total} {after} {health}"
+    );
+    assert_eq!(world.context_ref().entities.departed_raider(uuid), None);
+}
+
+#[test]
+fn a_patrol_leader_that_leaves_takes_the_waves_leader_with_it() {
+    let mut world = level_with_a_wave();
+    let id = joined_raider(&mut world);
+    let leader = |world: &MemoryWorld| {
+        world
+            .context_ref()
+            .raids
+            .get(1)
+            .and_then(|runtime| runtime.membership().leader_of_wave(1))
+    };
+    assert!(leader(&world).is_some(), "the wave has its leader");
+    raider_mut(&mut world, id).patrol_leader = true;
+    death::die(&mut world, id, &generic());
+    assert_eq!(
+        leader(&world),
+        None,
+        "another one than the listed leader died"
+    );
+}
+
+#[test]
+fn a_cancelled_death_has_already_left_the_raid() {
+    let mut world = level_with_a_wave();
+    let id = joined_raider(&mut world);
+    let hooks = std::sync::Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntityDeath, Answer::Cancel);
+    world.context().hooks = hooks;
+    mob_of(&mut world, id).living.health = 0.0;
+    death::die(&mut world, id, &generic());
+    assert_eq!(member_of(&world, id), None);
+    assert_eq!(raider_mut(&mut world, id).raid, None);
 }

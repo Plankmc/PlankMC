@@ -1131,6 +1131,74 @@ fn m11e_a_loaded_raider_rejoins_its_saved_raid() {
     );
 }
 
+/// `Raider.readAdditionalSaveData` runs for every raider loaded, a rider too: a ravager and
+/// the pillager on it both rejoin, the bar takes their health, and a patrol leader gets its
+/// banner back.
+#[test]
+fn raiders_loaded_riding_rejoin_their_raid() {
+    use plank_game::village::raid::RaidData;
+    use plank_game::village::raid_store::RaidLevel;
+    use plank_items::components::equippable::EquipmentSlot as Slot;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    let mut raid = RaidData::create(2, BlockPos::new(0, -60, 0), 2);
+    raid.total_health = 248.0;
+    RaidLevel::raids_mut(&mut state.world.raids)
+        .unwrap()
+        .put(raid);
+    let pos = || {
+        plank_nbt::Tag::List(vec![
+            plank_nbt::Tag::Double(0.5),
+            plank_nbt::Tag::Double(-60.0),
+            plank_nbt::Tag::Double(0.5),
+        ])
+    };
+    let raider = |id: &str, uuid: i32, health: f32| {
+        plank_nbt::Compound::new()
+            .with("id", id)
+            .with("Pos", pos())
+            .with("UUID", plank_nbt::Tag::IntArray(vec![0, 0, 0, uuid]))
+            .with("Health", health)
+            .with("RaidId", 2_i32)
+            .with("Wave", 5_i32)
+            .with("CanJoinRaid", true)
+    };
+    let rider = raider("minecraft:pillager", 8, 24.0).with("PatrolLeader", true);
+    let stored = raider("minecraft:ravager", 7, 100.0).with(
+        "Passengers",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(rider)]),
+    );
+    let Decoded::Record(record) = nbt::decode(&stored) else {
+        panic!("the ravager decodes into a record");
+    };
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.entity_lifecycle();
+    let runtime = state
+        .block_changes
+        .context
+        .raids
+        .get(2)
+        .expect("the raid's runtime");
+    assert_eq!(runtime.membership().len(), 2, "the rider rejoined too");
+    let progress = runtime.boss_bar().progress();
+    assert!((progress - 0.5).abs() < 1e-6, "124 of 248: {progress}");
+    let entities = &state.block_changes.context.entities;
+    let leader = entities
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, EntityKind::Mob(mob) if mob.species.raider().is_some_and(|r| r.patrol_leader))
+        })
+        .expect("the leader");
+    let EntityKind::Mob(mob) = &leader.kind else {
+        panic!("a mob");
+    };
+    assert_eq!(
+        mob.mob.equipment.get(Slot::Head).item().name(),
+        "minecraft:white_banner"
+    );
+}
+
 /// A raider loaded with the `RaidId` of a raid that is gone has no raid (`raids.get` gives
 /// none), so it may join another.
 #[test]

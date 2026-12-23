@@ -1165,6 +1165,7 @@ fn m11e_rs_tick_raider_cleanup_updates_membership_and_health() {
         },
     );
     harness.host.losses = vec![RaiderLoss {
+        patrol_leader: false,
         uuid: 20,
         entity: 40,
         health: 10.0,
@@ -1235,4 +1236,21 @@ fn player_update_sends_adds_before_removes() {
         })
         .collect();
     assert_eq!(viewers, [(true, 11), (false, 10)]);
+}
+
+/// A player that left is dropped with no packet and is new to the bar when it comes back.
+#[test]
+fn a_bar_forgets_a_player_that_left() {
+    let mut runtimes = RaidRuntimes::new();
+    let mut out = Vec::new();
+    runtimes.entry(1, || 1).boss_bar.add_player(7, &mut out);
+    out.clear();
+    runtimes.forget_player(7);
+    let runtime = runtimes.get_mut(1).expect("the raid");
+    assert!(!runtime.boss_bar.has_player(7));
+    runtime.boss_bar.add_player(7, &mut out);
+    assert!(
+        matches!(out.as_slice(), [BossBarPacket::Add { player: 7, .. }]),
+        "{out:?}"
+    );
 }

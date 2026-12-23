@@ -576,6 +576,7 @@ impl<L: RaiderLookup> RaidRaiders<L> {
                     uuid,
                     entity: facts.entity,
                     health: facts.health,
+                    patrol_leader: false,
                 });
             }
         }

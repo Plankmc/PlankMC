@@ -332,6 +332,7 @@ pub fn hurt(
     source: &DamageSource,
     amount: f32,
 ) -> HurtOutcome {
+    ctx.hurt_server(state.health);
     let refused = HurtOutcome::default();
     let Some(kind) = damage_type(&source.kind) else {
         return refused;
