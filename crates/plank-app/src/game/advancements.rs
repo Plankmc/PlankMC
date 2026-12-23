@@ -1324,7 +1324,7 @@ impl ServerState {
             }
         }
         for message in messages {
-            super::chat::broadcast_advancement(&mut self.players, message);
+            super::chat::broadcast_advancement(self, message);
         }
     }
 
@@ -1500,7 +1500,7 @@ impl ServerState {
         };
         let messages = player.take_advancement_messages();
         for message in messages {
-            super::chat::broadcast_advancement(&mut self.players, message);
+            super::chat::broadcast_advancement(self, message);
         }
     }
 

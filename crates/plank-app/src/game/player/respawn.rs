@@ -254,9 +254,7 @@ impl ServerState {
                         entries: vec![player.info_entry()],
                     };
                     player.send(&update);
-                    for other in s.players.values_mut() {
-                        other.send(&update);
-                    }
+                    s.send_to_everyone_if(&update, |_| true);
                     player.finish_game_mode_change();
                 }
                 s.tracking.add_player(player, &s.players);
