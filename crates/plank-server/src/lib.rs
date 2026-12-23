@@ -296,7 +296,8 @@ impl LaunchConfig {
             enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
             nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
             disable_end_credits: plank.portals.disable_end_credits,
-            // Spigot and Paper settings are not read from any file yet (M4 design D2).
+            // Of the Spigot and Paper files only the proxy settings are read; see
+            // `PlankConfig`.
             ..ServerSettings::default()
         };
         let net = net_settings(props, ip, &plank);
@@ -354,18 +355,28 @@ impl LaunchConfig {
         });
     }
 
-    /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
-    /// `plank.toml` (missing = defaults) from `dir`.
+    /// Loads `server.properties` (creating it with defaults), `server-icon.png`, `plank.toml`
+    /// (missing = defaults) and the proxy settings of the Paper files from `dir`.
     pub fn load(dir: &Path) -> Result<Self> {
-        Self::load_with_env(dir, |key| std::env::var(key).ok())
+        Self::load_for(dir, None)
+    }
+
+    /// [`LaunchConfig::load`] for a start that names its release, which wins over
+    /// `[world] game-version` of `plank.toml`.
+    pub fn load_for(dir: &Path, game_version: Option<plank_data::GameVersion>) -> Result<Self> {
+        Self::load_with_env(dir, game_version, |key| std::env::var(key).ok())
     }
 
     /// [`LaunchConfig::load`] with an injected environment lookup, so tests never depend on
     /// (or mutate) the process environment.
-    fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
+    fn load_with_env(
+        dir: &Path,
+        game_version: Option<plank_data::GameVersion>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
         let icon = load_status_icon(dir, &dir.join(&props.level_name));
-        let plank = PlankConfig::load_with_env(dir, env)?;
+        let plank = PlankConfig::load_for(dir, game_version, env)?;
         Self::from_parts(&props, icon.as_deref(), dir, plank)
     }
 }
@@ -861,6 +872,15 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config
 }
 
+/// The login throttle of `[network] connection-throttle`. Behind a proxy every player comes
+/// from its address, so Paper turns the throttle off.
+fn connection_throttle(plank: &PlankConfig) -> Duration {
+    if plank.effective_velocity_enabled() || plank.effective_bungee_enabled() {
+        return Duration::ZERO;
+    }
+    Duration::from_millis(u64::try_from(plank.network.connection_throttle).unwrap_or(0))
+}
+
 /// The network settings from `server.properties` and `plank.toml`: the compression
 /// threshold, the connection caps, and the login throttle in milliseconds (Paper's
 /// `bukkit.yml` semantics: zero or negative disables it).
@@ -872,9 +892,7 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
         accepts_transfers: props.accepts_transfers,
         proxy_protocol: plank.proxies.proxy_protocol,
         login_timeout: DEFAULT_LOGIN_TIMEOUT,
-        connection_throttle: Duration::from_millis(
-            u64::try_from(plank.network.connection_throttle).unwrap_or(0),
-        ),
+        connection_throttle: connection_throttle(plank),
         max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
         max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
         game_version: plank.world.game_version,
@@ -1018,6 +1036,13 @@ pub fn launch_cancellable(
         error!(
             "Velocity is enabled, but no secret key was specified. A secret key is required. \
              Disabling velocity..."
+        );
+    }
+    // Paper's message when 26.4 has both forwardings switched on.
+    if config.plank.bungee_yields_to_velocity() {
+        error!(
+            "Both BungeeCord and Velocity forwarding are enabled, but only one can be used. \
+             Disabling BungeeCord..."
         );
     }
     // Paper's message when `proxies.proxy-protocol` is on.
@@ -2392,7 +2417,7 @@ mod tests {
             "[light]\nchunks-per-tick = 8\nwrite-trusted = false\n",
         )
         .unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert_eq!(
             config.settings.light,
             LightSettings {
@@ -2419,7 +2444,7 @@ permissions-level = 1
 ",
         )
         .unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert_eq!(config.settings.max_block_ticks, 9);
         assert_eq!(config.settings.max_fluid_ticks, 2);
         assert_eq!(config.settings.command_block_permissions_level, 1);
@@ -2499,7 +2524,7 @@ permissions-level = 1
              discovery-url = \"https://example.invalid/discovery\"\n",
         )
         .unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.plank.proxies.velocity.enabled);
         assert_eq!(config.plank.proxies.velocity.secret, "file-secret");
         assert_eq!(
@@ -2512,7 +2537,7 @@ permissions-level = 1
             "[proxies.velocity]\nsurprise = true\n",
         )
         .unwrap();
-        assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
+        assert!(LaunchConfig::load_with_env(dir.path(), None, |_| None).is_err());
     }
 
     /// A PNG header: the signature, an IHDR chunk whose length field is `length` (13 in a
@@ -2532,26 +2557,26 @@ permissions-level = 1
     fn only_a_64x64_icon_is_used_and_the_world_icon_is_the_fallback() {
         let dir = tempfile::tempdir().unwrap();
         // Neither file: no icon.
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
         // The world's icon.png is the fallback; a wrong size is refused.
         std::fs::create_dir_all(dir.path().join("world")).unwrap();
         std::fs::write(dir.path().join("world/icon.png"), png_header(13, 32, 32)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(
             config.settings.favicon.is_none(),
             "32x32 is not a server icon"
         );
         std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some(), "the world icon is used");
         // server-icon.png wins over the world icon.
         std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some());
         // A malformed server icon is refused, with no fallback to the world icon.
         std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
         // The dimension reader itself.
         assert_eq!(png_info(&png_header(13, 64, 64)), Ok((64, 64)));
@@ -2563,7 +2588,7 @@ permissions-level = 1
         let dir = tempfile::tempdir().unwrap();
         // 64x64, but the IHDR chunk declares 12 payload bytes instead of the required 13.
         std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(
             config.settings.favicon.is_none(),
             "the official parser refuses a 12-byte IHDR"
@@ -2574,13 +2599,13 @@ permissions-level = 1
     fn only_a_64x64_png_is_advertised() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some());
         std::fs::write(dir.path().join("server-icon.png"), png_header(13, 32, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none(), "32x64 is not an icon");
         std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
     }
 
@@ -2589,11 +2614,11 @@ permissions-level = 1
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("world")).unwrap();
         std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some(), "the world icon is used");
         // A bad server-icon.png is refused; it does not fall back to the world icon.
         std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
     }
 

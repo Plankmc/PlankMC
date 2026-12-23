@@ -72,10 +72,10 @@ fn main() -> Result<ExitCode> {
     std::fs::create_dir_all(&args.dir)?;
     let _log_guard = logging::init(&args.dir)?;
 
-    let mut config = match LaunchConfig::load(&args.dir) {
+    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
         Ok(config) => config,
         Err(e) => {
-            error!("Failed to load server.properties: {e:#}");
+            error!("Failed to load the configuration: {e:#}");
             return Err(e);
         }
     };
@@ -91,9 +91,6 @@ fn main() -> Result<ExitCode> {
     config.set_world_location(container, args.world);
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
-    }
-    if let Some(version) = args.game_version {
-        config.plank.world.game_version = version;
     }
 
     // The official server checks the agreement before it opens world storage: an

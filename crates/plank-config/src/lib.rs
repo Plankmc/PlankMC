@@ -20,12 +20,17 @@
 //! `plank.toml` holds Plank-only settings (proxy forwarding, the auth discovery URL, light, tick
 //! caps and which levels load). It is
 //! read when present and never created, so a server folder Plank did not configure stays clean.
+//!
+//! The files of a Paper server are read and never written: the proxy settings `plank.toml`
+//! leaves out come from them.
 
 #![forbid(unsafe_code)]
 
+mod paper;
 mod plank_toml;
 mod properties;
 mod writer;
+mod yaml;
 
 use std::fs;
 use std::path::Path;
@@ -73,6 +78,19 @@ pub enum ConfigError {
         location: String,
         /// The safe error category.
         kind: TomlErrorKind,
+    },
+    /// A file of a Paper server that decides who may connect cannot be read or understood.
+    ///
+    /// The text never quotes the file, which may hold the Velocity secret.
+    #[error(
+        "{path}: {problem}. Plank does not start without knowing the proxy settings: correct \
+         the file or move it away"
+    )]
+    PaperFile {
+        /// The file.
+        path: String,
+        /// What is wrong with it.
+        problem: String,
     },
 }
 
