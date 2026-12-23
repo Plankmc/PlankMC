@@ -57,7 +57,9 @@ use plank_auth::{
     AuthClient, AuthSettings, BungeeSettings, ProxyForwarder, ProxySettings, ServicesKeys,
     UserCacheFile, VelocitySettings,
 };
-use plank_config::{PlankConfig, PropertiesWriter, ServerProperties};
+use plank_config::{
+    EffectiveSettings, PlankConfig, PropertiesWriter, ServerProperties, ignored_settings,
+};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{
     DEFAULT_LOGIN_TIMEOUT, NetPorts, NetServer, NetSettings, RconServer, RconSettings,
@@ -297,7 +299,7 @@ impl LaunchConfig {
             nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
             disable_end_credits: plank.portals.disable_end_credits,
             // Of the Spigot and Paper files only the proxy settings are read; see
-            // `PlankConfig`.
+            // `PlankConfig` and `report_ignored_settings`.
             ..ServerSettings::default()
         };
         let net = net_settings(props, ip, &plank);
@@ -881,6 +883,24 @@ fn connection_throttle(plank: &PlankConfig) -> Duration {
     Duration::from_millis(u64::try_from(plank.network.connection_throttle).unwrap_or(0))
 }
 
+/// Warns, once, about the settings of the server's Paper, Spigot and Bukkit files that are not
+/// applied.
+fn report_ignored_settings(config: &LaunchConfig) {
+    let ours = EffectiveSettings {
+        allow_nether: config.world.allow_nether,
+        allow_end: config.world.allow_end,
+        view_distance: u32::from(config.settings.view_distance),
+        simulation_distance: u32::from(config.settings.simulation_distance),
+    };
+    let report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    if !report.settings.is_empty() {
+        warn!("{report}");
+    }
+    for unread in &report.unread {
+        warn!("Could not check {unread}");
+    }
+}
+
 /// The network settings from `server.properties` and `plank.toml`: the compression
 /// threshold, the connection caps, and the login throttle in milliseconds (Paper's
 /// `bukkit.yml` semantics: zero or negative disables it).
@@ -1045,6 +1065,7 @@ pub fn launch_cancellable(
              Disabling BungeeCord..."
         );
     }
+    report_ignored_settings(&config);
     // Paper's message when `proxies.proxy-protocol` is on.
     if config.plank.proxies.proxy_protocol {
         warn!("Using HAProxy, please ensure the server port is adequately firewalled.");

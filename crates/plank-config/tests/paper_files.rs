@@ -1,4 +1,5 @@
-//! The files of a Paper server: the proxy settings read from them.
+//! The files of a Paper server: the proxy settings read from them and the report of the
+//! settings that are not applied.
 
 // Test code: panicking on failure is the point.
 #![allow(clippy::unwrap_used)]
@@ -8,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use plank_config::{ConfigError, PlankConfig};
+use plank_config::{ConfigError, EffectiveSettings, IgnoredReport, PlankConfig, ignored_settings};
 use plank_data::game_version::GameVersion;
 
 const BOTH: [GameVersion; 2] = [GameVersion::V26_3, GameVersion::V26_4];
@@ -370,4 +371,232 @@ fn a_dangling_link_stops_the_start() {
     let folder = Folder::new();
     std::os::unix::fs::symlink("/nowhere/spigot.yml", folder.path().join("spigot.yml")).unwrap();
     assert!(folder.load(GameVersion::V26_3).is_err());
+}
+
+// The report of settings that are not applied.
+
+fn report(folder: &Folder, version: GameVersion) -> IgnoredReport {
+    let config = folder.loaded(version);
+    ignored_settings(
+        folder.path(),
+        &folder.path().join("world"),
+        &config,
+        &EffectiveSettings {
+            allow_nether: true,
+            allow_end: true,
+            view_distance: 10,
+            simulation_distance: 10,
+        },
+    )
+}
+
+fn listed(report: &IgnoredReport) -> Vec<(String, String)> {
+    report
+        .settings
+        .iter()
+        .map(|setting| (setting.file.replace('\\', "/"), setting.key.clone()))
+        .collect()
+}
+
+const DEFAULT_WORLD: &str = "_version: 31
+anticheat:
+  anti-xray:
+    enabled: false
+entities:
+  spawning:
+    per-player-mob-spawns: true
+    spawn-limits:
+      monster: -1
+      creature: 10
+    ticks-per-spawn:
+      monster: -1
+    despawn-ranges:
+      monster:
+        hard: default
+        soft: default
+environment:
+  nether-ceiling-void-damage-height: disabled
+feature-seeds:
+  features: {}
+  generate-random-seeds-for-all: false
+chunks:
+  view-distance: default
+";
+
+const DEFAULT_SPIGOT: &str = "config-version: 12
+settings:
+  moved-wrongly-threshold: 0.0625
+world-settings:
+  default:
+    view-distance: default
+    simulation-distance: default
+    seed-village: 10387312
+    seed-stronghold: default
+    mob-spawn-range: 8
+";
+
+const DEFAULT_BUKKIT: &str = "settings:
+  allow-end: true
+  connection-throttle: 4000
+spawn-limits:
+  monsters: 70
+  animals: 10
+ticks-per:
+  animal-spawns: 400
+  autosave: 6000
+";
+
+#[test]
+fn default_files_report_nothing() {
+    for version in BOTH {
+        let folder = Folder::with(&[
+            (
+                "config/paper-global.yml",
+                "_version: 31\nmisc:\n  enable-nether: true\n",
+            ),
+            ("config/paper-world-defaults.yml", DEFAULT_WORLD),
+            (
+                "world/dimensions/minecraft/overworld/paper-world.yml",
+                "_version: 31\n",
+            ),
+            ("spigot.yml", DEFAULT_SPIGOT),
+            ("bukkit.yml", DEFAULT_BUKKIT),
+            ("permissions.yml", ""),
+        ]);
+        let report = report(&folder, version);
+        assert_eq!(listed(&report), [], "{version:?}");
+        assert!(report.unread.is_empty(), "{:?}", report.unread);
+        assert!(!report.new_terrain_differs);
+    }
+}
+
+#[test]
+fn every_changed_setting_is_listed_with_its_file() {
+    let folder = Folder::with(&[
+        (
+            "config/paper-global.yml",
+            "_version: 31\nmisc:\n  enable-nether: false\n",
+        ),
+        (
+            "config/paper-world-defaults.yml",
+            "anticheat:\n  anti-xray:\n    enabled: true\nentities:\n  spawning:\n    \
+             spawn-limits:\n      monster: 20\n    despawn-ranges:\n      monster:\n        \
+             hard: 72\n",
+        ),
+        (
+            "world/dimensions/minecraft/the_nether/paper-world.yml",
+            "feature-seeds:\n  generate-random-seeds-for-all: true\n",
+        ),
+        (
+            "world_the_end/paper-world.yml",
+            "chunks:\n  view-distance: 4\n",
+        ),
+        (
+            "spigot.yml",
+            "config-version: 12\nworld-settings:\n  default:\n    seed-village: 5\n  \
+             world_nether:\n    simulation-distance: 4\n",
+        ),
+        (
+            "bukkit.yml",
+            "settings:\n  allow-end: false\nspawn-limits:\n  monsters: 30\nticks-per:\n  \
+             monster-spawns: 4\n",
+        ),
+        ("permissions.yml", "some.node:\n  default: op\n"),
+    ]);
+    let report = report(&folder, GameVersion::V26_3);
+    let expected = [
+        ("config/paper-global.yml", "misc.enable-nether"),
+        (
+            "config/paper-world-defaults.yml",
+            "anticheat.anti-xray.enabled",
+        ),
+        (
+            "config/paper-world-defaults.yml",
+            "entities.spawning.despawn-ranges.monster.hard",
+        ),
+        (
+            "config/paper-world-defaults.yml",
+            "entities.spawning.spawn-limits.monster",
+        ),
+        ("world_the_end/paper-world.yml", "chunks.view-distance"),
+        (
+            "world/dimensions/minecraft/the_nether/paper-world.yml",
+            "feature-seeds.generate-random-seeds-for-all",
+        ),
+        (
+            "spigot.yml",
+            "world-settings.world_nether.simulation-distance",
+        ),
+        ("spigot.yml", "world-settings.default.seed-village"),
+        ("bukkit.yml", "settings.allow-end"),
+        ("bukkit.yml", "spawn-limits.monsters"),
+        ("bukkit.yml", "ticks-per.monster-spawns"),
+        ("permissions.yml", "(every entry)"),
+    ];
+    let expected: Vec<(String, String)> = expected
+        .iter()
+        .map(|(file, key)| ((*file).to_owned(), (*key).to_owned()))
+        .collect();
+    assert_eq!(listed(&report), expected);
+    assert!(report.new_terrain_differs);
+    let text = report.to_string();
+    assert!(text.contains("anti-xray is NOT active"), "{text}");
+    assert!(text.contains("New terrain will differ"), "{text}");
+}
+
+#[test]
+fn a_setting_the_server_already_follows_is_not_listed() {
+    let folder = Folder::with(&[
+        (
+            "plank.toml",
+            "[network]\nconnection-throttle = 100\n[portals]\n\
+             enable-zombie-pigmen-portal-spawns = false\n",
+        ),
+        (
+            "spigot.yml",
+            "world-settings:\n  default:\n    view-distance: 10\n    \
+             enable-zombie-pigmen-portal-spawns: false\n",
+        ),
+        ("bukkit.yml", "settings:\n  connection-throttle: 100\n"),
+    ]);
+    assert_eq!(listed(&report(&folder, GameVersion::V26_3)), []);
+}
+
+#[test]
+fn a_26_4_folder_is_checked_where_26_4_keeps_the_settings() {
+    let folder = Folder::with(&[
+        (
+            "config/paper-global.yml",
+            "_version: 32\nmisc:\n  enable-end: false\n",
+        ),
+        (
+            "config/paper-world-defaults.yml",
+            "structure-seeds:\n  structure-sets:\n    minecraft:villages: 5\n    \
+             minecraft:igloos: 14357618\n",
+        ),
+        // Already moved into the files above, so no longer read.
+        ("bukkit.yml", "spawn-limits:\n  monsters: 30\n"),
+    ]);
+    let report = report(&folder, GameVersion::V26_4);
+    assert_eq!(
+        listed(&report),
+        [
+            (
+                "config/paper-global.yml".to_owned(),
+                "misc.enable-end".to_owned()
+            ),
+            (
+                "config/paper-world-defaults.yml".to_owned(),
+                "structure-seeds.structure-sets.minecraft:villages".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_file_the_report_cannot_read_is_named() {
+    let folder = Folder::with(&[("bukkit.yml", "settings: [\n")]);
+    let report = report(&folder, GameVersion::V26_3);
+    assert_eq!(report.unread.len(), 1, "{:?}", report.unread);
+    assert!(report.unread[0].starts_with("bukkit.yml: line "));
 }

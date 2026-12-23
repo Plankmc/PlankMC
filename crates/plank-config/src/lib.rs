@@ -22,10 +22,11 @@
 //! read when present and never created, so a server folder Plank did not configure stays clean.
 //!
 //! The files of a Paper server are read and never written: the proxy settings `plank.toml`
-//! leaves out come from them.
+//! leaves out come from them, and [`ignored_settings`] reports what else they ask for.
 
 #![forbid(unsafe_code)]
 
+mod ignored;
 mod paper;
 mod plank_toml;
 mod properties;
@@ -39,6 +40,7 @@ use md5::Digest;
 use plank_types::{Difficulty, GameMode};
 use tracing::{info, warn};
 
+pub use ignored::{EffectiveSettings, IgnoredReport, IgnoredSetting, ignored_settings};
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
     DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,

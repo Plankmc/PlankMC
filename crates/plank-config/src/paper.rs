@@ -90,6 +90,11 @@ fn holds_spigot(global: &Node) -> bool {
         .is_some_and(|format| format >= MERGED_FORMAT)
 }
 
+/// Whether the server folder has a `paper-global.yml` that took over `spigot.yml`.
+pub(crate) fn merged_format(dir: &Path) -> bool {
+    matches!(yaml::read(&dir.join(GLOBAL_FILE)), Ok(Some(root)) if holds_spigot(&root))
+}
+
 impl PaperProxies {
     /// Whether two sources leave the proxies the same once defaults are filled in.
     fn agrees_with(&self, other: &Self) -> bool {
