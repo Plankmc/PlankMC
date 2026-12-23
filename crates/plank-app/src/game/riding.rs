@@ -325,11 +325,10 @@ enum RiddenStack {
     Alone(Compound, Vec<i32>),
 }
 
-fn ridden_stack(state: &ServerState, player: &Player) -> RiddenStack {
+fn ridden_stack(store: &EntityStore, player: &Player) -> RiddenStack {
     let Some(ridden) = player.vehicle() else {
         return RiddenStack::None;
     };
-    let store = &state.block_changes.context.entities;
     let Some(attached) = store.get(ridden) else {
         return RiddenStack::None;
     };
@@ -357,6 +356,15 @@ fn ridden_stack(state: &ServerState, player: &Player) -> RiddenStack {
     RiddenStack::Alone(compound, ids)
 }
 
+/// The `RootVehicle` of a player riding in the level whose entities `store` holds, from the
+/// live entities and leaving them where they are; `None` when nothing is saved with the player.
+pub(crate) fn live_root_vehicle(store: &EntityStore, player: &Player) -> Option<Compound> {
+    match ridden_stack(store, player) {
+        RiddenStack::Alone(compound, _) => Some(compound),
+        RiddenStack::None | RiddenStack::Shared => None,
+    }
+}
+
 /// The save of a player who stays in the level (the rolling save and `/save-all`): a ridden
 /// stack goes into `RootVehicle` from the live entities and stays where it is.
 pub(crate) fn save_player_riding(
@@ -367,10 +375,7 @@ pub(crate) fn save_player_riding(
     let Some(player) = state.players.get(&connection) else {
         return;
     };
-    let stack = match ridden_stack(state, player) {
-        RiddenStack::Alone(compound, _) => Some(compound),
-        RiddenStack::None | RiddenStack::Shared => None,
-    };
+    let stack = live_root_vehicle(&state.block_changes.context.entities, player);
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };
@@ -395,7 +400,7 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
     let Some(ridden) = player.vehicle() else {
         return;
     };
-    let stack = ridden_stack(state, player);
+    let stack = ridden_stack(&state.block_changes.context.entities, player);
     let leaver = player.entity_id();
     if !matches!(stack, RiddenStack::None) {
         // `PlayerList.remove`: the player stops riding, before the stack of a lone rider

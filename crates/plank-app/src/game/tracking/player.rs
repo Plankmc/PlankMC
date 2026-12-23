@@ -12,6 +12,7 @@
 use super::*;
 use crate::game::chunks::ChunkManager;
 use plank_protocol::packets::play::SetPassengers;
+use plank_types::TextComponent;
 
 // =============================================================================================
 // Synched data and attributes
@@ -43,6 +44,11 @@ pub(in crate::game) struct LivingData {
     pub score: i32,
 }
 
+/// `Entity.DATA_CUSTOM_NAME`, `DATA_CUSTOM_NAME_VISIBLE`, `DATA_SILENT`, `DATA_NO_GRAVITY`.
+const CUSTOM_NAME: u8 = 2;
+const CUSTOM_NAME_VISIBLE: u8 = 3;
+const SILENT: u8 = 4;
+const NO_GRAVITY: u8 = 5;
 /// `Entity.DATA_TICKS_FROZEN` (int).
 const TICKS_FROZEN: u8 = 7;
 /// `LivingEntity.DATA_ARROW_COUNT_ID` (int, M10b B16).
@@ -64,8 +70,13 @@ const SPIN_FLAG: u8 = plank_game::interaction::shoot::SPIN_FLAG;
 
 /// The synched data values of a player that Plank changes (every other index keeps its
 /// default and is never sent).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct AvatarData {
+    /// `CustomName` (index 2), its visibility, `Silent` and `NoGravity` (3 to 5).
+    pub(super) custom_name: Option<TextComponent>,
+    pub(super) custom_name_visible: bool,
+    pub(super) silent: bool,
+    pub(super) no_gravity: bool,
     /// Index 0: shared flags.
     pub(super) flags: u8,
     /// Index 1: air supply (M10 D33).
@@ -99,6 +110,10 @@ pub(super) struct AvatarData {
 impl AvatarData {
     /// The defaults of `defineSynchedData` (health 1.0, right-handed, standing).
     pub(super) const DEFAULT: Self = Self {
+        custom_name: None,
+        custom_name_visible: false,
+        silent: false,
+        no_gravity: false,
         flags: 0,
         air: 300,
         pose: pose::STANDING,
@@ -116,9 +131,13 @@ impl AvatarData {
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 14] = [
+    pub(super) const INDICES: [u8; 18] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
+        CUSTOM_NAME,
+        CUSTOM_NAME_VISIBLE,
+        SILENT,
+        NO_GRAVITY,
         player_data::POSE,
         TICKS_FROZEN,
         player_data::HEALTH,
@@ -137,6 +156,10 @@ impl AvatarData {
         match index {
             player_data::SHARED_FLAGS => EntityDataValue::Byte(self.flags),
             player_data::AIR_SUPPLY => EntityDataValue::Int(self.air),
+            CUSTOM_NAME => EntityDataValue::OptionalComponent(self.custom_name.clone()),
+            CUSTOM_NAME_VISIBLE => EntityDataValue::Boolean(self.custom_name_visible),
+            SILENT => EntityDataValue::Boolean(self.silent),
+            NO_GRAVITY => EntityDataValue::Boolean(self.no_gravity),
             player_data::POSE => EntityDataValue::Pose(self.pose),
             TICKS_FROZEN => EntityDataValue::Int(self.ticks_frozen),
             player_data::HEALTH => EntityDataValue::Float(self.health),
@@ -185,7 +208,12 @@ impl SynchedData {
     /// non-default ones start dirty and the first change pass sends them to viewers and self.
     pub(super) fn placed(player: &Player) -> Self {
         let living = player.living_data();
+        let entity = player.flags();
         let values = AvatarData {
+            custom_name: entity.custom_name.clone(),
+            custom_name_visible: entity.custom_name_visible,
+            silent: entity.silent,
+            no_gravity: entity.no_gravity,
             flags: (u8::from(living.on_fire) * FLAG_ON_FIRE)
                 | (u8::from(player.sprinting_kept()) * FLAG_SPRINTING)
                 | (u8::from(living.invisible) * FLAG_INVISIBLE)

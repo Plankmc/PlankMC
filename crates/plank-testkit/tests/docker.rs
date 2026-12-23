@@ -55,6 +55,7 @@ mod differential_pause;
 mod differential_persistence;
 mod differential_pets;
 mod differential_play_packets;
+mod differential_player_file;
 mod differential_projectiles;
 mod differential_proxy;
 mod differential_raids;

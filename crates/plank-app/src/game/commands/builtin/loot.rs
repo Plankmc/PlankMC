@@ -1350,15 +1350,19 @@ mod tests {
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             let source = server.state.player_source(1).unwrap();
             let registry = std::sync::Arc::clone(&server.state.commands);
-            let answer =
-                super::super::admin_common::with_suggestion_data(&server.state, Vec::new(), || {
+            let answer = super::super::admin_common::with_suggestion_data(
+                &server.state,
+                "",
+                Vec::new(),
+                || {
                     crate::game::commands::suggest::suggest(
                         registry.dispatcher(),
                         source,
                         1,
                         "loot spawn 0 0 0 fish minecraft:blocks/coal_ore 0 0 0 ",
                     )
-                });
+                },
+            );
             let texts: Vec<String> = answer
                 .expect("suggestions")
                 .suggestions

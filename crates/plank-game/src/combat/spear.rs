@@ -197,7 +197,7 @@ fn invulnerable_to_piercing_weapon(world: &dyn BlockWorld, target: EntityRef) ->
             .players()
             .iter()
             .find(|facts| facts.entity_id == id)
-            .is_some_and(|facts| facts.invulnerable_time > 0),
+            .is_some_and(|facts| facts.invulnerable || facts.invulnerable_time > 0),
         EntityRef::Stored(id) => {
             let store = &world.context_ref().entities;
             let Some(entity) = store.resolve(id).and_then(|record| store.get(record)) else {

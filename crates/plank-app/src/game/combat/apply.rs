@@ -1075,6 +1075,7 @@ impl ServerState {
             input: plank_game::entity::riding::RideInput::default(),
         });
         attacker_facts.fall_flying = self.is_fall_flying(connection);
+        attacker_facts.silent = attacker.flags().silent;
         let attacker_pos = attacker_facts.pos;
         // The requirements draw from the level random, the effects (Bane's roll included)
         // from the entity random, applied as they are drawn: the stream goes back

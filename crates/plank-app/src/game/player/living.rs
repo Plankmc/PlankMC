@@ -147,6 +147,7 @@ impl Player {
             && let Some(raw) = self.raw.as_deref()
         {
             self.living = LivingState::from_nbt(raw);
+            apply_saved_values(&mut self.living, raw, self.abilities.walk_speed);
             // `CraftPlayer.readExtraData`: a file without it keeps no level.
             self.keep_level = raw
                 .compound("bukkit")
@@ -193,6 +194,7 @@ impl Player {
                 }
             }
         }
+        self.write_official_keys(&mut doc);
         // A key no version writes any more: Paper drops it when it saves the player again.
         doc.remove("ignore_fall_damage_from_current_explosion");
         // M10b (B22): the player's ender pearls.
@@ -200,6 +202,27 @@ impl Player {
         // M11c2 SC: the warden spawn tracker (its compound, as ServerPlayer saves it).
         self.warden_tracker.save(&mut doc);
         Some(Arc::new(doc))
+    }
+
+    /// The keys the official save always writes that no other writer here owns, and the
+    /// removal of the two keys the load folds into the player's own state.
+    fn write_official_keys(&self, doc: &mut Compound) {
+        self.flags.write(doc);
+        doc.insert("FallFlying", self.living.fall_flying);
+        if !doc.contains_key("Brain") {
+            let brain = Compound::new().with("memories", Compound::new());
+            doc.insert("Brain", brain);
+        }
+        if !doc.contains_key("spawn_extra_particles_on_fall") {
+            doc.insert("spawn_extra_particles_on_fall", false);
+        }
+        // A consumed `Team` is in the scoreboard now and `Bukkit.MaxHealth` in the
+        // attributes; Paper writes neither back, and a key kept would undo a later change at
+        // the next join. A team that does not exist keeps its key.
+        if self.flags().team_joined {
+            doc.remove("Team");
+        }
+        doc.remove("Bukkit.MaxHealth");
     }
 
     /// The abilities as the living rules read them (the player's own, which the game mode
@@ -212,6 +235,27 @@ impl Player {
             instabuild: self.abilities.instabuild,
         }
     }
+}
+
+/// What the load of a player reads beside its living keys: the walking speed becomes the
+/// movement speed's base, Paper's `Bukkit.MaxHealth` the maximum health's, and a saved glide
+/// goes on.
+fn apply_saved_values(living: &mut LivingState, raw: &Compound, walk_speed: f32) {
+    if raw.compound("abilities").is_some() {
+        living
+            .attributes
+            .set_base("minecraft:movement_speed", f64::from(walk_speed));
+    }
+    if let Some(max) = raw.double("Bukkit.MaxHealth") {
+        living.attributes.set_base("minecraft:max_health", max);
+        // A health that is no number reads as the maximum.
+        let health = raw
+            .float("Health")
+            .filter(|health| !health.is_nan())
+            .unwrap_or_else(|| living.max_health());
+        living.health = health.clamp(0.0, living.max_health());
+    }
+    living.fall_flying = raw.boolean("FallFlying").unwrap_or(false);
 }
 
 /// The players behind damage sources, resolved on demand instead of as a list built before
@@ -276,6 +320,9 @@ pub(in crate::game) struct PlayerCtx<'a> {
     in_water: bool,
     client_loaded: bool,
     spectator: bool,
+    /// The permanent `Invulnerable` flag.
+    invulnerable: bool,
+    silent: bool,
     sneaking: bool,
     has_shoulders: bool,
     /// The bed the player sleeps in.
@@ -335,6 +382,8 @@ impl<'a> PlayerCtx<'a> {
             // player on its way out of the end.
             client_loaded: player.has_client_loaded() && !player.awaiting_exit(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
+            invulnerable: player.flags().invulnerable,
+            silent: player.flags().silent,
             sneaking: player.shift_key_down(),
             has_shoulders: !player.shoulders().is_empty(),
             sleeping: player.sleeping().map(|sleep| sleep.pos),
@@ -424,6 +473,14 @@ pub(in crate::game) fn damage_sources<'p>(
 impl LivingCtx for PlayerCtx<'_> {
     fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    fn invulnerable(&self) -> bool {
+        self.invulnerable
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent
     }
 
     fn scoreboard_name(&self) -> Option<&str> {
@@ -668,10 +725,14 @@ impl Player {
             air: self.living.air,
             ticks_frozen: self.living.ticks_frozen,
             // The flag follows the ticks left after the tick's own countdown, where an
-            // invulnerable player, capped at 1, has none.
-            on_fire: self.living.fire_ticks > i32::from(self.abilities.invulnerable),
-            invisible: effects.invisible,
-            glowing: effects.glowing,
+            // invulnerable player, capped at 1, has none; a visual fire override wins.
+            on_fire: self
+                .flags
+                .visual_fire
+                .unwrap_or(self.living.fire_ticks > i32::from(self.abilities.invulnerable)),
+            // `ServerPlayer.updateInvisibilityStatus`: a spectator is always invisible.
+            invisible: effects.invisible || self.flags.invisible || self.is_spectator(),
+            glowing: effects.glowing || self.flags.glowing,
             score: self.living.experience.score,
         }
     }
@@ -815,8 +876,8 @@ impl ServerState {
             };
             let effect_data =
                 crate::game::commands::builtin::effect::take_effect_data(&mut player.living);
-            let effects = player.living.effects.data();
-            let (invisible, glowing) = (effects.invisible, effects.glowing);
+            let living = player.living_data();
+            let (invisible, glowing) = (living.invisible, living.glowing);
             self.tracking.sync_effect_data(connection, effect_data);
             self.tracking
                 .sync_effect_flags(connection, invisible, glowing);

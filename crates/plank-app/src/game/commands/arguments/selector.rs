@@ -252,7 +252,7 @@ fn advancements_match(player: &PlayerView, expected: &[(Identifier, AdvancementC
 
 impl SelectorPredicate {
     /// Whether `player` passes this filter.
-    pub fn test(&self, player: &PlayerView) -> bool {
+    pub fn test(&self, player: &PlayerView, data: &dyn Fn() -> Option<Compound>) -> bool {
         match self {
             Self::Alive => player.alive,
             Self::Name { name, inverted } => (player.name == *name) != *inverted,
@@ -274,10 +274,10 @@ impl SelectorPredicate {
                 found != *inverted
             }
             Self::Nbt { compound, inverted } => {
-                let matched = player.nbt.as_ref().is_some_and(|nbt| {
+                let matched = data().is_some_and(|nbt| {
                     plank_game::interaction::rules::compare_nbt(
                         &plank_nbt::Tag::Compound(compound.clone()),
-                        &plank_nbt::Tag::Compound(nbt.clone()),
+                        &plank_nbt::Tag::Compound(nbt),
                     )
                 });
                 matched != *inverted
@@ -468,8 +468,17 @@ impl EntitySelector {
         )
     }
 
-    fn test(&self, player: &PlayerView, origin: Vec3, aabb: Option<&Aabb>) -> bool {
-        self.predicates.iter().all(|p| p.test(player))
+    fn test(
+        &self,
+        world: &dyn CommandWorld,
+        player: &PlayerView,
+        origin: Vec3,
+        aabb: Option<&Aabb>,
+    ) -> bool {
+        // At most one build of the player's data, however many filters read it.
+        let data = std::cell::OnceCell::new();
+        let data = || data.get_or_init(|| world.player_nbt(player)).clone();
+        self.predicates.iter().all(|p| p.test(player, &data))
             && aabb.is_none_or(|aabb| aabb.intersects(&player.bounding_box()))
             && self
                 .range
@@ -528,7 +537,7 @@ impl EntitySelector {
             return Ok(source
                 .entity
                 .and_then(|connection| world.player(connection))
-                .filter(|player| self.test(player, origin, aabb.as_ref()))
+                .filter(|player| self.test(world, player, origin, aabb.as_ref()))
                 .into_iter()
                 .collect());
         }
@@ -541,7 +550,7 @@ impl EntitySelector {
             if self.world_limited && player.level != source.level {
                 continue;
             }
-            if self.test(&player, origin, aabb.as_ref()) {
+            if self.test(world, &player, origin, aabb.as_ref()) {
                 result.push(player);
                 if !self.world_limited && result.len() >= limit {
                     return Ok(result);
@@ -573,7 +582,7 @@ impl EntitySelector {
             return Ok(source
                 .entity
                 .and_then(|connection| world.player(connection))
-                .filter(|player| self.test(player, origin, aabb.as_ref()))
+                .filter(|player| self.test(world, player, origin, aabb.as_ref()))
                 .into_iter()
                 .collect());
         }
@@ -598,7 +607,7 @@ impl EntitySelector {
                 if result.len() >= limit {
                     break;
                 }
-                if self.test(player, origin, aabb.as_ref()) {
+                if self.test(world, player, origin, aabb.as_ref()) {
                     result.push(player.clone());
                 }
             }
@@ -760,7 +769,7 @@ impl EntitySelector {
                 source
                     .entity
                     .and_then(|connection| world.player(connection))
-                    .filter(|player| self.test(player, origin, aabb.as_ref()))
+                    .filter(|player| self.test(world, player, origin, aabb.as_ref()))
                     .into_iter()
                     .collect(),
             ));
@@ -800,7 +809,7 @@ impl EntitySelector {
                 }
                 match found {
                     Found::Player(player) => {
-                        if self.test(player, origin, aabb.as_ref()) {
+                        if self.test(world, player, origin, aabb.as_ref()) {
                             result.push(SelectorTarget::Player(player.clone()));
                         }
                     }

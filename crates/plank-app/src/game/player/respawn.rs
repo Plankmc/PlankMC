@@ -63,9 +63,9 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
     self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
-    GameEvent, GlobalPos, PlayerInfoUpdate, PostEffects, Respawn, SetChunkCacheCenter,
-    SetEntityData, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat,
-    UpdateAttributes, game_event, player_info_action,
+    GameEvent, GlobalPos, PlayerInfoUpdate, Respawn, SetChunkCacheCenter, SetEntityData,
+    SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes,
+    game_event, player_info_action,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
@@ -671,10 +671,7 @@ impl Player {
             total: VarInt(experience.total),
         };
         self.send(&packet);
-        // `sendPostEffects`: none.
-        self.send(&PostEffects {
-            effects: Vec::new(),
-        });
+        self.send_post_effects();
         // `PlayerList.sendLevelInfo` (Paper's: the view distances and the player weather).
         self.send_level_info(settings, world);
         self.send(&EntityEvent {
@@ -799,10 +796,10 @@ impl Player {
         let values = [
             EntityDataValue::Byte(flags),
             EntityDataValue::Int(living.air),
-            EntityDataValue::OptionalComponent(None),
-            EntityDataValue::Boolean(false),
-            EntityDataValue::Boolean(false),
-            EntityDataValue::Boolean(false),
+            EntityDataValue::OptionalComponent(self.flags.custom_name.clone()),
+            EntityDataValue::Boolean(self.flags.custom_name_visible),
+            EntityDataValue::Boolean(self.flags.silent),
+            EntityDataValue::Boolean(self.flags.no_gravity),
             EntityDataValue::Pose(pose::STANDING),
             EntityDataValue::Int(living.ticks_frozen),
             EntityDataValue::Byte(0),
