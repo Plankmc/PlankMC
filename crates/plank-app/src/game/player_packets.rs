@@ -5,9 +5,8 @@
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
     ChangeGameMode, LockDifficulty, PingRequest, PongResponse, ServerboundChangeDifficulty,
-    SetCamera, TeleportToEntity,
+    TeleportToEntity,
 };
-use plank_protocol::types::VarInt;
 use plank_types::{GameMode, TextComponent};
 use tracing::warn;
 
@@ -60,15 +59,7 @@ impl ServerState {
             let Some((pos, yaw, pitch)) = found else {
                 continue;
             };
-            if let Some(player) = self.players.get_mut(&connection)
-                && player.camera().is_some()
-            {
-                player.set_camera_entity(None);
-                let own = player.entity_id();
-                player.send(&SetCamera {
-                    camera_id: VarInt(own),
-                });
-            }
+            self.reset_camera(connection);
             self.change_level(connection, LevelTransition::new(level, pos, yaw, pitch));
             return;
         }

@@ -2,9 +2,8 @@
 //! `Mob.canAttack` ([`can_attack`]) and `LivingEntity.getVisibilityPercent`
 //! ([`visibility_percent`]).
 //!
-//! Known differences: scoreboard teams do not exist, so `isAlliedTo` is always false; a
-//! player's armour is not in [`LivingFacts`], so an invisible player's armour cover counts
-//! only the head slot; `mob_visibility` is read from the head item's default components.
+//! Known differences: scoreboard teams do not exist, so `isAlliedTo` is always false;
+//! `mob_visibility` is read from the head item's default components.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::{ComponentType, ComponentValue};
@@ -229,29 +228,37 @@ fn head_visibility(target: &LivingFacts, targeter_type: i32) -> Option<f32> {
     listed.then_some(visibility.visibility)
 }
 
-/// `getArmorCoverPercentage()`: the share of the four armour slots that hold an item (a
-/// stored mob's equipment; a player's head slot only, see the module documentation).
+/// `getArmorCoverPercentage()`: the share of the four armour slots that hold an item.
 fn armor_cover(mob: &MobCtx<'_>, target: &LivingFacts) -> f32 {
     if !target.invisible {
         return 0.0;
     }
-    if let EntityRef::Stored(id) = target.entity
-        && let Some(entity) = mob.world.context_ref().entities.get(id)
-        && let EntityKind::Mob(other) = &entity.kind
-    {
-        let filled = [
-            EquipmentSlot::Feet,
-            EquipmentSlot::Legs,
-            EquipmentSlot::Chest,
-            EquipmentSlot::Head,
-        ]
-        .into_iter()
-        .filter(|slot| !other.mob.equipment.get(*slot).is_empty())
-        .count();
-        #[allow(clippy::cast_precision_loss)] // at most 4
-        return filled as f32 / 4.0;
-    }
-    if target.head.raw() == 0 { 0.0 } else { 0.25 }
+    let filled = match target.entity {
+        EntityRef::Player(id) => mob
+            .world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .map_or(0, |player| {
+                player.armor.iter().filter(|item| !item.is_air()).count()
+            }),
+        EntityRef::Stored(id) => match mob.world.context_ref().entities.get(id).map(|e| &e.kind) {
+            Some(EntityKind::Mob(other)) => [
+                EquipmentSlot::Feet,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Head,
+            ]
+            .into_iter()
+            .filter(|slot| !other.mob.equipment.get(*slot).is_empty())
+            .count(),
+            // Another living entity: only its head is in the facts.
+            _ => usize::from(!target.head.is_air()),
+        },
+    };
+    #[allow(clippy::cast_precision_loss)] // at most 4
+    let cover = filled as f32 / 4.0;
+    cover
 }
 
 #[cfg(test)]

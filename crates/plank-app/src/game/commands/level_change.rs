@@ -150,6 +150,18 @@ pub(crate) fn change_level(
     }
 }
 
+/// `/teleport` and `/spreadplayers` move with `teleportTo`'s camera reset: a player `target`
+/// watching another entity gets its own view back before it moves.
+pub(crate) fn reset_target_camera(exec: &mut Exec<'_>, target: &SelectorTarget) {
+    if let SelectorTarget::Player(player) = target
+        && let Some(current) = exec.state().player_level(player.connection)
+    {
+        with_level(exec, current, |exec| {
+            exec.state().reset_camera(player.connection);
+        });
+    }
+}
+
 /// Moves the stored entity `id` of level `from` to `pos` in `level`, facing `rot` (`(yaw,
 /// pitch)`, each absolute or, for the angles in `relatives`, an offset from the entity's
 /// own): `Entity.teleport` with the command's transition. `None` from the copy (the entity

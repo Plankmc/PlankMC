@@ -5,6 +5,7 @@
 //! bar are later slices; the vehicle-side passenger diff already exists in the generic
 //! tracker.
 
+use plank_data::shapes::Aabb;
 use plank_game::entity::RemovalReason;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
@@ -19,6 +20,16 @@ use plank_types::Vec3;
 
 use super::ServerState;
 use super::player::Player;
+
+/// The area `player` touches items, orbs, arrows and pufferfish in, with the box of its pose
+/// and of the vehicle it rides.
+pub(in crate::game) fn pickup_area(player: &Player, store: &EntityStore) -> Aabb {
+    let vehicle = player
+        .vehicle()
+        .and_then(|id| store.get(id))
+        .map(plank_game::entity::Entity::bounding_box);
+    plank_game::entity::riding::pickup_area(player.pose_box(player.pos()), vehicle)
+}
 
 /// The movement keys of a player-input packet's `flags` (vanilla's `Input` bits).
 pub(crate) fn ride_input(flags: u8) -> RideInput {

@@ -1,6 +1,6 @@
 //! The players' touch of pufferfish (M11b FI): in the player living tick's touch, after items,
-//! orbs and arrows, every pufferfish whose box meets the player's box inflated by (1, 0.5, 1),
-//! in the store's query order, goes through
+//! orbs and arrows, every pufferfish in the player's pickup area (with its vehicle's box for
+//! a rider), in the store's query order, goes through
 //! `plank_game::entity::mob::kinds::pufferfish::player_touch` with the player port (a puffed
 //! fish hurts and poisons the player, with game event 9). The entity outbox is drained after.
 
@@ -9,19 +9,12 @@ use plank_game::entity::mob::kinds::pufferfish::player_touch;
 use plank_ports::ConnectionId;
 
 use super::super::ServerState;
-
-/// Half the width of a player's box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's box.
-const PLAYER_HEIGHT: f64 = 1.8;
-/// Height of a crouching player's box.
-const CROUCHING_HEIGHT: f64 = 1.5;
+use super::super::riding;
 
 impl ServerState {
     /// The player `connection` touches the pufferfish around it (see the module
     /// documentation).
     pub(crate) fn touch_pufferfish(&mut self, connection: ConnectionId) {
-        let crouching = self.tracking.is_crouching(connection);
         let Some(player) = self.players.get(&connection) else {
             return;
         };
@@ -29,20 +22,7 @@ impl ServerState {
             return;
         }
         let entity_id = player.entity_id();
-        let pos = player.pos();
-        let height = if crouching {
-            CROUCHING_HEIGHT
-        } else {
-            PLAYER_HEIGHT
-        };
-        let area = [
-            pos.x - PLAYER_HALF_WIDTH - 1.0,
-            pos.y - 0.5,
-            pos.z - PLAYER_HALF_WIDTH - 1.0,
-            pos.x + PLAYER_HALF_WIDTH + 1.0,
-            pos.y + height + 0.5,
-            pos.z + PLAYER_HALF_WIDTH + 1.0,
-        ];
+        let area = riding::pickup_area(player, &self.block_changes.context.entities);
         let Some(pufferfish) = plank_game::entity::types::type_id("minecraft:pufferfish") else {
             return;
         };

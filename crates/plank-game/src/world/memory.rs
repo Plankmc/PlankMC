@@ -970,7 +970,7 @@ impl PlayerPort for MemoryPlayers {
                 // `igniteForSeconds`: `seconds × 20` ticks, truncated.
                 #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
                 let ticks = (seconds * 20.0) as i32;
-                crate::living::tick::ignite_for_ticks(&mut target.state, ticks);
+                crate::living::tick::ignite_for_ticks(&mut target.state, ticks, false);
             }
             PlayerChange::AddArrow => target.state.arrow_count += 1,
             PlayerChange::AddEffect { effect, source } => {

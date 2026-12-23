@@ -1095,17 +1095,24 @@ fn spectator_camera() {
     scene.clear();
     watch(&mut scene, Some(bravo));
     watch(&mut scene, Some(999_999));
+    // `handleSpectatorAction` acts only when the packet names an entity, and `setCamera`
+    // only when the camera changes.
     watch(&mut scene, None);
+    watch(&mut scene, Some(bravo));
     assert_eq!(
         decoded::<SetCamera>(&scene.alpha),
-        [
-            SetCamera {
-                camera_id: VarInt(bravo)
-            },
-            SetCamera {
-                camera_id: VarInt(alpha)
-            }
-        ]
+        [SetCamera {
+            camera_id: VarInt(bravo)
+        }]
+    );
+    // Its own id returns the view.
+    scene.clear();
+    watch(&mut scene, Some(alpha));
+    assert_eq!(
+        decoded::<SetCamera>(&scene.alpha),
+        [SetCamera {
+            camera_id: VarInt(alpha)
+        }]
     );
 }
 

@@ -589,14 +589,18 @@ impl PlayerPort for GamePlayers<'_> {
 /// The changes that touch only the player's own state.
 fn apply_simple(p: &mut Player, change: &PlayerChange) {
     match *change {
-        PlayerChange::SetFireTicks(ticks) => p.living_mut().fire_ticks = ticks,
+        PlayerChange::SetFireTicks(ticks) => {
+            let invulnerable = p.is_invulnerable();
+            tick::set_fire_ticks(p.living_mut(), ticks, invulnerable);
+        }
         PlayerChange::Ignite { seconds } => {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "`Mth.floor(seconds × 20)` of a few seconds"
             )]
             let ticks = (f64::from(seconds) * 20.0).floor() as i32;
-            tick::ignite_for_ticks(p.living_mut(), ticks);
+            let invulnerable = p.is_invulnerable();
+            tick::ignite_for_ticks(p.living_mut(), ticks, invulnerable);
         }
         PlayerChange::Push(motion) => {
             let body = &mut p.vitals_mut().body;
@@ -734,20 +738,9 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
+        self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })?;
-        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
-        // `hurtServer`); the level tick respawns them.
-        if outcome.hurt
-            && let Some(shoulders) =
-                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(self, world, target)
-            && let Some(player) = self.players.get_mut(&connection)
-        {
-            player.push_pending_shoulder(shoulders.left);
-            player.push_pending_shoulder(shoulders.right);
-        }
-        Some(outcome)
+        })
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance
@@ -974,6 +967,18 @@ impl GamePlayers<'_> {
                 // (`ServerState::apply_living_events`); this port runs hurt and change
                 // events only.
                 LivingEvent::DropItem { .. } => {}
+                // M11d PR: the level tick respawns what came off.
+                LivingEvent::ReleaseShoulders => {
+                    if let Some(shoulders) =
+                        plank_game::entity::mob::shoulder::remove_entities_on_shoulder(
+                            self, world, entity_id,
+                        )
+                        && let Some(player) = self.players.get_mut(&connection)
+                    {
+                        player.push_pending_shoulder(shoulders.left);
+                        player.push_pending_shoulder(shoulders.right);
+                    }
+                }
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),
@@ -1423,7 +1428,8 @@ impl GamePlayers<'_> {
                 if let Some(connection) = self.connection_of(target)
                     && let Some(p) = self.players.get_mut(&connection)
                 {
-                    tick::ignite_for_ticks(p.living_mut(), ticks);
+                    let invulnerable = p.is_invulnerable();
+                    tick::ignite_for_ticks(p.living_mut(), ticks, invulnerable);
                 }
             }
             EntityEvent::PlayerEffect { target, effect } => {

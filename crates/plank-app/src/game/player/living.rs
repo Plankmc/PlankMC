@@ -297,6 +297,7 @@ pub(in crate::game) struct PlayerCtx<'a> {
     client_loaded: bool,
     spectator: bool,
     sneaking: bool,
+    has_shoulders: bool,
     /// The bed the player sleeps in.
     sleeping: Option<BlockPos>,
     /// A hurt woke it: the teleport out of the bed zeroes the motion before a knockback.
@@ -355,6 +356,7 @@ impl<'a> PlayerCtx<'a> {
             client_loaded: player.has_client_loaded() && !player.awaiting_exit(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
             sneaking: player.shift_key_down(),
+            has_shoulders: !player.shoulders().is_empty(),
             sleeping: player.sleeping().map(|sleep| sleep.pos),
             woke: false,
             motion: vitals.body.motion,
@@ -467,6 +469,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn sneaking(&self) -> bool {
         self.sneaking
+    }
+
+    fn has_shoulder_entities(&self) -> bool {
+        self.has_shoulders
     }
 
     fn is_sleeping(&self) -> bool {
@@ -657,7 +663,9 @@ impl Player {
             absorption: self.living.absorption,
             air: self.living.air,
             ticks_frozen: self.living.ticks_frozen,
-            on_fire: tick::is_on_fire(&self.living),
+            // The flag follows the ticks left after the tick's own countdown, where an
+            // invulnerable player, capped at 1, has none.
+            on_fire: self.living.fire_ticks > i32::from(self.abilities.invulnerable),
             invisible: effects.invisible,
             glowing: effects.glowing,
             score: self.living.experience.score,
@@ -680,7 +688,11 @@ impl ServerState {
         // award path (the players are borrowed by it). TIME_SINCE_REST is awarded one per
         // awake tick; the phantom spawner reads the same timer (`PlayerRest`).
         let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
+        let mut watchers: Vec<ConnectionId> = Vec::new();
         for (connection, player) in &mut self.players {
+            if player.camera().is_some() {
+                watchers.push(*connection);
+            }
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
             changes.push((
@@ -723,6 +735,7 @@ impl ServerState {
                 StatScoreChange::Set(value) => self.set_stat(connection, key, value),
             }
         }
+        self.tick_spectator_cameras(watchers);
     }
 
     /// Step 6b″ (D33): the living tick of every player in connection order, each followed by
@@ -801,21 +814,20 @@ impl ServerState {
         }
     }
 
-    /// `ServerPlayer.removeEntitiesOnShoulder` at once (a switch to spectator): every
-    /// shoulder entity respawns at the player's feet + 0.7 with the player as its owner,
-    /// no grace period.
-    pub(in crate::game) fn drop_shoulders_now(&mut self, connection: ConnectionId) {
-        let Some(player) = self.players.get(&connection) else {
+    /// `ServerPlayer.removeEntitiesOnShoulder` (a hurt, a death, a switch to spectator or
+    /// one of the tick's reasons): 20 ticks after the last landing, every shoulder entity
+    /// respawns at the player's feet + 0.7 with the player as its owner.
+    pub(in crate::game) fn release_shoulders(&mut self, connection: ConnectionId) {
+        let game_time = self.game_time();
+        let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        if player.shoulders().is_empty() {
+        if player.shoulders().is_empty() || player.shoulder_time() + 20 >= game_time {
             return;
         }
         let (owner, pos) = (player.uuid().as_u128(), player.pos());
         let shoulders = player.shoulders().clone();
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
-        }
+        player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
         self.tracking.sync_shoulder_parrots(
             connection,
             &plank_game::entity::mob::shoulder::ShoulderData::default(),
@@ -909,26 +921,8 @@ impl ServerState {
         // level snapshot for it would only re-read the same chunk.
         let state = self.block_state_at(block);
         let in_water = plank_game::fluids::state::fluid_state(state).is_water();
-        if !(falling || in_water || flying || sleeping || in_powder_snow) {
-            return;
-        }
-        let game_time = self.game_time();
-        let Some(player) = self.players.get_mut(&connection) else {
-            return;
-        };
-        if player.shoulders().is_empty() || player.shoulder_time() + 20 >= game_time {
-            return;
-        }
-        let shoulders = player.shoulders().clone();
-        player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
-        let owner = player.uuid().as_u128();
-        let pos = player.pos();
-        self.tracking.sync_shoulder_parrots(
-            connection,
-            &plank_game::entity::mob::shoulder::ShoulderData::default(),
-        );
-        for tag in [shoulders.left, shoulders.right] {
-            self.respawn_shoulder_entity(&tag, pos, owner);
+        if falling || in_water || flying || sleeping || in_powder_snow {
+            self.release_shoulders(connection);
         }
     }
 
@@ -1102,6 +1096,9 @@ impl ServerState {
         // its move left the player (M10b FX2, `ServerState::players_server_travel`); the
         // report's pushes from the unmoved box are not used.
         self.apply_living_events(connection, events);
+        if report.leaves_vehicle {
+            crate::game::riding::stop_riding(self, connection);
+        }
         // M10b (B46): the spear's kinetic charge marked due by this tick's use tick.
         self.kinetic_charge(connection);
         // M10b (B31): `updateFallFlying` (gliding's flag and the elytra's wear).
@@ -1392,7 +1389,8 @@ impl ServerState {
             return;
         };
         if let Some(player) = self.players.get_mut(&connection) {
-            tick::ignite_for_ticks(&mut player.living, ticks);
+            let invulnerable = player.abilities.invulnerable;
+            tick::ignite_for_ticks(&mut player.living, ticks, invulnerable);
         }
     }
 
@@ -1457,6 +1455,7 @@ impl ServerState {
                     let except = exclude_self.then_some(connection);
                     self.send_sound_near(except, sound, pos, volume, pitch);
                 }
+                LivingEvent::ReleaseShoulders => self.release_shoulders(connection),
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),

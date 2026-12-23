@@ -621,15 +621,44 @@ fn ignite(world: &mut dyn BlockWorld, id: i32, ticks: i32) {
     }
 }
 
+/// The eyes at `eyes` are under water, not in a bubble column.
+fn submerged(world: &mut dyn BlockWorld, eyes: Vec3) -> bool {
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+    let block = BlockPos::new(
+        eyes.x.floor() as i32,
+        eyes.y.floor() as i32,
+        eyes.z.floor() as i32,
+    );
+    crate::entity::physics::fluid::eyes_in_water_at(world.as_dyn(), eyes)
+        && crate::blocks::families::state::name(world.state(block)) != "minecraft:bubble_column"
+}
+
 /// The tick of a stand: burning, block contact and, with physics, falling.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if !matches!(entity.kind, EntityKind::Static(_)) || !entity.base.is_alive() {
+        return;
+    }
+    if entity.base.vehicle.is_some() {
+        let pos = entity.base.pos;
+        let eyes = Vec3::new(
+            pos.x,
+            pos.y + f64::from(crate::entity::mob::eye_height_of(entity)),
+            pos.z,
+        );
+        if submerged(world, eyes) {
+            crate::entity::mount::dismount_submerged(world, id);
+        }
+    }
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
     let EntityKind::Static(stored) = &entity.kind else {
         return;
     };
-    if !entity.base.is_alive() || !has_physics(entity, &stored.raw) {
+    if !has_physics(entity, &stored.raw) {
         return;
     }
     // `Entity.baseTick`: a burning stand takes one fire damage a second.

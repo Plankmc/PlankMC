@@ -1119,7 +1119,8 @@ impl Tracking {
             .is_some_and(|t| t.data.values.flags & FLAG_SPRINTING != 0)
     }
 
-    /// `Entity.isShiftKeyDown`: the shift key of the last input packet, whatever the pose.
+    /// `Entity.isShiftKeyDown`: the shared shift flag, the key of the last input packet,
+    /// whatever the pose and flying or not.
     pub(in crate::game) fn is_holding_shift(&self, connection: ConnectionId) -> bool {
         self.tracked
             .get(&connection)
