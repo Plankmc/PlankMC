@@ -1003,3 +1003,18 @@ fn pearl_endermite() {
     endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
     assert_eq!(count_of(&h.world, "minecraft:endermite"), 1);
 }
+
+/// Paper's pearl endermite asks `isSpawningMonsters`: `spawn_mobs` and `spawn_monsters`, as
+/// they are now.
+#[test]
+fn a_pearl_makes_no_endermite_with_mob_spawning_off() {
+    let mut h = Harness::new("minecraft:pig", AT);
+    h.world.context().environment.difficulty = 2;
+    h.world.context().rules.spawn_monsters = true;
+    h.world.context().rules.spawn_mobs = false;
+    endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
+    assert_eq!(count_of(&h.world, "minecraft:endermite"), 0);
+    h.world.context().rules.spawn_mobs = true;
+    endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
+    assert_eq!(count_of(&h.world, "minecraft:endermite"), 1);
+}
