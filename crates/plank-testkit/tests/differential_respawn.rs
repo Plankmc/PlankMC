@@ -526,7 +526,8 @@ impl Run<'_> {
             .unwrap();
         // Food drains.
         self.cmd(&format!("effect give {name} minecraft:hunger 2 255"));
-        self.pump(session, 2500).await;
+        // The "since" statistics must be well above what they reach again after a restart.
+        self.pump(session, 7500).await;
     }
 
     async fn arm_snowballs(&mut self, session: &mut Session, name: &str) {
@@ -953,7 +954,8 @@ impl Run<'_> {
                 "ride {name} mount @e[type=minecraft:oak_boat,tag=boat{name},limit=1]"
             ));
         }
-        self.pump(&mut session, 1000).await;
+        // As in `prepare`: the "since" statistics must be well above a restarted count.
+        self.pump(&mut session, 7500).await;
         self.snapshot(&mut session, scene, name, "before").await;
         self.seen_rows(&session, scene);
         let mark = session.mark();
