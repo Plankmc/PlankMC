@@ -16,6 +16,8 @@ use plank_world::Chunk;
 use super::*;
 use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
+/// Packed and `DUMMY` block entities of loaded chunks.
+mod block_entity_load;
 /// The boss bar seam (M11c2 BB).
 mod boss;
 /// The debug world: flags, fixed blocks, refused writes and no block ticks.
