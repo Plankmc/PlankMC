@@ -143,6 +143,83 @@ fn cow_pairing_equipment_and_head() {
     assert_eq!(head.entity_id.0, id);
 }
 
+/// A helmet put on a watched mob in the tick a second player comes into range reaches both,
+/// with the game running and frozen (there the first viewer gets it at the thaw). A pairing
+/// that records the stacks as sent must send them to every viewer.
+#[test]
+fn equipment_changed_as_a_second_player_comes_into_range_reaches_both() {
+    use plank_protocol::packets::play;
+    use plank_protocol::packets::play::entity::SetEquipment;
+    use plank_types::GameProfile;
+
+    use super::super::tests::pump;
+    use super::super::{Inbound, JoinRequest};
+
+    for frozen in [false, true] {
+        let (mut state, storage, channel, alex) = ready(|_| {});
+        let bob = Recorder::default();
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: 2,
+                profile: GameProfile::offline("Bob"),
+                client_info: None,
+                latency_ms: 0,
+                address: None,
+                sink: Box::new(bob.clone()),
+            }),
+            Instant::now(),
+        );
+        for _ in 0..3 {
+            pump(&mut state, &storage, &channel);
+            state.tick(Instant::now());
+        }
+        state.handle_packet(2, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+        let at = feet(&state);
+        let pos = Vec3::new(at.x + 2.0, at.y, at.z);
+        let id = state
+            .summon_entity(
+                "minecraft:zombie",
+                pos,
+                Some(&plank_nbt::Compound::new().with("NoAI", true)),
+            )
+            .unwrap();
+        state.tick(Instant::now());
+        // Out of the tracking range of the view distance, in chunks that stay sent.
+        let far = format!("tp Bob {} {} {}", pos.x + 140.0, pos.y, pos.z);
+        state.console_command(&far);
+        for _ in 0..5 {
+            pump(&mut state, &storage, &channel);
+            state.tick(Instant::now());
+        }
+        assert!(
+            packets(&bob).iter().any(|(k, _)| *k == cb::REMOVE_ENTITIES),
+            "Bob lost the zombie"
+        );
+        state.tick_rate.freeze_command(frozen);
+        clear(&alex);
+        clear(&bob);
+        {
+            let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("not a mob");
+            };
+            let helmet = ItemStack::of(ItemId::from_name("minecraft:iron_helmet").unwrap(), 1);
+            mob.mob.equipment.set(EquipmentSlot::Head, helmet);
+        }
+        state.console_command(&format!("tp Bob {} {} {}", at.x, at.y, at.z));
+        state.tick(Instant::now());
+        state.tick_rate.freeze_command(false);
+        state.tick(Instant::now());
+        for (name, recorder) in [("Alex", &alex), ("Bob", &bob)] {
+            let equipment = packets(recorder)
+                .iter()
+                .filter(|(k, _)| *k == cb::SET_EQUIPMENT)
+                .any(|(_, body)| decode::<SetEquipment>(body).entity_id.0 == id);
+            assert!(equipment, "{name} sees the helmet (frozen: {frozen})");
+        }
+    }
+}
+
 /// `/summon` without NBT finalizes the mob and its disk form decodes back into a mob of the
 /// same type and UUID.
 #[test]
