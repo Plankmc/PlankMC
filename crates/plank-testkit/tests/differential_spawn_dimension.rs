@@ -112,6 +112,37 @@ fn spawn_text(spawn: Option<&Compound>) -> String {
     )
 }
 
+/// The `game_time` of `dimension`'s `paper/level_overrides`.
+fn game_time(world: &Path, dimension: &str) -> Option<i64> {
+    let path = world
+        .join("dimensions/minecraft")
+        .join(short(dimension))
+        .join("data/paper/level_overrides.dat");
+    read_gzip_nbt(&path)
+        .unwrap()?
+        .compound("data")?
+        .long("game_time")
+}
+
+/// Whether each level's game time went on from the world a run started with (the value
+/// itself moves with the run).
+fn game_times(before: Option<&Path>, after: &Path) -> Vec<(String, String)> {
+    DIMENSIONS
+        .iter()
+        .map(|id| {
+            let value = match (
+                before.and_then(|world| game_time(world, id)),
+                game_time(after, id),
+            ) {
+                (_, None) => "-".to_owned(),
+                (Some(old), Some(new)) if new < old => format!("went back from {old} to {new}"),
+                _ => "not smaller".to_owned(),
+            };
+            (format!("stored {} overrides game_time", short(id)), value)
+        })
+        .collect()
+}
+
 /// What the world stores about its spawn.
 fn stored(world: &Path) -> Vec<(String, String)> {
     let root = read_gzip_nbt(&world.join("level.dat")).unwrap().unwrap();
@@ -150,6 +181,20 @@ fn stored(world: &Path) -> Vec<(String, String)> {
             },
         );
         rows.push((format!("{} overrides state", short(id)), state));
+        let difficulty = data
+            .and_then(|data| data.compound("difficulty_settings"))
+            .map_or_else(
+                || "-".to_owned(),
+                |settings| {
+                    format!(
+                        "{:?} hardcore {:?} locked {:?}",
+                        settings.string("difficulty"),
+                        settings.boolean("hardcore"),
+                        settings.boolean("locked")
+                    )
+                },
+            );
+        rows.push((format!("{} overrides difficulty", short(id)), difficulty));
     }
     rows
 }
@@ -335,6 +380,12 @@ fn run(
             if !failures.is_empty() {
                 rows.push(("log parse failures".to_owned(), failures.join("; ")));
             }
+            if player.is_some_and(|(name, _, _)| name == "Cara") {
+                let searched = paper.log().unwrap().lines().any(|line| {
+                    line.contains("Selecting spawn point for level 'minecraft:overworld'")
+                });
+                rows.push(("log overworld search".to_owned(), searched.to_string()));
+            }
             paper.stop_and_copy_world(&dest).unwrap();
         }
         Kind::Plank => {
@@ -372,6 +423,7 @@ fn run(
             .into_iter()
             .map(|(k, v)| (format!("stored {k}"), v)),
     );
+    rows.extend(game_times(world, &dest));
     (rows, out)
 }
 
@@ -385,6 +437,16 @@ const KNOWN: &[(&str, &str)] = &[
     ("vanilla nether: open", "stored the_end overrides"),
     ("vanilla overworld: open", "stored the_nether overrides"),
     ("vanilla overworld: open", "stored the_end overrides"),
+    // Where the world spawn was in the nether and Plank left it, Paper searches the
+    // overworld when it opens Plank's save; the control searched it before.
+    ("vanilla nether: Paper after", "log overworld search"),
+    // The same world with the spawn set back in the overworld on each server: the other
+    // levels are Paper's to search, and Plank keeps no nether spawn of the old world.
+    ("back over vanilla: open", "stored the_"),
+    (
+        "back over vanilla: Paper after",
+        "stored the_nether overrides spawn",
+    ),
 ];
 
 /// Prints both columns of a step and records the differences.
@@ -517,6 +579,19 @@ fn make_vanilla_world(version: GameVersion, dimension: &str) -> tempfile::TempDi
     make_world(&props, &[set_spawn(dimension)])
 }
 
+/// A vanilla world with the spawn in the nether, on which each server then runs
+/// `/setworldspawn` in the overworld: Paper must keep that place when it opens the result.
+fn back_over_vanilla(
+    label: &str,
+    version: GameVersion,
+    world: &Path,
+    plank_world: &Path,
+    failures: &mut Vec<String>,
+) {
+    let command = "execute in minecraft:overworld run setworldspawn -30 4 -30 90 10".to_owned();
+    hand_over(label, version, world, plank_world, &[command], failures);
+}
+
 /// `vanilla nether` or `vanilla overworld`.
 fn vanilla_label(dimension: &str) -> String {
     format!("vanilla {}", short(dimension).trim_start_matches("the_"))
@@ -565,6 +640,15 @@ fn spawn_dimension_26_3() {
         }
         hand_over(&label, version, &world, &world, &[], &mut failures);
     }
+    let world = make_vanilla_world(version, "minecraft:the_nether");
+    let world = world.path().join("world");
+    back_over_vanilla(
+        "setworldspawn back over vanilla",
+        version,
+        &world,
+        &world,
+        &mut failures,
+    );
     finish(&failures);
 }
 
@@ -610,5 +694,15 @@ fn spawn_dimension_26_4() {
         let plank = upgraded(&old);
         hand_over(&label, version, &old, plank.path(), &[], &mut failures);
     }
+    let old = make_vanilla_world(GameVersion::V26_3, "minecraft:the_nether");
+    let old = old.path().join("world");
+    let plank = upgraded(&old);
+    back_over_vanilla(
+        "upgraded setworldspawn back over vanilla",
+        version,
+        &old,
+        plank.path(),
+        &mut failures,
+    );
     finish(&failures);
 }
