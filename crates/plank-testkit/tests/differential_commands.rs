@@ -658,9 +658,8 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
         },
         // Only sounds named by identifier are shown: that is the form `/playsound` sends. The
         // ambient and block sounds of the scene come by registry id and are drawn at random
-        // times. The official command draws the seed from the level's random on every call, so
-        // it is masked. That also hides that Plank always sends seed 0: a difference for which
-        // no row of docs/known-differences.md exists yet.
+        // times. Both servers draw the seed anew on every `/playsound`, as the official command
+        // does from the level's random, so it is masked.
         cb::SOUND => match decode_exact::<Sound>(body) {
             Ok(Sound {
                 sound:
