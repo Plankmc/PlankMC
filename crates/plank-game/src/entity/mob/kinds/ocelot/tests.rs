@@ -172,3 +172,13 @@ fn m11d_ct_ocelot_trust_events_follow_the_roll() {
         );
     }
 }
+
+/// Paper keeps a named ocelot far from players; an unnamed untrusted one despawns.
+#[test]
+fn a_named_ocelot_is_not_removed_when_far_away() {
+    use crate::entity::mob::despawn::remove_when_far_away;
+    let species = Species::Ocelot(OcelotData::default());
+    assert!(remove_when_far_away(&species, false, 3000));
+    assert!(!remove_when_far_away(&species, true, 3000));
+    assert!(!remove_when_far_away(&species, false, 2400));
+}

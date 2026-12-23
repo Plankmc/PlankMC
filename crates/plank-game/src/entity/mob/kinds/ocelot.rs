@@ -168,9 +168,9 @@ impl super::d1::Hooks for Hooks {
         named: bool,
         tick_count: i32,
     ) -> Option<bool> {
-        let _ = named;
-        // `Ocelot.removeWhenFarAway`: an untrusted ocelot older than 2400 ticks despawns.
-        data(species).map(|data| !data.trusting && tick_count > 2400)
+        // `Ocelot.removeWhenFarAway`: an untrusted ocelot older than 2400 ticks despawns;
+        // Paper keeps a named one (and a leashed one, which custom persistence covers).
+        data(species).map(|data| !data.trusting && tick_count > 2400 && !named)
     }
 
     fn sounds(&self, mob: &Mob, type_id: i32) -> MobSoundSet {
