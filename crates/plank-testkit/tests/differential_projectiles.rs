@@ -150,6 +150,149 @@ const RELOG_NOISE: &str = "random: the pearl's position and raw entity ids diffe
 /// [`KNOWN_PROJECTILES`].
 const FIXES_PROJECTILES: &[KnownCombat] = &[];
 
+/// The rows in which a hit player gets its health (known-differences: `Health before entity
+/// data of a hit player`): Paper sends `set_health` before the synched health of the hit
+/// players, Plank after it.
+const HEALTH_AFTER_DATA: &[(&str, &[&str])] = &[
+    ("projectiles_throws", &["pearl flight 3/5 @Alpha"]),
+    ("projectiles_tridents", &["trident flight 3/4 @Bravo"]),
+    (
+        "projectiles_players",
+        &["hits t=3 @Charlie", "hits t=3 @Delta"],
+    ),
+    (
+        "projectiles_wind_and_fireworks",
+        &[
+            "rocket 1 3/4 @Bravo",
+            "rocket 1 3/4 @Charlie",
+            "rocket 1 3/4 @Delta",
+            "rocket 2 3/4 @Bravo",
+            "rocket 2 3/4 @Charlie",
+            "rocket 2 3/4 @Delta",
+        ],
+    ),
+];
+
+/// Moves Plank's `set_health` line of a row back to where Paper has the same line, when only
+/// synched values with a health (index 9) stand between, the row's own player's among them.
+/// `false`: the two are not exchanged this way, and the pin is stale or something else changed.
+fn exchange_health(label: &str, paper: &str, plank: &mut String) -> bool {
+    let Some((_, player)) = label.rsplit_once(" @") else {
+        return false;
+    };
+    let paper: Vec<&str> = paper.split(" | ").collect();
+    let mut lines: Vec<&str> = plank.split(" | ").collect();
+    let health = |l: &&str| l.starts_with("set_health ");
+    let (Some(to), Some(from)) = (paper.iter().position(health), lines.iter().position(health))
+    else {
+        return false;
+    };
+    let own = format!("entity_data @{player} [9=");
+    let between = lines.get(to..from).unwrap_or_default();
+    if paper[to] != lines[from]
+        || !between.iter().any(|l| l.starts_with(&own))
+        || !between
+            .iter()
+            .all(|l| l.starts_with("entity_data @") && l.contains("[9="))
+    {
+        return false;
+    }
+    let line = lines.remove(from);
+    lines.insert(to, line);
+    *plank = lines.join(" | ");
+    true
+}
+
+/// The rows of the experience bottle's flight.
+const BOTTLE_FLIGHT: &str = "experience bottle flight ";
+
+/// Takes the thrower's score lines (`entity_data @Alpha [18=…]`) out of the flight's rows and
+/// adds, per player, whether each server sent one during the flight. Which step it arrives in
+/// and its value are drawn: `ThrownExperienceBottle.onHit` draws the experience (3 to 11),
+/// and the orbs it is split into move at random (`ExperienceOrb`'s constructor).
+fn score_during_flight(rows: &mut Vec<Row>) {
+    let mut sent: BTreeMap<String, [bool; 2]> = BTreeMap::new();
+    for row in rows
+        .iter_mut()
+        .filter(|r| r.label.starts_with(BOTTLE_FLIGHT))
+    {
+        let player = row.label.rsplit_once(' ').map_or("", |(_, p)| p).to_owned();
+        let seen = sent.entry(player).or_default();
+        for (side, value) in [&mut row.paper, &mut row.plank].into_iter().enumerate() {
+            let lines: Vec<&str> = value.split(" | ").collect();
+            let kept: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|l| {
+                    !(l.starts_with("entity_data @Alpha [18=")
+                        && l.ends_with(']')
+                        && !l.contains(", "))
+                })
+                .collect();
+            seen[side] |= kept.len() != lines.len();
+            *value = if kept.is_empty() {
+                "-".to_owned()
+            } else {
+                kept.join(" | ")
+            };
+        }
+    }
+    for (player, [paper, plank]) in sent {
+        rows.push(Row::new(
+            format!("{CHECK}score synced during the bottle's flight {player}"),
+            paper.to_string(),
+            plank.to_string(),
+        ));
+    }
+}
+
+#[test]
+fn only_the_exchanged_health_line_is_moved() {
+    let health = "set_health 15 food 20 saturation 5";
+    let data = "entity_data @Alpha [9=15f]";
+    let paper = format!("a | {health} | {data} | b");
+    let mut plank = format!("a | {data} | {health} | b");
+    assert!(exchange_health("x 1/2 @Alpha", &paper, &mut plank));
+    assert_eq!(plank, paper);
+    // Already in order, another value, or another line between.
+    assert!(!exchange_health("x @Alpha", &paper, &mut paper.clone()));
+    let mut other = format!("{data} | set_health 14 food 20 saturation 5");
+    assert!(!exchange_health(
+        "x @Alpha",
+        &format!("{health} | {data}"),
+        &mut other
+    ));
+    let mut between = format!("{data} | b | {health}");
+    assert!(!exchange_health(
+        "x @Alpha",
+        &format!("{health} | {data}"),
+        &mut between
+    ));
+}
+
+#[test]
+fn the_score_of_the_bottle_flight_is_compared_by_presence() {
+    let score = "entity_data @Alpha [18=1]";
+    let mut rows = vec![
+        Row::new(
+            format!("{BOTTLE_FLIGHT}6/7 @Bravo"),
+            "-".to_owned(),
+            score.to_owned(),
+        ),
+        Row::new(
+            format!("{BOTTLE_FLIGHT}7/7 @Bravo"),
+            score.to_owned(),
+            "a".to_owned(),
+        ),
+    ];
+    score_during_flight(&mut rows);
+    let values: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r.paper.as_str(), r.plank.as_str()))
+        .collect();
+    assert_eq!(values, [("-", "-"), ("-", "a"), ("true", "true")]);
+}
+
 // =============================================================================================
 // Running and comparing
 // =============================================================================================
@@ -222,7 +365,26 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
         || run(Kind::Plank, setup, script, None),
     );
-    let rows = rows(&paper, &plank);
+    let mut rows = rows(&paper, &plank);
+    let mut stale = Vec::new();
+    for label in HEALTH_AFTER_DATA
+        .iter()
+        .filter(|(t, _)| *t == test)
+        .flat_map(|(_, labels)| *labels)
+    {
+        let exchanged = rows
+            .iter_mut()
+            .find(|r| r.label == *label)
+            .is_some_and(|r| exchange_health(label, &r.paper, &mut r.plank));
+        if !exchanged {
+            stale.push(format!(
+                "pin no longer needed or changed: the health line of {label}"
+            ));
+        }
+    }
+    if test == "projectiles_bottle" {
+        score_during_flight(&mut rows);
+    }
     for row in &rows {
         let mark = if row.paper == row.plank { " " } else { "!" };
         println!(
@@ -256,6 +418,7 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         .chain(compare_combat(test, &other_rows, &fixes).iter())
         .map(|failure| clip(failure, 2500))
         .collect();
+    failures.append(&mut stale);
     for row in &rows {
         if row.label.starts_with(CHECK) && !pinned(&row.label) {
             for (side, value) in [("Paper", &row.paper), ("Plank", &row.plank)] {
