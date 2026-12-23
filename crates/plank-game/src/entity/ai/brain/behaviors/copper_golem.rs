@@ -5,8 +5,11 @@
 //! oxidation stage); the destination is a plain or trapped chest. A golem with an empty main
 //! hand looks for a source, one holding an item for a destination. The closest chest block
 //! entity inside the search box (32 horizontally, 8 vertically; 1 and 1 while riding) wins,
-//! skipping positions already visited or known unreachable, and locked containers (a `lock`
-//! key).
+//! skipping positions already visited or known unreachable, blocked chests and locked
+//! containers (a `lock` key).
+//!
+//! **Reach.** While travelling the target stays only while the end of the path reaches it
+//! and sees one of its sides; else it goes to the unreachable positions.
 //!
 //! **Trip.** While travelling the golem walks to the target; within interaction range (1.0
 //! when its path is done, else 0.5, the mob's box inflated by it against the chest's box) it
@@ -33,12 +36,15 @@ use plank_items::{ItemSlot, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use crate::block_entity;
-use crate::container::{ChestCombine, openers, resolve_chest};
+use crate::blocks::support::collision_shape;
+use crate::container::{ChestCombine, is_chest_blocked, openers, resolve_chest};
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::memory::{
     Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
 };
+use crate::entity::ai::path::path::Path;
 use crate::entity::mob::kinds::copper_golem::{self, CopperGolemState};
+use crate::interaction::clip::clip_collider;
 use crate::menu::Storage;
 use crate::world::BlockWorld;
 
@@ -192,7 +198,7 @@ impl TransportItemsBetweenContainers {
 
     /// `tick`: retarget when the target is gone or invalid, else run the phase.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        if !self.has_valid_target(cx) {
+        if !self.has_valid_target(cx, memories) {
             self.stop_targeting_current_target(cx, memories);
             match self.find_target(cx, memories) {
                 Some(pos) => {
@@ -225,8 +231,9 @@ impl TransportItemsBetweenContainers {
         copper_golem::main_hand(cx.mob.mob()).is_empty()
     }
 
-    /// The target is still a wanted block with its block entity.
-    fn has_valid_target(&self, cx: &mut AiCx<'_, '_>) -> bool {
+    /// `hasValidTarget`: still a wanted chest with its block entity and not blocked; while
+    /// travelling, also still reachable, else it is marked unreachable.
+    fn has_valid_target(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
         let Some(target) = self.target else {
             return false;
         };
@@ -236,7 +243,67 @@ impl TransportItemsBetweenContainers {
         } else {
             is_destination(state)
         };
-        wanted && cx.mob.world.block_entity(target.pos).is_some()
+        if !wanted
+            || cx.mob.world.block_entity(target.pos).is_none()
+            || is_chest_blocked(cx.mob.world.as_dyn(), target.pos)
+        {
+            return false;
+        }
+        if self.state != TransportItemState::Travelling
+            || Self::has_valid_travelling_path(cx, target.pos)
+        {
+            return true;
+        }
+        self.set_unreachable(cx, memories, target.pos);
+        false
+    }
+
+    /// `hasValidTravellingPath`: from the end of the current path (else of a new one) the
+    /// golem reaches the chest and sees one of its sides. With no path at all it keeps the
+    /// target only while it is out of reach.
+    fn has_valid_travelling_path(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
+        let path = match cx.nav.path() {
+            Some(path) => Some(path.clone()),
+            None => cx.nav.create_path_to_pos(cx.mob, pos, 0),
+        };
+        // The bottom centre of the path's end node; the golem itself without one.
+        let from = path
+            .as_ref()
+            .and_then(Path::end_node)
+            .map_or(cx.mob.base().pos, |node| {
+                Vec3::new(
+                    f64::from(node.x) + 0.5,
+                    f64::from(node.y),
+                    f64::from(node.z) + 0.5,
+                )
+            });
+        let range = Self::interaction_range(cx);
+        let reaches = Self::is_within_target_distance(range, pos, from, cx);
+        (path.is_none() && !reaches) || (reaches && Self::sees_a_side(cx, pos, from))
+    }
+
+    /// `canSeeAnyTargetSide` from the middle of the golem's height over `from`.
+    fn sees_a_side(cx: &AiCx<'_, '_>, pos: BlockPos, from: Vec3) -> bool {
+        let area = cx.mob.base().bounding_box();
+        let eye = Vec3::new(from.x, from.y + (area[4] - area[1]) / 2.0, from.z);
+        let centre = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        [
+            (0.0, -0.5, 0.0),
+            (0.0, 0.5, 0.0),
+            (0.0, 0.0, -0.5),
+            (0.0, 0.0, 0.5),
+            (-0.5, 0.0, 0.0),
+            (0.5, 0.0, 0.0),
+        ]
+        .into_iter()
+        .any(|(x, y, z)| {
+            let side = Vec3::new(centre.x + x, centre.y + y, centre.z + z);
+            clip_collider(cx.mob.world.as_dyn(), eye, side, false).is_some_and(|hit| hit.pos == pos)
+        })
     }
 
     /// `getTransportTarget`: the closest wanted chest in the search box, skipping visited,
@@ -264,10 +331,15 @@ impl TransportItemsBetweenContainers {
         let pos = cx.mob.base().pos;
         let mut best: Option<(f64, BlockPos)> = None;
         for candidate in candidates {
-            if Self::is_position_visited(memories, candidate) {
+            let world = cx.mob.world.as_dyn();
+            if chest_halves(world, candidate)
+                .into_iter()
+                .any(|half| Self::is_position_visited(memories, half))
+            {
                 continue;
             }
-            if !Self::is_position_reachable(cx, candidate) {
+            if resolve_chest(world, candidate, world.state(candidate), false) == ChestCombine::None
+            {
                 continue;
             }
             if is_locked(&*cx.mob.world, candidate) {
@@ -282,19 +354,6 @@ impl TransportItemsBetweenContainers {
             }
         }
         best.map(|(_, pos)| pos)
-    }
-
-    /// Whether the target can be reached: a path exists or the golem is close enough, and
-    /// the golem sees a side of it. Plank keeps the chest's box and the golem's sight test
-    /// to the navigation's path, so a path that exists is enough here.
-    fn is_position_reachable(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
-        let range = Self::interaction_range(cx);
-        let from = cx.mob.base().pos;
-        let can_reach = Self::is_within_target_distance(range, pos, from, cx);
-        if can_reach {
-            return true;
-        }
-        cx.nav.create_path_to_pos(cx.mob, pos, 0).is_some()
     }
 
     /// `isPositionAlreadyVisited`: in the visited or the unreachable positions memory.
@@ -326,6 +385,35 @@ impl TransportItemsBetweenContainers {
         } else {
             memories.set_with_expiry(
                 MemoryId::VisitedBlockPositions,
+                MemoryValue::GlobalPositions(list),
+                VISITED_POSITIONS_MEMORY_TIME,
+            );
+        }
+    }
+
+    /// `markVisitedBlockPosAsUnreachable`: from the visited memory to the unreachable one,
+    /// with the cooldown when that set overflows.
+    fn set_unreachable(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, pos: BlockPos) {
+        let list_of = |memories: &Memories, id| match memories.get(id) {
+            Some(MemoryValue::GlobalPositions(list)) => list.clone(),
+            _ => Vec::new(),
+        };
+        let mut visited = list_of(memories, MemoryId::VisitedBlockPositions);
+        visited.retain(|(_, p)| *p != pos);
+        let mut unreachable = list_of(memories, MemoryId::UnreachableTransportBlockPositions);
+        if !unreachable.iter().any(|(_, p)| *p == pos) {
+            unreachable.push((dimension_key(cx), pos));
+        }
+        if unreachable.len() > MAX_UNREACHABLE_POSITIONS {
+            self.enter_cooldown(cx, memories);
+            return;
+        }
+        for (id, list) in [
+            (MemoryId::VisitedBlockPositions, visited),
+            (MemoryId::UnreachableTransportBlockPositions, unreachable),
+        ] {
+            memories.set_with_expiry(
+                id,
                 MemoryValue::GlobalPositions(list),
                 VISITED_POSITIONS_MEMORY_TIME,
             );
@@ -400,12 +488,9 @@ impl TransportItemsBetweenContainers {
         self.walk_towards_target(cx, memories);
     }
 
-    /// `getInteractionRange`: 1.0 when the path is done, else 0.5.
+    /// `getInteractionRange`: 1.0 once a path is finished, else (also without one) 0.5.
     fn interaction_range(cx: &mut AiCx<'_, '_>) -> f64 {
-        let done = match cx.nav.path() {
-            None => true,
-            Some(path) => path.is_done(),
-        };
+        let done = cx.nav.path().is_some_and(Path::is_done);
         if done {
             CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE
         } else {
@@ -433,14 +518,28 @@ impl TransportItemsBetweenContainers {
             from.y + height,
             from.z + depth / 2.0,
         ];
-        // The chest's full cube, inflated by (distance, 0.5, distance).
+        // The bounds of the chest's collision shape, inflated by (distance, 0.5, distance).
+        let bounds = collision_shape(cx.mob.world.state(pos))
+            .iter()
+            .copied()
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].min(b[2]),
+                    a[3].max(b[3]),
+                    a[4].max(b[4]),
+                    a[5].max(b[5]),
+                ]
+            })
+            .unwrap_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         let target = [
-            f64::from(pos.x) - distance,
-            f64::from(pos.y) - 0.5,
-            f64::from(pos.z) - distance,
-            f64::from(pos.x) + 1.0 + distance,
-            f64::from(pos.y) + 1.0 + 0.5,
-            f64::from(pos.z) + 1.0 + distance,
+            f64::from(pos.x) + bounds[0] - distance,
+            f64::from(pos.y) + bounds[1] - 0.5,
+            f64::from(pos.z) + bounds[2] - distance,
+            f64::from(pos.x) + bounds[3] + distance,
+            f64::from(pos.y) + bounds[4] + 0.5,
+            f64::from(pos.z) + bounds[5] + distance,
         ];
         (0..3).all(|axis| target[axis] < moved[axis + 3] && target[axis + 3] > moved[axis])
     }

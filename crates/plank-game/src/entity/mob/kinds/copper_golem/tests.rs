@@ -1207,3 +1207,79 @@ fn a_sorting_golem_paths_beside_a_chest_not_onto_it() {
     });
     assert_eq!(end(&mut h, &mut real).map(|(y, _)| y), Some(64));
 }
+
+/// A walled-in chest: the path ends where no side of it can be reached and seen, so the
+/// golem gives it up (`hasValidTravellingPath`).
+#[test]
+fn a_walled_in_chest_is_marked_unreachable() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    use crate::entity::ai::navigation::PathNavigation;
+    let mut h = harness();
+    let id = h.id;
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=8 {
+        for z in -3..=3 {
+            h.world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let chest = BlockPos::new(5, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest, chest_state);
+    let entity = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest.x,
+        chest.y,
+        chest.z,
+    )
+    .unwrap();
+    h.world.put_block_entity(chest, entity);
+    for x in 3..=7 {
+        for z in -2..=2 {
+            for y in 64..=66 {
+                // Open only right above the chest, so that it is not blocked.
+                if BlockPos::new(x, y, z) != chest && BlockPos::new(x, y - 1, z) != chest {
+                    h.world.put(BlockPos::new(x, y, z), stone);
+                }
+            }
+        }
+    }
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut real = PathNavigation::for_type(type_id(), 16.0);
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        let mut cx = crate::entity::ai::AiCx {
+            mob: &mut *cx.mob,
+            nav: &mut real,
+            moves: &mut *cx.moves,
+            look: &mut *cx.look,
+            jump: &mut *cx.jump,
+            sensing: &mut *cx.sensing,
+        };
+        behavior.start(&mut cx, &mut memories, 0);
+        behavior.tick(&mut cx, &mut memories, 0);
+        assert_eq!(behavior.target.map(|target| target.pos), Some(chest));
+        behavior.tick(&mut cx, &mut memories, 1);
+    });
+    // Given up and, with no other chest, resting: the cooldown also clears both position
+    // memories.
+    assert_eq!(behavior.target, None);
+    assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
+}
