@@ -58,9 +58,10 @@ impl ServerState {
             .players
             .get_mut(&connection)
             .or_else(|| self.levels.away.get_mut(&connection));
-        // A dead player whose body is gone is in no level, so no owner is found.
+        // A dead player whose body is gone is in no level, so no owner is found. One whose
+        // exit from the end waits for chunks is alive: officially it has arrived already.
         if let Some(player) = player
-            && !player.body_removed()
+            && (!player.body_removed() || player.awaiting_exit())
             && player.chat().accepts_system_messages()
         {
             player.send(&message);
