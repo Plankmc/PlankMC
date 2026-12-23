@@ -1405,3 +1405,60 @@ fn the_dolphin_treasure_is_the_nearest_dolphin_located_structure() {
         .find_nearest_dolphin_structure(BlockPos::new(1, 2, 3));
     assert_eq!(found, Some(BlockPos::new(401, 0, 3)));
 }
+
+/// A warden that a shrieker calls up pairs as emerging: the `add_entity` data is 1 and the
+/// pose is in its synched values. Once it stands, a later pairing says 0.
+#[test]
+fn an_emerging_warden_pairs_as_emerging() {
+    use plank_game::entity::data::DataValue;
+    use plank_game::entity::mob::kinds::warden::{self, WardenPose};
+    use plank_game::entity::mob::spawn::{self, SpawnGroupData};
+    use plank_game::hooks::SpawnReason;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    clear(&recorder);
+    let warden_type = type_of("minecraft:warden");
+    let id = {
+        let mut world = state.level_blocks();
+        let pos = Vec3::new(at.x + 4.0, at.y, at.z);
+        let mut entity = spawn::create(&mut world, warden_type, pos);
+        entity.base.id = world.context().entity_ids.next();
+        spawn::finalize_spawn(
+            &mut world,
+            &mut entity,
+            SpawnReason::Triggered,
+            &mut SpawnGroupData::default(),
+        );
+        spawn::add_mob(&mut world, entity, SpawnReason::Triggered).unwrap()
+    };
+    state.push_chunk_levels();
+    state.drain_entity_events();
+    let added: AddEntity = packets(&recorder)
+        .iter()
+        .find(|(kind, _)| *kind == cb::ADD_ENTITY)
+        .map(|(_, body)| decode(body))
+        .expect("the warden pairs");
+    assert_eq!(added.data.0, 1, "emerging");
+    let pose = plank_game::entity::data::index(warden_type, "DATA_POSE").unwrap();
+    let spawn_data = |state: &ServerState| {
+        let entity = state.block_changes.context.entities.get(id).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob");
+        };
+        let view = super::mob_view::view(entity, mob, 16).unwrap();
+        (view.pairing.spawn_data, entity.base.data.get(pose).cloned())
+    };
+    assert_eq!(spawn_data(&state), (Some(1), Some(DataValue::Int(13))));
+    {
+        let mut world = state.level_blocks();
+        let mut players = plank_game::entity::players::NoPlayers;
+        let mut cx = plank_game::entity::mob::MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        warden::set_pose(&mut cx, WardenPose::Standing);
+    }
+    assert_eq!(spawn_data(&state), (Some(0), None));
+}

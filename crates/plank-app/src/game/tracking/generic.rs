@@ -117,6 +117,9 @@ pub(in crate::game) struct Pairing {
     /// `getAddEntityPacket`): the `add_entity` data is that player's entity id when the owner
     /// is a player in the level, else [`EntityExtras::spawn_data`].
     pub owner: Option<u128>,
+    /// An `add_entity` data that depends on the entity's state at the moment of each pairing
+    /// (an emerging warden's 1); `None` keeps [`EntityExtras::spawn_data`].
+    pub spawn_data: Option<i32>,
     /// M10b (B5): `ServerEntity`'s arrow rule (arrows, spectral arrows, tridents): an update
     /// that moves sends position and rotation together, changed or not.
     pub always_position_and_rotation: bool,
@@ -506,6 +509,7 @@ impl EntityTracker {
                 .pairing
                 .owner
                 .and_then(|owner| owner_entity_id(players, owner_of, owner))
+                .or(view.pairing.spawn_data)
                 .unwrap_or(self.spawn_data);
             let leash_dest = view
                 .pairing
