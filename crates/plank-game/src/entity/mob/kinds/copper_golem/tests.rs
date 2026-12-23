@@ -1156,3 +1156,54 @@ fn a_golem_queues_for_a_chest_somebody_has_open() {
     assert_eq!(behavior.state, TransportItemState::Travelling);
     assert!(memories.has(MemoryId::WalkTarget));
 }
+
+/// The sorting behavior lets paths end below the surface, so the walk to a chest ends beside
+/// it and not on top of it.
+#[test]
+fn a_sorting_golem_paths_beside_a_chest_not_onto_it() {
+    use crate::entity::ai::Navigator;
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::Memories;
+    use crate::entity::ai::navigation::PathNavigation;
+    let mut h = harness();
+    let id = h.id;
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=8 {
+        for z in -3..=3 {
+            h.world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let chest = BlockPos::new(5, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    h.world.put(chest, chest_state);
+    let mut real = PathNavigation::for_type(type_id(), 16.0);
+    let end = |h: &mut crate::entity::ai::test_support::Harness, real: &mut PathNavigation| {
+        h.run(|cx| {
+            let path = real.create_path_to_pos(cx.mob, chest, 0);
+            path.and_then(|path| path.end_node().map(|node| (node.y, node.x)))
+        })
+    };
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    let mut memories = Memories::default();
+    // Without the flag the golem would step up onto the chest.
+    assert_eq!(end(&mut h, &mut real).map(|(y, _)| y), Some(65));
+    h.run(|cx| {
+        let mut cx = crate::entity::ai::AiCx {
+            mob: &mut *cx.mob,
+            nav: &mut real,
+            moves: &mut *cx.moves,
+            look: &mut *cx.look,
+            jump: &mut *cx.jump,
+            sensing: &mut *cx.sensing,
+        };
+        behavior.start(&mut cx, &mut memories, 0);
+    });
+    assert_eq!(end(&mut h, &mut real).map(|(y, _)| y), Some(64));
+}

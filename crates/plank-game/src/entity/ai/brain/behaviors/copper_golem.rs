@@ -26,8 +26,7 @@
 //! **Queueing.** Within 3 of a chest that somebody has open (either half of a double chest),
 //! the golem stops and waits until it closes.
 //!
-//! Known differences: the below-surface path flag and the chest's blocked test are
-//! the shared navigation's; the source's `getContainer` for a double chest reads the half at
+//! Known differences: the source's `getContainer` for a double chest reads the half at
 //! the target position (the whole double chest is not combined).
 
 use plank_items::{ItemSlot, ItemStack};
@@ -173,8 +172,11 @@ impl TransportItemsBetweenContainers {
         cx.mob.mob().mob.leash.is_none()
     }
 
-    /// `start`: nothing (the below-surface path flag is not modelled).
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>, _memories: &mut Memories, _time: i64) {}
+    /// `start`: paths may end below the surface, so a chest under a block is walked to and
+    /// not the top of its column.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, _memories: &mut Memories, _time: i64) {
+        cx.nav.set_can_path_below_surface(true);
+    }
 
     /// `canStillUse`: no cooldown, not panicking, not leashed.
     pub fn can_still_use(
@@ -213,6 +215,7 @@ impl TransportItemsBetweenContainers {
     /// `stop`: back to travelling.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, _memories: &mut Memories, _time: i64) {
         self.on_start_travelling(cx);
+        cx.nav.set_can_path_below_surface(false);
     }
 
     // ---- targets ----
