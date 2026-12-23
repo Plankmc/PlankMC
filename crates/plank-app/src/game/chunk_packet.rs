@@ -248,6 +248,24 @@ mod tests {
     use plank_protocol::Decode;
     use plank_types::ChunkPos;
 
+    /// A section of one biome is stored as a filled container without building its 4096
+    /// values; it must go out as the same bytes.
+    #[test]
+    fn a_filled_biome_container_is_sent_like_one_built_from_its_values() {
+        for biome in [0, 7, 63] {
+            let bytes = |container: &PalettedContainer| {
+                let mut out = Vec::new();
+                write_container(container, &mut out).unwrap();
+                out
+            };
+            let kind = plank_world::ContainerKind::BlockBiomes;
+            assert_eq!(
+                bytes(&PalettedContainer::filled(kind, biome)),
+                bytes(&PalettedContainer::from_values(kind, &[biome; 4096])),
+            );
+        }
+    }
+
     /// One paletted container read back the way the official client's
     /// `LevelChunkSection.read` does: bits, then the palette (none for a single value or the
     /// direct global palette), then the packed longs for `size` entries.
