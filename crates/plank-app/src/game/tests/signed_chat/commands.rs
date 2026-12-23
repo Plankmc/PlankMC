@@ -923,7 +923,7 @@ fn watched(setup: Setup) -> (Table, Arc<Watch>) {
 
 fn assert_logged(logs: &[String], command: &str) {
     let line = format!("Alpha issued server command: /{command}");
-    assert!(logs.iter().any(|logged| *logged == line), "{logs:?}");
+    assert!(logs.contains(&line), "{logs:?}");
 }
 
 /// The log line and the hook come before the signatures are checked, with the line as the
