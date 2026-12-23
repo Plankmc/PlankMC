@@ -121,6 +121,10 @@ pub fn display_name(stack: &ItemStack) -> TextComponent {
 /// `ItemStack.getHoverName()`: the custom name, a written book's non-blank title, or the item
 /// name.
 pub fn hover_name(stack: &ItemStack) -> TextComponent {
+    // `AirItem.getName`: an empty stack reads the air item's own name.
+    if stack.is_empty() {
+        return TextComponent::translatable("block.minecraft.air", vec![]);
+    }
     let text = |ty| {
         stack
             .get(ty)
@@ -1304,6 +1308,21 @@ mod tests {
         );
         let hover = hover_name(&stack("stick", 1));
         assert!(matches!(hover.content, Content::Translatable { .. }));
+    }
+
+    /// An empty stack is named as the air item, in plain brackets without a hover.
+    #[test]
+    fn an_empty_stack_is_named_air() {
+        let shown = display_name(&ItemStack::EMPTY);
+        assert!(shown.style.color.is_none() && shown.style.hover_event.is_none());
+        let Content::Translatable { args, .. } = &shown.content else {
+            panic!("{shown:?}");
+        };
+        let inner = args[0].as_component().unwrap();
+        assert_eq!(
+            inner.extra[0],
+            TextComponent::translatable("block.minecraft.air", vec![])
+        );
     }
 
     #[test]
