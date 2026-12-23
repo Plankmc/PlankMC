@@ -143,6 +143,40 @@ fn cow_pairing_equipment_and_head() {
     assert_eq!(head.entity_id.0, id);
 }
 
+/// Paper runs the equipment detection inside the pairing (SPIGOT-3789): the stacks go out
+/// once more ahead of the bundle, and the first tick sends nothing.
+#[test]
+fn a_summoned_mobs_equipment_is_detected_at_the_pairing() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let helmet = plank_nbt::Compound::new()
+        .with("id", "minecraft:iron_helmet")
+        .with("count", 1_i32);
+    let nbt = plank_nbt::Compound::new()
+        .with("equipment", plank_nbt::Compound::new().with("head", helmet));
+    clear(&recorder);
+    state
+        .summon_entity(
+            "minecraft:zombie",
+            Vec3::new(at.x + 4.0, at.y, at.z),
+            Some(&nbt),
+        )
+        .unwrap();
+    let ks = kinds(&packets(&recorder));
+    let bundle = ks.iter().position(|k| *k == cb::BUNDLE_DELIMITER).unwrap();
+    let equipment: Vec<usize> = (0..ks.len())
+        .filter(|i| ks[*i] == cb::SET_EQUIPMENT)
+        .collect();
+    assert_eq!(equipment.len(), 2, "{ks:?}");
+    assert!(equipment[0] < bundle && bundle < equipment[1], "{ks:?}");
+    clear(&recorder);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    let ks = kinds(&packets(&recorder));
+    assert!(!ks.contains(&cb::SET_EQUIPMENT), "{ks:?}");
+}
+
 /// `/summon` without NBT finalizes the mob and its disk form decodes back into a mob of the
 /// same type and UUID.
 #[test]

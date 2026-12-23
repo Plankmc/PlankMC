@@ -1096,6 +1096,7 @@ impl ServerState {
                 }
                 (false, false) => true,
             };
+            self.record_paired_equipment(id);
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
@@ -1730,6 +1731,16 @@ impl ServerState {
             self.tracking
                 .add_entity_with(&view, &extras, &mut self.players, &owner_of, &knot_of);
         }
+        self.record_paired_equipment(id);
+    }
+
+    /// The stacks a pairing of the mob `id` just sent become its last sent ones.
+    fn record_paired_equipment(&mut self, id: i32) {
+        if self.tracking.take_equipment_detected(id)
+            && let Some(entity) = self.block_changes.context.entities.get_mut(id)
+        {
+            let _ = mob_view::equipment_changes(entity);
+        }
     }
 
     /// `ChunkMap.move(player)` at a teleport: every tracked store entity re-tests its
@@ -1761,6 +1772,9 @@ impl ServerState {
         for view in &views {
             self.tracking
                 .refresh_entity_viewers(view, &mut self.players, &owner_of, &knot_of);
+        }
+        for view in &views {
+            self.record_paired_equipment(view.id);
         }
     }
 
