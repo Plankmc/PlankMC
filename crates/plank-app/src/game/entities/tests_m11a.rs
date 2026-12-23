@@ -1218,7 +1218,9 @@ fn an_idle_zombie_walks_to_a_village_at_night() {
     let manager = state.world.chunks.poi.manager_mut();
     manager.add(poi, PoiKind::Home);
     manager.take(|_| true, |_, _| true, poi, 1, 0);
-    let id = summon(&mut state, "minecraft:zombie", Vec3::new(-11.5, -60.0, 0.5));
+    // 16 blocks west: further than one stroll (10) reaches from the point of interest, near
+    // enough that the goal's ten random land positions (15 around) hold one within 10 of it.
+    let id = summon(&mut state, "minecraft:zombie", Vec3::new(-3.5, -60.0, 0.5));
     let mut closest = f64::MAX;
     for _ in 0..600 {
         state.tick(Instant::now());
