@@ -64,6 +64,7 @@ pub(in crate::game) use dimension::QueuedLevelWork;
     reason = "M12: the API cross-level `/tp` and the portals call"
 )]
 pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
+pub(in crate::game) use respawn_hold::RespawnReadiness;
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -139,6 +140,9 @@ pub(crate) struct Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
     /// until the client asks to respawn.
     won_game: bool,
+    /// Set while the exit from the end waits for chunks (`respawn_hold`): the portal
+    /// cooldown to restore on arrival.
+    awaiting_exit: Option<i32>,
     /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
     /// player itself. Not saved.
     camera: Option<i32>,
@@ -330,6 +334,7 @@ impl Player {
                 .and_then(|raw| raw.boolean("seenCredits"))
                 .unwrap_or(false),
             won_game: false,
+            awaiting_exit: None,
             camera: None,
             saved_dead: spawn.saved_dead,
             persistence: spawn.persistence,
@@ -677,6 +682,28 @@ impl Player {
 
     pub fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// Whether the exit from the end waits for chunks.
+    pub(in crate::game) fn awaiting_exit(&self) -> bool {
+        self.awaiting_exit.is_some()
+    }
+
+    /// The exit from the end starts to wait: the player floats no longer, and its portal
+    /// cooldown is put aside, so a quit or a stop now saves a player that the portal takes
+    /// again at once.
+    pub(in crate::game) fn await_exit(&mut self) {
+        if self.awaiting_exit.is_none() {
+            self.awaiting_exit = Some(std::mem::take(&mut self.portal_cooldown));
+            self.movement.stop_floating();
+        }
+    }
+
+    /// The wait is over; the portal cooldown is back.
+    pub(in crate::game) fn end_exit_wait(&mut self) {
+        if let Some(cooldown) = self.awaiting_exit.take() {
+            self.portal_cooldown = cooldown;
+        }
     }
 
     /// The portal cooldown and process (M12 Q2, `game::portal`).

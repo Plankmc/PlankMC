@@ -24,6 +24,8 @@ mod debug_level;
 mod dimension;
 /// The end's dragon fight without the dragon (M12, D3).
 mod end;
+/// Leaving the end towards a respawn position in unloaded chunks.
+mod end_exit;
 /// The shared game event helpers: the player post and the capture.
 mod game_events_helpers;
 /// Game events posted for interactions, containers and leashes.

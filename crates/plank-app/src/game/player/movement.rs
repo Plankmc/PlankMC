@@ -307,6 +307,12 @@ impl Movement {
         allowed
     }
 
+    /// The player is not judged floating until its next accepted move.
+    pub(super) fn stop_floating(&mut self) {
+        self.client_is_floating = false;
+        self.above_ground_ticks = 0;
+    }
+
     /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed, and the player is not
     /// waiting to respawn.
     pub(super) fn has_client_loaded(&self) -> bool {
@@ -384,8 +390,9 @@ impl Player {
             }
             self.movement.received_position_this_tick = true;
         }
-        // M12 Q3: a player watching the end credits does not move.
-        if self.won_game {
+        // M12 Q3: a player watching the end credits does not move, nor does one whose exit
+        // from the end waits for chunks.
+        if self.won_game || self.awaiting_exit() {
             return;
         }
         // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are

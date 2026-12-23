@@ -78,7 +78,8 @@ use rustc_hash::FxHashSet;
 use tracing::error;
 
 use super::ServerState;
-use super::player::{AfterTransition, LevelChange, LevelTransition, Player};
+use super::levels::holding_player;
+use super::player::{AfterTransition, LevelChange, LevelTransition, Player, RespawnReadiness};
 
 /// The portal journeys waiting for their destination; see the module documentation.
 #[derive(Debug, Default)]
@@ -171,7 +172,10 @@ enum Route {
     /// Through an end portal into the end.
     EndInto,
     /// Through an end portal out of the end.
-    EndOut,
+    EndOut {
+        /// A player's world spawn walk start, once drawn while the chunks load.
+        first: Option<i32>,
+    },
     /// Through an end gateway.
     Gateway {
         /// The gateway entered.
@@ -504,7 +508,7 @@ impl ServerState {
                     stage: NetherStage::Scan,
                 }
             }
-            PortalKind::End if from == LevelId::END => Route::EndOut,
+            PortalKind::End if from == LevelId::END => Route::EndOut { first: None },
             PortalKind::End => {
                 if !self.has_level(LevelId::END) {
                     return;
@@ -532,6 +536,16 @@ impl ServerState {
         let mut waiting = Vec::new();
         for mut journey in journeys {
             if !self.traveller_present(&journey) {
+                // An exit that ends here (the traveller died) no longer holds its player.
+                if let Traveller::Player(connection) = journey.traveller
+                    && self
+                        .players
+                        .get(&connection)
+                        .is_some_and(Player::awaiting_exit)
+                    && let Some(level) = self.player_level(connection)
+                {
+                    self.return_to_level(connection, level);
+                }
                 continue;
             }
             match self.advance(&mut journey) {
@@ -553,7 +567,7 @@ impl ServerState {
                     && self
                         .players
                         .get(&connection)
-                        .is_some_and(|p| !p.is_dead() && !p.body_removed())
+                        .is_some_and(|p| !p.is_dead() && (!p.body_removed() || p.awaiting_exit()))
             }
             Traveller::Entity(id) => self
                 .in_level(journey.from, false, |state| {
@@ -619,9 +633,19 @@ impl ServerState {
                 })
                 .unwrap_or(Step::Done)
             }
-            Route::EndOut => match journey.traveller {
+            Route::EndOut { first } => match journey.traveller {
                 Traveller::Player(connection) => {
-                    let transition = self.portal_respawn_transition(connection);
+                    // The official server loads what the respawn position is read from on
+                    // the spot; here the journey waits for it.
+                    let first = match self.respawn_reads_ready(connection, *first) {
+                        RespawnReadiness::Go(first) => first,
+                        RespawnReadiness::Hold(drawn) => {
+                            *first = drawn;
+                            self.hold_exit(connection, from);
+                            return Step::Wait;
+                        }
+                    };
+                    let transition = self.portal_respawn_transition(connection, first);
                     Step::Arrive(Arrival {
                         level: transition.level,
                         pos: transition.pos,
@@ -998,14 +1022,28 @@ impl ServerState {
     /// (`ServerLevel.isAllowedToEnterPortal`): a portal to the nether is refused while the
     /// `allow_entering_nether_using_portals` rule is off, and the traveller stays where it is.
     fn arrive(&mut self, journey: &Journey, arrival: Arrival) {
-        if arrival.level == LevelId::NETHER
+        let refused = arrival.level == LevelId::NETHER
             && self.level_world(journey.from).is_some_and(|world| {
                 !world
                     .level_state
                     .rules()
                     .get_bool("allow_entering_nether_using_portals")
-            })
+            });
+        if let Traveller::Player(connection) = journey.traveller
+            && self
+                .players
+                .get(&connection)
+                .is_some_and(Player::awaiting_exit)
         {
+            // A change of level places the player anew; a teleport within the level (or a
+            // refused one) needs it back in the level first.
+            if refused || arrival.level == journey.from {
+                self.return_to_level(connection, journey.from);
+            } else if let Some(player) = self.players.get_mut(&connection) {
+                player.end_exit_wait();
+            }
+        }
+        if refused {
             return;
         }
         match journey.traveller {
@@ -1019,6 +1057,47 @@ impl ServerState {
             }
             Traveller::Entity(id) => self.move_entity(journey.from, id, arrival),
         }
+    }
+
+    /// Takes the player whose exit waits for chunks out of its level, once.
+    fn hold_exit(&mut self, connection: ConnectionId, level: LevelId) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if player.awaiting_exit() {
+            return;
+        }
+        player.await_exit();
+        self.in_level(level, true, |state| state.leave_level(connection));
+    }
+
+    /// Puts a player whose exit waited back into `level`, where it stood.
+    fn return_to_level(&mut self, connection: ConnectionId, level: LevelId) {
+        let tick = self.tick_count;
+        self.in_level(level, true, |state| {
+            let Some(mut player) = state.players.remove(&connection) else {
+                return;
+            };
+            player.end_exit_wait();
+            let center = player.ticket_chunk();
+            let ignored = player.is_spectator()
+                && !state
+                    .world
+                    .level_state
+                    .rules()
+                    .get_bool("spectators_generate_chunks");
+            holding_player(
+                state,
+                |s| &mut s.players,
+                connection,
+                player,
+                |s, player| s.tracking.add_player(player, &s.players),
+            );
+            state
+                .world
+                .chunks
+                .add_player_with(connection, center, tick, ignored);
+        });
     }
 
     /// Moves the stored entity `id` of level `from` to `arrival` (see the module

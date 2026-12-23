@@ -1,4 +1,4 @@
-//! Respawns that wait for their chunks (M12 SP).
+//! Respawns and end exits that wait for their chunks (M12 SP).
 //!
 //! Vanilla answers `PERFORM_RESPAWN` only once it knows the position, and finding it loads
 //! (or generates) every chunk it reads on the spot: the configured block's chunk
@@ -14,6 +14,13 @@
 //! chunks are loaded; the respawn then runs unchanged, with the walk's random start drawn when
 //! the hold began. A player who leaves, or stops waiting (the respawn ran another way), is
 //! dropped from the hold.
+//!
+//! Leaving the end through its portal reads the same chunks (`EndPortalBlock` asks for the
+//! player's respawn position). Its portal journey (`game::portal`) waits the same way and keeps
+//! the walk's start itself. The traveller is alive, so meanwhile it is out of the end: like a
+//! player watching the credits it has no body, is not ticked, hurt or moved, and its packets
+//! that act on the world are dropped. Nothing of this is saved: a player who quits, or a server
+//! that stops, keeps the player in the end's portal and the exit starts again.
 
 use plank_game::living::respawn::{
     RespawnTarget, find_respawn_with, spawn_radius_for_border, world_spawn_unloaded_chunk,
@@ -35,16 +42,37 @@ pub(in crate::game) enum RespawnReadiness {
     /// The chunks it reads are loaded; the world spawn walk's start, when the respawn waited
     /// for the walk.
     Go(Option<i32>),
-    /// It waits for its chunks.
-    Hold,
+    /// It waits for its chunks; the world spawn walk's start, when already drawn.
+    Hold(Option<i32>),
 }
 
 impl ServerState {
-    /// Whether the chunks the respawn of `connection` reads are loaded; a respawn that waits
-    /// is held with travel tickets on the missing chunks. Runs while no player is parked.
+    /// [`ServerState::respawn_reads_ready`] for the death or credits respawn of `connection`,
+    /// keeping the walk's start in the hold.
     pub(in crate::game) fn respawn_chunks_ready(
         &mut self,
         connection: ConnectionId,
+    ) -> RespawnReadiness {
+        let held = self.held_respawns.get(&connection).copied().flatten();
+        let readiness = self.respawn_reads_ready(connection, held);
+        match readiness {
+            RespawnReadiness::Go(_) => {
+                self.held_respawns.remove(&connection);
+            }
+            RespawnReadiness::Hold(first) => {
+                self.held_respawns.insert(connection, first);
+            }
+        }
+        readiness
+    }
+
+    /// Whether the chunks the respawn position of `connection` is read from are loaded; the
+    /// missing ones get travel tickets. `held` is the world spawn walk's start of an earlier
+    /// try. Runs while no player is parked.
+    pub(in crate::game) fn respawn_reads_ready(
+        &mut self,
+        connection: ConnectionId,
+        held: Option<i32>,
     ) -> RespawnReadiness {
         let Some(data) = self
             .players
@@ -63,8 +91,7 @@ impl ServerState {
                 .in_level(level, true, |state| state.chunks_loaded_or_wait(&chunks))
                 .unwrap_or(true);
             if !ready {
-                self.held_respawns.entry(connection).or_insert(None);
-                return RespawnReadiness::Hold;
+                return RespawnReadiness::Hold(held);
             }
             // A dry run (no anchor charge used): a usable block needs nothing more.
             let usable = self
@@ -78,7 +105,7 @@ impl ServerState {
                 })
                 .unwrap_or(false);
             if usable {
-                return RespawnReadiness::Go(self.held_respawns.remove(&connection).flatten());
+                return RespawnReadiness::Go(held);
             }
         }
         // The world spawn. A default game mode that skips the walk reads at most the
@@ -86,21 +113,17 @@ impl ServerState {
         let level = self.spawn_level();
         let spawn = self.world.level_state.spawn().pos;
         match self.spawn_walk() {
-            SpawnWalk::Centre => {
-                self.held_respawns.remove(&connection);
-                return RespawnReadiness::Go(None);
-            }
+            SpawnWalk::Centre => return RespawnReadiness::Go(None),
             SpawnWalk::Fixup => {
                 let chunk = BlockPos::new(spawn.x, 0, spawn.z).chunk();
                 let ready = self
                     .in_level(level, true, |state| state.chunks_loaded_or_wait(&[chunk]))
                     .unwrap_or(true);
-                if !ready {
-                    self.held_respawns.entry(connection).or_insert(None);
-                    return RespawnReadiness::Hold;
-                }
-                self.held_respawns.remove(&connection);
-                return RespawnReadiness::Go(None);
+                return if ready {
+                    RespawnReadiness::Go(None)
+                } else {
+                    RespawnReadiness::Hold(held)
+                };
             }
             SpawnWalk::Walk => {}
         }
@@ -110,7 +133,6 @@ impl ServerState {
             .rules()
             .get_int("respawn_radius")
             .unwrap_or(10);
-        let held = self.held_respawns.get(&connection).copied().flatten();
         let waiting = self.in_level(level, true, |state| {
             // The radius cut to the floored distance to the world border, as the walk runs.
             let radius = spawn_radius_for_border(
@@ -141,10 +163,8 @@ impl ServerState {
             return RespawnReadiness::Go(None);
         };
         if missing {
-            self.held_respawns.insert(connection, Some(first));
-            return RespawnReadiness::Hold;
+            return RespawnReadiness::Hold(Some(first));
         }
-        self.held_respawns.remove(&connection);
         RespawnReadiness::Go(Some(first))
     }
 

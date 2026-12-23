@@ -902,6 +902,16 @@ impl ServerState {
         {
             return;
         }
+        // A player whose exit from the end waits for chunks has left the end: nothing it
+        // sends acts on the world until it arrives (`player::respawn_hold`).
+        if acts_on_the_world(&packet)
+            && self
+                .players
+                .get(&connection)
+                .is_some_and(Player::awaiting_exit)
+        {
+            return;
+        }
         // Paper's all-packets limiter runs on the network readers (play and
         // configuration), the only paths packets reach this loop by, so a packet
         // handled here has already been counted there.
@@ -2588,6 +2598,27 @@ pub(crate) fn monotonic_ms() -> i64 {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let start = EPOCH.get_or_init(Instant::now);
     i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Whether `packet` uses, changes or picks something in the player's level.
+fn acts_on_the_world(packet: &play::Serverbound) -> bool {
+    use play::Serverbound as S;
+    matches!(
+        packet,
+        S::Attack(_)
+            | S::Interact(_)
+            | S::PlayerAction(_)
+            | S::UseItem(_)
+            | S::UseItemOn(_)
+            | S::ContainerClick(_)
+            | S::ContainerButtonClick(_)
+            | S::PlaceRecipe(_)
+            | S::SelectTrade(_)
+            | S::SetCreativeModeSlot(_)
+            | S::PickItemFromBlock(_)
+            | S::PickItemFromEntity(_)
+            | S::SpectatorAction(_)
+    )
 }
 
 /// Whether `packet` is `player_command` `START_FALL_FLYING` (M10b B31: it runs after the
