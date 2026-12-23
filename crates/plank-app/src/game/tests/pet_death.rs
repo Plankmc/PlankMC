@@ -184,3 +184,99 @@ fn an_owner_in_another_level_is_told() {
     assert_eq!(deaths(&alex).len(), 1);
     assert_eq!(deaths(&steve), Vec::<String>::new());
 }
+
+/// Summons a tamed wolf of Alex's named Rex, ten chunks' corner away from the players, and
+/// the attacker `kind` with `nbt` beside it.
+fn wolf_and_attacker(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    kind: &str,
+    nbt: &str,
+) {
+    console(state, "setblock 20 -61 20 minecraft:stone");
+    console(state, "setblock 21 -61 20 minecraft:stone");
+    console(
+        state,
+        &format!(
+            "summon minecraft:wolf 20.5 -60 20.5 {{{},NoAI:1b,CustomName:\"Rex\",Health:1.0f}}",
+            owner("Alex")
+        ),
+    );
+    console(
+        state,
+        &format!("summon minecraft:{kind} 21.5 -60 20.5 {{{nbt}}}"),
+    );
+    run(state, storage, channel, 1);
+}
+
+/// The messages that name the wolf.
+fn about_rex(client: &Recorder) -> Vec<String> {
+    let mut messages = deaths(client);
+    messages.retain(|text| text.contains("Rex"));
+    messages
+}
+
+#[test]
+fn a_creeper_that_exploded_is_still_named() {
+    let (mut state, storage, rx, alex, _steve) = two_players();
+    wolf_and_attacker(
+        &mut state,
+        &storage,
+        &rx,
+        "creeper",
+        "NoAI:1b,Fuse:5,ignited:1b,CustomName:\"Boom\"",
+    );
+    run(&mut state, &storage, &rx, 20);
+    let messages = about_rex(&alex);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("death.attack.explosion.player") && messages[0].contains("Boom"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_mob_and_its_named_weapon_are_named() {
+    let (mut state, storage, rx, alex, _steve) = two_players();
+    let weapon = "equipment:{mainhand:{id:\"minecraft:stick\",count:1,\
+                  components:{\"minecraft:custom_name\":\"Twig\"}}}";
+    wolf_and_attacker(
+        &mut state,
+        &storage,
+        &rx,
+        "zombie",
+        &format!("NoAI:1b,CustomName:\"Bob\",{weapon}"),
+    );
+    console(
+        &mut state,
+        "damage @e[type=wolf,limit=1] 100 minecraft:mob_attack by @e[type=zombie,limit=1]",
+    );
+    run(&mut state, &storage, &rx, 2);
+    let messages = about_rex(&alex);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        ["death.attack.mob.item", "Bob", "Twig"]
+            .iter()
+            .all(|part| messages[0].contains(part)),
+        "{messages:?}"
+    );
+}
+
+/// A dead owner is told while their body is still in the level, as the official lookup finds
+/// them, and not once it is gone.
+#[test]
+fn a_dead_owner_is_told_until_the_body_is_gone() {
+    let (mut state, storage, rx, alex, _steve) = two_players();
+    let nbt = format!("{},NoAI:1b,CustomName:\"Rex\"", owner("Alex"));
+    // A client that has not loaded cannot be hurt: the 60-tick fallback passes first.
+    run(&mut state, &storage, &rx, 70);
+    console(&mut state, "kill Alex");
+    run(&mut state, &storage, &rx, 1);
+    assert!(state.players[&1].living().dead);
+    die(&mut state, &storage, &rx, "wolf", &nbt, "kill PET");
+    assert_eq!(about_rex(&alex).len(), 1);
+    run(&mut state, &storage, &rx, 30);
+    die(&mut state, &storage, &rx, "cat", &nbt, "kill PET");
+    assert_eq!(about_rex(&alex).len(), 1, "no body, no message");
+}

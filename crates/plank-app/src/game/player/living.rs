@@ -565,9 +565,7 @@ impl LivingCtx for PlayerCtx<'_> {
 /// weapon does not disable a shield).
 pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
     let weapon = player.main_hand_stack();
-    let held_item_name = (!weapon.is_empty()
-        && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
-    .then(|| crate::game::commands::arguments::display_name(&weapon));
+    let held_item_name = custom_item_name(&weapon);
     SourceEntity {
         position: player.pos(),
         living: true,
@@ -579,6 +577,12 @@ pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
         hurt_knockback: None,
         using_other_item: using_other_item(player),
     }
+}
+
+/// The display name of a weapon with a custom name (the `.item` death messages).
+pub(in crate::game) fn custom_item_name(weapon: &ItemStack) -> Option<TextComponent> {
+    (!weapon.is_empty() && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
+        .then(|| crate::game::commands::arguments::display_name(weapon))
 }
 
 /// Whether `player` is using an item that is not its main-hand stack (`getActiveItem` is

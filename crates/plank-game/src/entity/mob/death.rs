@@ -113,11 +113,29 @@ fn tell_owner(world: &mut dyn BlockWorld, id: i32) {
             .filter(|(_, stamp)| now - stamp <= crate::living::state::KILL_CREDIT_TICKS)
             .map(|(attacker, _)| attacker),
     };
+    let mut referred: Vec<i32> = living
+        .combat
+        .entries
+        .iter()
+        .flat_map(|entry| [entry.source.causing, entry.source.direct])
+        .chain([credit])
+        .filter_map(|who| match who {
+            Some(crate::entity::EntityRef::Stored(attacker)) => Some(attacker),
+            _ => None,
+        })
+        .collect();
+    referred.sort_unstable();
+    referred.dedup();
+    let attackers = referred
+        .into_iter()
+        .filter_map(|attacker| context.entities.get(attacker).cloned())
+        .collect();
     let event = EntityEvent::PetDied {
         id,
         owner,
         credit,
         combat: Box::new(living.combat.clone()),
+        attackers,
     };
     context.events.entities.push(event);
 }

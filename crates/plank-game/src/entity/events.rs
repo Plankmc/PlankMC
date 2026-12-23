@@ -110,6 +110,9 @@ pub enum EntityEvent {
         credit: Option<super::EntityRef>,
         /// The animal's combat record at the death.
         combat: Box<crate::living::combat_tracker::CombatTracker>,
+        /// The records of the entities that record and the credit refer to, as they were at
+        /// the death: some leave the level before the event is handled.
+        attackers: Vec<super::Entity>,
     },
     /// A sound at a position (`playSound`), heard within `16 × max(volume, 1)` blocks.
     Sound {

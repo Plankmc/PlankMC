@@ -737,6 +737,15 @@ fn plain_name(entity: &Entity, type_name: &str) -> String {
     plank_data::lang::get_or_key(&description(entity, type_name)).to_owned()
 }
 
+/// `Entity.getDisplayName` of a record without its team's format (a death message adds it
+/// at the death), `None` for an unknown type.
+pub(in crate::game) fn record_display_name(entity: &Entity) -> Option<TextComponent> {
+    let info = type_info(entity.base.type_id)?;
+    let type_id = Identifier::parse(info.name).ok()?;
+    let name = name_component(entity, info.name);
+    Some(display_name(name, &type_id, entity.base.uuid))
+}
+
 /// `Entity.getName`: the custom name, else the translatable description (an item entity's
 /// is its stack's item, `ItemEntity.getName`), as the client renders it.
 fn name_component(entity: &Entity, type_name: &str) -> TextComponent {
@@ -2164,7 +2173,8 @@ impl ServerState {
                 owner,
                 credit,
                 combat,
-            } => self.tell_pet_owner(*id, *owner, *credit, combat),
+                attackers,
+            } => self.tell_pet_owner(*id, *owner, *credit, combat, attackers),
             EntityEvent::ReleasePoi { dimension, claim } => {
                 if let Some(world) =
                     LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))
