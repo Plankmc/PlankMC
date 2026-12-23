@@ -1558,8 +1558,8 @@ const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and w
     state id is two ahead on Plank after the two refusal resyncs of WHY_LOCKED_REFUSED";
 /// The one line of the death rows that differs for a known reason: after the respawn Plank
 /// re-sends entity data index 16, the player's skin parts (127, every part shown), along with
-/// the health, where Paper sends the health alone. It draws nothing new on the client. No row
-/// of `docs/known-differences.md` records it yet.
+/// the health, where Paper sends the health alone. It draws nothing new on the client.
+/// known-differences: `Skin parts after a respawn`.
 const PLANK_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0), 16=Byte(127)]";
 /// Paper's line for [`PLANK_RESPAWN_HEALTH`].
 const PAPER_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0)]";
