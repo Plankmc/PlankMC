@@ -1097,3 +1097,171 @@ async fn loot_sources_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     Ok(())
 }
+
+// =============================================================================================
+// Golem chests, camel fences, trusting ocelots
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn golem_chest_stays_open() {
+    differential("animals_golem_chest", |lab| Box::pin(golem_chest_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn golem_chest_stays_open_26_4() {
+    run_both_loot("animals_golem_chest_26_4", |lab| {
+        Box::pin(golem_chest_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn camel_over_fence() {
+    differential("animals_camel_fence", |lab| Box::pin(camel_fence_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn camel_over_fence_26_4() {
+    run_both_loot("animals_camel_fence_26_4", |lab| {
+        Box::pin(camel_fence_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn trusting_ocelot_tempted() {
+    differential("animals_ocelot_tempt", |lab| {
+        Box::pin(ocelot_tempt_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn trusting_ocelot_tempted_26_4() {
+    run_both_loot("animals_ocelot_tempt_26_4", |lab| {
+        Box::pin(ocelot_tempt_body(lab))
+    });
+}
+
+/// Writes the answer of `execute if <condition>` and fails on either server unless it passed:
+/// two equal failures would prove nothing.
+async fn require(lab: &mut Lab<'_>, label: &str, condition: &str) -> Result<()> {
+    let answer = lab.cmd(&format!("execute if {condition}")).await?;
+    anyhow::ensure!(answer.contains("Test passed"), "{label}: {answer}");
+    lab.out.push(format!("{label}: {answer}"));
+    Ok(())
+}
+
+/// A copper golem puts an ingot into a double trapped chest: the signal of both halves holds
+/// for as long as the golem has the chest open, past the first opener recheck.
+async fn golem_chest_body(lab: &mut Lab<'_>) -> Result<()> {
+    loot_preamble(lab).await?;
+    lab.cmds(&[
+        "tp Alpha 4.5 -60 9.5 180 0",
+        "setblock 4 -60 4 minecraft:trapped_chest[facing=north,type=left]",
+        "setblock 5 -60 4 minecraft:trapped_chest[facing=north,type=right]",
+        "setblock 3 -60 4 minecraft:redstone_wire",
+        "setblock 6 -60 4 minecraft:redstone_wire",
+        // A pen beside the chest, so that the golem stays in reach while it rests.
+        "setblock 4 -59 4 minecraft:glass",
+        "setblock 5 -59 4 minecraft:glass",
+        "fill 3 -60 3 3 -59 3 minecraft:glass",
+        "fill 5 -60 3 5 -59 3 minecraft:glass",
+        "fill 4 -60 2 4 -59 2 minecraft:glass",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    lab.summon(
+        "golem",
+        "copper_golem",
+        [4.5, -60.0, 3.4],
+        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,\
+         equipment:{mainhand:{id:\"minecraft:iron_ingot\",count:1}}}",
+    )
+    .await?;
+    // A new golem rests 60 to 100 ticks, drawn at random, before it first looks for a chest.
+    let open = "execute if block 3 -60 4 minecraft:redstone_wire[power=1]";
+    for _ in 0..80 {
+        if lab.cmd(open).await?.contains("Test passed") {
+            break;
+        }
+        lab.steps("resting", 2).await?;
+    }
+    lab.steps("opened", 20).await?;
+    for (half, x) in [("left", 3), ("right", 6)] {
+        let wire = format!("block {x} -60 4 minecraft:redstone_wire[power=1]");
+        require(lab, &format!("{half} open"), &wire).await?;
+    }
+    lab.steps("closed", 70).await?;
+    for (half, x) in [("left", 3), ("right", 6)] {
+        let wire = format!("block {x} -60 4 minecraft:redstone_wire[power=0]");
+        require(lab, &format!("{half} closed"), &wire).await?;
+    }
+    require(
+        lab,
+        "ingot left the hand",
+        "entity @e[tag=m,nbt=!{equipment:{mainhand:{id:\"minecraft:iron_ingot\"}}}]",
+    )
+    .await?;
+    Ok(())
+}
+
+/// A camel tempted with cactus from behind a long fence line gets over it.
+async fn camel_fence_body(lab: &mut Lab<'_>) -> Result<()> {
+    loot_preamble(lab).await?;
+    lab.cmds(&[
+        "fill -30 -60 4 30 -60 4 minecraft:oak_fence",
+        "tp Alpha 2.5 -60 10.5 180 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:cactus",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    lab.summon(
+        "camel",
+        "camel",
+        [2.5, -60.0, 1.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+    )
+    .await?;
+    lab.steps("walk", 300).await?;
+    require(
+        lab,
+        "camel over the fence",
+        "entity @e[tag=m,x=-30,y=-61,z=6,dx=60,dy=6,dz=8]",
+    )
+    .await
+}
+
+/// A trusting ocelot goes on following cod while its holder moves about beside it.
+async fn ocelot_tempt_body(lab: &mut Lab<'_>) -> Result<()> {
+    loot_preamble(lab).await?;
+    lab.cmds(&[
+        "tp Alpha 2.5 -60 0.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:cod",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    lab.summon(
+        "ocelot",
+        "ocelot",
+        [2.5, -60.0, 5.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,Trusting:1b}",
+    )
+    .await?;
+    lab.steps("tempted", 10).await?;
+    for x in [3, 2, 3, 2] {
+        lab.cmd(&format!("tp Alpha {x}.5 -60 0.5")).await?;
+        lab.steps("moved", 4).await?;
+    }
+    lab.cmd("tp Alpha 10.5 -60 0.5").await?;
+    lab.steps("led away", 60).await?;
+    require(
+        lab,
+        "ocelot followed",
+        "entity @e[tag=m,x=6,y=-61,z=-4,dx=8,dy=4,dz=9]",
+    )
+    .await
+}
