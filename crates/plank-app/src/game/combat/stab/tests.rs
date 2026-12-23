@@ -808,3 +808,143 @@ fn a_stab_registers_on_an_interaction() {
         assert_eq!(motion.x > 0.0, response, "{motion:?}");
     }
 }
+
+/// Summons `kind` two blocks in front of the Attacker, who then has fallen 3 blocks.
+fn falling_on_record(arena: &mut Arena, kind: &str, nbt: Option<&plank_nbt::Compound>) -> i32 {
+    let id = arena
+        .state
+        .summon_entity(kind, Vec3::new(2.5, -60.0, 0.5), nbt)
+        .unwrap();
+    arena.ticks(2);
+    arena.take_all();
+    arena
+        .state
+        .players
+        .get_mut(&ATTACKER)
+        .unwrap()
+        .living_mut()
+        .fall_distance = 3.0;
+    id
+}
+
+/// The wind bursts (radius 3.5; a crystal's own explosion is larger) among `messages`.
+fn bursts(messages: &[Outbound]) -> usize {
+    decoded::<Explode>(messages)
+        .iter()
+        .filter(|explosion| explosion.radius == 3.5)
+        .count()
+}
+
+/// `Player.attack`: a hurt that returns true runs `itemAttackInteraction` for any entity: the
+/// post-attack effects (Wind Burst), and for a living one (an armor stand) the mace's smash
+/// before them and the wear and fall reset after them.
+#[test]
+fn a_mace_hit_on_a_record_that_took_it_bursts() {
+    for (kind, living) in [
+        ("minecraft:oak_boat", false),
+        ("minecraft:minecart", false),
+        ("minecraft:end_crystal", false),
+        ("minecraft:armor_stand", true),
+    ] {
+        let weapon = stack("minecraft:mace", &[("minecraft:wind_burst", 1)]);
+        let mut arena = Arena::new(weapon, 12.5);
+        // The crystal's own explosion must leave the Attacker alive.
+        arena.state.handle(
+            Inbound::Console {
+                line: "effect give Attacker minecraft:resistance 100 4".to_owned(),
+            },
+            Instant::now(),
+        );
+        let id = falling_on_record(&mut arena, kind, None);
+        arena.attack(id);
+        let sent = arena.take(ATTACKER);
+        assert_eq!(bursts(&sent), 1, "{kind}");
+        let smashed = decoded::<LevelEvent>(&sent)
+            .iter()
+            .any(|event| event.event == 2013);
+        assert_eq!(smashed, living, "{kind}");
+        let player = &arena.state.players[&ATTACKER];
+        assert_eq!(
+            player.main_hand_stack().damage(),
+            i32::from(living),
+            "{kind}"
+        );
+        if living {
+            assert_eq!(player.living().fall_distance, 0.0, "{kind}");
+        }
+        assert!(player.living().food.exhaustion > 0.0, "{kind}");
+    }
+}
+
+/// A hurt that returns false gives nothing but the `nodamage` sound.
+#[test]
+fn a_mace_hit_on_a_record_that_refused_it_does_nothing() {
+    for (kind, flag) in [
+        ("minecraft:oak_boat", "Invulnerable"),
+        ("minecraft:end_crystal", "Invulnerable"),
+        ("minecraft:armor_stand", "Invisible"),
+    ] {
+        let weapon = stack("minecraft:mace", &[("minecraft:wind_burst", 1)]);
+        let mut arena = Arena::new(weapon, 12.5);
+        let nbt = plank_nbt::Compound::new().with(flag, true);
+        let id = falling_on_record(&mut arena, kind, Some(&nbt));
+        arena.attack(id);
+        let sent = arena.take(ATTACKER);
+        assert!(decoded::<Explode>(&sent).is_empty(), "{kind}");
+        assert!(decoded::<LevelEvent>(&sent).is_empty(), "{kind}");
+        assert_eq!(
+            sound_names(&sent),
+            ["entity.player.attack.nodamage"],
+            "{kind}"
+        );
+        let player = &arena.state.players[&ATTACKER];
+        assert_eq!(player.main_hand_stack().damage(), 0, "{kind}");
+        assert_eq!(player.living().food.exhaustion, 0.0, "{kind}");
+    }
+}
+
+/// Fire Aspect burns what took the hit, a boat too.
+#[test]
+fn fire_aspect_burns_a_boat_hit() {
+    let weapon = stack("minecraft:stick", &[("minecraft:fire_aspect", 1)]);
+    let mut arena = Arena::new(weapon, 12.5);
+    let id = falling_on_record(&mut arena, "minecraft:oak_boat", None);
+    arena.attack(id);
+    let boat = arena.state.block_changes.context.entities.get(id).unwrap();
+    assert!(boat.base.remaining_fire_ticks > 0);
+}
+
+/// `stabAttack` on what takes a hurt: the hurt, then the post-attack effects, and the wear for
+/// a living target. The stab is applied directly: the ray does not pick these entities yet.
+#[test]
+fn a_stab_hurts_a_record_and_runs_what_follows() {
+    for (kind, living) in [
+        ("minecraft:oak_boat", false),
+        ("minecraft:armor_stand", true),
+    ] {
+        let weapon = stack("minecraft:iron_spear", &[("minecraft:fire_aspect", 1)]);
+        let mut arena = Arena::new(weapon, 12.5);
+        let id = falling_on_record(&mut arena, kind, None);
+        let attacker = EntityRef::Player(arena.id(ATTACKER));
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:spear");
+        source.direct = Some(attacker);
+        source.causing = Some(attacker);
+        let hit = StabHit {
+            target: EntityRef::Stored(id),
+            target_box: [2.0, -60.0, 0.0, 3.0, -59.0, 1.0],
+            source,
+            damage: Some(1.0),
+            knockback: Some(0.0),
+            dismount: false,
+            direction: (-1.0, 0.0),
+            magic: false,
+            slot: EquipmentSlot::Mainhand,
+            weapon_damage: Some(1),
+        };
+        assert!(arena.state.apply_stab_hit(ATTACKER, &hit), "{kind}");
+        let record = arena.state.block_changes.context.entities.get(id).unwrap();
+        assert!(record.base.remaining_fire_ticks > 0, "{kind}");
+        let worn = arena.state.players[&ATTACKER].main_hand_stack().damage();
+        assert_eq!(worn, i32::from(living), "{kind}");
+    }
+}

@@ -14,9 +14,9 @@
 //! the post-attack effects.
 //!
 //! Not here: the deflect of redirectable projectiles (the application's, M10b B48);
-//! statistics (`damage_dealt`, D4); teams (allies are never skipped). Static targets (D38) and
-//! every target that is not living yield nothing: the application adds the armor stand's
-//! wobble (CI). M11a: a living stored target (a mob) is resolved like a player.
+//! statistics (`damage_dealt`, D4); teams (allies are never skipped). A stored target (a mob,
+//! an armor stand, a boat) is resolved like a player, without the living entity's parts when
+//! it is not living; the application hurts it by its kind.
 //!
 //! M10b (design B43–B47): the mace's item bonus and source (`mace_smash`), its `hurtEnemy`
 //! ([`AttackEffect::Smash`], resolved by [`super::mace::hurt_enemy`] at apply time) and
@@ -506,9 +506,10 @@ pub fn attack(
     random: &mut JavaRandom,
 ) -> Vec<AttackEffect> {
     let mut out = Vec::new();
-    // D38: static targets accept the attack and nothing happens; M11a: living stored targets
-    // (mobs) are hurt like players.
-    if !target.attackable || !target.living {
+    // A target that is not living (a boat, a minecart, an end crystal) is hurt too: only
+    // what `Player.attack` asks a living entity for is left out (the critical hit, the
+    // item's `hurtEnemy` and `postHurtEnemy`).
+    if !target.attackable {
         return out;
     }
     let victim = target.target;
@@ -597,7 +598,7 @@ pub fn attack(
     }
     // `itemAttackInteraction`: `hurtEnemy` (the mace's smash), the post-attack effects, then
     // `postHurtEnemy` (the smash's fall reset, the durability) for an item with `weapon`.
-    if smash {
+    if smash && target.living {
         out.push(AttackEffect::Smash(Smash {
             attacker: attacker.id,
             attacker_pos: attacker.pos,
@@ -610,7 +611,9 @@ pub fn attack(
         target: victim,
         source,
     });
-    if let Some(amount) = weapon_damage(weapon) {
+    if target.living
+        && let Some(amount) = weapon_damage(weapon)
+    {
         if smash {
             out.push(AttackEffect::ResetFallDistance);
         }

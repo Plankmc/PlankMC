@@ -1290,6 +1290,29 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     s.set_quiet(COMBAT_QUIET);
     heal_ticks(s, &[A, V, O], 40).await?;
 
+    // The same mace on what is neither player nor mob: the burst on both, and on the armor
+    // stand, which is living, the smash too. No drops: theirs fly off at random.
+    command(s, r, "gamerule entity_drops false").await?;
+    for kind in ["oak_boat", "armor_stand"] {
+        s.act(
+            &format!("summon {kind}"),
+            &[Act::command(&format!(
+                "summon minecraft:{kind} 2.0 -60 -1.5"
+            ))],
+        )
+        .await?;
+        let target = s
+            .find_entity(kind)
+            .with_context(|| format!("no client saw the {kind}"))?;
+        heal_ticks(s, &[A, V, O], 40).await?;
+        s.set_quiet(WIND_BURST_QUIET);
+        smash(s, r, &format!("wind burst smash on {kind}"), target, 3.0).await?;
+        s.set_quiet(COMBAT_QUIET);
+        s.command(&format!("kill @e[type=minecraft:{kind}]"))?;
+        heal_ticks(s, &[A, V, O], 40).await?;
+    }
+    command(s, r, "gamerule entity_drops true").await?;
+
     // A smash on a victim off the ground (`smash_air`).
     act(
         s,
