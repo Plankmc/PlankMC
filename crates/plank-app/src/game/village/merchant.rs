@@ -612,6 +612,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             external: None,
             local_changed: false,
             local_notifications: 0,
+            equipment_sets: 0,
             take_craft: plank_game::menu::TakeCraft::Removed,
             random: None,
         };
@@ -983,6 +984,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: plank_game::menu::TakeCraft::Removed,
                 random: None,
             };
@@ -1207,6 +1209,7 @@ pub(crate) fn sync_live_offers(
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: plank_game::menu::TakeCraft::Removed,
                 random: None,
             };
@@ -1263,6 +1266,7 @@ pub(crate) fn refresh_prices_after_witnessed_kill(
             external: None,
             local_changed: false,
             local_notifications: 0,
+            equipment_sets: 0,
             take_craft: plank_game::menu::TakeCraft::Removed,
             random: None,
         };

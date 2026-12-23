@@ -1,6 +1,6 @@
-//! The mount screen over the mount's live equipment: two viewers, shears, dispensers, the
-//! mount's death and removal. Every case counts the item in the mount, the inventories, the
-//! carried stacks, the dispenser and on the ground.
+//! The mount screen works on the mount's own equipment: two viewers, shears, dispensers, the
+//! mount's death and removal. After each case the item exists exactly once, counted in the
+//! mount, the inventories, the carried stacks, the dispenser and on the ground.
 
 use plank_game::entity::mob::Mob;
 use plank_game::entity::mob::kinds::abstract_horse::with_horse_mut;
@@ -9,7 +9,7 @@ use plank_game::entity::{EntityKind, RemovalReason};
 use plank_game::inventory::player::CONTAINER_SIZE;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_protocol::types::LpVec3;
-use plank_types::{GameMode, Vec3};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::*;
 
@@ -118,7 +118,40 @@ fn total(game: &mut Game, mount: i32, item: &str) -> i32 {
             count += in_stack(&menu.core.carried, item);
         }
     }
+    for x in -2..=4 {
+        let pos = BlockPos::new(game.base.x + x, game.base.y, game.base.z);
+        count += in_dispenser(game, pos, item);
+    }
     count
+}
+
+fn held(game: &Game, connection: ConnectionId, item: &str) -> i32 {
+    let items = &game.state.players[&connection].inventory().items;
+    (0..CONTAINER_SIZE)
+        .filter_map(|index| items.stack(index))
+        .map(|stack| in_stack(&stack, item))
+        .sum()
+}
+
+/// How many of `item` the dispenser at `pos` holds, if there is one there.
+fn in_dispenser(game: &Game, pos: BlockPos, item: &str) -> i32 {
+    let Some(entity) = game.state.world.chunks.get(pos.chunk()).and_then(|chunk| {
+        chunk
+            .block_entities()
+            .get(LocalPos::from_block(pos.x, pos.y, pos.z))
+    }) else {
+        return 0;
+    };
+    let Some(Tag::List(items)) = entity.nbt.get(ITEMS) else {
+        return 0;
+    };
+    items
+        .iter()
+        .filter_map(|tag| match tag {
+            Tag::Compound(entry) if entry.string("id") == Some(item) => entry.int("count"),
+            _ => None,
+        })
+        .sum()
 }
 
 /// The ways a click on a worn slot takes its stack.
@@ -176,7 +209,7 @@ fn two_viewers(name: &str, mode: GameMode) -> (Game, i32) {
 }
 
 #[test]
-fn a_stack_one_viewer_takes_is_gone_for_the_other() {
+fn two_viewers_share_the_worn_slot_after_a_take() {
     for mode in [GameMode::Survival, GameMode::Creative] {
         for how in [Leave::Close, Leave::Disconnect] {
             for (label, button, input) in TAKES {
@@ -202,23 +235,23 @@ fn a_stack_one_viewer_takes_is_gone_for_the_other() {
                 assert_eq!(total(&mut game, horse, SADDLE), 1, "{case}");
                 leave(&mut game, ALEX, how);
                 game.ticks(2);
+                // What Bob's inventory holds goes into Bob's saved data if Bob disconnects.
+                let kept = held(&game, BOB, SADDLE);
                 leave(&mut game, BOB, how);
                 game.ticks(2);
                 assert!(
                     worn(&mut game, horse, EquipmentSlot::Saddle).is_empty(),
                     "{case}"
                 );
-                // A player who left keeps the stack in their saved inventory.
-                if matches!(how, Leave::Close) {
-                    assert_eq!(total(&mut game, horse, SADDLE), 1, "{case}");
-                }
+                let saved = if matches!(how, Leave::Close) { 0 } else { kept };
+                assert_eq!(total(&mut game, horse, SADDLE) + saved, 1, "{case}");
             }
         }
     }
 }
 
 #[test]
-fn a_stack_one_viewer_puts_on_stays_on_for_the_other() {
+fn two_viewers_share_the_worn_slot_after_a_put() {
     for (label, clicks) in [
         ("shift click", &[(29, 0, ClickType::QuickMove)][..]),
         (
@@ -444,12 +477,30 @@ fn the_screen_closes_when_the_mount_no_longer_serves_it() {
         let donkey = tame_mount(&mut game, "minecraft:donkey");
         put_on(&mut game, donkey, EquipmentSlot::Saddle, SADDLE);
         open_screen_of(&mut game, ALEX, donkey);
+        let window = game.open_id(ALEX).unwrap();
         game.take(ALEX);
         change(&mut game, donkey);
         game.ticks(1);
         assert_eq!(game.open_id(ALEX), None, "{label}");
         let closed = ids(&game.take(ALEX));
         assert!(closed.contains(&cb::CONTAINER_CLOSE), "{label}");
+        // A click for the closed window, still on its way from the client.
+        game.packet(
+            ALEX,
+            play::Serverbound::ContainerClick(ContainerClick {
+                container_id: VarInt(window),
+                state_id: VarInt(0),
+                slot: SADDLE_SLOT,
+                button: 0,
+                input: ClickType::QuickMove,
+                changed_slots: Vec::new(),
+                carried: HashedStack::EMPTY,
+            }),
+        );
+        assert!(
+            !worn(&mut game, donkey, EquipmentSlot::Saddle).is_empty(),
+            "{label}"
+        );
         let count = total(&mut game, donkey, SADDLE);
         assert_eq!(count, 1, "{label}");
     }
@@ -470,4 +521,119 @@ fn a_removed_mount_closes_the_screen_and_nothing_is_written() {
     game.ticks(1);
     assert_eq!(game.open_id(ALEX), None);
     assert_eq!(total(&mut game, horse, SADDLE), 0);
+}
+
+/// `UNLOADED_TO_CHUNK`: the mount leaves with its chunk.
+#[test]
+fn an_unloaded_mount_closes_the_screen() {
+    let mut game = new_game();
+    let horse = tame_mount(&mut game, "minecraft:horse");
+    put_on(&mut game, horse, EquipmentSlot::Saddle, SADDLE);
+    open_screen_of(&mut game, ALEX, horse);
+    let unloaded = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .remove(horse, RemovalReason::UnloadedToChunk)
+        .unwrap();
+    game.click(ALEX, SADDLE_SLOT, 0, ClickType::QuickMove);
+    game.ticks(1);
+    assert_eq!(game.open_id(ALEX), None);
+    assert_eq!(total(&mut game, horse, SADDLE), 0);
+    let EntityKind::Mob(mob) = &unloaded.kind else {
+        panic!("a mob");
+    };
+    assert!(!mob.mob.equipment.get(EquipmentSlot::Saddle).is_empty());
+}
+
+const CARPET: &str = "minecraft:red_carpet";
+
+/// A llama wearing a carpet with the default drop chance, as a summoned one does.
+fn carpeted_llama(game: &mut Game) -> i32 {
+    let llama = tame_mount(game, "minecraft:llama");
+    mob_mut(game, llama)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Body, stack(CARPET, 1));
+    llama
+}
+
+/// `setTheItem` runs for every `set` of a stack: one equal to the worn one still becomes a
+/// guaranteed drop of a persistent mob.
+#[test]
+fn putting_on_an_equal_stack_makes_it_a_guaranteed_drop() {
+    for (label, clicks) in [
+        ("number key", &[(1, 0, ClickType::Swap)][..]),
+        (
+            "drag",
+            &[
+                (29, 0, ClickType::Pickup),
+                (-999, 0, ClickType::QuickCraft),
+                (1, 1, ClickType::QuickCraft),
+                (2, 1, ClickType::QuickCraft),
+                (-999, 2, ClickType::QuickCraft),
+            ],
+        ),
+    ] {
+        let mut game = new_game();
+        let llama = carpeted_llama(&mut game);
+        open_screen_of(&mut game, ALEX, llama);
+        let columns = i16::try_from(plank_game::entity::mob::kinds::horse::mount_columns(
+            mob_mut(&mut game, llama),
+        ))
+        .unwrap();
+        game.set_item(ALEX, 0, stack(CARPET, 2));
+        for &(slot, button, input) in clicks {
+            // The chest columns lie between the mount's slots and the player's.
+            let slot = if slot > 1 { slot + 3 * columns } else { slot };
+            game.click(ALEX, slot, button, input);
+        }
+        let mob = mob_mut(&mut game, llama);
+        assert!(mob.mob.persistence_required, "{label}");
+        assert!(
+            mob.mob.drop_chances.get(EquipmentSlot::Body) > 1.0,
+            "{label}"
+        );
+        game.close(ALEX);
+        assert_eq!(total(&mut game, llama, CARPET), 3, "{label}");
+    }
+}
+
+/// A double click collects the worn stack with the others, and a middle click in creative
+/// mode copies it without taking it; the other viewer's screen follows.
+#[test]
+fn collecting_and_cloning_act_on_the_worn_stack() {
+    for (mode, input, stays) in [
+        (GameMode::Survival, ClickType::PickupAll, false),
+        (GameMode::Creative, ClickType::Clone, true),
+    ] {
+        let (mut game, llama) = two_viewers("minecraft:llama", mode);
+        mob_mut(&mut game, llama)
+            .mob
+            .equipment
+            .set(EquipmentSlot::Body, stack(CARPET, 1));
+        open_screen_of(&mut game, ALEX, llama);
+        open_screen_of(&mut game, BOB, llama);
+        let columns = i16::try_from(plank_game::entity::mob::kinds::horse::mount_columns(
+            mob_mut(&mut game, llama),
+        ))
+        .unwrap();
+        let hotbar = 29 + 3 * columns;
+        if stays {
+            game.click(BOB, ARMOR_SLOT, 2, input);
+        } else {
+            game.set_item(BOB, 0, stack(CARPET, 1));
+            game.click(BOB, hotbar, 0, ClickType::Pickup);
+            game.click(BOB, hotbar, 0, input);
+        }
+        game.click(ALEX, ARMOR_SLOT, 0, ClickType::QuickMove);
+        game.close(ALEX);
+        game.close(BOB);
+        game.ticks(2);
+        assert!(
+            worn(&mut game, llama, EquipmentSlot::Body).is_empty(),
+            "{mode:?}"
+        );
+    }
 }

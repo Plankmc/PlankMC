@@ -534,6 +534,7 @@ fn show_mount_equipment(
         return None;
     };
     let menu = menus.open_menu_mut()?;
+    menu.core.equipment_sets = 0;
     let worn = MOUNT_EQUIPMENT.map(|(_, slot)| mob.mob.equipment.get(slot).clone());
     for ((index, _), stack) in MOUNT_EQUIPMENT.iter().zip(&worn) {
         menu.local[*index] = ItemSlot::from_stack(stack.clone());
@@ -542,8 +543,8 @@ fn show_mount_equipment(
 }
 
 /// Gives the mount the equipment slots of its open menu that the operation changed from
-/// `shown` (`createEquipmentSlotContainer`'s `setTheItem`: a stack put on is a guaranteed
-/// drop and makes the mob persist). A closed menu changes nothing.
+/// `shown`; a slot the operation set holds a guaranteed drop of a persistent mob
+/// (`createEquipmentSlotContainer`'s `setTheItem`). A closed menu changes nothing.
 fn put_mount_equipment(
     changes: &mut BlockChanges,
     menus: &PlayerMenus,
@@ -567,14 +568,15 @@ fn put_mount_equipment(
     };
     for ((index, slot), old) in MOUNT_EQUIPMENT.into_iter().zip(shown) {
         let new = menu.local[index].stack().cloned().unwrap_or_default();
+        // `setTheItem` runs for every `set`, also of a stack equal to the worn one.
+        if menu.core.equipment_sets & (1 << index) != 0 && !new.is_empty() {
+            mob.mob.drop_chances.set(slot, GUARANTEED_DROP_CHANCE);
+            mob.mob.persistence_required = true;
+        }
         if new == old {
             continue;
         }
         mob.mob.equipment.set(slot, new.clone());
-        if !new.is_empty() {
-            mob.mob.drop_chances.set(slot, GUARANTEED_DROP_CHANCE);
-            mob.mob.persistence_required = true;
-        }
         changed.push(EquipmentChange {
             mount: view.mount,
             slot,

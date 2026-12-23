@@ -232,6 +232,7 @@ fn handle(
             click.input,
         );
     }
+    core.equipment_sets |= access.equipment_sets;
     if access.local_changed {
         access.local_changed = false;
         let times = std::mem::take(&mut access.local_notifications);
