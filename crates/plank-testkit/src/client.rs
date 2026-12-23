@@ -1117,7 +1117,9 @@ impl TestClient {
         let mut client =
             Self::login_and_configure_with(addr, name, &mut trace, KnownPacks::Echo, login).await?;
         let until = tokio::time::Instant::now() + idle;
-        client.play(&mut trace, chunks, Some(until)).await?;
+        client
+            .play_keeping(&mut trace, chunks, Some(until), true)
+            .await?;
         Ok(trace)
     }
 
@@ -1538,6 +1540,18 @@ impl TestClient {
         chunks: usize,
         idle_until: Option<tokio::time::Instant>,
     ) -> Result<()> {
+        self.play_keeping(trace, chunks, idle_until, false).await
+    }
+
+    /// [`TestClient::play`]; with `keep_packets` an idling client keeps every packet in the
+    /// trace (the memory measurements of the load bots drop them).
+    async fn play_keeping(
+        &mut self,
+        trace: &mut JoinTrace,
+        chunks: usize,
+        idle_until: Option<tokio::time::Instant>,
+        keep_packets: bool,
+    ) -> Result<()> {
         self.state = State::Play;
         let mut responder = Responder::default();
         let keep_going = |trace: &JoinTrace| {
@@ -1545,7 +1559,7 @@ impl TestClient {
         };
         while keep_going(trace) {
             let (id, body) = self.read().await?;
-            if idle_until.is_some() {
+            if idle_until.is_some() && !keep_packets {
                 // Idling bots only count packets; keeping them all would skew memory numbers.
                 trace.packets.clear();
             }
