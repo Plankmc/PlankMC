@@ -37,13 +37,17 @@ world border is data loss), so each kind has its own floor, read from the data f
 | `command_storage`, `stopwatches` | any | none |
 | `maps/last_id` | 1925 | map id format |
 | `random_sequences` | 3565 | sequence settings |
-| `maps/<id>` | 4292 | hover events of banner names |
+| `maps/<id>` | 2537 | dimension names |
 | `chunk_tickets`, `raids` | 4309 | ticket positions, raid keys |
 | `scoreboard` | 4541 | `chain` renamed in criteria |
 | `world_border` | 4657 | warning time |
 | `world_gen_settings`, `game_rules`, `world_clocks`, `weather`, `ender_dragon_fight`, `custom_boss_events`, `paper/*` | 4772 | the conversion to the 26.x layout, which creates them |
 
-The one part of these files that later versions changed is an item shown by the hover event of a
+A map changed again only in its frames and banners, so its content decides: one holding a frame
+or a banner saved before 3813 (their keys), or a banner name saved before 4292 (the text form), is
+refused; a map without them, which nothing rewrites once it is locked, is read.
+
+The one other part of these files that later versions changed is an item shown by the hover event of a
 text (scoreboard, boss bar and map names): a file older than 26.3 whose hover item is stored in
 another form than 26.3's is refused like an older file (before 4772, any hover item with
 components counts as one). In 26.4 mode such an item gets the sounds

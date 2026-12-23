@@ -118,8 +118,9 @@ fn saved_data_floor(id: &str) -> i32 {
         // The map id counter.
         "minecraft:maps/last_id" => 1925,
         "minecraft:random_sequences" => 3565,
-        // The hover events of banner names.
-        "minecraft:maps" => 4292,
+        // The dimension became a name. Frames and banners changed later, which the reader
+        // of the file checks by its content.
+        "minecraft:maps" => 2537,
         "minecraft:chunk_tickets" | "minecraft:raids" => 4309,
         // The criteria name blocks and items: `chain` became `iron_chain`.
         "minecraft:scoreboard" => 4541,
@@ -201,7 +202,7 @@ mod tests {
             ("minecraft:scoreboard", 4541),
             ("minecraft:chunk_tickets", 4309),
             ("minecraft:raids", 4309),
-            ("minecraft:maps", 4292),
+            ("minecraft:maps", 2537),
             ("minecraft:random_sequences", 3565),
             ("minecraft:maps/last_id", 1925),
         ] {

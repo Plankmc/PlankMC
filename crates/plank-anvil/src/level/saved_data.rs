@@ -112,6 +112,13 @@ impl SavedDoc {
             return Self::Accepted(root);
         };
         let current = gate::current_data_version();
+        if id == MAPS
+            && root
+                .compound("data")
+                .is_some_and(|data| holds_old_marks(data, version))
+        {
+            return Self::Refused(Some(version));
+        }
         if version < gate::MIN_DATA_VERSION
             && root.iter().any(|(_, tag)| shows_old_item(tag, version))
         {
@@ -167,6 +174,28 @@ pub(super) fn refusal(file: &Path, found: i32) -> OpenError {
         OpenError::SavedDataTooNew { file, found }
     } else {
         OpenError::SavedDataNeedsConversion { file, found }
+    }
+}
+
+/// The `DataVersion` at which the frames and banners of a map took their current keys.
+const MAP_MARKS_VERSION: i32 = 3813;
+
+/// The `DataVersion` at which the texts that name banners took their current form.
+const TEXT_FORM_VERSION: i32 = 4292;
+
+/// Whether the map `data`, saved at `version`, holds a frame or a banner in an older form: any
+/// of them before the keys changed, then a banner with a name before the texts did.
+fn holds_old_marks(data: &Compound, version: i32) -> bool {
+    let marks = |key| data.list(key).unwrap_or_default();
+    if version < MAP_MARKS_VERSION {
+        !marks("frames").is_empty() || !marks("banners").is_empty()
+    } else {
+        version < TEXT_FORM_VERSION
+            && marks("banners").iter().any(|banner| {
+                banner
+                    .as_compound()
+                    .is_some_and(|banner| banner.contains_key("name"))
+            })
     }
 }
 

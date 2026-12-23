@@ -2645,6 +2645,78 @@ fn older_saved_data_with_an_unchanged_form_is_read_and_written_back() {
     }
 }
 
+/// Only the frames and banners of a map changed form. A map without them, which Paper never
+/// rewrites (a locked one for example), is read at any version from the dimension names on;
+/// one holding a frame or banner in an older form stops the start.
+#[test]
+fn an_old_map_stops_the_start_only_for_marks_in_an_older_form() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let marked = |version, key: &str, mark: &Compound| {
+        let mut data = map_data();
+        data.insert("locked", Tag::Byte(1));
+        data.insert(key, Tag::List(vec![Tag::Compound(mark.clone())]));
+        at_version(version, data)
+    };
+    let old_position = Compound::new()
+        .with("X", 1_i32)
+        .with("Y", 64_i32)
+        .with("Z", 2_i32);
+    let old_banner = Compound::new()
+        .with("Pos", old_position.clone())
+        .with("Color", "red");
+    let old_frame = Compound::new()
+        .with("Pos", old_position)
+        .with("Rotation", 90_i32)
+        .with("EntityId", 7_i32);
+    let banner = Compound::new()
+        .with("pos", vec![1, 64, 2])
+        .with("color", "red");
+    let frame = Compound::new()
+        .with("pos", vec![1, 64, 2])
+        .with("rotation", 90_i32)
+        .with("entity_id", 7_i32);
+    let named = banner.clone().with("name", "Home");
+
+    let read = [
+        at_version(2586, map_data()),
+        at_version(4189, map_data()),
+        marked(3813, "banners", &banner),
+        marked(3813, "frames", &frame),
+        marked(4189, "banners", &banner),
+        marked(4292, "banners", &named),
+    ];
+    for document in read {
+        let version = document.int("DataVersion").unwrap();
+        let world = World::copy_of("flat");
+        put(&world.root_copy("minecraft:maps/1"), &document);
+        let (_, info) = world.read();
+        assert_eq!(
+            info.maps.first().map(|(_, data)| data),
+            document.compound("data"),
+            "{version}"
+        );
+    }
+
+    let refused = [
+        at_version(2230, map_data()),
+        marked(3700, "banners", &old_banner),
+        marked(3700, "frames", &old_frame),
+        marked(4189, "banners", &named),
+    ];
+    for document in refused {
+        let version = document.int("DataVersion").unwrap();
+        let world = World::copy_of("flat");
+        put(&world.root_copy("minecraft:maps/1"), &document);
+        let before = world.snapshot();
+        let error = world.read_err().to_string();
+        assert!(
+            error.contains("1.dat") && error.contains(&format!("DataVersion {version}")),
+            "{version}: {error}"
+        );
+        assert_eq!(world.snapshot(), before, "{version}");
+    }
+}
+
 /// Saved data Plank would have to convert stops the start and nothing is written, not even
 /// the import of a vanilla layout.
 #[test]
