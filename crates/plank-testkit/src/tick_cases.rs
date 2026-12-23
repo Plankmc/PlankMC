@@ -2622,6 +2622,34 @@ impl<'a> TickScript<'a> {
         Ok(answer)
     }
 
+    /// [`TickScript::command_step`] for a command whose effect can reach a client after a
+    /// quiet window: the action ends only once `name` has received a clientbound play packet
+    /// `id` (the end of a burst both servers send), then settles as usual. Fails when none
+    /// arrives.
+    pub async fn command_step_awaiting(
+        &mut self,
+        label: &str,
+        command: &str,
+        name: &str,
+        id: i32,
+    ) -> Result<String> {
+        let marks = self.begin();
+        let session = self.session(name)?;
+        let mark = session.mark();
+        let answer = self.rcon_command(command).await?;
+        let arrived = self
+            .session(name)?
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                t.play_since(mark, id).next().is_some()
+            })
+            .await?;
+        if !arrived {
+            bail!("`{command}`: {name} received no packet {id} within {DELIMITER_TIMEOUT:?}");
+        }
+        self.end(label, &marks).await?;
+        Ok(answer)
+    }
+
     /// Where every player's trace stands: pass it to [`TickScript::end`] after an action.
     pub fn begin(&self) -> Marks {
         self.players.iter().map(|p| p.session.mark()).collect()
