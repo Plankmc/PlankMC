@@ -1106,8 +1106,8 @@ fn apply_outcomes(
                 state.attributes.remove_modifier(&attribute, &modifier.id);
             }
             EnchantOutcome::Ignite { seconds } => {
-                #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
                 let invulnerable = ctx.abilities().invulnerable;
+                #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
                 ignite_for_ticks(state, (seconds * 20.0) as i32, invulnerable);
             }
             EnchantOutcome::Damage { kind, amount } => {

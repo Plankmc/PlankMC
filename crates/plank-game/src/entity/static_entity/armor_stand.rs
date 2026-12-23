@@ -638,10 +638,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
-    let EntityKind::Static(stored) = &entity.kind else {
-        return;
-    };
-    if !entity.base.is_alive() {
+    if !matches!(entity.kind, EntityKind::Static(_)) || !entity.base.is_alive() {
         return;
     }
     if entity.base.vehicle.is_some() {

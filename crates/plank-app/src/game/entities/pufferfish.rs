@@ -22,7 +22,6 @@ impl ServerState {
             return;
         }
         let entity_id = player.entity_id();
-        let pos = player.pos();
         let area = riding::pickup_area(player, &self.block_changes.context.entities);
         let Some(pufferfish) = plank_game::entity::types::type_id("minecraft:pufferfish") else {
             return;
