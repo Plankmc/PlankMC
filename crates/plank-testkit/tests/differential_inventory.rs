@@ -63,7 +63,8 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, MountScreenOpen,
+    AddEntity, ClickType, ClientCommand, ClientCommandAction, ContainerButtonClick, Interact,
+    InteractionHand, MountScreenOpen,
 };
 use plank_protocol::types::{LpVec3, VarInt, direction};
 use plank_protocol::{State, decode_exact};
@@ -1340,8 +1341,18 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
+    // Alpha waits on the death screen and clicks respawn once the drops lie on the floor:
+    // the kill's settle outlasts their fall of a few ticks and ends before the 20 ticks
+    // after which the dead player leaves the level. When the drops are sent again is each
+    // server's chunk sender's (known-differences: `Chunk sending`).
+    s.session("Alpha")?.stay_dead();
     let marks = s.begin();
     s.quietly("kill Alpha").await?;
+    s.session("Alpha")?
+        .send(&ClientCommand {
+            action: ClientCommandAction::PerformRespawn,
+        })
+        .await?;
     s.end_unordered("die with a crafting table open", &marks)
         .await?;
     // The drops leave the world broken again, so the cross-load joins see none of them.
@@ -1556,52 +1567,77 @@ const WHY_LOCKED_REFUSED: &str = "Plank refuses every click touching a locked sl
 /// The ender chest after the two refusals.
 const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and window 0's \
     state id is two ahead on Plank after the two refusal resyncs of WHY_LOCKED_REFUSED";
-/// The one line of the death rows that differs for a known reason: after the respawn Plank
-/// re-sends entity data index 16, the player's skin parts (127, every part shown), along with
-/// the health, where Paper sends the health alone. It draws nothing new on the client.
-/// known-differences: `Skin parts after a respawn`.
-const PLANK_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0), 16=Byte(127)]";
-/// Paper's line for [`PLANK_RESPAWN_HEALTH`].
-const PAPER_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0)]";
-/// The row Bravo sees Alpha's death in.
-const DEATH_SEEN: &str = "die with a crafting table open @Bravo";
+/// The row Alpha sees its own death in.
+const OWN_DEATH: &str = "die with a crafting table open @Alpha";
+/// Where the menu's two stacks drop: the dead player's eye height, a little lower.
+const DROPPED_AT: &str = "(20.50, -58.68, 20.50)";
+/// What [`drop_spawns`] reads when each of the two drops is sent at the death and once more
+/// after the respawn.
+const SENT_TWICE: &str = "E1: 2, E2: 2";
 
-/// Writes Plank's [`PLANK_RESPAWN_HEALTH`] line as Paper's, when Paper has that line. Returns
-/// whether it did: `false` means the pin is no longer needed.
-fn without_respawn_skin_parts(paper: &str, plank: &mut String) -> bool {
-    if !paper.split(" | ").any(|line| line == PAPER_RESPAWN_HEALTH) {
-        return false;
+/// The position of an item spawn line `add_entity E<n> type 74 at (x, y, z)…` of one of the
+/// two drops: the entity part, the three coordinates and what follows them.
+fn drop_spawn(line: &str) -> Option<(&str, [&str; 3], &str)> {
+    let (entity, at) = line.split_once(" type 74 at (")?;
+    if entity != "add_entity E1" && entity != "add_entity E2" {
+        return None;
     }
-    let mut found = false;
-    let lines: Vec<&str> = plank
-        .split(" | ")
-        .map(|line| {
-            if line == PLANK_RESPAWN_HEALTH {
-                found = true;
-                PAPER_RESPAWN_HEALTH
-            } else {
-                line
+    let (at, rest) = at.split_once(')')?;
+    let mut parts = at.split(", ");
+    Some((entity, [parts.next()?, parts.next()?, parts.next()?], rest))
+}
+
+/// `row` with x and z of the two drops' second spawn hidden: the one after the respawn, when
+/// they lie on the floor. Where they lie is drawn (the motion `Player.drop` gives a menu's
+/// stack, `LivingEntity.createItemStackToDrop`); their height stays compared, and so does the
+/// spawn at [`DROPPED_AT`].
+fn without_drawn_drop_places(row: &str) -> String {
+    row.split(" | ")
+        .map(|line| match drop_spawn(line) {
+            Some((entity, [x, y, z], rest)) if format!("({x}, {y}, {z})") != DROPPED_AT => {
+                format!("{entity} type 74 at (~, {y}, ~){rest}")
             }
+            _ => line.to_owned(),
         })
-        .collect();
-    *plank = lines.join(" | ");
-    found
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// How often `row` spawns each of the two drops.
+fn drop_spawns(row: &str) -> String {
+    let count = |drop: &str| {
+        row.split(" | ")
+            .filter(|line| drop_spawn(line).is_some_and(|(entity, ..)| entity == drop))
+            .count()
+    };
+    format!(
+        "E1: {}, E2: {}",
+        count("add_entity E1"),
+        count("add_entity E2")
+    )
 }
 
 #[test]
-fn only_the_respawn_skin_parts_are_folded() {
-    let paper = format!("sound 1 | {PAPER_RESPAWN_HEALTH} | remove [E1]");
-    let mut plank = format!("sound 1 | {PLANK_RESPAWN_HEALTH} | remove [E1]");
-    assert!(without_respawn_skin_parts(&paper, &mut plank));
-    assert_eq!(plank, paper);
-    // Anything else of the row stays compared, and so does another value of the same line.
-    let other = "sound 2 | entity_data Alpha [9=Float(19.0), 16=Byte(127)]";
-    let mut plank = other.to_owned();
-    assert!(!without_respawn_skin_parts(&paper, &mut plank));
-    assert_eq!(plank, other);
-    // Equal sides: nothing to fold.
-    let mut plank = paper.clone();
-    assert!(!without_respawn_skin_parts(&paper, &mut plank));
+fn only_x_and_z_of_drops_sent_again_are_hidden() {
+    let first = format!("add_entity E1 type 74 at {DROPPED_AT}");
+    let row = format!(
+        "add_entity Bravo type 161 at (23.50, -60.00, 20.50) | {first} | add_entity E1 type 74 at \
+         (20.58, -60.00, 20.52) | add_entity E2 type 74 at {DROPPED_AT} | add_entity E2 type 74 \
+         at (20.47, -59.14, 20.44) | remove [E1]"
+    );
+    assert_eq!(
+        without_drawn_drop_places(&row),
+        format!(
+            "add_entity Bravo type 161 at (23.50, -60.00, 20.50) | {first} | add_entity E1 type \
+             74 at (~, -60.00, ~) | add_entity E2 type 74 at {DROPPED_AT} | add_entity E2 type 74 \
+             at (~, -59.14, ~) | remove [E1]"
+        )
+    );
+    assert_eq!(drop_spawns(&row), SENT_TWICE);
+    // A drop that is not sent again shows.
+    let once = format!("{first} | add_entity E2 type 74 at {DROPPED_AT}");
+    assert_eq!(drop_spawns(&once), "E1: 1, E2: 1");
+    assert_ne!(drop_spawns(&once), SENT_TWICE);
 }
 
 /// Paper and Plank differences of [`containers_differential`].
@@ -1764,15 +1800,19 @@ fn containers_differential() {
     for ((label, p), (_, k)) in disk_p.iter().zip(&disk_k) {
         all.push(Row::new(label.clone(), p.clone(), k.clone()));
     }
-    let mut folded = false;
-    for row in all.iter_mut().filter(|row| row.label == DEATH_SEEN) {
-        folded = without_respawn_skin_parts(&row.paper, &mut row.plank);
+    let mut spawns = Vec::new();
+    for row in all.iter_mut().filter(|row| row.label == OWN_DEATH) {
+        for (side, value) in [("Paper", &mut row.paper), ("Plank", &mut row.plank)] {
+            spawns.push(Row::new(
+                format!("{OWN_DEATH}: spawns of each drop on {side}"),
+                SENT_TWICE,
+                drop_spawns(value),
+            ));
+            *value = without_drawn_drop_places(value);
+        }
     }
-    all.push(Row::new(
-        "pin still needed: the respawn's skin parts",
-        "true",
-        folded.to_string(),
-    ));
+    assert_eq!(spawns.len(), 2, "no row {OWN_DEATH}");
+    all.extend(spawns);
     assert_rows("containers_differential", &all, KNOWN_CONTAINERS);
 }
 
