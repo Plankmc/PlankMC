@@ -1902,7 +1902,7 @@ impl ServerState {
     /// no loaded chunk and no player is skipped, since nothing can happen in it.
     /// `pause-when-empty-seconds`: with the threshold reached and no player online (and
     /// no sprint running), the world pauses (`paused` says what still runs), and entering
-    /// the pause saves everything once.
+    /// the pause autosaves once: players, level data and the chunks of levels with saving on.
     fn paused_for_empty(&mut self) -> bool {
         let threshold = self.settings.pause_when_empty_seconds;
         if threshold <= 0 {
@@ -1918,7 +1918,7 @@ impl ServerState {
         if self.empty_ticks >= limit {
             if self.empty_ticks == limit {
                 info!("Server empty for {threshold} seconds, pausing");
-                commands::builtin::save_everything(self);
+                commands::builtin::save_as_autosave(self);
             }
             return true;
         }

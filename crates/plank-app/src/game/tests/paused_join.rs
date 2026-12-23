@@ -318,3 +318,22 @@ fn timed_tickets_count_down_while_paused_even_frozen() {
     run(&mut state, &storage, &rx, 400);
     assert_eq!(portal_left(&state), None);
 }
+
+/// The autosave at the start of the pause leaves the chunks of a level with saving off
+/// (`/save-off`) alone, as the periodic one does.
+#[test]
+fn the_pause_leaves_the_chunks_alone_while_saving_is_off() {
+    let (mut state, storage, rx) = pausing();
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 5);
+    console(&mut state, "save-off");
+    console(&mut state, "setblock 1 -60 1 minecraft:stone");
+    leave(&mut state, 1);
+    run(&mut state, &storage, &rx, PAUSE);
+    let key = ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0));
+    assert!(storage.chunk(key).is_none(), "saving is off");
+    assert!(
+        storage.player(uuid_of("Alex")).is_some(),
+        "the player is saved"
+    );
+}

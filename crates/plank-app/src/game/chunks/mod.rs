@@ -1579,6 +1579,11 @@ impl ChunkManager {
         changed
     }
 
+    /// Whether chunk autosave is on ([`ChunkManager::set_autosave`]).
+    pub fn autosave_on(&self) -> bool {
+        self.autosave
+    }
+
     /// Hands every dirty persistent chunk to storage, keeping it loaded (`/save-all`, which
     /// saves even while autosave is off), and the entities and points of interest that may have
     /// changed. Returns how many chunks were saved.
