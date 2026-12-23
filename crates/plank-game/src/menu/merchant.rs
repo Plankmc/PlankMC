@@ -389,6 +389,8 @@ impl MerchantMenu {
     ) -> Option<CompletedTrade> {
         let pending = self.pending.take()?;
         let stored = self.offer(pending.offer).cloned();
+        // The stack the slot showed is what the player gets, also when the offer is replaced.
+        let shown = stored.as_ref()?.result.clone();
         let offer = replacement.cloned().or(stored)?;
         let mut buy_a = access.local[SLOT_INPUT_1]
             .stack()
@@ -414,7 +416,7 @@ impl MerchantMenu {
             entry.increase_uses();
         }
         if pending.quick_move {
-            let mut sold = offer.result.clone();
+            let mut sold = shown.clone();
             move_item_stack_to(
                 core,
                 access,
@@ -433,7 +435,7 @@ impl MerchantMenu {
             reward_exp,
             orb: offer.reward_exp,
             counted_use,
-            result: offer.result,
+            result: shown,
         })
     }
 
