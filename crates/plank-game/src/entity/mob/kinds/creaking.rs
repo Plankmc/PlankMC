@@ -29,9 +29,7 @@
 //! plays `entity.creaking.attack`, then runs `Mob.doHurtTarget`.
 //!
 //! Known differences: the visual clip of the look check is the collider clip here (the same
-//! answer on opaque blocks); a frozen creaking still takes the hurt knockback (its
-//! `knockback` override is not modelled); the pathfinding maluses of a transient creaking are
-//! not set.
+//! answer on opaque blocks); the pathfinding maluses of a transient creaking are not set.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
