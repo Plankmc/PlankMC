@@ -1980,10 +1980,13 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     .await?;
     l.pump(0.5).await?;
     let m = eat(&mut l, "ominous_bottle", 0, 46).await?;
-    let effects = l.rcon("data get entity Alpha active_effects").await?;
+    // One effect is asked for: the answer to the whole list is cut.
+    let answer = l
+        .rcon("execute if data entity Alpha active_effects[{id:\"minecraft:bad_omen\"}]")
+        .await?;
     anyhow::ensure!(
-        effects.contains("bad_omen"),
-        "the ominous bottle gave no bad omen: {effects}"
+        crate::differential_block_contact::condition_result(&answer) == Some(true),
+        "the ominous bottle gave no bad omen: {answer}"
     );
     l.case("eat:ominous_bottle", &m, &both)?;
     l.finish_clocked().await
