@@ -3048,31 +3048,10 @@ impl<'a> TickScript<'a> {
 
     /// [`TickScript::report_with`] where `keep` also gets the player's name, for a filter
     /// that follows each client from record to record ([`EventFilter`]): it sees each
-    /// player's lines in the order they arrived.
+    /// player's lines in the order they arrived, those of the save records included (their
+    /// output is not reported).
     pub fn report_by_player(&self, mut keep: impl FnMut(&str, &[String]) -> Vec<String>) -> Report {
-        let mut report = Report::default();
-        for record in self.records.iter().filter(|r| r.label != SAVE_LABEL) {
-            for player in &record.players {
-                let early = keep(&player.name, &player.early);
-                if !early.is_empty() {
-                    report.put(
-                        format!("{} (before ticking_step) @{}", record.label, player.name),
-                        early.join(" | "),
-                    );
-                }
-                let lines = keep(&player.name, &player.lines);
-                let value = if lines.is_empty() {
-                    "-".to_owned()
-                } else {
-                    lines.join(" | ")
-                };
-                report.put(format!("{} @{}", record.label, player.name), value);
-            }
-        }
-        for (label, value) in &self.extra {
-            report.put(label.clone(), value.clone());
-        }
-        report
+        report_records(&self.records, &self.extra, keep)
     }
 
     /// Every player quits cleanly; returns the report with each player's lines passed through
@@ -3093,6 +3072,43 @@ impl<'a> TickScript<'a> {
         }
         Ok(report)
     }
+}
+
+/// The rows of [`TickScript::report_by_player`]: `keep` sees every record, and the rows of
+/// the save records ([`SAVE_LABEL`]) are left out. A value that changed during a save and
+/// changed back later is so not taken for a resend.
+fn report_records(
+    records: &[StepRecord],
+    extra: &[(String, String)],
+    mut keep: impl FnMut(&str, &[String]) -> Vec<String>,
+) -> Report {
+    let mut report = Report::default();
+    for record in records {
+        let saved = record.label == SAVE_LABEL;
+        for player in &record.players {
+            let early = keep(&player.name, &player.early);
+            if !saved && !early.is_empty() {
+                report.put(
+                    format!("{} (before ticking_step) @{}", record.label, player.name),
+                    early.join(" | "),
+                );
+            }
+            let lines = keep(&player.name, &player.lines);
+            if saved {
+                continue;
+            }
+            let value = if lines.is_empty() {
+                "-".to_owned()
+            } else {
+                lines.join(" | ")
+            };
+            report.put(format!("{} @{}", record.label, player.name), value);
+        }
+    }
+    for (label, value) in extra {
+        report.put(label.clone(), value.clone());
+    }
+    report
 }
 
 // =============================================================================================
@@ -3728,6 +3744,44 @@ mod tests {
                 RenderOptions::default()
             ),
             "0.500"
+        );
+    }
+
+    #[test]
+    fn a_filter_sees_the_save_records_but_they_are_not_reported() {
+        let record = |label: &str, line: &str| StepRecord {
+            label: label.to_owned(),
+            kind: StepKind::Action,
+            index: 0,
+            players: vec![PlayerStep {
+                name: "A".to_owned(),
+                start: 0,
+                delimiter: None,
+                end: 0,
+                early: Vec::new(),
+                lines: vec![line.to_owned()],
+            }],
+        };
+        let records = [
+            record("first", "a"),
+            record(SAVE_LABEL, "b"),
+            record("last", "a"),
+        ];
+        // A filter that drops a line equal to the one before it.
+        let mut held = String::new();
+        let report = report_records(&records, &[], |_, lines| {
+            lines
+                .iter()
+                .filter(|&line| std::mem::replace(&mut held, line.clone()) != *line)
+                .cloned()
+                .collect()
+        });
+        assert_eq!(
+            report.rows,
+            [
+                ("first @A".to_owned(), "a".to_owned()),
+                ("last @A".to_owned(), "a".to_owned())
+            ]
         );
     }
 
