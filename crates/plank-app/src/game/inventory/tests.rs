@@ -1145,3 +1145,53 @@ fn an_inline_equip_sound_is_sent_with_its_fixed_range() {
         }
     );
 }
+
+/// `ServerPlayer.drop` from a menu: a click outside the window and `THROW` count the item's
+/// `dropped` statistic and `drop`; a stack that is not thrown from the hand counts neither.
+#[test]
+fn menu_throws_count_the_drop_statistics() {
+    use plank_game::stat::{StatKey, StatKind, custom};
+
+    let stored = StoredPlayer {
+        inventory: vec![
+            entry(9, "minecraft:stone", 5),
+            entry(10, "minecraft:stone", 7),
+        ],
+        ..StoredPlayer::default()
+    };
+    let mut game = Game::new(Some(stored));
+    game.take();
+    let counts = |game: &Game| {
+        let stats = game.state.players[&ALEX].stats();
+        (
+            stats.get(&StatKey::new(StatKind::Dropped, "minecraft:stone")),
+            stats.get(&StatKey::custom(custom::DROP)),
+        )
+    };
+    let input = |slot: i16, button: i8, input: ClickType| {
+        play::Serverbound::ContainerClick(ContainerClick {
+            container_id: VarInt(0),
+            state_id: VarInt(4),
+            slot,
+            button,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        })
+    };
+    // Pick up 5, throw one with a right click outside, then the other four.
+    game.packet(input(9, 0, ClickType::Pickup));
+    assert_eq!(counts(&game), (0, 0));
+    game.packet(input(-999, 1, ClickType::Pickup));
+    assert_eq!(counts(&game), (1, 1));
+    game.packet(input(-999, 0, ClickType::Pickup));
+    assert_eq!(counts(&game), (5, 2));
+    // `Q` over a slot, then control-`Q`.
+    game.packet(input(10, 0, ClickType::Throw));
+    assert_eq!(counts(&game), (6, 3));
+    game.packet(input(10, 1, ClickType::Throw));
+    assert_eq!(counts(&game), (12, 4));
+    // A stack the game drops for the player (`drop(stack, false)`) counts nothing.
+    game.state.drop_from_player(ALEX, stone(2), false);
+    assert_eq!(counts(&game), (12, 4));
+}

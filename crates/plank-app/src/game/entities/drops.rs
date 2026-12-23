@@ -228,20 +228,7 @@ impl ServerState {
         if stack.is_empty() {
             return None;
         }
-        // `ServerPlayer.drop`: the dropped item's statistic and the `drop` statistic.
-        self.award_stat(
-            connection,
-            plank_game::stat::StatKey::new(
-                plank_game::stat::StatKind::Dropped,
-                stack.item().name(),
-            ),
-            stack.count(),
-        );
-        self.award_stat(
-            connection,
-            plank_game::stat::StatKey::custom(plank_game::stat::custom::DROP),
-            1,
-        );
+        let (name, count) = (stack.item().name(), stack.count());
         let crouching = self.tracking.is_crouching(connection);
         let player = self.players.get(&connection)?;
         let pos = player.pos();
@@ -285,8 +272,26 @@ impl ServerState {
                 item_entity,
                 item,
             });
+            if thrown_from_hand {
+                self.award_drop(connection, name, count);
+            }
         }
         id
+    }
+
+    /// `ServerPlayer.drop` of a stack thrown from the hand (the drop key, a creative drop, a
+    /// menu throw): the item's `dropped` statistic and the `drop` statistic.
+    pub(crate) fn award_drop(&mut self, connection: ConnectionId, item: &str, count: i32) {
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(plank_game::stat::StatKind::Dropped, item),
+            count,
+        );
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::DROP),
+            1,
+        );
     }
 
     /// Paper's return of a cancelled drop: into the empty main hand, onto a similar main-hand
