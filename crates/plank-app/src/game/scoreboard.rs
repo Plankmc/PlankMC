@@ -1118,16 +1118,14 @@ impl ServerState {
         }
     }
 
-    /// Sends a scoreboard packet to every player.
+    /// Sends a scoreboard packet to every player of every level.
     pub(in crate::game) fn broadcast_scoreboard<
         P: plank_protocol::Packet + plank_protocol::Encode,
     >(
         &mut self,
         packet: &P,
     ) {
-        for player in self.players.values_mut() {
-            player.send(packet);
-        }
+        self.send_to_everyone_if(packet, |_| true);
     }
 }
 
