@@ -257,7 +257,13 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     state.detect_equipment_updates(connection);
     // M11e ME: a take from a merchant's result slot waits for the trade event and the
     // merchant's own bookkeeping.
-    crate::game::village::merchant::process_pending_trade(state, connection);
+    let trade = crate::game::village::merchant::process_pending_trade(state, connection);
+    if let Some(trade) = trade
+        && click.input == ClickInput::Throw
+        && click.button == 1
+    {
+        crate::game::village::merchant::repeat_throw(state, connection, &trade);
+    }
 }
 
 /// `handleBundleItemSelectedPacket`: the entry of a bundle the player scrolled to, toggled on

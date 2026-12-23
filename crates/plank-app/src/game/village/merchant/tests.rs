@@ -1373,3 +1373,30 @@ fn a_trade_counts_the_crafted_statistic_as_the_result_slot_does() {
     game.quick_click(2);
     assert_eq!(bread_crafted(&game), 6);
 }
+
+/// Ctrl+Q takes again while the result refills: until the payment or the stock runs out.
+#[test]
+fn throwing_the_whole_result_trades_while_it_refills() {
+    use play::inventory::ClickType;
+
+    for (label, emeralds, uses, trades) in [("payment", 7, 9, 3), ("stock", 10, 2, 2)] {
+        let mut game = Game::new();
+        let id = bread_stall(&mut game, emeralds, uses);
+        click_button(&mut game, 1, ClickType::Throw);
+        assert_eq!(
+            bread_on_the_ground(&game),
+            (usize::try_from(trades).unwrap(), 3 * trades),
+            "{label}"
+        );
+        assert_eq!(bread_crafted(&game), 3 * trades, "{label}");
+        let villager = villager_state(&mut game.state, id).unwrap();
+        let offer = villager.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(offer.uses, trades, "{label}");
+        game.close();
+        assert_eq!(
+            game.count("minecraft:emerald"),
+            emeralds - 2 * trades,
+            "{label}"
+        );
+    }
+}

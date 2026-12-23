@@ -450,6 +450,17 @@ impl MerchantMenu {
     pub fn set_pending(&mut self, pending: PendingTrade) {
         self.pending = Some(pending);
     }
+
+    /// Takes the result again for a throw of the whole stack, which repeats while the slot
+    /// refills: records the take of `asked` items. `false` when no offer is active.
+    pub fn take_again(&mut self, asked: i32) -> bool {
+        self.pending = self.active_offer.map(|offer| PendingTrade {
+            offer,
+            quick_move: false,
+            crafted: asked,
+        });
+        self.pending.is_some()
+    }
 }
 
 impl MenuLogic for MerchantMenu {

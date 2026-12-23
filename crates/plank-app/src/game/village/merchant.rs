@@ -27,6 +27,7 @@ use plank_game::entity::mob::species::Species;
 use plank_game::entity::orb;
 use plank_game::hooks::{PlayerRef, PlayerTrade, TradeChange, TradeSelect};
 use plank_game::interaction::rules::{STANDING_EYE_HEIGHT, distance_to_box_squared};
+use plank_game::inventory::player::ItemDrop;
 use plank_game::living::effects::{MobEffectInstance, effect_id};
 use plank_game::menu::MenuOutput;
 use plank_game::menu::merchant::{
@@ -937,17 +938,19 @@ fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, p
 }
 
 /// Finishes a pending result take: the trade event, then the trade or Paper's cancel.
+/// Returns the trade when one took place.
 #[allow(clippy::too_many_lines, reason = "one pending-trade sequence")]
-pub(crate) fn process_pending_trade(state: &mut ServerState, connection: ConnectionId) {
-    let Some(session) = state.containers.merchants.get(connection).copied() else {
-        return;
-    };
+pub(crate) fn process_pending_trade(
+    state: &mut ServerState,
+    connection: ConnectionId,
+) -> Option<CompletedTrade> {
+    let session = state.containers.merchants.get(connection).copied()?;
     // Brain-side changes since the last tick reach the menu before the trade reads it.
     sync_live_offers(state, connection, false);
     let Some((pending, offer, who)) = pending_facts(state, connection) else {
         // No take: the click's own result sync may ask for the trade-updated sound.
         play_trade_updated_sound(state, connection, session.merchant);
-        return;
+        return None;
     };
     let event = PlayerTrade {
         player: who,
@@ -965,7 +968,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     let change = match decision {
         plank_game::hooks::Decision::Cancel => {
             cancel_pending(state, connection);
-            return;
+            return None;
         }
         plank_game::hooks::Decision::Allow => TradeChange {
             offer: None,
@@ -1004,7 +1007,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     });
     let Some(Some((Some(completed), out))) = outcome else {
         cancel_pending(state, connection);
-        return;
+        return None;
     };
     deliver_now(state, connection, out);
     // The merchant's own copy of the list gets the counted uses back.
@@ -1053,6 +1056,49 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     // same item as the one taken (the result is recomputed from the payment left): finish the
     // next take as well.
     repeat_quick_move(state, connection, &completed, pending.quick_move);
+    Some(completed)
+}
+
+/// `doClick`'s throw of a whole stack (Ctrl+Q) takes and drops the result again while the
+/// slot refills with the same item. The first take is `first`; each further one trades when
+/// it is taken.
+pub(crate) fn repeat_throw(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    first: &CompletedTrade,
+) {
+    loop {
+        if !state
+            .players
+            .get(&connection)
+            .is_some_and(|player| player_state(player).can_drop_items())
+        {
+            return;
+        }
+        let taken = with_menus(state, connection, |menus, _items, _external, _| {
+            let menu = menus.open_menu_mut()?;
+            let stack = menu.local[merchant_menu::SLOT_RESULT]
+                .stack()
+                .filter(|stack| stack.is_same_item(&first.result))?
+                .clone();
+            // Every take asks for what the first one did.
+            let asked = first.result.count().min(stack.count());
+            menu.logic.as_merchant()?.take_again(asked).then_some(stack)
+        });
+        let Some(stack) = taken.flatten() else {
+            return;
+        };
+        if process_pending_trade(state, connection).is_none() {
+            return;
+        }
+        let mut out = MenuOutput::default();
+        out.push_drop(ItemDrop {
+            stack,
+            thrown_from_hand: true,
+            predicted: true,
+        });
+        deliver_now(state, connection, out);
+    }
 }
 
 /// The yes/no trade sounds of a merchant (`getNotifyTradeSound`/`getTradeUpdatedSound`):
