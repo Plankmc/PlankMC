@@ -186,9 +186,17 @@ async fn insomnia_night(lab: &mut Lab<'_>) -> Result<usize> {
     ])
     .await?;
     let from = lab.s.records().len();
-    lab.cmds(&["gamerule spawn_monsters true", "gamerule spawn_mobs true"])
-        .await?;
+    start_spawners(lab).await?;
     Ok(from)
+}
+
+/// Turns both spawning rules on, `spawn_mobs` first: the official server refreshes a level's
+/// "monsters may spawn" flag only when `spawn_monsters` (or the difficulty) is set, from both
+/// rules as they stand then (`MinecraftServer.onGameRuleChanged`; Paper refreshes the level of
+/// the rule). In the other order the flag stays off and no hostile spawner ever acts.
+async fn start_spawners(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&["gamerule spawn_mobs true", "gamerule spawn_monsters true"])
+        .await
 }
 
 spawner_scene!(
@@ -330,8 +338,7 @@ async fn siege_body(lab: &mut Lab<'_>) -> Result<()> {
             claimed_bed(lab, &format!("v{i}{j}"), x + 2, z + 2).await?;
         }
     }
-    lab.cmds(&["gamerule spawn_monsters true", "gamerule spawn_mobs true"])
-        .await?;
+    start_spawners(lab).await?;
     let from = lab.s.records().len();
     let mut nights = 0;
     while nights < NIGHTS && spawns_of(lab, from, "zombie") == 0 {
