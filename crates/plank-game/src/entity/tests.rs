@@ -1083,6 +1083,32 @@ fn pack_dirty_typed_resends_pose_and_long_defaults() {
     );
 }
 
+/// Every slot of every entity type: a value cleared back to its default goes out once with
+/// that default, and a default the client already has does not go out again.
+#[test]
+fn every_reset_slot_sends_its_default_once() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for type_id in 0..plank_data::entities::ENTITY_TYPES.len() {
+        let type_id = i32::try_from(type_id).unwrap();
+        for slot in data::layout(type_id).unwrap() {
+            let what = format!("type {type_id} {} ({:?})", slot.name, slot.default);
+            let mut synched = data::SynchedData::default();
+            synched.set(slot.index, data::DataValue::Encoded(vec![0x7f, 0x7f]));
+            synched.pack_dirty_typed(type_id);
+            synched.reset(slot.index);
+            let packed = synched.pack_dirty_typed(type_id);
+            assert_eq!(packed.len(), 1, "{what}");
+            let default = packed[0].1.clone();
+            synched.set_typed(type_id, slot.index, default.clone());
+            synched.reset(slot.index);
+            assert!(synched.pack_dirty_typed(type_id).is_empty(), "{what}");
+            let mut fresh = data::SynchedData::default();
+            fresh.set_typed(type_id, slot.index, default);
+            assert!(!fresh.is_dirty(), "{what}");
+        }
+    }
+}
+
 /// `computeSpeed`: the position change between two base ticks, zero after a teleport
 /// (`reapplyPosition`) and after a change of the box or the pose (`refreshDimensions`).
 #[test]

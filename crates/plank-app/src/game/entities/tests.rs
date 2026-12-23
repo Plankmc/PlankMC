@@ -1880,3 +1880,65 @@ fn a_command_block_runs_at_gamemaster_level() {
         "level 2 runs"
     );
 }
+
+/// The default every synched slot goes back to is one the wire form accepts, and a 26.3
+/// session can be told it too.
+#[test]
+fn every_reset_slot_reaches_a_client_of_both_versions() {
+    use plank_data::GameVersion;
+    use plank_game::entity::data::{self, DataValue, SynchedData};
+    use plank_protocol::version::VersionAdapter;
+
+    crate::install_protocol_hooks();
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for session in [GameVersion::V26_3, GameVersion::V26_4] {
+        let adapter = VersionAdapter::new(session);
+        for type_id in 0..plank_data::entities::ENTITY_TYPES.len() {
+            let type_id = i32::try_from(type_id).unwrap();
+            // The session learns the type from `add_entity`, which picks its slot indices.
+            let add = plank_protocol::encode_packet(&AddEntity {
+                entity_id: VarInt(type_id),
+                uuid: uuid::Uuid::nil(),
+                entity_type: VarInt(type_id),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                velocity: plank_protocol::types::LpVec3::default(),
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: VarInt(0),
+            })
+            .unwrap();
+            if adapter
+                .clientbound(plank_protocol::State::Play, &add)
+                .is_err()
+            {
+                // A type this version does not have is never sent to it.
+                assert_eq!(session, GameVersion::V26_3, "type {type_id}");
+                continue;
+            }
+            for slot in data::layout(type_id).unwrap() {
+                // Nothing writes a mannequin's profile, and its wire form is not modelled.
+                if slot.serializer_name() == "resolvable_profile" {
+                    continue;
+                }
+                let what = format!("{session:?} type {type_id} {}", slot.name);
+                let mut synched = SynchedData::default();
+                synched.set(slot.index, DataValue::Encoded(vec![0x7f]));
+                synched.pack_dirty();
+                synched.reset(slot.index);
+                let items = super::wire_values(type_id, &synched.pack_dirty_typed(type_id));
+                assert_eq!(items.len(), 1, "{what}");
+                let packet = plank_protocol::encode_packet(&SetEntityData {
+                    entity_id: VarInt(type_id),
+                    items,
+                })
+                .unwrap();
+                adapter
+                    .clientbound(plank_protocol::State::Play, &packet)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+            }
+        }
+    }
+}
