@@ -224,7 +224,14 @@ pub(crate) fn float_bytes(values: &[f32]) -> Vec<u8> {
 pub(crate) fn sync_air_and_name(base: &mut EntityBase) {
     let type_id = base.type_id;
     if let Some(slot) = index(type_id, "DATA_AIR_SUPPLY_ID") {
-        base.data.set_typed(type_id, slot, DataValue::Int(base.air));
+        // The layout's default is the shared 300; the axolotl and the dolphin hold their own
+        // maximum, so theirs is sent only once it differs from it.
+        let max = crate::entity::nbt::max_air_supply(type_id);
+        if max == crate::entity::mob::tick::MAX_AIR {
+            base.data.set_typed(type_id, slot, DataValue::Int(base.air));
+        } else if base.air != max || base.data.get(slot).is_some() {
+            base.data.set(slot, DataValue::Int(base.air));
+        }
     }
     if let Some(slot) = index(type_id, "DATA_CUSTOM_NAME") {
         let name = base
