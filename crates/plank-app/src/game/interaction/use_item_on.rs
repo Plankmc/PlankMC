@@ -489,6 +489,13 @@ impl ServerState {
 
     /// Sends the direct replies of a use (the sign editor, a tool's break event).
     pub(super) fn send_use_replies(&mut self, connection: ConnectionId, outcome: &UseOutcome) {
+        // One command view for the whole list: a click command may move the player to another
+        // level, where the replies after it still have to reach them.
+        let opened = outcome
+            .replies
+            .iter()
+            .any(|reply| matches!(reply, UseReply::SignCommand { .. }))
+            && self.open_command_view();
         for reply in &outcome.replies {
             match reply {
                 UseReply::SignCommand { pos, command } => {
@@ -561,6 +568,9 @@ impl ServerState {
                 }
             }
         }
+        if opened {
+            self.close_command_view();
+        }
     }
 
     /// A sign's `run_command` line: run as the player from the sign block's centre with the
@@ -571,6 +581,8 @@ impl ServerState {
         };
         tracing::info!("{} issued server command: /{command}", source.text_name);
         source.sender = Sender::Null;
+        // The sign's level, wherever a command before this one moved the player.
+        source.level = self.world.level;
         source.pos = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,

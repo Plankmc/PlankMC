@@ -528,3 +528,121 @@ fn a_commands_move_comes_after_a_level_change_queued_before_it() {
         assert_eq!((player.pos().x, player.pos().z), (5.5, 5.5), "{command}");
     }
 }
+
+/// A sign's click lines share one view: a first line that moves the clicker to another
+/// level leaves the lines after it still reaching them, run in the sign's level.
+#[test]
+fn a_signs_later_lines_reach_a_clicker_its_first_line_moved() {
+    let mut scene = Scene::new(true);
+    let feet = scene.state.players[&ALEX].pos();
+    #[allow(clippy::cast_possible_truncation, reason = "a block position")]
+    let sign = BlockPos::new(
+        feet.x.floor() as i32 + 2,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    scene.set(
+        OVERWORLD,
+        BlockPos::new(sign.x, sign.y - 1, sign.z),
+        "minecraft:stone",
+    );
+    scene.set(OVERWORLD, sign, "minecraft:oak_sign");
+    let line = |action: &str, key: &str, value: &str| {
+        let click = plank_nbt::Compound::new()
+            .with("action", action)
+            .with(key, value);
+        Tag::Compound(
+            plank_nbt::Compound::new()
+                .with("text", "x")
+                .with("click_event", Tag::Compound(click)),
+        )
+    };
+    let messages = vec![
+        line(
+            "run_command",
+            "command",
+            "execute in minecraft:the_nether run tp @s 0.5 64 0.5",
+        ),
+        line("run_command", "command", "setblock 4 -40 4 minecraft:stone"),
+        line("show_dialog", "dialog", "minecraft:server_links"),
+        line("run_command", "command", "say after"),
+    ];
+    let mut world = scene.state.level_blocks();
+    let entity = world.block_entity_mut(sign).expect("the sign's entity");
+    let mut front = plank_game::blocks::sign::text(&entity.nbt, true);
+    front.insert("messages", Tag::List(messages));
+    entity.nbt.insert("front_text", Tag::Compound(front));
+    entity.nbt.insert("allow_op_features", Tag::Byte(1));
+    drop(world);
+    scene.run(1);
+    scene.clear();
+    scene.state.handle(
+        Inbound::Packet {
+            connection: ALEX,
+            packet: Serverbound::UseItemOn(plank_protocol::packets::play::UseItemOn {
+                hand: plank_protocol::packets::play::InteractionHand::MainHand,
+                hit: plank_protocol::types::BlockHitResult {
+                    pos: sign,
+                    face: 1,
+                    cursor: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: plank_protocol::types::VarInt(1),
+            }),
+        },
+        Instant::now(),
+    );
+    assert_eq!(scene.state.player_level(ALEX), Some(NETHER));
+    assert!(scene.alex.packet_ids().contains(&cb::SHOW_DIALOG));
+    let block = scene
+        .state
+        .in_level(OVERWORLD, false, |state| {
+            state.block_state_at(BlockPos::new(4, -40, 4))
+        })
+        .unwrap();
+    assert_eq!(
+        block,
+        plank_data::blocks::default_state("minecraft:stone").unwrap()
+    );
+}
+
+/// A text display's selector names a player of another level when the display's text is
+/// resolved by a level's tick.
+#[test]
+fn a_text_display_loaded_by_a_tick_names_a_player_of_another_level() {
+    let mut scene = Scene::new(true);
+    let pos = ChunkPos::new(20, 20);
+    let display = plank_nbt::Compound::new()
+        .with("id", "minecraft:text_display")
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(321.5),
+                Tag::Double(-59.0),
+                Tag::Double(321.5),
+            ]),
+        )
+        .with("UUID", Tag::IntArray(vec![5, 6, 7, 8]))
+        .with(
+            "text",
+            plank_nbt::Compound::new().with("selector", "@a[name=Cara]"),
+        );
+    scene.storage.script_entities(
+        plank_ports::ChunkKey::new(OVERWORLD, pos),
+        plank_ports::EntityLoadResult::Loaded(Box::new(plank_ports::StoredEntities {
+            entities: vec![display],
+            raw: Arc::new(plank_nbt::Compound::new()),
+        })),
+    );
+    scene.state.console_command("forceload add 320 320");
+    scene.run(10);
+    let (reply, answer) = flume::unbounded();
+    scene.state.rcon_command(
+        1,
+        "data get entity @e[type=minecraft:text_display,limit=1] text",
+        reply,
+    );
+    let answer = answer.try_recv().expect("an answer");
+    assert!(answer.contains("Cara"), "{answer}");
+}

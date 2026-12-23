@@ -1626,7 +1626,9 @@ impl ServerState {
         let Some((pending, pos, rot)) = display.pending_text() else {
             return;
         };
-        let resolved = match ParsedComponent::decode(pending) {
+        let pending = pending.clone();
+        let holder = Uuid::from_u128(entity.base.uuid).to_string();
+        let resolved = match ParsedComponent::decode(&pending) {
             Ok(component) if component.is_dynamic() => {
                 let source = CommandSource {
                     sender: Sender::Null,
@@ -1636,13 +1638,18 @@ impl ServerState {
                     silent: true,
                     ..CommandSource::console(self.world.level, pos)
                 };
-                let holder = Uuid::from_u128(entity.base.uuid).to_string();
-                component
+                // Its selectors and scores name players of every level.
+                let opened = self.open_command_view();
+                let resolved = component
                     .resolve_for(&source, &StateWorld::new(self), Some(&holder))
-                    .ok()
+                    .ok();
+                if opened {
+                    self.close_command_view();
+                }
+                resolved
             }
             // Nothing to resolve: the text is shown as written.
-            _ => decode_component(&NbtOps, pending, 0).ok(),
+            _ => decode_component(&NbtOps, &pending, 0).ok(),
         };
         let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
             return;
