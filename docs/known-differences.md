@@ -463,6 +463,8 @@ differently.
 | Allay jukebox dancing | An allay dances on every `jukebox_play` pulse and stops on `jukebox_stop_play` | The jukebox hands both events to the allay listener at its play pulses, natural end, ejection and removal | Equivalent |
 | Allay pickup | A partial merge into a stack of the same item and components is accepted; different components never merge; the excess stays on the ground | `SimpleContainer.canAddItem` and the component-aware merge; the item entity's remainder goes through the take event | Equivalent |
 | Copper golem chest deposit | The destination's contents are checked again at the transfer | The deposit rechecks the leaving-items requirement and gives up on a mismatch | Equivalent |
+| Sulfur cube knockback from a melee attacker | A sulfur cube with a body item overrides every knockback, also the attacker's extra and sweep knockback | The override applies to the knockback of a hurt only | Later |
+| Player-thrown item randoms | The item constructor of a player's drop draws its motion from the shared entity random | It is drawn from the player's own random before the id and yaw; the thrown motion itself is as official | Later |
 | Copper golem position memories | The visited and unreachable chest positions are saved brain memories with a 6000-tick expiry | Both are saved with their expiry (a global-position list codec) | Equivalent |
 | Axolotl support | The damaging player inside the axolotl's box grown by 20 gets regeneration extended below 2400 ticks and loses Mining Fatigue | Same, including the box intersection and the effect cap | Equivalent |
 | Axolotl play dead | The first one-in-three roll gates the damage and low-health tests; a no-AI axolotl never plays dead | Same | Equivalent |
