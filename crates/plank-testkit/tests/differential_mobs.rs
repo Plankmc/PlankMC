@@ -668,8 +668,10 @@ pub(crate) fn differential_with_players(setup: &TickSetup, test: &str, body: Bod
         |started| run_with_names(setup, Kind::Paper, body, Some(&|| started.now()), names),
         || run_with_names(setup, Kind::Plank, body, None, names),
     );
-    let (paper, plank) = (report_notes("Paper", paper), report_notes("Plank", plank));
-    let problems = diff(&paper, &plank);
+    let (mut paper, mut plank) = (report_notes("Paper", paper), report_notes("Plank", plank));
+    let stale = without_open_lines(test, OPEN_LINES, &mut paper, &mut plank);
+    let mut problems = diff(&paper, &plank);
+    problems.extend(stale);
     println!(
         "{test}: Paper {} lines, Plank {} lines, {} differences",
         paper.len(),
@@ -953,6 +955,228 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
         }
         Some(end) => format!("{}{}", &l[..i], &l[end + separator..]),
         None => l.to_owned(),
+    }
+}
+
+/// Lines of one section of one scene that differ by an open difference of Plank: each must be
+/// there, on its side and with its value, and is then left out. A line that is no longer there
+/// is a problem (the pin is stale); every other difference stays.
+pub(crate) struct OpenLines {
+    /// The scene.
+    test: &'static str,
+    /// The row of docs/known-differences.md.
+    row: &'static str,
+    /// The section's title.
+    section: &'static str,
+    /// The line only Paper sends.
+    paper: Option<&'static str>,
+    /// The line only Plank sends.
+    plank: Option<&'static str>,
+}
+
+const fn open_lines(
+    test: &'static str,
+    row: &'static str,
+    section: &'static str,
+    paper: Option<&'static str>,
+    plank: Option<&'static str>,
+) -> OpenLines {
+    OpenLines {
+        test,
+        row,
+        section,
+        paper,
+        plank,
+    }
+}
+
+/// Removes `test`'s lines of `open` from both sides and returns the pins that no longer hold.
+pub(crate) fn without_open_lines(
+    test: &str,
+    open: &[OpenLines],
+    paper: &mut Vec<String>,
+    plank: &mut Vec<String>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for pin in open.iter().filter(|pin| pin.test == test) {
+        for (side, lines, value) in [
+            ("Paper", &mut *paper, pin.paper),
+            ("Plank", &mut *plank, pin.plank),
+        ] {
+            let Some(value) = value else {
+                continue;
+            };
+            let header = format!("## {}", pin.section);
+            let wanted = format!("  {value}");
+            let found = lines.iter().position(|l| *l == header).and_then(|start| {
+                lines
+                    .iter()
+                    .skip(start + 1)
+                    .take_while(|l| !l.starts_with("## "))
+                    .position(|l| *l == wanted)
+                    .map(|i| start + 1 + i)
+            });
+            match found {
+                Some(at) => drop(lines.remove(at)),
+                None => problems.push(format!(
+                    "pin no longer needed ({}): {side} has no `{value}` in `{}`",
+                    pin.row, pin.section
+                )),
+            }
+        }
+    }
+    problems
+}
+
+const ARMOR_STAND: &str = "Armor stand head yaw in its spawn";
+const SHEAR_PARTICLE: &str = "Mooshroom shearing particle";
+const WOLF_HEALTH: &str = "Wild wolf loaded from NBT";
+const AXOLOTL_AIR: &str = "Air of a loaded axolotl or dolphin";
+const CART_FUEL: &str = "Furnace minecart fuel flag";
+const CREAKING_HEALTH: &str = "Creaking health sent to the client";
+const WITHER_DEFAULTS: &str = "Wither values sent at their default";
+const OLD_EQUIPMENT: &str = "Equipment of a summoned mob sent again";
+const STRAY_TIME: &str = "Skeleton freezing time";
+
+const SHEARED: &str = "level_particles explosion at (2.5000, -59.3000, 2.5000) dist (0, 0, 0) \
+    speed (0, 0, 0) count 1";
+const SHEARED_LOW: &str = "level_particles explosion at (2.5000, -59.5000, 2.5000) dist (0, 0, 0) \
+    speed (0, 0, 0) count 1";
+const OLD_MOB_EQUIPMENT: &str = "equipment E1 0=1 iron_sword 5=1 iron_helmet";
+
+const fn old_equipment(test: &'static str) -> OpenLines {
+    open_lines(
+        test,
+        OLD_EQUIPMENT,
+        "conversion",
+        None,
+        Some(OLD_MOB_EQUIPMENT),
+    )
+}
+
+const fn stray_time(test: &'static str) -> OpenLines {
+    open_lines(
+        test,
+        STRAY_TIME,
+        "skeleton in powder_snow",
+        Some("stray appeared at tick 443"),
+        Some("stray appeared at tick 441"),
+    )
+}
+
+/// The open differences of the scenes that compare lines.
+const OPEN_LINES: &[OpenLines] = &[
+    open_lines(
+        "statics_armor_stand",
+        ARMOR_STAND,
+        "stand placement",
+        Some("add_entity E1 armor_stand at (10.5, -60, 8.5) data 0 rot -180 0 head -180"),
+        Some("add_entity E1 armor_stand at (10.5, -60, 8.5) data 0 rot -180 0 head 0"),
+    ),
+    open_lines(
+        "animals_mooshroom",
+        SHEAR_PARTICLE,
+        "a mooshroom sheared",
+        Some(SHEARED),
+        Some(SHEARED_LOW),
+    ),
+    open_lines(
+        "animals_mooshroom",
+        SHEAR_PARTICLE,
+        "a bowl on a mooshroom",
+        Some(SHEARED),
+        Some(SHEARED_LOW),
+    ),
+    open_lines(
+        "pets_summons",
+        WOLF_HEALTH,
+        "pet nbt summons (no AI)",
+        Some("attributes E1 [max_health=8 []]"),
+        None,
+    ),
+    open_lines(
+        "pets_summons",
+        AXOLOTL_AIR,
+        "pet nbt summons (no AI)",
+        None,
+        Some("entity_data E14 [1=304]"),
+    ),
+    open_lines(
+        "vehicles_summons",
+        CART_FUEL,
+        "vehicle nbt summons",
+        Some("entity_data <e> [13=true]"),
+        None,
+    ),
+    open_lines(
+        "bosses_creaking_heart",
+        CREAKING_HEALTH,
+        "heart awake and spawning",
+        None,
+        Some("entity_data E1 [9=1f, 19=(4, -59, 2)]"),
+    ),
+    open_lines(
+        "bosses_creaking_heart",
+        CREAKING_HEALTH,
+        "heart removed",
+        Some("entity_data E1 [9=0f]"),
+        None,
+    ),
+    open_lines(
+        "bosses_wither_build",
+        WITHER_DEFAULTS,
+        "wither built and charging",
+        Some("entity_data E1 [19=219]"),
+        Some("entity_data E1 [5=false, 19=219]"),
+    ),
+    open_lines(
+        "bosses_wither_build",
+        WITHER_DEFAULTS,
+        "wither built and charging",
+        None,
+        Some("entity_data E1 [9=100f, 16=0, 17=0, 18=0, 19=220]"),
+    ),
+    old_equipment("conversions_zombie"),
+    old_equipment("conversions_zombie_26_4"),
+    old_equipment("conversions_husk"),
+    old_equipment("conversions_husk_26_4"),
+    old_equipment("conversions_skeleton"),
+    old_equipment("conversions_skeleton_26_4"),
+    stray_time("conversions_skeleton"),
+    stray_time("conversions_skeleton_26_4"),
+];
+
+#[test]
+fn an_open_line_is_left_out_only_with_its_value_in_its_section() {
+    let lines = |l: &[&str]| l.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    let open = [open_lines("t", "row", "a", Some("p"), Some("q"))];
+    let mut paper = lines(&["## a", "  p", "  x", "## b", "  p"]);
+    let mut plank = lines(&["## a", "  q", "  x", "## b", "  p"]);
+    assert!(without_open_lines("t", &open, &mut paper, &mut plank).is_empty());
+    assert_eq!(paper, plank);
+    // The line in another section, another value and another scene are not covered.
+    let mut paper = lines(&["## a", "  x", "## b", "  p"]);
+    let mut plank = lines(&["## a", "  q2"]);
+    assert_eq!(
+        without_open_lines("t", &open, &mut paper, &mut plank).len(),
+        2
+    );
+    assert_eq!(plank, lines(&["## a", "  q2"]));
+    assert!(without_open_lines("u", &open, &mut paper, &mut plank).is_empty());
+}
+
+/// Every pin's row is in docs/known-differences.md with the status Open.
+#[test]
+fn every_open_line_has_its_row() {
+    let docs = include_str!("../../../docs/known-differences.md");
+    for pin in OPEN_LINES {
+        let start = format!("| {} |", pin.row);
+        assert!(
+            docs.lines()
+                .any(|l| l.starts_with(&start) && l.ends_with("| Open |")),
+            "no Open row {}",
+            pin.row
+        );
     }
 }
 

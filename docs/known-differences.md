@@ -80,6 +80,24 @@ handled and not listed here.
 | `set_test_block` | A gamemaster sets a test block's mode and message | Ignored; client edits do nothing | Later |
 | `test_instance_block_action` | A gamemaster initialises, resets, saves, exports, runs or queries a test instance block | Ignored; no test instance action runs | Later |
 
+## Open differences the differential suites pin
+
+Older differences of Plank that the suites show since they compare these packets. Each is pinned
+in its scene with the exact line, so any other difference still fails the suite.
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Armor stand head yaw in its spawn | A stand placed by a player is spawned with its head yaw equal to its yaw | The head yaw of the spawn is 0; a player sees at most the head turned | Open |
+| Mooshroom shearing particle | The explosion particle of a shearing is at the mooshroom's middle height (y -59.3 in the scene) | It is 0.2 blocks lower | Open |
+| Wild wolf loaded from NBT | Loading sets the max health of an untamed wolf to 8, so its spawn sends the attribute | The attribute is not created by loading and the spawn sends none; a player sees nothing | Open |
+| Air of a loaded axolotl or dolphin | A saved mob without `Air` loads with the air of its kind (6000 for an axolotl, 4800 for a dolphin) | It loads with 300, so such an axolotl out of water right after loading dries out much sooner | Open |
+| Furnace minecart fuel flag | A furnace minecart with fuel sends the flag, and the client draws it lit and smoking | The flag is never sent: the cart never looks lit | Open |
+| Creaking health sent to the client | Nothing at the spawn; a health of 0 when its heart is removed | Sends the health of 1 at the spawn and nothing at the removal; a player sees nothing | Open |
+| Wither values sent at their default | Head targets and the no-gravity flag are not sent while they hold their default | Each is sent once with its default; a player sees nothing | Open |
+| Equipment of a summoned mob sent again | A summoned mob's equipment goes out twice with its spawn and not again in its first tick | The second time comes with the first tick; a player sees nothing | Open |
+| Skeleton freezing time | A skeleton in powder snow turns into a stray after 443 ticks | After 441 ticks | Open |
+| Silverfish out of infested stone | The silverfish spawns with yaw and head yaw 0 | Both are one angle step (1.40625 degrees) off; not noticeable | Open |
+
 ## Commands
 
 | Area | Paper | Plank | Status |
