@@ -1782,6 +1782,340 @@ fn a_levels_game_time_comes_from_its_own_level_overrides() {
     assert_ne!(info.game_time_of(LevelId::NETHER), info.game_time);
 }
 
+// --- a world spawn outside the overworld ----------------------------------------------------
+
+fn level_data_of(world: &World) -> Compound {
+    doc(&world.paths.level_dat())
+        .compound("Data")
+        .unwrap()
+        .clone()
+}
+
+fn dimension_spawn(dimension: &str, x: i32) -> Compound {
+    Compound::new()
+        .with("dimension", dimension)
+        .with("pos", vec![x, 70, x])
+        .with("yaw", 90.0f32)
+        .with("pitch", 10.0f32)
+}
+
+/// A vanilla world keeps the dimension of its spawn only in `level.dat`: it must be read,
+/// kept by a save that did not change the spawn, and written where Paper looks for it.
+#[test]
+fn a_vanilla_world_keeps_its_spawn_dimension() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = vanilla_layout();
+    world.edit_level_dat(|data| {
+        data.remove("paperSpawnDimension");
+        data.insert("spawn", dimension_spawn("minecraft:the_nether", 40));
+    });
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(40, 70, 40),
+        yaw: 90.0,
+        pitch: 10.0,
+    };
+    let (mut documents, info) = world.read();
+    assert_eq!(info.spawn, spawn);
+
+    let mut level_save = save(10);
+    level_save.spawn = Some(info.spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+
+    let data = level_data_of(&world);
+    assert_eq!(
+        data.compound("spawn"),
+        Some(&dimension_spawn("minecraft:the_nether", 40))
+    );
+    assert_eq!(
+        data.string("paperSpawnDimension"),
+        Some("minecraft:the_nether")
+    );
+    // Paper reads the nether's own overrides: a complete document, initialised, so that it
+    // neither rejects it nor searches a new spawn there.
+    let nether = data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::LEVEL_OVERRIDES,
+    ));
+    assert_eq!(
+        nether.compound("spawn").cloned(),
+        Some(saved_data::spawn_compound(spawn))
+    );
+    assert_eq!(nether.boolean("initialized"), Some(true));
+    for key in ["game_time", "game_type", "difficulty_settings"] {
+        assert!(nether.contains_key(key), "{key}");
+    }
+    assert_eq!(world.read().1.spawn, spawn);
+}
+
+/// Paper keeps `level.dat`'s spawn in step with the respawn level's, dimension included.
+#[test]
+fn level_dat_follows_a_world_spawn_set_in_another_level_and_back() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::copy_of("flat");
+    let (mut documents, before) = world.read();
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(40, 70, 40),
+        yaw: 90.0,
+        pitch: 10.0,
+    };
+    let mut level_save = save(10);
+    level_save.spawn = Some(spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(
+        level_data_of(&world).compound("spawn"),
+        Some(&dimension_spawn("minecraft:the_nether", 40))
+    );
+
+    let mut level_save = save(20);
+    level_save.spawn = Some(before.spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    let data = level_data_of(&world);
+    assert_eq!(
+        data.compound("spawn").and_then(|s| s.string("dimension")),
+        Some("minecraft:overworld")
+    );
+    assert_eq!(world.read().1.spawn, before.spawn);
+}
+
+/// The fixture is a 26.3 world; a 26.4 server opens it only upgraded.
+fn upgrade_for(world: &World, version: plank_data::GameVersion) {
+    use plank_data::GameVersion;
+
+    if version == GameVersion::V26_4 {
+        crate::upgrade::upgrade_world(world.root(), GameVersion::V26_3, version).unwrap();
+    }
+}
+
+/// Paper's import of a vanilla world, for the level `level`: every field, the spawn of
+/// `level.dat`, and initialised only when that spawn is in this level.
+fn imported_overrides(level_data: &Compound, respawn: bool, game_time: i64) -> Compound {
+    let spawn = level_data.compound("spawn").unwrap();
+    Compound::new()
+        .with(
+            "spawn",
+            Compound::new()
+                .with("pos", spawn.get("pos").unwrap().clone())
+                .with("yaw", spawn.float("yaw").unwrap())
+                .with("pitch", spawn.float("pitch").unwrap()),
+        )
+        .with("game_time", game_time)
+        .with("initialized", respawn)
+        .with("game_type", 0i32)
+        .with(
+            "difficulty_settings",
+            Compound::new()
+                .with("difficulty", "easy")
+                .with("hardcore", false)
+                .with("locked", false),
+        )
+}
+
+/// Every level Plank writes on a vanilla world holds what Paper's own import says, in both
+/// versions, whether the level is saved before or after the overworld: Paper reads it and
+/// searches its own spawn in the levels the world spawn is not in.
+#[test]
+fn the_other_levels_of_a_vanilla_world_get_papers_documents() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        for respawn in [LevelId::OVERWORLD, LevelId::NETHER] {
+            with_version(version, || {
+                let world = vanilla_layout();
+                upgrade_for(&world, version);
+                world.edit_level_dat(|data| {
+                    data.remove("paperSpawnDimension");
+                    data.insert("GameType", 0i32);
+                    data.insert("spawn", dimension_spawn(respawn.name().unwrap(), 40));
+                });
+                let stored = level_data_of(&world);
+                let (mut documents, info) = world.read();
+                for game_time in [10, 20] {
+                    for level in [LevelId::END, LevelId::OVERWORLD, LevelId::NETHER] {
+                        let mut level_save = save(game_time);
+                        level_save.level = level;
+                        level_save.default_game_mode = GameMode::Survival;
+                        level_save.spawn = (level == LevelId::OVERWORLD).then_some(info.spawn);
+                        documents.apply_save(&level_save, 0);
+                    }
+                }
+                documents.write().unwrap();
+                for level in [LevelId::NETHER, LevelId::END] {
+                    let data = data_of(&level_file(&world, level, saved_data::LEVEL_OVERRIDES));
+                    assert_eq!(
+                        data,
+                        imported_overrides(&stored, level == respawn, 20),
+                        "{version:?}, spawn in {respawn:?}: {level:?}"
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// A level document Paper wrote is complete: a save adds nothing and changes only the time,
+/// whatever `level.dat` would say about that level.
+#[test]
+fn a_level_document_of_paper_keeps_its_values() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        with_version(version, || {
+            let world = World::copy_of("flat");
+            upgrade_for(&world, version);
+            let path = level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES);
+            // Initialised although the world spawn is in the overworld, as Paper has it
+            // after its search.
+            let mut expected = Compound::new()
+                .with(
+                    "spawn",
+                    Compound::new()
+                        .with("pos", vec![7, 71, 7])
+                        .with("yaw", 45.0f32)
+                        .with("pitch", 0.0f32),
+                )
+                .with("game_time", 1i64)
+                .with("initialized", true)
+                .with("game_type", 1i32)
+                .with(
+                    "difficulty_settings",
+                    Compound::new()
+                        .with("difficulty", "hard")
+                        .with("hardcore", false)
+                        .with("locked", true),
+                );
+            put(&path, &saved_data::wrap(expected.clone()));
+            let (mut documents, _) = world.read();
+            let mut level_save = save(30);
+            level_save.level = LevelId::NETHER;
+            documents.apply_save(&level_save, 0);
+            documents.write_level(LevelId::NETHER).unwrap();
+            expected.insert("game_time", 30i64);
+            assert_eq!(data_of(&path), expected, "{version:?}");
+        });
+    }
+}
+
+/// A vanilla world with the spawn elsewhere leaves the overworld not initialised, so that
+/// Paper searches there; a spawn then set in the overworld must not be searched away.
+#[test]
+fn a_spawn_set_in_the_overworld_marks_it_initialised() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = vanilla_layout();
+    world.edit_level_dat(|data| {
+        data.remove("paperSpawnDimension");
+        data.insert("spawn", dimension_spawn("minecraft:the_nether", 40));
+    });
+    let initialized =
+        || data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).boolean("initialized");
+    let (mut documents, info) = world.read();
+
+    // The autosave: the overworld holds the other level's coordinates.
+    let mut level_save = save(10);
+    level_save.spawn = Some(info.spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(initialized(), Some(false));
+
+    let mut level_save = save(20);
+    level_save.spawn = Some(SpawnPoint {
+        level: LevelId::OVERWORLD,
+        pos: BlockPos::new(-30, 70, -30),
+        ..info.spawn
+    });
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(initialized(), Some(true));
+}
+
+/// A level whose key and whose `level.dat` spawn disagree (a damaged world) is not marked as
+/// having the spawn that is only a filler.
+#[test]
+fn a_filler_spawn_of_another_dimension_is_not_initialised() {
+    for (dimension, expected) in [
+        ("minecraft:overworld", false),
+        ("minecraft:the_nether", true),
+    ] {
+        let level_data = Compound::new()
+            .with("paperSpawnDimension", "minecraft:the_nether")
+            .with("spawn", dimension_spawn(dimension, 40));
+        let mut data = Compound::new();
+        OtherLevelDocuments::complete_level_overrides(&mut data, LevelId::NETHER, &level_data);
+        assert_eq!(data.boolean("initialized"), Some(expected), "{dimension}");
+    }
+}
+
+/// The level that holds the spawn is written before `level.dat` names it: a process that dies
+/// between the two writes leaves no key pointing at the old spawn.
+#[test]
+fn the_overworld_write_stores_the_spawn_level_first() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::copy_of("flat");
+    // The nether's document holds an older spawn of its own.
+    let old = Compound::new()
+        .with("pos", vec![7, 71, 7])
+        .with("yaw", 0.0f32)
+        .with("pitch", 0.0f32);
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES),
+        &saved_data::wrap(Compound::new().with("spawn", old)),
+    );
+    let (mut documents, _) = world.read();
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(40, 70, 40),
+        yaw: 90.0,
+        pitch: 10.0,
+    };
+    let mut level_save = save(10);
+    level_save.spawn = Some(spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write_level(LevelId::OVERWORLD).unwrap();
+    assert_eq!(world.read().1.spawn, spawn);
+}
+
+/// A spawn dimension this server does not have: the players use the overworld's spawn, and
+/// saves that leave the spawn alone keep what the world stored.
+#[test]
+fn an_unknown_spawn_dimension_survives_saves() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for explicit in [true, false] {
+        let world = World::copy_of("flat");
+        let stored = dimension_spawn("mod:elsewhere", 7);
+        world.edit_level_dat(|data| {
+            data.insert("spawn", stored.clone());
+            if explicit {
+                data.insert("paperSpawnDimension", "mod:elsewhere");
+            } else {
+                data.remove("paperSpawnDimension");
+            }
+        });
+        let (mut documents, info) = world.read();
+        assert_eq!(info.spawn.level, LevelId::OVERWORLD);
+        for game_time in [10, 20] {
+            let mut level_save = save(game_time);
+            level_save.spawn = Some(info.spawn);
+            documents.apply_save(&level_save, 0);
+            documents.write().unwrap();
+        }
+        let data = level_data_of(&world);
+        assert_eq!(data.compound("spawn"), Some(&stored), "{explicit}");
+        assert_eq!(
+            data.string("paperSpawnDimension"),
+            Some("mod:elsewhere"),
+            "{explicit}"
+        );
+    }
+}
+
 #[test]
 fn a_world_spawn_in_the_nether_is_stored_in_that_level() {
     let world = World::copy_of("flat");
@@ -2491,20 +2825,20 @@ fn custom_boss_events_are_written_as_root_saved_data() {
 }
 
 #[test]
-fn level_overrides_defaults_are_26_4_only() {
+fn level_overrides_defaults_fill_only_what_is_missing() {
     use plank_data::GameVersion;
     use plank_data::game_data::with_version;
 
     let level_data = Compound::new()
         .with("GameType", 1i32)
         .with("spawn", Compound::new().with("pos", vec![1i32, 2, 3]));
-    for (version, expected) in [(GameVersion::V26_3, false), (GameVersion::V26_4, true)] {
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
         with_version(version, || {
             let mut data = Compound::new().with("game_time", 5i64);
-            OtherLevelDocuments::complete_level_overrides(&mut data, &level_data);
-            assert_eq!(data.contains_key("game_type"), expected, "{version:?}");
-            assert_eq!(data.contains_key("initialized"), expected, "{version:?}");
-            assert_eq!(data.contains_key("spawn"), expected, "{version:?}");
+            OtherLevelDocuments::complete_level_overrides(&mut data, LevelId::END, &level_data);
+            for key in ["game_type", "initialized", "spawn", "difficulty_settings"] {
+                assert!(data.contains_key(key), "{version:?}: {key}");
+            }
             assert_eq!(data.long("game_time"), Some(5), "{version:?}");
         });
     }
