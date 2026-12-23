@@ -1634,7 +1634,18 @@ fn noise_generator(
         },
         dimension,
     };
-    NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())
+    let generator = NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())?;
+    #[cfg(test)]
+    LAST_BUILT_BIOMES.set(Some(generator.biome_source().clone()));
+    Ok(generator)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The biome source of the generator [`noise_generator`] built last on this thread:
+    /// the chosen generator is a trait object that does not give it out.
+    static LAST_BUILT_BIOMES: std::cell::RefCell<Option<BiomeSource>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The default game mode a new world saves: spectator in a debug world (vanilla's
@@ -3013,6 +3024,28 @@ permissions-level = 1
             (rings, biomes)
         };
         assert_eq!(observed(&shared), observed(&own));
+    }
+
+    /// The generator chosen for a fresh world holds the prefetch's biome tables, not a
+    /// second copy of them.
+    #[test]
+    fn the_chosen_generator_shares_the_prefetch_biome_tables() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        let (stored, prefetched) = early_ring_prefetch(&cfg).expect("fresh noise world");
+        let source = prefetched.biome_source().clone();
+        LAST_BUILT_BIOMES.take();
+        choose_generator_with_prefetched(
+            &stored,
+            overworld(),
+            cfg.settings.seed,
+            0,
+            Some(prefetched),
+        );
+        let chosen = LAST_BUILT_BIOMES.take().expect("a noise generator");
+        assert!(chosen.shares_tables_with(&source));
     }
 
     #[test]
