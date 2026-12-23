@@ -182,3 +182,47 @@ fn a_named_ocelot_is_not_removed_when_far_away() {
     assert!(!remove_when_far_away(&species, true, 3000));
     assert!(!remove_when_far_away(&species, false, 2400));
 }
+
+/// Whether the tempt goal of an ocelot goes on with a player holding cod beside it who has
+/// moved since the last tick.
+fn keeps_following(trusting: bool) -> bool {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::goal::feline::Tempt;
+    let mut h = harness();
+    let id = h.id;
+    match &mut h.world.context().entities.get_mut(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => {
+            data_mut(&mut mob.species).unwrap().trusting = trusting;
+        }
+        _ => unreachable!(),
+    }
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+    facts.hands[0] = plank_items::ItemId::from_name("minecraft:cod").unwrap();
+    let mut players = crate::world::memory::MemoryPlayers::new();
+    players.add(facts);
+    h.world.add_player(facts);
+    let mut goal = Tempt::ocelot(0.6);
+    goal.tempt.player = Some(EntityRef::Player(PLAYER));
+    goal.tempt.player_pos = Vec3::new(10.5, 64.0, 0.5);
+    let mut mob = MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: h.id,
+    };
+    let mut cx = crate::entity::ai::AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    goal.can_continue(&mut cx)
+}
+
+/// `OcelotTemptGoal.canScare`: only an ocelot that does not trust players is scared off.
+#[test]
+fn a_trusting_ocelot_is_not_scared_while_tempted() {
+    assert!(!keeps_following(false));
+    assert!(keeps_following(true));
+}
