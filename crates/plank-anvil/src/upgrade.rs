@@ -2052,4 +2052,64 @@ mod document_tests {
             assert!(changed, "{path} was not converted");
         }
     }
+
+    /// A document that cannot be read or has no `DataVersion` is carried byte for byte,
+    /// counted before the upgrade asks, and the others are still upgraded.
+    #[test]
+    fn a_bad_document_is_carried_and_the_others_are_upgraded() {
+        let dir = world();
+        let root = dir.path();
+        let good_data = root.join("data/minecraft/scoreboard.dat");
+        let good_player = root.join("players/data/00000000-0000-0000-0000-000000000001.dat");
+        let current = Compound::new().with("DataVersion", 5023i32);
+        put(&good_data, &current);
+        put(&good_player, &current);
+        let damaged = [
+            root.join("data/minecraft/maps/12.dat"),
+            root.join("players/data/00000000-0000-0000-0000-000000000002.dat"),
+        ];
+        for path in &damaged {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"\x1f\x8b\x08 cut short").unwrap();
+        }
+        let unversioned = [
+            root.join("dimensions/minecraft/the_nether/data/plugin.dat"),
+            root.join("players/data/00000000-0000-0000-0000-000000000003.dat"),
+        ];
+        for path in &unversioned {
+            put(path, &Compound::new().with("x", 1i32));
+        }
+        let kept: Vec<(PathBuf, Vec<u8>)> = damaged
+            .iter()
+            .chain(&unversioned)
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect();
+
+        let survey = survey_world(root).unwrap();
+        assert_eq!(survey.damaged_documents, 2);
+        assert_eq!(survey.unversioned_documents, 2);
+        let report = upgrade(root).unwrap();
+        assert_eq!(report.damaged_documents, 2);
+        assert_eq!(report.unversioned_documents, 2);
+        for (path, bytes) in kept {
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{}", path.display());
+        }
+        assert_eq!(get(&good_data).int("DataVersion"), Some(5136));
+        assert_eq!(get(&good_player).int("DataVersion"), Some(5136));
+        assert_eq!(interrupted(root), None);
+
+        // A version that really is newer still stops the upgrade.
+        let dir = world();
+        put(
+            &dir.path().join("data/minecraft/scoreboard.dat"),
+            &Compound::new().with("DataVersion", 5200i32),
+        );
+        assert!(matches!(
+            upgrade(dir.path()),
+            Err(UpgradeError::StoredVersion {
+                found: Some(5200),
+                ..
+            })
+        ));
+    }
 }
