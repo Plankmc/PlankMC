@@ -1134,7 +1134,6 @@ fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
             &stack,
             &plank_items::ItemStack::EMPTY,
         );
-        let motion = crate::entity::item::default_motion(&mut world.context().entity_random);
         world
             .context()
             .events
@@ -1145,11 +1144,11 @@ fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
                     f64::from(position.z) + 0.5,
                 ],
                 stack,
-                motion: Some(motion),
+                motion: None,
                 pickup_delay: crate::entity::item::DEFAULT_PICKUP_DELAY,
                 thrower: None,
                 owner: None,
-                draws_motion: false,
+                motion_drawn: false,
             });
     }
 }

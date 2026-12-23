@@ -458,7 +458,7 @@ fn copy_state_and_pop_resource_offsets() {
 }
 
 /// `Containers.dropItemStack`: pieces of 10 to 30 items at one point inside the block, no
-/// pickup delay, each marked as replacing the constructor's motion.
+/// pickup delay, the constructor's motion left to the spawner to draw.
 #[test]
 fn container_scatter_splits_into_pieces() {
     plank_mojang::testing::install_registries().expect("official server jar");
@@ -472,7 +472,7 @@ fn container_scatter_splits_into_pieces() {
             stack,
             pos,
             pickup_delay,
-            draws_motion,
+            motion_drawn,
             ..
         } = event
         else {
@@ -481,7 +481,7 @@ fn container_scatter_splits_into_pieces() {
         assert!((1..=30).contains(&stack.count()));
         assert!(pos[0] >= 3.125 && pos[0] <= 3.875);
         assert_eq!(pickup_delay, 0);
-        assert!(draws_motion);
+        assert!(!motion_drawn);
         total += stack.count();
     }
     assert_eq!(total, 64);

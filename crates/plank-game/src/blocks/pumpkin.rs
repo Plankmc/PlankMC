@@ -72,7 +72,7 @@ pub fn use_item_on(
             pickup_delay: 0,
             thrower: None,
             owner: None,
-            draws_motion: false,
+            motion_drawn: false,
         });
     }
     play_block_sound(world, pos, CARVE_SOUND);

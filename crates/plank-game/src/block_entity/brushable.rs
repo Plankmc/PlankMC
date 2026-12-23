@@ -218,7 +218,7 @@ fn complete(
             pickup_delay: 0,
             thrower: None,
             owner: None,
-            draws_motion: false,
+            motion_drawn: false,
         });
         live.item = ItemSlot::Empty;
     }

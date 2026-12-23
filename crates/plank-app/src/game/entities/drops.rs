@@ -121,7 +121,7 @@ impl ServerState {
                     pickup_delay,
                     thrower,
                     owner,
-                    draws_motion,
+                    motion_drawn,
                 } => {
                     // The constructor's random motion is drawn after the UUID and the yaw.
                     let motion = motion.unwrap_or(plank_game::entity::item::RANDOM_MOTION);
@@ -131,10 +131,10 @@ impl ServerState {
                         pickup_delay,
                         thrower,
                     };
-                    let id = if draws_motion {
-                        self.spawn_item_replacing_motion(stack, &spawn)
-                    } else {
+                    let id = if motion_drawn {
                         self.spawn_item(stack, &spawn)
+                    } else {
+                        self.spawn_item_replacing_motion(stack, &spawn)
                     };
                     if let (Some(id), Some(owner)) = (id, owner)
                         && let Some(plank_game::entity::Entity {

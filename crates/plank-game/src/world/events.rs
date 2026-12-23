@@ -160,9 +160,11 @@ pub enum WorldEvent {
         /// UUID of the only player who may pick it up (`Owner`, vanilla `setTarget`), e.g.
         /// the `/give` remainder.
         owner: Option<u128>,
-        /// The item's constructor draws its random motion from the entity random although
-        /// `motion` replaces it (`Containers.dropItemStack`).
-        draws_motion: bool,
+        /// The spawner draws the item constructor's random motion from the entity random,
+        /// also when `motion` replaces it: the constructor nearly every source uses draws
+        /// it. `true` only when the source took the motion into the constructor
+        /// (`Block.popResourceFromFace`) or drew it itself (a player's drop).
+        motion_drawn: bool,
     },
     /// Experience worth `amount` to award at `pos` once the item spawns queued before it are
     /// done (`Block.popExperience`, a broken furnace's `RecipesUsed`; M10 D16, S6): the

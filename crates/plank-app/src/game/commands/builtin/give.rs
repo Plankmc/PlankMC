@@ -314,7 +314,7 @@ fn drop_at(state: &mut ServerState, target: &PlayerView, stack: ItemStack) {
             pickup_delay: 0,
             thrower: None,
             owner: Some(target.uuid.as_u128()),
-            draws_motion: false,
+            motion_drawn: false,
         });
 }
 

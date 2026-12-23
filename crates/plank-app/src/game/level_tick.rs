@@ -1033,13 +1033,25 @@ mod tests {
         };
         let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
         let mut expected = game.state.block_changes.context.entity_random.clone();
-        game.state
-            .spawn_item_replacing_motion(stack, &spawn)
-            .unwrap();
-        let _ = plank_game::util::uuid::insecure_uuid(&mut expected);
-        let _ = plank_game::entity::item::constructor_yaw(&mut expected);
-        let _ = plank_game::entity::item::default_motion(&mut expected);
-        assert_eq!(game.state.block_changes.context.entity_random, expected);
+        // Both kinds of source, as they come out of the outbox.
+        for motion_drawn in [false, true] {
+            game.state
+                .spawn_from_events(vec![plank_game::world::events::WorldEvent::SpawnItem {
+                    pos: spawn.pos,
+                    stack: stack.clone(),
+                    motion: Some(spawn.motion),
+                    pickup_delay: 0,
+                    thrower: None,
+                    owner: None,
+                    motion_drawn,
+                }]);
+            let _ = plank_game::util::uuid::insecure_uuid(&mut expected);
+            let _ = plank_game::entity::item::constructor_yaw(&mut expected);
+            if !motion_drawn {
+                let _ = plank_game::entity::item::default_motion(&mut expected);
+            }
+            assert_eq!(game.state.block_changes.context.entity_random, expected);
+        }
     }
 
     /// D4: the runners' caps come from the settings (`plank.toml [ticks]`), at least 1.
