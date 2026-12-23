@@ -2562,7 +2562,7 @@ mod tests {
         let keys = SessionKeys::derive(
             &shared,
             SessionCommonInfo {
-                protocol_version: 778,
+                protocol_version: GameVersion::V26_4.protocol(),
                 salt: request.salt,
                 authentication_requested: request.should_authenticate,
             },

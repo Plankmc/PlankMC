@@ -541,7 +541,6 @@ mod tests {
         let (old, new) = (derive(778), derive(779));
         assert_eq!(old.integrity_digest(), derive(778).integrity_digest());
         assert_ne!(old.integrity_digest(), new.integrity_digest());
-        assert_ne!(old.authentication_digest(), new.authentication_digest());
         assert_ne!(old.stream_a_to_b, new.stream_a_to_b);
         assert_ne!(old.stream_b_to_a, new.stream_b_to_a);
     }

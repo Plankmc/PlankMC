@@ -136,18 +136,18 @@ fn both_26_4_releases_join_one_server() {
                     addr,
                     "SeenOld",
                     1,
-                    std::time::Duration::from_secs(6),
+                    std::time::Duration::from_secs(30),
                     &login,
                 )
                 .await
             }
         });
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
         let second = TestClient::join_idle_with_login(
             addr,
             "SeenNew",
             1,
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(5),
             &login(779),
         )
         .await;

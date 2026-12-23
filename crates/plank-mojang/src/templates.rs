@@ -819,7 +819,7 @@ mod tests {
                 "dde146bf01849a4a0edb69e3fabe004d1299b4cc",
             ),
             (
-                "26.4",
+                "26.4.1",
                 "d851a0387ed980d3c682e2080a4cd8b297373b6e",
                 "e5aa501a30924f037c26d0ee1ce7647ece977305",
             ),
