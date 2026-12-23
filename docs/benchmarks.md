@@ -5933,7 +5933,8 @@ so the two columns of a mode are not a paired comparison of S with S2.
 
 S converts the templates on the calling thread (the worker pool is gone) and fails in
 26.4. S2 is S plus one set of biome tables shared between the prefetch and the generator,
-and passes in both modes; it is what was kept. S2 reaches Done in 2.5 s in 26.3 and 2.2 s
+and passes in both modes on this base; it is what was kept (on the merged base it does not:
+last entry of this date). S2 reaches Done in 2.5 s in 26.3 and 2.2 s
 in 26.4, against 3.2 and 2.9 s for NOF12, about what the parallel form did in an earlier
 job (2.4 and 2.1 s). A second copy of the NOF12 binary read up to 1.2 % above the first in
 the session peak, about 1 MiB of it file-backed memory that came with how the copy was
@@ -5992,3 +5993,35 @@ differed by up to 0.96 %. Heap in use and free but held heap were the same in bo
 Stored chunks are the same bytes with and without the file: one pregeneration and
 one generation thread, pregeneration radius 32 and 256 chunks around a stronghold
 loaded after a restart, in 26.3 and 26.4, the two play-time fields zeroed.
+
+## 2026-12-23 - The fresh-start changes on the merged base
+
+The three entries above were measured on their own bases. After the world data moved
+to being read from the server jar at first start, the same forms were measured again
+on the base with that change (two faster-creation forms on: ring prefetch and
+parallel template conversion) against the assembled head, 6-vCPU cloud VMs, server
+pinned to 4 CPUs, cold builds, empty template cache for every new world. Do not
+expect the 30 MiB of the older base here: the base itself holds far less.
+
+New world, RSS at `Done`, 6 starts per arm, medians; "off" is the head with the ring
+prefetch, the background ring start and the parallel conversion all switched off:
+
+| | 26.3 | 26.4 |
+|---|---:|---:|
+| base | 101.3 MiB | 105.5 MiB |
+| head | 95.3 MiB | 95.7 MiB |
+| off | 92.6 MiB | 92.0 MiB |
+
+The head takes about two thirds of the extra memory away. Heap in use is the same
+with the changes on and off; the head holds 2.4 to 2.5 MiB more freed memory.
+
+Session peak past the first autosave (new world, 10 bots on the process that created
+it, about 410 s after the join), head against "off", four pairs per version, medians:
++4.1 MiB (+1.6 %) in 26.3 and +3.0 MiB (+1.1 %) in 26.4; single pairs from +1.2 to
++10.8 MiB. The limit of 1 % that held on the older base is not met here.
+
+Against the base, two runs per arm with 10 bots for 90 s (before the first
+autosave): peak 270.3 to 266.3 MiB in 26.3 and 281.4 to 274.3 MiB in 26.4; time to
+`Done` 2.68 to 2.71 s and 2.34 to 2.41 s (1 to 3 % longer, the one-thread
+conversion). Restart of a saved world without players, three runs per arm, CPU 15 s
+after `Done`: 3.67 to 0.46 s and 3.59 to 0.38 s (the stored ring positions).
