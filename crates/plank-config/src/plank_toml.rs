@@ -91,8 +91,9 @@ pub struct PlankConfig {
 
 /// The `[world]` table: `game-version`, the release the server speaks.
 ///
-/// Default 26.3. The value is a release name (`26.3` or `26.4`); an unknown name is a startup
-/// error, so a typo never silently selects another version. `--game-version` overrides it.
+/// Default 26.3. The value is a release name (`26.3`, `26.4` or `26.4.1`; the last two select
+/// the same mode, which serves both releases); an unknown name is a startup error, so a typo
+/// never silently selects another version. `--game-version` overrides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WorldSettings {
     /// `game-version`.
@@ -112,7 +113,8 @@ impl<'de> serde::Deserialize<'de> for WorldSettings {
         let game_version = match repr.game_version {
             Some(text) => GameVersion::parse(&text).ok_or_else(|| {
                 serde::de::Error::custom(format!(
-                    "invalid value: {text:?} is not a supported game version"
+                    "invalid value: {text:?} is not a supported game version (supported: {})",
+                    plank_data::game_version::ALL_NAMES.join(", ")
                 ))
             })?,
             None => GameVersion::default(),
@@ -908,6 +910,14 @@ mod tests {
         );
         assert_eq!(
             load_text("[world]\ngame-version = \"26.4\"\n")
+                .unwrap()
+                .world
+                .game_version,
+            GameVersion::V26_4
+        );
+        // Both names of the 26.4 mode select it.
+        assert_eq!(
+            load_text("[world]\ngame-version = \"26.4.1\"\n")
                 .unwrap()
                 .world
                 .game_version,

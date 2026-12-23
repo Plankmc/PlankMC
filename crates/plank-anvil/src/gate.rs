@@ -32,9 +32,10 @@ pub const DATA_VERSION: i32 = 5023;
 
 /// The oldest `DataVersion` accepted in `version`'s mode.
 ///
-/// 26.4 mode accepts exactly the 26.4 release for `level.dat`, chunks and players: a 26.3
-/// object is upgraded by the world upgrader before it opens, so an un-upgraded one inside a
-/// 26.4 world is refused (and left untouched), never read with the wrong key names. Saved data
+/// 26.4 mode accepts exactly the 26.4.1 release (5141) for `level.dat`, chunks and players: a
+/// 26.3 or 26.4 object is upgraded by the world upgrader before it opens, so an un-upgraded one
+/// inside a 26.4.1 world is refused (and left untouched), never read with the wrong key names
+/// or with heightmaps that 26.4.1 recomputes. Saved data
 /// kept its form in 26.4 (the upgrader copies older files unchanged, and Paper 26.4 rewrites
 /// them only when they change), and a structure template's palette format did too.
 pub fn floor_for(version: GameVersion, kind: DataKind) -> i32 {
@@ -223,6 +224,36 @@ mod tests {
             let kind = DataKind::SavedData(id);
             assert_eq!(gate_for(GameVersion::V26_3, kind, Some(100)), Gate::Accept);
         }
+    }
+
+    #[test]
+    fn the_26_4_mode_reads_only_26_4_1_objects() {
+        let version = GameVersion::V26_4;
+        for kind in [DataKind::LevelDat, DataKind::Chunk, DataKind::Player] {
+            assert_eq!(floor_for(version, kind), 5141);
+            assert_eq!(ceiling_for(version), 5141);
+            // 26.3, 26.4 and the 26.4.1 pre-releases are upgraded first, newer is refused.
+            for found in [5016, 5023, 5136, 5137, 5140, 5142, i32::MAX] {
+                assert_eq!(
+                    gate_for(version, kind, Some(found)),
+                    Gate::Refuse { found: Some(found) },
+                    "{found}"
+                );
+            }
+            assert_eq!(gate_for(version, kind, Some(5141)), Gate::Accept);
+            assert_eq!(gate_for(version, kind, None), Gate::Refuse { found: None });
+        }
+        // A structure template keeps its form across both releases.
+        for found in [5016, 5136, 5141] {
+            assert_eq!(
+                gate_for(version, DataKind::StructureTemplate, Some(found)),
+                Gate::Accept
+            );
+        }
+        assert_eq!(
+            gate_for(version, DataKind::StructureTemplate, Some(5142)),
+            Gate::Refuse { found: Some(5142) }
+        );
     }
 
     #[test]

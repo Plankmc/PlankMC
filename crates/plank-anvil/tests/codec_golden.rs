@@ -1338,6 +1338,41 @@ fn duplicate_sections_last_one_wins() {
 
 // --- mutations: heightmaps ------------------------------------------------------------------
 
+/// The 5138 fix drops a chunk's four stored heightmaps; the loaded chunk recomputes each one
+/// (here the flat world's surface at y = 4 above the bottom), and the ones below the full
+/// status are never read from the file at all.
+#[test]
+fn a_chunk_whose_heightmaps_the_upgrade_dropped_recomputes_them() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        plank_anvil::upgrade::clear_heightmaps(&mut root);
+        assert!(
+            HeightmapKind::FINAL
+                .iter()
+                .all(|kind| root.compound("Heightmaps").unwrap().get(kind.nbt_name()).is_none())
+        );
+        let chunk = loaded(decode_flat(root));
+        for kind in HeightmapKind::FINAL {
+            let map = chunk.heightmaps().get(kind).unwrap();
+            assert_eq!(map.words().len(), 37, "{kind:?}");
+            assert!((0..256).all(|i| map.get(i) == 4), "{kind:?}");
+        }
+        // Written back, the four are there again, freshly computed.
+        let encoded = encode(&chunk, 0, overworld());
+        for kind in HeightmapKind::FINAL {
+            assert!(encoded.compound("Heightmaps").unwrap().long_array(kind.nbt_name()).is_some());
+        }
+        // Below the full status the stored heightmaps are not kept: the terrain is replaced.
+        let carry = not_full(decode_flat(
+            flat_root_26_4().with("status", "minecraft:noise_biomes"),
+        ));
+        assert!(!carry.keep.contains_key("Heightmaps"));
+    });
+}
+
 #[test]
 fn heightmaps_of_the_wrong_length_are_reprimed() {
     let mut root = flat_root();

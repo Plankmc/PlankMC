@@ -191,6 +191,9 @@ pub struct LoginOptions {
     pub host: String,
     /// The protocol version the client speaks.
     pub version: plank_data::GameVersion,
+    /// The protocol number announced in the handshake when it is not the version's own: the
+    /// 26.4 mode also serves a 26.4 client (778) next to the 26.4.1 one (779).
+    pub protocol: Option<i32>,
     /// Answer an encryption request and put CFB8 on every later read and write. When false,
     /// an encryption request is an error (offline servers never send one).
     pub encryption: bool,
@@ -238,6 +241,14 @@ impl LoginOptions {
     #[must_use]
     pub fn with_version(mut self, version: plank_data::GameVersion) -> Self {
         self.version = version;
+        self
+    }
+
+    /// The same options, announcing `protocol` in the handshake (and deriving its keys with it)
+    /// instead of the version's own.
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: i32) -> Self {
+        self.protocol = Some(protocol);
         self
     }
 
@@ -748,6 +759,8 @@ pub struct TestClient {
     adapter: VersionAdapter,
     /// The protocol version this client speaks.
     version: plank_data::GameVersion,
+    /// The protocol number this client announced.
+    protocol: i32,
     /// Session keys after a 26.4 key exchange, until the options are applied.
     pending_keys: Option<SessionKeys>,
     /// Compression threshold announced by 26.4's setup-compression.
@@ -786,6 +799,7 @@ impl TestClient {
             state: State::Handshake,
             adapter: VersionAdapter::new(plank_data::GameVersion::V26_3),
             version: plank_data::GameVersion::V26_3,
+            protocol: plank_data::GameVersion::V26_3.protocol(),
             pending_keys: None,
             pending_compression: None,
             player_name: String::new(),
@@ -950,9 +964,10 @@ impl TestClient {
 
     async fn handshake_with(&mut self, intent: Intent, login: &LoginOptions) -> Result<()> {
         self.version = login.version;
-        self.adapter = VersionAdapter::new(login.version);
+        self.protocol = login.protocol.unwrap_or_else(|| login.version.protocol());
+        self.adapter = VersionAdapter::new(login.version).with_client_protocol(self.protocol);
         self.send(&Intention {
-            protocol_version: VarInt(self.version.protocol()),
+            protocol_version: VarInt(self.protocol),
             host: BoundedString(login.handshake_host()),
             port: self.addr.port(),
             intent,
@@ -1239,7 +1254,7 @@ impl TestClient {
                     let keys = SessionKeys::derive(
                         &shared,
                         SessionCommonInfo {
-                            protocol_version: self.version.protocol(),
+                            protocol_version: self.protocol,
                             salt: request.salt,
                             authentication_requested: request.should_authenticate,
                         },

@@ -2197,3 +2197,223 @@ mod document_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod heightmap_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+
+    /// A stored `Heightmaps` compound: the four kinds the 5138 fix drops, one that stays and one
+    /// nobody knows.
+    fn heightmaps() -> Compound {
+        let longs = || Tag::LongArray(vec![1; 37]);
+        Compound::new()
+            .with("WORLD_SURFACE", longs())
+            .with("OCEAN_FLOOR", longs())
+            .with("MOTION_BLOCKING", longs())
+            .with("MOTION_BLOCKING_NO_LEAVES", longs())
+            .with("WORLD_SURFACE_WG", longs())
+            .with("PLUGIN_KIND", longs())
+    }
+
+    fn chunk(data_version: i32, status_key: &str) -> Compound {
+        Compound::new()
+            .with("DataVersion", data_version)
+            .with(status_key, "minecraft:full")
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("sections", Tag::List(Vec::new()))
+            .with("Heightmaps", heightmaps())
+    }
+
+    /// Writes the chunk into a fresh world's overworld, upgrades it and reads it back.
+    fn upgraded(root: &Compound, from: GameVersion) -> (Compound, UpgradeReport) {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let raw = plank_nbt::to_file_bytes("", root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", root.int("DataVersion").unwrap())
+                .with("version", 19133i32),
+        );
+        fs::write(
+            dir.path().join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let report = upgrade_world(dir.path(), from, GameVersion::V26_4).unwrap();
+        let mut region = RegionFile::open(&file, OpenMode::ReadOnly)
+            .unwrap()
+            .unwrap();
+        let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        (plank_nbt::from_file_prefix(&bytes).unwrap().1, report)
+    }
+
+    fn kinds(root: &Compound) -> Vec<String> {
+        root.compound("Heightmaps")
+            .map(|maps| maps.iter().map(|(key, _)| key.to_owned()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_fix_drops_the_four_stored_heightmaps_and_nothing_else() {
+        let mut root = chunk(5136, "status");
+        clear_heightmaps(&mut root);
+        assert_eq!(kinds(&root), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+        // A chunk without heightmaps, or with a wrong tag, is left as it is.
+        let mut bare = Compound::new().with("status", "minecraft:empty");
+        clear_heightmaps(&mut bare);
+        assert_eq!(bare, Compound::new().with("status", "minecraft:empty"));
+        let mut odd = Compound::new().with("Heightmaps", 1i32);
+        clear_heightmaps(&mut odd);
+        assert_eq!(odd.int("Heightmaps"), Some(1));
+    }
+
+    #[test]
+    fn a_26_4_chunk_loses_its_heightmaps_and_changes_nothing_else() {
+        let before = chunk(5136, "status");
+        let (after, report) = upgraded(&before, GameVersion::V26_4);
+        assert_eq!(report.chunks, 1);
+        assert_eq!(after.int("DataVersion"), Some(5141));
+        assert_eq!(kinds(&after), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+        // No 26.3 fix ran: the keys, the status and the sections are as they were.
+        let mut expected = before.clone();
+        clear_heightmaps(&mut expected);
+        expected.insert("DataVersion", 5141i32);
+        assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn a_26_3_chunk_gets_the_26_3_fixes_and_then_the_heightmap_fix() {
+        let (after, report) = upgraded(&chunk(5023, "Status"), GameVersion::V26_3);
+        assert_eq!(report.chunks, 1);
+        assert_eq!(after.int("DataVersion"), Some(5141));
+        // The 5116 rename ran, and the heightmaps are gone so the chunk recomputes them.
+        assert_eq!(after.string("status"), Some("minecraft:noise_biomes"));
+        assert!(!after.contains_key("Status"));
+        assert_eq!(kinds(&after), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+    }
+
+    #[test]
+    fn a_chunk_saved_after_the_fix_keeps_its_heightmaps() {
+        // 5138 is the first version that already ran the fix; 5141 is the release.
+        for version in [5138, 5139, 5140] {
+            let (after, report) = upgraded(&chunk(version, "status"), GameVersion::V26_4);
+            assert_eq!(report.chunks, 1, "{version}");
+            assert_eq!(after.int("DataVersion"), Some(5141), "{version}");
+            assert_eq!(kinds(&after).len(), 6, "{version}");
+        }
+        let (current, report) = upgraded(&chunk(5141, "status"), GameVersion::V26_4);
+        assert_eq!(report.chunks, 0);
+        assert_eq!(kinds(&current).len(), 6);
+        // Before it, the pre-releases are treated as 26.4 data and the fix runs.
+        let (early, _) = upgraded(&chunk(5137, "status"), GameVersion::V26_4);
+        assert_eq!(kinds(&early), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+    }
+
+    #[test]
+    fn the_source_versions_are_the_ones_the_upgrade_reads() {
+        for (version, upgradable, release) in [
+            (5015, false, None),
+            (5016, true, Some("26.3")),
+            (5023, true, Some("26.3")),
+            (5024, false, None),
+            (5135, false, None),
+            (5136, true, Some("26.4")),
+            (5137, true, Some("a 26.4.1 pre-release")),
+            (5140, true, Some("a 26.4.1 pre-release")),
+            (5141, false, Some("26.4.1")),
+            (5142, false, None),
+        ] {
+            assert_eq!(is_upgradable(version), upgradable, "{version}");
+            assert_eq!(stored_release(version), release, "{version}");
+        }
+        assert_eq!(source_version(5136), Some(GameVersion::V26_4));
+        assert_eq!(source_version(5141), Some(GameVersion::V26_4));
+        assert_eq!(source_version(5142), None);
+    }
+
+    #[test]
+    fn a_world_newer_than_26_4_1_stops_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let level = Compound::new().with("Data", Compound::new().with("DataVersion", 5142i32));
+        fs::write(
+            dir.path().join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let error = upgrade_world(dir.path(), GameVersion::V26_4, GameVersion::V26_4).unwrap_err();
+        assert!(matches!(
+            error,
+            UpgradeError::StoredVersion {
+                found: Some(5142),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_26_4_level_file_is_stamped_without_touching_its_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let player = Compound::new().with("Inventory", Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("id", "minecraft:leather_boots")
+                .with(
+                    "components",
+                    Compound::new().with("minecraft:equippable", Compound::new()),
+                ),
+        )]));
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", 5136i32)
+                .with("version", 19133i32)
+                .with("version_history", Tag::List(vec![Tag::Int(5136)]))
+                .with("Player", player.clone()),
+        );
+        fs::write(
+            dir.path().join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        upgrade_world(dir.path(), GameVersion::V26_4, GameVersion::V26_4).unwrap();
+        let data = nbt_file::read_gzip_nbt(&dir.path().join("level.dat"))
+            .unwrap()
+            .unwrap()
+            .compound("Data")
+            .unwrap()
+            .clone();
+        assert_eq!(data.int("DataVersion"), Some(5141));
+        assert_eq!(
+            data.compound("Version").unwrap().string("Name"),
+            Some("26.4.1")
+        );
+        let history: Vec<i32> = data
+            .list("version_history")
+            .unwrap()
+            .iter()
+            .map(|tag| tag.to_int().unwrap())
+            .collect();
+        assert_eq!(history, [5136, 5141]);
+        // The 26.3 item defaults are not added to 26.4 data.
+        let stored = data.compound("Player").unwrap();
+        assert_eq!(stored.int("DataVersion"), Some(5141));
+        assert_eq!(stored.get("Inventory"), player.get("Inventory"));
+        assert_eq!(interrupted(dir.path()), None);
+    }
+}
