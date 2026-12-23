@@ -642,7 +642,7 @@ fn sound_line(body: &[u8]) -> String {
                 SoundEventRef::Registry(id) => entry("minecraft:sound_event", *id),
                 SoundEventRef::Direct { location, .. } => location.to_string(),
             };
-            let pitch = if random_pitch(&sound, s.pitch) {
+            let pitch = if random_pitch(&sound, s.source.0 == 4, s.volume, s.pitch) {
                 format!("{:.1}", (f64::from(s.pitch) * 10.0 + 1e-3).floor() / 10.0)
             } else {
                 // The shortest form that gives the exact value back (`1.0`, `0.8`).

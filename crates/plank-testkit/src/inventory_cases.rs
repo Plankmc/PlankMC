@@ -921,7 +921,8 @@ fn render(
                 "sound {id} source {} at ({}, {}, {}) volume {}",
                 sound.source.0, sound.x, sound.y, sound.z, sound.volume
             );
-            if !random_pitch(&name, sound.pitch) {
+            let from_block = sound.source.0 == 4;
+            if !random_pitch(&name, from_block, sound.volume, sound.pitch) {
                 let _ = write!(line, " pitch {}", sound.pitch);
             }
             line

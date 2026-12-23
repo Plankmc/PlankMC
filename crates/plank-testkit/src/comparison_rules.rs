@@ -31,6 +31,7 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "block.shulker_box.open",
     "block.sniffer_egg.crack",
     "block.sniffer_egg.hatch",
+    "block.sniffer_egg.plop",
     "block.sweet_berry_bush.pick_berries",
     "block.trial_spawner.spawn_item_begin",
     "block.tripwire.detach",
@@ -42,10 +43,19 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.armadillo.unroll_finish",
     "entity.arrow.hit",
     "entity.arrow.shoot",
+    "entity.baby_horse.eat",
+    "entity.baby_nautilus.eat",
+    "entity.baby_pig.eat",
     "entity.boat.paddle_land",
     "entity.boat.paddle_water",
+    "entity.camel.dash",
     "entity.camel.eat",
+    "entity.camel.sit",
+    "entity.camel.stand",
+    "entity.camel_husk.dash",
     "entity.camel_husk.eat",
+    "entity.camel_husk.sit",
+    "entity.camel_husk.stand",
     "entity.cat.purreow",
     "entity.chicken.egg",
     "entity.creaking.activate",
@@ -73,11 +83,10 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.generic.eat",
     "entity.generic.extinguish_fire",
     "entity.goat.eat",
-    "entity.goat.screaming_eat",
+    "entity.goat.screaming.eat",
     "entity.hoglin.attack",
     "entity.hoglin.converted_to_zombified",
     "entity.horse.eat",
-    "entity.horse.eat_baby",
     "entity.ice_ball.break",
     "entity.ice_ball.throw",
     "entity.iron_golem.repair",
@@ -89,9 +98,17 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.magma_cube.jump",
     "entity.mule.chest",
     "entity.mule.eat",
+    "entity.nautilus.dash",
+    "entity.nautilus.dash_land",
+    "entity.nautilus.dash_ready",
+    "entity.nautilus.dash_ready_land",
+    "entity.nautilus.eat",
     "entity.panda.eat",
     "entity.parrot.eat",
     "entity.phantom.swoop",
+    "entity.pig.eat",
+    "entity.pig_big.eat",
+    "entity.pig_mini.eat",
     "entity.piglin.admiring_item",
     "entity.piglin.converted_to_zombified",
     "entity.piglin.jealous",
@@ -106,8 +123,8 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.slime.attack",
     "entity.slime.jump",
     "entity.slime.jump_small",
+    "entity.small_sulfur_cube.eat",
     "entity.sniffer.eat",
-    "entity.sniffer.egg_plop",
     "entity.snow_golem.shoot",
     "entity.snowball.throw",
     "entity.splash_potion.throw",
@@ -115,6 +132,19 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.strider.happy",
     "entity.sulfur_cube.bounce",
     "entity.turtle.lay_egg",
+    "entity.villager.work_armorer",
+    "entity.villager.work_butcher",
+    "entity.villager.work_cartographer",
+    "entity.villager.work_cleric",
+    "entity.villager.work_farmer",
+    "entity.villager.work_fisherman",
+    "entity.villager.work_fletcher",
+    "entity.villager.work_leatherworker",
+    "entity.villager.work_librarian",
+    "entity.villager.work_mason",
+    "entity.villager.work_shepherd",
+    "entity.villager.work_toolsmith",
+    "entity.villager.work_weaponsmith",
     "entity.wandering_trader.drink_milk",
     "entity.wandering_trader.drink_potion",
     "entity.warden.agitated",
@@ -128,6 +158,10 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.zoglin.attack",
     "entity.zombie.destroy_egg",
     "entity.zombie_horse.eat",
+    "entity.zombie_nautilus.dash",
+    "entity.zombie_nautilus.dash_land",
+    "entity.zombie_nautilus.dash_ready",
+    "entity.zombie_nautilus.dash_ready_land",
     "entity.zombie_nautilus.eat",
     "entity.zombified_piglin.angry",
     "item.bundle.drop_contents",
@@ -141,13 +175,17 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "item.trident.hit_ground",
 ];
 
-/// The turtle egg sounds and the player's burp (their own list: no `entity.` voice).
+/// The turtle egg sounds and the player's burp.
 const RANDOM_PITCH_MORE: &[&str] = &[
-    "block.turtle_egg.break",
-    "block.turtle_egg.crack",
-    "block.turtle_egg.hatch",
+    "entity.turtle.egg_break",
+    "entity.turtle.egg_crack",
+    "entity.turtle.egg_hatch",
     "entity.player.burp",
 ];
+
+/// Voice-like names whose only caller on the official server plays them at pitch 1
+/// (`EyeOfEnder`, `ShulkerBullet`): their pitch shows.
+const FIXED_VOICES: &[&str] = &["entity.ender_eye.death", "entity.shulker_bullet.hurt"];
 
 /// The last part of a mob's voice sounds, which play at the mob's voice pitch (two draws of
 /// its random), and of the swim, splash, jump and squish sounds, pitched at random too.
@@ -155,7 +193,6 @@ const VOICE_ENDINGS: &[&str] = &[
     "ambient",
     "ambient_baby",
     "ambient_land",
-    "ambient_on_land",
     "ambient_water",
     "ambient_with_item",
     "ambient_without_item",
@@ -164,14 +201,14 @@ const VOICE_ENDINGS: &[&str] = &[
     "death",
     "death_baby",
     "death_land",
-    "death_on_land",
     "death_small",
     "death_water",
+    "flop",
+    "hiss",
     "hurt",
     "hurt_baby",
     "hurt_closed",
     "hurt_land",
-    "hurt_on_land",
     "hurt_reduced",
     "hurt_small",
     "hurt_water",
@@ -179,11 +216,14 @@ const VOICE_ENDINGS: &[&str] = &[
     "idle_air",
     "idle_ground",
     "idle_water",
+    "purreow",
     "retreat",
     "scream",
     "screech",
     "shake",
     "splash",
+    "splash.high_speed",
+    "squirt",
     "squish",
     "squish_small",
     "swim",
@@ -192,8 +232,14 @@ const VOICE_ENDINGS: &[&str] = &[
     "no",
 ];
 
-/// Whether `name` is a mob's voice (or swim, splash, squish) sound, by its ending. Armor
-/// stands play theirs at a fixed pitch.
+/// Step-like sounds that are pitched at random too.
+const DRAWN_STEPS: &[&str] = &[
+    "entity.skeleton_horse.gallop_water",
+    "entity.skeleton_horse.step_water",
+];
+
+/// Whether `name` is a mob's voice (or swim, splash, squish, flop) sound, by its ending. Armor
+/// stands play theirs at a fixed pitch, as the callers of [`FIXED_VOICES`] do.
 fn is_voice(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("entity.") else {
         return false;
@@ -201,14 +247,15 @@ fn is_voice(name: &str) -> bool {
     let Some((entity, ending)) = rest.split_once('.') else {
         return false;
     };
+    // A screaming goat's voice has its own names.
+    let ending = ending.strip_prefix("screaming.").unwrap_or(ending);
     entity != "armor_stand"
+        && !FIXED_VOICES.contains(&name)
         && (VOICE_ENDINGS.contains(&ending)
-            // The player's hurt sounds by damage kind, the splash of a fast fall into water,
-            // the imitations of a parrot.
+            // The player's hurt sounds by damage kind, the imitations of a parrot.
             || (entity == "player" && ending.starts_with("hurt_"))
-            || ending == "splash.high_speed"
             || (entity == "parrot" && ending.starts_with("imitate."))
-            || matches!(rest, "skeleton_horse.gallop_water" | "skeleton_horse.step_water"))
+            || DRAWN_STEPS.contains(&name))
 }
 
 /// Whether `name` is the opening or closing sound of a door, trapdoor, fence gate, chest or
@@ -226,9 +273,32 @@ fn is_lid(name: &str) -> bool {
             .any(|kind| block.contains(kind))
 }
 
+/// Whether a sound of a listed name is one of its fixed callers, told apart from the drawn
+/// ones by what a line shows: the volume, or the `blocks` source. Each plays at pitch 1.
+///
+/// Not told apart, so still hidden: `entity.silverfish.hurt` of the infested effect has the
+/// name, source and volume of the silverfish's own voice, whose drawn pitch can round to 1.
+fn fixed_caller(name: &str, from_block: bool, volume: f32, pitch: f32) -> bool {
+    #[allow(clippy::float_cmp, reason = "the exact values the fixed callers send")]
+    let fixed = pitch == 1.0
+        && match name {
+            // The allay's duplication; the block's chime and the step chime are quieter.
+            "block.amethyst_block.chime" => volume == 2.0,
+            // The fox; picking the bush by hand is a block sound.
+            "block.sweet_berry_bush.pick_berries" => !from_block,
+            // The campfire and the water bottle on dirt; an entity's are not block sounds.
+            "entity.generic.extinguish_fire" | "entity.generic.splash" => from_block,
+            // The warden's digging, its one call and the shrieker's reply (the voice and the
+            // listening sounds have volume 4 and 10).
+            "entity.warden.agitated" | "entity.warden.listening_angry" => volume == 5.0,
+            _ => false,
+        };
+    fixed
+}
+
 /// Whether the official server draws the pitch of the sound `name` at random, so that two
-/// runs of one server send different values.
-pub fn random_pitch(name: &str, pitch: f32) -> bool {
+/// runs of one server send different values. `from_block`: its source is `blocks`.
+pub fn random_pitch(name: &str, from_block: bool, volume: f32, pitch: f32) -> bool {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     // A crossbow's first shot is at 1, the further shots of a Multishot at a drawn pitch.
     if name == "item.crossbow.shoot" {
@@ -236,10 +306,29 @@ pub fn random_pitch(name: &str, pitch: f32) -> bool {
         let first = pitch == 1.0;
         return !first;
     }
-    RANDOM_PITCH_SOUNDS.contains(&name)
-        || RANDOM_PITCH_MORE.contains(&name)
-        || is_voice(name)
-        || is_lid(name)
+    !fixed_caller(name, from_block, volume, pitch)
+        && (RANDOM_PITCH_SOUNDS.contains(&name)
+            || RANDOM_PITCH_MORE.contains(&name)
+            || is_voice(name)
+            || is_lid(name))
+}
+
+/// Whether the words of a rendered sound line after its name say the `blocks` source, and its
+/// volume: `<source> … volume <v>` or `… src <source> vol <v>`.
+fn source_and_volume(line: &str) -> (bool, f32) {
+    let words: Vec<&str> = line.split(' ').collect();
+    let after = |key: &str| {
+        words
+            .iter()
+            .position(|&word| word == key)
+            .and_then(|at| words.get(at + 1).copied())
+    };
+    let source = after("src").or_else(|| words.get(2).copied());
+    let volume = after("volume")
+        .or_else(|| after("vol"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(f32::NAN);
+    (matches!(source, Some("block" | "4")), volume)
 }
 
 /// A line `sound <name> … pitch <p>` or `sound_entity <name> … pitch <p>` without its pitch
@@ -255,15 +344,19 @@ pub fn without_random_pitch(line: &str) -> &str {
     let Some((head, pitch)) = line.rsplit_once(" pitch ") else {
         return line;
     };
-    if pitch.parse().is_ok_and(|pitch| random_pitch(name, pitch)) {
+    let (from_block, volume) = source_and_volume(line);
+    if pitch
+        .parse()
+        .is_ok_and(|pitch| random_pitch(name, from_block, volume, pitch))
+    {
         head
     } else {
         line
     }
 }
 
-/// The entity types launched by `Projectile.shoot`: a shot's direction has a random spread,
-/// so its rotation differs between runs while following its velocity.
+/// The entity types launched with a random spread (`Projectile.shoot`, or the fishing hook's
+/// own draw): the rotation differs between runs while following the velocity.
 const SHOT_KINDS: &[&str] = &[
     "arrow",
     "spectral_arrow",
@@ -282,6 +375,10 @@ const SHOT_KINDS: &[&str] = &[
     "dragon_fireball",
     "wind_charge",
     "breeze_wind_charge",
+    // The fishing hook draws a spread per axis itself and turns along the result.
+    "fishing_bobber",
+    // 26.4: the frostbite's and the player's thrown ice ball.
+    "ice_ball",
 ];
 
 /// Whether the packed `yaw` and `pitch` point along `velocity`, as `Projectile.shoot` sets
@@ -405,10 +502,11 @@ pub fn sound_shape(line: &str) -> Option<String> {
         .split_once(" volume ")
         .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
     let name = head.split(' ').next().unwrap_or("");
+    let (from_block, loudness) = source_and_volume(line);
     let pitch = tail
         .split_once(" pitch ")
         .and_then(|(_, value)| value.parse().ok())
-        .filter(|&value| !random_pitch(name, value))
+        .filter(|&value| !random_pitch(name, from_block, loudness, value))
         .map_or_else(String::new, |value| format!(" pitch {value}"));
     Some(format!("sound {head} volume {volume}{pitch}"))
 }
@@ -460,7 +558,7 @@ mod tests {
             "entity.player.hurt_on_fire",
             "minecraft:entity.arrow.shoot",
         ] {
-            assert!(random_pitch(name, 1.0), "{name}");
+            assert!(random_pitch(name, false, 1.0, 1.0), "{name}");
         }
         for name in [
             "block.lever.click",
@@ -474,10 +572,10 @@ mod tests {
             "entity.player.attack.strong",
             "entity.zombie.step",
         ] {
-            assert!(!random_pitch(name, 1.0), "{name}");
+            assert!(!random_pitch(name, false, 1.0, 1.0), "{name}");
         }
-        assert!(!random_pitch("item.crossbow.shoot", 1.0));
-        assert!(random_pitch("item.crossbow.shoot", 1.2));
+        assert!(!random_pitch("item.crossbow.shoot", false, 1.0, 1.0));
+        assert!(random_pitch("item.crossbow.shoot", false, 1.0, 1.2));
         assert_eq!(
             without_random_pitch("sound block.lever.click block volume 0.3 pitch 0.600"),
             "sound block.lever.click block volume 0.3 pitch 0.600"
@@ -486,6 +584,92 @@ mod tests {
             without_random_pitch("sound_entity entity.cow.hurt E1 volume 1 pitch 0.913"),
             "sound_entity entity.cow.hurt E1 volume 1"
         );
+    }
+
+    /// The sound names of every supported version, without `minecraft:`.
+    fn registered_sounds() -> Vec<&'static str> {
+        [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ]
+        .into_iter()
+        .filter_map(|version| {
+            plank_data::registry::static_registry_for(version, "minecraft:sound_event")
+        })
+        .flat_map(|registry| registry.entries)
+        .map(|name| name.trim_start_matches("minecraft:"))
+        .collect()
+    }
+
+    #[test]
+    fn every_listed_sound_is_registered() {
+        let sounds = registered_sounds();
+        assert!(!sounds.is_empty());
+        let listed = [
+            RANDOM_PITCH_SOUNDS,
+            RANDOM_PITCH_MORE,
+            FIXED_VOICES,
+            DRAWN_STEPS,
+            &["item.crossbow.shoot"],
+        ];
+        let unknown: Vec<&str> = listed
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|name| !sounds.contains(name))
+            .collect();
+        assert!(unknown.is_empty(), "not registered: {unknown:?}");
+        let unused: Vec<&str> = VOICE_ENDINGS
+            .iter()
+            .copied()
+            .filter(|ending| {
+                !sounds.iter().any(|name| {
+                    name.starts_with("entity.")
+                        && name.ends_with(&format!(".{ending}"))
+                        && is_voice(name)
+                })
+            })
+            .collect();
+        assert!(unused.is_empty(), "no sound ends in: {unused:?}");
+    }
+
+    #[test]
+    fn a_fixed_caller_of_a_drawn_sound_shows_its_pitch() {
+        for (name, from_block, volume) in [
+            ("block.amethyst_block.chime", false, 2.0),
+            ("block.sweet_berry_bush.pick_berries", false, 1.0),
+            ("entity.generic.extinguish_fire", true, 1.0),
+            ("entity.generic.splash", true, 1.0),
+            ("entity.warden.agitated", false, 5.0),
+            ("entity.warden.listening_angry", false, 5.0),
+            ("entity.ender_eye.death", false, 1.0),
+            ("entity.shulker_bullet.hurt", false, 1.0),
+        ] {
+            assert!(!random_pitch(name, from_block, volume, 1.0), "{name}");
+        }
+        for (name, from_block, volume) in [
+            ("block.amethyst_block.chime", true, 1.0),
+            ("block.sweet_berry_bush.pick_berries", true, 1.0),
+            ("entity.generic.extinguish_fire", false, 0.7),
+            ("entity.generic.splash", false, 1.0),
+            ("entity.warden.agitated", false, 4.0),
+            ("entity.warden.listening_angry", false, 10.0),
+            ("entity.silverfish.hurt", false, 1.0),
+            ("entity.goat.screaming.ambient", false, 1.0),
+        ] {
+            assert!(random_pitch(name, from_block, volume, 1.0), "{name}");
+        }
+        // The same names as lines of the renderers.
+        let fox = "sound block.sweet_berry_bush.pick_berries neutral volume 1 pitch 1.000";
+        assert_eq!(without_random_pitch(fox), fox);
+        assert_eq!(
+            without_random_pitch(
+                "sound block.sweet_berry_bush.pick_berries block volume 1 pitch 1"
+            ),
+            "sound block.sweet_berry_bush.pick_berries block volume 1"
+        );
+        let campfire = "sound entity.generic.extinguish_fire src 4 at (0, 0, 0) vol 1 pitch 1.000";
+        assert_eq!(without_random_pitch(campfire), campfire);
     }
 
     #[test]
@@ -506,6 +690,9 @@ mod tests {
         let east = Vec3::new(2.0, 0.0, 0.0);
         assert_eq!(spawn_rotation("arrow", &add(east, 63, 0, 0)), " rot aim");
         assert_eq!(spawn_rotation("arrow", &add(east, 0, 0, 0)), "");
+        for kind in ["fishing_bobber", "ice_ball"] {
+            assert_eq!(spawn_rotation(kind, &add(east, 63, 0, 0)), " rot aim");
+        }
         assert_eq!(
             spawn_rotation("arrow", &add(east, -64, 0, 0)),
             " rot -90 0 head 0"

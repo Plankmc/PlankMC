@@ -1560,7 +1560,7 @@ fn other_entity_line(
             .map(|e| format!("entity_event {} {}", labels.label(e.entity_id), e.event)),
         cb::SOUND_ENTITY => decoded::<SoundEntity>(body).map(|s| {
             let sound = sound_name(&s.sound);
-            let pitch = pitch_text(&sound, s.pitch, options);
+            let pitch = pitch_text(&sound, (s.source.0, s.volume, s.pitch), options);
             format!(
                 "sound_entity {sound} {} at {} volume {} pitch {pitch}",
                 source_name(s.source.0),
@@ -1720,7 +1720,7 @@ fn line(packet: &Captured, options: RenderOptions) -> String {
                 SoundEventRef::Registry(id) => entry("minecraft:sound_event", *id),
                 SoundEventRef::Direct { location, .. } => location.to_string(),
             };
-            let pitch = pitch_text(&sound, s.pitch, options);
+            let pitch = pitch_text(&sound, (s.source.0, s.volume, s.pitch), options);
             format!(
                 "sound {sound} {} at ({}, {}, {}) volume {} pitch {pitch}",
                 source_name(s.source.0),
@@ -1759,9 +1759,11 @@ fn line(packet: &Captured, options: RenderOptions) -> String {
     result.unwrap_or_else(|e| format!("{} {e}", packet.name()))
 }
 
-/// A sound's pitch as a line shows it (see [`RenderOptions::pitch`]).
-fn pitch_text(sound: &str, pitch: f32, options: RenderOptions) -> String {
-    if options.pitch || !random_pitch(sound, pitch) {
+/// A sound's pitch as a line shows it (see [`RenderOptions::pitch`]); `played` is its source
+/// id, volume and pitch.
+fn pitch_text(sound: &str, played: (i32, f32, f32), options: RenderOptions) -> String {
+    let (source, volume, pitch) = played;
+    if options.pitch || !random_pitch(sound, source_name(source) == "block", volume, pitch) {
         format!("{pitch:.3}")
     } else {
         "-".to_owned()
@@ -3711,10 +3713,20 @@ mod tests {
             pitch: false,
             debug_events: false,
         };
-        assert_eq!(pitch_text("block.piston.extend", 0.7, options), "-");
-        assert_eq!(pitch_text("block.lever.click", 0.6, options), "0.600");
         assert_eq!(
-            pitch_text("block.piston.extend", 0.5, RenderOptions::default()),
+            pitch_text("block.piston.extend", (4, 0.5, 0.7), options),
+            "-"
+        );
+        assert_eq!(
+            pitch_text("block.lever.click", (4, 0.3, 0.6), options),
+            "0.600"
+        );
+        assert_eq!(
+            pitch_text(
+                "block.piston.extend",
+                (4, 0.5, 0.5),
+                RenderOptions::default()
+            ),
             "0.500"
         );
     }
