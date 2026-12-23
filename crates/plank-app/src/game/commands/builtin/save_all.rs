@@ -50,6 +50,16 @@ fn save_all(exec: &mut Exec<'_>, flush: bool) -> CommandResult {
 /// Hands the players, every dirty chunk and the level data to storage (in that order, like
 /// vanilla's `saveEverything`). Also used by the panic recovery of the game loop.
 pub(crate) fn save_everything(state: &mut ServerState) {
+    save(state, true);
+}
+
+/// [`save_everything`] as an autosave does it: the chunks of a level with saving off
+/// (`/save-off`) are left alone.
+pub(crate) fn save_as_autosave(state: &mut ServerState) {
+    save(state, false);
+}
+
+fn save(state: &mut ServerState, forced: bool) {
     let mut connections: Vec<_> = state
         .players
         .values()
@@ -61,7 +71,10 @@ pub(crate) fn save_everything(state: &mut ServerState) {
     }
     // Records where no chunk is loaded are in no holder: they are written here.
     for level in state.level_ids() {
-        if state.has_strays(level) {
+        let saving_off = state
+            .level_world(level)
+            .is_some_and(|world| !world.chunks.autosave_on());
+        if (forced || !saving_off) && state.has_strays(level) {
             state.in_level(level, true, ServerState::flush_strays);
         }
     }
@@ -69,6 +82,9 @@ pub(crate) fn save_everything(state: &mut ServerState) {
     let storage = std::sync::Arc::clone(&state.storage);
     let game_time = state.game_time();
     for (world, entities) in state.worlds_with_entities_mut() {
+        if !forced && !world.chunks.autosave_on() {
+            continue;
+        }
         let ctx = ChunkCtx {
             storage: storage.as_ref(),
             generator: world.generator.as_ref(),

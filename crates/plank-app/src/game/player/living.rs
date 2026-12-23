@@ -34,6 +34,7 @@ use plank_game::enchant::EQUIPMENT_ORDER;
 use plank_game::entity::EntityRef;
 use plank_game::inventory::use_state::AfterUse;
 use plank_game::living::damage::DamageSource;
+use plank_game::living::state::saved_keys;
 use plank_game::living::tick::{self, HealthSync, PlayerBody, TickInput};
 use plank_game::living::{
     Abilities, LivingCtx, LivingEvent, LivingEvents, LivingState, SourceEntity,
@@ -64,38 +65,6 @@ use super::super::scoreboard::StatScoreChange;
 use super::super::tracking::LivingData;
 use super::{Player, StandUp, stand_up};
 use plank_game::stat::{StatKey, custom};
-
-/// The keys of the player's file the living state owns (D22): the stored document no longer
-/// decides them; a save writes them from the living state and the body.
-pub(in crate::game) const LIVING_KEYS: [&str; 25] = [
-    "Health",
-    "HurtTime",
-    "DeathTime",
-    "AbsorptionAmount",
-    "attributes",
-    "active_effects",
-    "Fire",
-    "Air",
-    "TicksFrozen",
-    "fall_distance",
-    "invulnerable_time",
-    "foodLevel",
-    "foodTickTimer",
-    "foodSaturationLevel",
-    "foodExhaustionLevel",
-    "XpLevel",
-    "XpP",
-    "XpTotal",
-    "XpSeed",
-    "Score",
-    "LastDeathLocation",
-    "respawn",
-    // M10b (B29): the impulse context.
-    plank_game::living::impulse::IMPACT_KEY,
-    plank_game::living::impulse::GRACE_KEY,
-    // M11e: where the bad omen became a raid omen.
-    plank_game::living::state::RAID_OMEN_POSITION_KEY,
-];
 
 /// At most this many moves are kept for the contact pass.
 const MAX_MOVEMENTS: usize = 100;
@@ -195,9 +164,9 @@ impl Player {
         }
     }
 
-    /// The document a save hands to storage: the stored one with every key of
-    /// [`LIVING_KEYS`] taken from the living state and the body (in place when the document
-    /// had it, removed when the state has none).
+    /// The document a save hands to storage: the stored one with every key the living state
+    /// owns ([`saved_keys`], D22) taken from the living state and the body (in place when the
+    /// document had it, removed when the state has none).
     #[allow(
         clippy::unnecessary_wraps,
         reason = "the save request's `raw` field is optional"
@@ -206,7 +175,7 @@ impl Player {
         let mut doc = self.raw.as_deref().cloned().unwrap_or_default();
         let mut owned = Compound::new();
         self.living.write_nbt(&mut owned);
-        for key in LIVING_KEYS {
+        for key in saved_keys() {
             match owned.get(key) {
                 Some(tag) => {
                     doc.insert(key, tag.clone());
@@ -605,9 +574,7 @@ impl LivingCtx for PlayerCtx<'_> {
 /// weapon does not disable a shield).
 pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
     let weapon = player.main_hand_stack();
-    let held_item_name = (!weapon.is_empty()
-        && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
-    .then(|| crate::game::commands::arguments::display_name(&weapon));
+    let held_item_name = custom_item_name(&weapon);
     SourceEntity {
         position: player.pos(),
         living: true,
@@ -619,6 +586,12 @@ pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
         hurt_knockback: None,
         using_other_item: using_other_item(player),
     }
+}
+
+/// The display name of a weapon with a custom name (the `.item` death messages).
+pub(in crate::game) fn custom_item_name(weapon: &ItemStack) -> Option<TextComponent> {
+    (!weapon.is_empty() && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
+        .then(|| crate::game::commands::arguments::display_name(weapon))
 }
 
 /// Whether `player` is using an item that is not its main-hand stack (`getActiveItem` is

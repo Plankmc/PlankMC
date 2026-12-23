@@ -739,6 +739,15 @@ fn plain_name(entity: &Entity, type_name: &str) -> String {
     plank_data::lang::get_or_key(&description(entity, type_name)).to_owned()
 }
 
+/// `Entity.getDisplayName` of a record without its team's format (a death message adds it
+/// at the death), `None` for an unknown type.
+pub(in crate::game) fn record_display_name(entity: &Entity) -> Option<TextComponent> {
+    let info = type_info(entity.base.type_id)?;
+    let type_id = Identifier::parse(info.name).ok()?;
+    let name = name_component(entity, info.name);
+    Some(display_name(name, &type_id, entity.base.uuid))
+}
+
 /// `Entity.getName`: the custom name, else the translatable description (an item entity's
 /// is its stack's item, `ItemEntity.getName`), as the client renders it.
 fn name_component(entity: &Entity, type_name: &str) -> TextComponent {
@@ -1271,7 +1280,7 @@ impl ServerState {
     /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
     /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
     /// `Ready` join it with fresh entity ids and pair at once (D9).
-    fn entity_lifecycle(&mut self) {
+    pub(in crate::game) fn entity_lifecycle(&mut self) {
         self.drop_unloaded_records();
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
             let record = self.redecode_mob(record);
@@ -2182,6 +2191,13 @@ impl ServerState {
             }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
+            EntityEvent::PetDied {
+                id,
+                owner,
+                credit,
+                combat,
+                attackers,
+            } => self.tell_pet_owner(*id, *owner, *credit, combat, attackers),
             EntityEvent::ReleasePoi { dimension, claim } => {
                 if let Some(world) =
                     LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))
@@ -2424,6 +2440,7 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
         })
 }
 
+mod pet_death;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

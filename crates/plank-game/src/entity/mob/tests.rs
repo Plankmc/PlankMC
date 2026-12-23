@@ -1514,3 +1514,44 @@ fn voice_pitch_overrides() {
     let expected = living::voice_pitch(&mut reference, false);
     assert_eq!(living::voice_pitch_of(&mut random, cow, false), expected);
 }
+
+/// A stored mob of type `name` with the keys of `extra`, decoded into a record.
+fn decoded_with(name: &str, extra: &Compound) -> Box<crate::entity::Entity> {
+    let mut stored = Compound::new().with("id", format!("minecraft:{name}").as_str());
+    stored.insert("Pos", Tag::List(vec![Tag::Double(0.0); 3]));
+    for (key, value) in extra.iter() {
+        stored.insert(key, value.clone());
+    }
+    let mut random = JavaRandom::new(0);
+    super::nbt::decode(&stored, name, type_id(name), &mut random).unwrap()
+}
+
+/// A raider that left its raid keeps no `RaidId` in its save.
+#[test]
+fn a_raid_id_taken_back_leaves_the_save() {
+    let mut entity = decoded_with("pillager", &Compound::new().with("RaidId", 7));
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("a mob");
+    };
+    let raider = mob.species.raider_mut().unwrap();
+    assert_eq!(raider.raid, Some(7));
+    raider.raid = None;
+    let saved = crate::entity::nbt::encode(&entity).unwrap();
+    assert_eq!(saved.get("RaidId"), None);
+}
+
+/// A waypoint icon set back to the default keeps no `locator_bar_icon` in the save.
+#[test]
+fn a_waypoint_icon_taken_back_leaves_the_save() {
+    let icon = Compound::new()
+        .with("style", "minecraft:default")
+        .with("color", 0x00ff_0000);
+    let mut entity = decoded_with("pig", &Compound::new().with("locator_bar_icon", icon));
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("a mob");
+    };
+    assert!(mob.living.waypoint_icon.has_data());
+    mob.living.waypoint_icon = crate::living::WaypointIcon::default();
+    let saved = crate::entity::nbt::encode(&entity).unwrap();
+    assert_eq!(saved.get("locator_bar_icon"), None);
+}

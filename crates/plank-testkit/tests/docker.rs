@@ -50,6 +50,7 @@ mod differential_mounts;
 mod differential_multiplayer;
 mod differential_online;
 mod differential_paper_gates;
+mod differential_pause;
 mod differential_persistence;
 mod differential_pets;
 mod differential_play_packets;

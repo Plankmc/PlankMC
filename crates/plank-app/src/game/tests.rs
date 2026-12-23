@@ -46,10 +46,16 @@ mod jigsaw_blocks;
 mod leash_holder;
 /// The nether and the end beside the overworld (M12).
 pub(crate) mod levels;
+/// The keys a player's living state owns, through a save and load.
+mod living_save;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 /// What a caught panic leaves behind across levels.
 mod panic;
+/// Joins and the chunk lifecycle on a server paused because it is empty.
+mod paused_join;
+/// A tamed animal's death tells its owner.
+mod pet_death;
 /// Spectator camera, rider pickup, underwater dismounts, fire, armour cover and shoulders.
 mod player_rules;
 /// Plugin hooks and channels (ADR 0022).
