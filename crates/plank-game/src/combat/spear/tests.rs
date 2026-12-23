@@ -22,6 +22,7 @@ fn iron_spear() -> ItemStack {
 /// S12's Attacker with `weapon` (attack damage 3: an iron spear) at full strength, standing.
 fn jabber(weapon: ItemStack) -> StabAttacker {
     StabAttacker {
+        stack: weapon.clone(),
         attacker: AttackerSnapshot {
             id: 1,
             pos: Vec3::new(0.5, Y, 0.5),

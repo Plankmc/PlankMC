@@ -1298,3 +1298,131 @@ fn a_riptide_spin_attacks_a_player() {
     assert!(health > 11.9 && health < 12.1, "{health}");
     assert_eq!(scene.state.players[&1].living().spin_attack_ticks, 0);
 }
+
+/// Switches Alpha to a `spear` in the second hotbar slot.
+fn switch_to_spear(scene: &mut Scene, spear: &str) {
+    scene.console(&format!(
+        "item replace entity Alpha hotbar.1 with minecraft:{spear}"
+    ));
+    scene.send(
+        1,
+        play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 1 }),
+    );
+}
+
+fn on_fire(scene: &Scene, id: i32) -> bool {
+    let entities = &scene.state.block_changes.context.entities;
+    entities.get(id).unwrap().base.remaining_fire_ticks > 0
+}
+
+/// `PiercingWeapon.attack` and `Player.stabAttack` during a Riptide spin: the spear jabs for
+/// the `attack_damage` attribute and runs its own post-attack effects; the damage
+/// enchantments are those of `getWeaponItem`, the trident.
+#[test]
+fn a_jab_during_a_riptide_spin_uses_the_spear() {
+    for spinning in [false, true] {
+        let mut scene = riptide_scene("weapon.mainhand");
+        if spinning {
+            riptide(&mut scene, play::InteractionHand::MainHand);
+        }
+        switch_to_spear(
+            &mut scene,
+            "wooden_spear[minecraft:enchantments=\
+             {\"minecraft:fire_aspect\":1,\"minecraft:sharpness\":5}]",
+        );
+        scene.ticks(14);
+        let husk = summon_husk(&mut scene, 3.5);
+        assert_eq!(scene.state.players[&1].is_auto_spin_attack(), spinning);
+        scene.send(
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action: play::PlayerActionKind::Stab,
+                pos: BlockPos::new(0, 0, 0),
+                face: 0,
+                sequence: VarInt(3),
+            }),
+        );
+        let health = scene.state.mob_health(husk).unwrap();
+        // 1 damage, and 3 more from the spear's Sharpness without the spin.
+        let expected = if spinning { 19.06 } else { 16.064 };
+        assert!((health - expected).abs() < 0.01, "{spinning}: {health}");
+        assert!(on_fire(&scene, husk), "{spinning}");
+        assert_eq!(scene.state.players[&1].main_hand_stack().damage(), 1);
+    }
+}
+
+/// Uses the item in `hand` and runs a due kinetic charge, riding east at 16 blocks a second,
+/// into a husk; the husk.
+fn charge_into_a_husk(scene: &mut Scene, hand: play::InteractionHand) -> i32 {
+    scene.send(
+        1,
+        play::Serverbound::UseItem(play::UseItem {
+            hand,
+            sequence: VarInt(4),
+            yaw: -90.0,
+            pitch: 0.0,
+        }),
+    );
+    let husk = summon_husk(scene, 3.5);
+    let player = scene.state.players.get_mut(&1).unwrap();
+    assert!(player.living().use_state.is_using(), "the spear is in use");
+    player.vitals_mut().known_movement = Vec3::new(0.8, 0.0, 0.0);
+    player.living_mut().weapons.kinetic_due = Some(20);
+    scene.state.kinetic_charge(1);
+    husk
+}
+
+/// A charge started during a spin stabs with the spear, its Fire Aspect included, and the
+/// use leaves the spin running (`startUsingItem` sets the using and hand bits only).
+#[test]
+fn a_kinetic_charge_during_a_riptide_spin_uses_the_spear() {
+    let spear = "wooden_spear[minecraft:enchantments={\"minecraft:fire_aspect\":1}]";
+    for (hand, spinning) in [
+        (play::InteractionHand::MainHand, false),
+        (play::InteractionHand::MainHand, true),
+        (play::InteractionHand::OffHand, true),
+    ] {
+        let mut scene = riptide_scene("weapon.mainhand");
+        if spinning {
+            riptide(&mut scene, play::InteractionHand::MainHand);
+        }
+        if hand == play::InteractionHand::OffHand {
+            scene.console(&format!(
+                "item replace entity Alpha weapon.offhand with minecraft:{spear}"
+            ));
+        } else {
+            switch_to_spear(&mut scene, spear);
+        }
+        scene.ticks(1);
+        let husk = charge_into_a_husk(&mut scene, hand);
+        let case = format!("{hand:?} {spinning}");
+        assert_eq!(
+            scene.state.players[&1].is_auto_spin_attack(),
+            spinning,
+            "{case}"
+        );
+        assert!(scene.state.mob_health(husk).unwrap() < 20.0, "{case}");
+        assert!(on_fire(&scene, husk), "{case}");
+    }
+}
+
+/// `ServerPlayer.getEnchantedDamage` reads `getWeaponItem`, the main hand: a charge from the
+/// off hand takes the main hand's damage enchantments.
+#[test]
+fn an_off_hand_charge_reads_the_main_hands_damage_enchantments() {
+    let health = |main_hand: &str| {
+        let mut scene = riptide_scene("weapon.mainhand");
+        scene.hold(1, stack("minecraft:stick"));
+        scene.console(&format!(
+            "item replace entity Alpha weapon.mainhand with minecraft:{main_hand}"
+        ));
+        scene.console("item replace entity Alpha weapon.offhand with minecraft:wooden_spear");
+        scene.ticks(1);
+        let husk = charge_into_a_husk(&mut scene, play::InteractionHand::OffHand);
+        scene.state.mob_health(husk).unwrap()
+    };
+    let plain = health("stick");
+    let sharp = health("stick[minecraft:enchantments={\"minecraft:sharpness\":5}]");
+    assert!(plain < 20.0, "{plain}");
+    assert!(plain - sharp > 2.5, "{plain} {sharp}");
+}

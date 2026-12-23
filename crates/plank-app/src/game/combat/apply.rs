@@ -194,7 +194,10 @@ impl ServerState {
             ),
             AttackEffect::SweepParticle { dx, dz } => self.sweep_particle(connection, dx, dz),
             AttackEffect::PostAttack { target, source } => {
-                self.post_attack(connection, target, &source);
+                let player = self.players.get(&connection);
+                if let Some(weapon) = player.map(super::super::player::Player::weapon_stack) {
+                    self.post_attack(connection, target, &source, &weapon);
+                }
             }
             AttackEffect::WeaponDamage { amount } => {
                 // `ItemStack.hurtEnemy`: the weapon's use, then its durability.
@@ -834,7 +837,7 @@ impl ServerState {
                     let victim_ref = EntityRef::Stored(id);
                     if self.hurt_mob(id, source, enchanted * strength).hurt {
                         self.knock_back(victim_ref, SWEEP_KNOCKBACK, x, z);
-                        self.post_attack(connection, victim_ref, source);
+                        self.post_attack(connection, victim_ref, source, &weapon);
                     }
                     continue;
                 }
@@ -859,7 +862,7 @@ impl ServerState {
             let outcome = self.hurt_with_outcome(victim_connection, source, enchanted * strength);
             if outcome.hurt {
                 self.knock_back(victim_ref, SWEEP_KNOCKBACK, x, z);
-                self.post_attack(connection, victim_ref, source);
+                self.post_attack(connection, victim_ref, source, &weapon);
             }
         }
     }
@@ -1019,8 +1022,9 @@ impl ServerState {
     }
 
     /// `doPostAttackEffects` for `target` hurt by `connection`'s attack: the victim's
-    /// equipment first (Thorns: damage to the attacker, the armor's durability), then the
-    /// attacker's weapon (Fire Aspect: the victim burns).
+    /// equipment first (Thorns: damage to the attacker, the armor's durability), then
+    /// `weapon`'s (Fire Aspect: the victim burns): `getWeaponItem` for an attack, the
+    /// stabbing hand's stack for a stab.
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per post-attack effect, players and mobs"
@@ -1030,6 +1034,7 @@ impl ServerState {
         connection: ConnectionId,
         target: EntityRef,
         source: &DamageSource,
+        weapon: &plank_items::ItemStack,
     ) {
         let (facts, equipment) = match target {
             EntityRef::Player(id) => {
@@ -1056,7 +1061,6 @@ impl ServerState {
             return;
         };
         let attacker_id = attacker.entity_id();
-        let weapon = attacker.weapon_stack();
         let victim_pos = facts.pos;
         // M10b B44: Wind Burst reads the attacker's fall distance and flight.
         let mut attacker_facts = EntityFacts::at(EntityRef::Player(attacker_id), attacker.pos());
@@ -1187,7 +1191,7 @@ impl ServerState {
                 );
             };
         plank_game::enchant::post_attack_streaming(
-            &weapon,
+            weapon,
             &equipment,
             Some(&facts),
             Some(&attacker_facts),
