@@ -149,7 +149,7 @@ pub struct LivingState {
     /// `autoSpinAttackItemStack`: the trident of the spin, the player's weapon until it ends
     /// (empty without a spin; not saved).
     pub spin_attack_item: plank_items::ItemStack,
-    /// The weapons' memory: Wind Burst's queued bursts, the kinetic charge's contacts (M10b
+    /// The weapons' memory: the kinetic charge's contacts (M10b
     /// B44, B46; not saved).
     pub weapons: crate::combat::attack::WeaponMemory,
     /// `isFallFlying`: gliding (shared flag bit 7, M10b B31; not saved: Paper's `FallFlying`

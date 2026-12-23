@@ -34,14 +34,10 @@ use crate::entity::EntityRef;
 use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
 use crate::util::mth::{cos, sin};
-use crate::world::explosion::ExplosionParams;
 
 /// What a player keeps for its weapons between ticks (M10b; not saved, as vanilla).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WeaponMemory {
-    /// Wind Burst's explosions waiting for the attacker's next living tick (B44, B52; run by
-    /// [`super::mace::explode_pending`]).
-    pub pending_explosions: Vec<ExplosionParams>,
     /// The kinetic charge's contact memory (`recentKineticEnemies`, B46).
     pub kinetic: super::spear::KineticMemory,
     /// The ticks a kinetic weapon has been used, when this tick's use tick passed its delay:

@@ -68,7 +68,7 @@
 //! * [`combat_mace`] (Attacker, Victim, Observer 2 blocks from the victim, Witness 4 blocks):
 //!   a mace on the ground; falls of 1.5 (crit only), 1.6, 3 and 5.5 (heavy, area push doubled),
 //!   a 5-block fall without a hit (fall damage) for contrast; Density V; Breach IV and a plain
-//!   mace against a diamond chestplate; Wind Burst I (the attacker's `explode` one tick later);
+//!   mace against a diamond chestplate; Wind Burst I (the attacker's `explode` inside the attack);
 //!   a smash on an airborne victim (`smash_air`).
 //! * [`combat_spears`] (Attacker, Victim, Observer; 1000 maximum health): STAB at victims whose
 //!   box is 1.8 / 2.0 / 4.6 / 4.7 blocks from the eye (and in the middle); `punch` before and
@@ -166,18 +166,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     // combat_mace
     KnownCombat {
         test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnlyContaining("motion Attacker (0,"),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PlankOnlyContaining("motion Attacker (0,"),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
         label: "fall 5 no hit*",
         fix: Fix::Varies("motion Attacker (0,"),
         why: FALL_TICKS,
@@ -187,12 +175,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         label: "wind burst 1 smash 3*",
         fix: Fix::Varies("r 3.5 blocks"),
         why: WIND_BURST_BLOCKS,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::Unordered("explode at "),
-        why: WIND_BURST_TICK,
     },
     KnownCombat {
         test: "combat_mace",
@@ -241,11 +223,9 @@ const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last st
 
 const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
-const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the motions go out after one travel tick (attacker (0, 1.10737, 0)). The travel's pushes between the pushed players match";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
-const WIND_BURST_TICK: &str = "varies between runs: the Wind Burst explodes at the attacker's next tick, which falls before or after the smash's last lines in real time (Paper put it before the damage indicator in one run, after it in another)";
 
 // =============================================================================================
 // Running both servers
@@ -1291,7 +1271,7 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     setup_ticks(s, &["clear Victim"], 6).await?;
     heal_ticks(s, &[A, V, O], 6).await?;
 
-    // Wind Burst I: the attacker's `explode` (radius 3.5, launched 1.2 up) one tick later.
+    // Wind Burst I: the attacker's `explode` (radius 3.5, launched 1.2 up), inside the attack.
     act(
         s,
         r,

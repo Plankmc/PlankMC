@@ -444,29 +444,89 @@ fn mace_smash_in_the_game_loop_s11() {
     assert_eq!(living.impulse.grace, 40);
 }
 
+/// The index of the first packet `P` in `messages`.
+fn first<P: plank_protocol::Packet + Decode>(messages: &[Outbound]) -> usize {
+    messages
+        .iter()
+        .position(|m| !decoded::<P>(std::slice::from_ref(m)).is_empty())
+        .expect("the packet was sent")
+}
+
+/// `Player.itemAttackInteraction`: `doPostAttackEffectsWithItemSource` runs Wind Burst's
+/// explosion inside the attack, after the smash (`hurtEnemy`) and before `postHurtEnemy` and
+/// `damageStatsAndHearts`; the pushed motions go out at the next tracker pass, which comes
+/// before the players' server travel.
 #[test]
-fn wind_burst_next_tick_at_attacker() {
-    let mut arena = smash(stack("minecraft:mace", &[("minecraft:wind_burst", 1)]), 3.0);
-    // Nothing explodes at packet time.
-    assert!(decoded::<Explode>(&arena.take(ATTACKER)).is_empty());
-    assert_eq!(
-        arena.state.players[&ATTACKER]
-            .living()
-            .weapons
-            .pending_explosions
-            .len(),
-        1
-    );
+fn wind_burst_explodes_inside_the_attack() {
+    let weapon = stack("minecraft:mace", &[("minecraft:wind_burst", 1)]);
+    let mut arena = Arena::new(weapon, 2.5);
+    arena
+        .state
+        .players
+        .get_mut(&ATTACKER)
+        .unwrap()
+        .living_mut()
+        .fall_distance = 3.0;
+    let ids = [ATTACKER, VICTIM, OBSERVER].map(|c| arena.id(c));
+    let before = [ATTACKER, VICTIM, OBSERVER].map(|c| arena.state.players[&c].vitals().body.motion);
+    arena.attack(ids[1]);
+
+    // At packet time: one `explode` for everyone, with its own push.
+    let sent = [ATTACKER, VICTIM, OBSERVER].map(|c| arena.take(c));
+    let pushes = [0, 1, 2].map(|i| {
+        let explosions = decoded::<Explode>(&sent[i]);
+        assert_eq!(explosions.len(), 1);
+        assert_eq!(explosions[0].radius, 3.5);
+        explosions[0].player_knockback.unwrap()
+    });
+    let near = |a: Vec3, b: Vec3| {
+        assert!(a.distance_squared(b) < 1e-5, "{a:?} != {b:?}");
+    };
+    near(pushes[0], Vec3::new(0.0, 1.2, 0.0));
+    near(pushes[1], Vec3::new(0.666, 0.5395, 0.0));
+    assert!(pushes[2].z > 0.3, "{pushes:?}");
+    // The smash's level event, then the burst, then the damage indicator.
+    let burst = first::<Explode>(&sent[0]);
+    assert!(first::<LevelEvent>(&sent[0]) < burst);
+    assert!(burst < first::<play::LevelParticles>(&sent[0]));
+    // `onExplosionHit` of a burst without a source entity keeps the smash's impact and
+    // spends the grace; `postHurtEnemy` follows with the fall reset.
+    let living = arena.state.players[&ATTACKER].living();
+    assert_eq!(living.impulse.grace, 0);
+    assert!(living.impulse.impact.is_some());
+    assert_eq!(living.fall_distance, 0.0);
+
+    // The next tick sends the motions as the burst left them, and no second burst.
     arena.ticks(1);
-    let explosions = decoded::<Explode>(&arena.take(ATTACKER));
-    assert_eq!(explosions.len(), 1);
-    let explosion = &explosions[0];
-    assert_eq!(explosion.radius, 3.5);
-    assert!((explosion.center.x - 0.5).abs() < 1e-9 && (explosion.center.z - 0.5).abs() < 1e-9);
-    // X2 S11: the attacker is launched 1.2 up by its own burst.
-    let knockback = explosion.player_knockback.unwrap();
-    assert!(knockback.y > 1.0, "{knockback:?}");
-    // The victim took only the smash.
+    let attacker = arena.take(ATTACKER);
+    assert!(decoded::<Explode>(&attacker).is_empty());
+    let observer = arena.take(OBSERVER);
+    let add = |a: Vec3, b: Vec3| Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z);
+    // The attacker: the smash sets its y to 0.01, the burst adds 1.2.
+    near(
+        *Arena::motions(&observer, ids[0]).last().unwrap(),
+        add(
+            Vec3::new(before[0].x, f64::from(0.01_f32), before[0].z),
+            pushes[0],
+        ),
+    );
+    near(
+        *Arena::motions(&observer, ids[1]).last().unwrap(),
+        add(before[1], pushes[1]),
+    );
+    // The motion the official server sends for the victim of this smash.
+    near(
+        *Arena::motions(&observer, ids[1]).last().unwrap(),
+        Vec3::new(0.666, 0.461, 0.0),
+    );
+    // The bystander: the smash's area push (0, 0.7, 1.05), then the burst.
+    near(
+        *Arena::motions(&attacker, ids[2]).last().unwrap(),
+        add(
+            add(before[2], Vec3::new(0.0, f64::from(0.7_f32), 1.05)),
+            pushes[2],
+        ),
+    );
     assert_eq!(arena.health(VICTIM), 2.0);
 }
 

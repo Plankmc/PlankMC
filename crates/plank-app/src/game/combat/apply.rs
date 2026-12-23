@@ -10,8 +10,8 @@
 //!
 //! M10b (design B43–B47): the mace's smash ([`AttackEffect::Smash`] resolved by
 //! `plank_game::combat::mace::hurt_enemy`: the attacker's motion and impulse, the smash
-//! sound, level event 2013, the area pushes), its fall reset, Wind Burst queued on the
-//! attacker from the post-attack effects; the spear's stab hits (`stab.rs`), their sounds,
+//! sound, level event 2013, the area pushes), its fall reset, Wind Burst's explosion from the
+//! post-attack effects; the spear's stab hits (`stab.rs`), their sounds,
 //! entity event 2 and Lunge's impulse; the jab's swing.
 //!
 //! D37's 2026-11-23 amendment: a hurt player's motion reaches its trackers twice over, through
@@ -1170,7 +1170,8 @@ impl ServerState {
                             }
                         }
                     }
-                    // B44: Wind Burst's burst, run from the attacker's next living tick.
+                    // Wind Burst's burst runs here, inside the attack, as `ExplodeEffect`
+                    // does: after the smash, before the weapon's wear and the fall reset.
                     PostAttackEffect::Explode {
                         target: affected,
                         effect,
@@ -1181,9 +1182,10 @@ impl ServerState {
                             _ => (EntityRef::Player(attacker_id), attacker_pos),
                         };
                         let params = effect.params(level, entity, pos);
-                        if let Some(player) = self.players.get_mut(&connection) {
-                            mace::queue_explosion(player.living_mut(), params);
-                        }
+                        plank_game::world::explosion::explode(&mut self.level_blocks(), params);
+                        // The sounds of the blocks it triggered, then the pushes and the
+                        // `explode` packets.
+                        self.flush_world_events();
                     }
                 }
                 *random = std::mem::replace(
