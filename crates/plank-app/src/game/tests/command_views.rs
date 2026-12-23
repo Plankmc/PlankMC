@@ -611,6 +611,7 @@ fn a_signs_later_lines_reach_a_clicker_its_first_line_moved() {
 /// resolved by a level's tick.
 #[test]
 fn a_text_display_loaded_by_a_tick_names_a_player_of_another_level() {
+    plank_mojang::testing::install_lang().expect("official server jar");
     let mut scene = Scene::new(true);
     let pos = ChunkPos::new(20, 20);
     let display = plank_nbt::Compound::new()
