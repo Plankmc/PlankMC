@@ -58,7 +58,12 @@ pub(crate) fn square(radius: i32) -> Vec<ChunkPos> {
 
 /// The saved entities of the loaded chunks carrying `tag`, after a `save-all flush`.
 pub(crate) async fn saved_with_tag(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<Compound>> {
-    let entities = lab.s.saved_entity_list(&square(2)).await?;
+    saved_with_tag_within(lab, tag, 2).await
+}
+
+/// [`saved_with_tag`] over the chunks within `radius` of the origin chunk.
+async fn saved_with_tag_within(lab: &mut Lab<'_>, tag: &str, radius: i32) -> Result<Vec<Compound>> {
+    let entities = lab.s.saved_entity_list(&square(radius)).await?;
     Ok(entities
         .into_iter()
         .filter(|e| entity_tags(e).split(',').any(|t| t == tag))
@@ -324,10 +329,15 @@ fn poi_professions_26_4() {
     });
 }
 
+/// A villager that walks for the whole profession scene can get far from its lectern, but it
+/// stops where entities stop ticking: at the simulation distance (4 chunks) around the player
+/// at the origin. Two chunks more than that are read.
+const WALK_RADIUS: i32 = 6;
+
 /// The profession data and the job-site memories of the villager carrying `tag`, one line
 /// each, in a fixed order.
 async fn poi_profession_lines(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<String>> {
-    let saved = saved_with_tag(lab, tag).await?;
+    let saved = saved_with_tag_within(lab, tag, WALK_RADIUS).await?;
     anyhow::ensure!(
         saved.len() == 1,
         "tag {tag}: {} villagers saved",
@@ -461,14 +471,24 @@ const FARMS: [(i32, i32); 8] = [
 ];
 /// The x centres of the two villager pens with a zombie, at z 42.
 const SCARES: [i32; 2] = [-22, 22];
+/// The top of a farm's glass wall. A farmer can climb its composter, a block high, in the
+/// corner of the pen: from there a wall two blocks high is one jump, and a farmer that got over
+/// it harvests nothing more. Measured with such walls: a third of the farms ended with at most
+/// two crops harvested, on the official server as on Plank (41 and 43 of 120), and in forty
+/// runs on Plank every one of those 110 farms had its farmer outside at the end. One run lost
+/// all eight farms like this. With a third block no farmer gets out.
+const FARM_WALL_TOP: i32 = -58;
+/// The top of a villager pen's glass wall.
+const SCARE_WALL_TOP: i32 = -59;
 /// The ticks the farmers work and the villagers are frightened.
 const WORK_TICKS: u32 = 4800;
 /// The crops the farms must have harvested together by then. Both limits come from the
-/// official server's own spread alone: over three runs it harvested 58, 21 and 37 crops and
-/// 8, 5 and 7 farmers still held their job site.
-const LEAST_HARVEST: u32 = 10;
+/// official server's own spread: with the walls of [`FARM_WALL_TOP`] it harvested 112, 119 and
+/// 108 crops and all eight farmers held their job site in each of three runs. The limit is
+/// about half of that.
+const LEAST_HARVEST: u32 = 60;
 /// The farmers that must still hold their job site by then.
-const LEAST_HOLDING: u32 = 4;
+const LEAST_HOLDING: u32 = 6;
 
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
@@ -478,18 +498,18 @@ fn farms_outside_the_activation_range() {
     });
 }
 
-/// A glass pen two blocks high around the 5 × 5 columns centred on `(x, z)`.
-fn pen(x: i32, z: i32) -> [String; 2] {
+/// A glass pen up to the layer `top` around the 5 × 5 columns centred on `(x, z)`.
+fn pen(x: i32, z: i32, top: i32) -> [String; 2] {
     [
         format!(
-            "fill {} -60 {} {} -59 {} minecraft:glass",
+            "fill {} -60 {} {} {top} {} minecraft:glass",
             x - 3,
             z - 3,
             x + 3,
             z + 3
         ),
         format!(
-            "fill {} -60 {} {} -59 {} minecraft:air",
+            "fill {} -60 {} {} {top} {} minecraft:air",
             x - 2,
             z - 2,
             x + 2,
@@ -513,7 +533,7 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
     // Work hours for the whole scenario.
     lab.cmd("time set 2000").await?;
     for (x, z) in FARMS {
-        for command in pen(x, z) {
+        for command in pen(x, z, FARM_WALL_TOP) {
             lab.cmd(&command).await?;
         }
         lab.cmd(&format!(
@@ -532,7 +552,7 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     }
     for x in SCARES {
-        for command in pen(x, 42) {
+        for command in pen(x, 42, SCARE_WALL_TOP) {
             lab.cmd(&command).await?;
         }
     }
@@ -595,8 +615,14 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
         let harvested = 24_u32.saturating_sub(answered_count(&ripe));
         total += harvested;
-        lab.out
-            .push(format!("{NOTE}farm {i}: {harvested} of 24 crops harvested"));
+        // Where the farmer ended up, for the reader of a red run.
+        let position = lab
+            .cmd(&format!("data get entity @e[tag=farm{i},limit=1] Pos"))
+            .await?;
+        lab.out.push(format!(
+            "{NOTE}farm {i}: {harvested} of 24 crops harvested, farmer at {}",
+            position.split("data: ").last().unwrap_or("?")
+        ));
     }
     lab.out.push(format!(
         "{NOTE}{total} crops harvested, {holding} farmers hold their job site"

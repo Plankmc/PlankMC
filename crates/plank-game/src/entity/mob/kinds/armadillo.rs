@@ -453,6 +453,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     };
     if item.name() == "minecraft:brush" && brush_off_scute(cx) {
+        cx.wear_held(16);
         return InteractionResult::Success(SwingSource::Client);
     }
     if is_scared(cx.mob()) {

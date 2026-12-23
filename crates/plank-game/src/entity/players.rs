@@ -204,6 +204,7 @@ pub struct SleepInfo {
 /// A connected player the level does not hold (M12 Q3): in another level, or out of every
 /// level (watching the end credits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "four independent facts")]
 pub struct PlayerElsewhere {
     /// `isAlive`: neither dead nor removed.
     pub alive: bool,
@@ -211,6 +212,9 @@ pub struct PlayerElsewhere {
     pub won_game: bool,
     /// `seenCredits`.
     pub seen_credits: bool,
+    /// Alive and on its way to another level, not there yet (the official server moves it
+    /// in one step).
+    pub changing_level: bool,
 }
 
 /// The entity phase's port to the players (B9); see the module documentation.

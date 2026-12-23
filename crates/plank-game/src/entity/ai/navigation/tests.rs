@@ -474,8 +474,13 @@ fn the_failure_throttle_after_10_failures() {
         assert!(!nav.move_to_entity(mob, target, 1.0));
         assert_eq!(nav.pathfind_failures, 11, "throttled, no search");
     });
-    world.set_game_time(40);
     world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+    // The 40 ticks are server ticks: they pass in a frozen game too.
+    world.context().entities.activation.set_server_tick(39);
+    with_mob(&mut world, id, |mob| {
+        assert!(!nav.move_to_entity(mob, target, 1.0));
+    });
+    world.context().entities.activation.set_server_tick(40);
     with_mob(&mut world, id, |mob| {
         assert!(nav.move_to_entity(mob, target, 1.0));
         assert_eq!(nav.pathfind_failures, 0);

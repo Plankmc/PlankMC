@@ -196,15 +196,12 @@ fn m11d_pr_a_landed_tamed_owned_parrot_toggles_sitting() {
     let result = run_interact(&mut world, &mut players, id, Hand::Main);
     assert_eq!(
         result,
-        InteractionResult::SuccessWithoutItem(SwingSource::Server),
+        InteractionResult::Success(SwingSource::Client),
         "the sitting toggle uses no item"
     );
     assert!(parrot_of(&world, id).tame.sitting);
     let result = run_interact(&mut world, &mut players, id, Hand::Main);
-    assert_eq!(
-        result,
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
-    );
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert!(!parrot_of(&world, id).tame.sitting);
 }
 

@@ -77,10 +77,14 @@ const PLAYER_HEIGHT: f64 = 1.8;
 const MAX_DEATH_EXPERIENCE: i32 = 100;
 
 impl Player {
-    /// The dead body was removed (`isRemoved` of a dead player), or the player watches the
-    /// end credits (M12 Q3): out of every tracker until the respawn, and no living tick runs.
+    /// The dead body was removed (`isRemoved` of a dead player), the player watches the end
+    /// credits (M12 Q3), or its exit from the end waits for chunks
+    /// (`player::respawn_hold`): out of every tracker until it is placed again, and no living
+    /// tick runs.
     pub(in crate::game) fn body_removed(&self) -> bool {
-        (self.living.dead && self.living.death_time >= 20) || self.won_game
+        (self.living.dead && self.living.death_time >= 20)
+            || self.won_game
+            || self.awaiting_exit.is_some()
     }
 
     /// `isDeadOrDying`.
@@ -169,6 +173,9 @@ impl ServerState {
             player.living.dead = true;
             // `ServerPlayer.die` resets TIME_SINCE_REST.
             player.rest.reset();
+        }
+        if let Some(uuid) = self.players.get(&connection).map(Player::uuid) {
+            self.leash_holder_gone(uuid);
         }
         self.reset_stat(connection, StatKey::custom(custom::TIME_SINCE_REST));
         self.reset_stat(connection, StatKey::custom(custom::TIME_SINCE_DEATH));

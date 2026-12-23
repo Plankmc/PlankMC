@@ -35,6 +35,8 @@ use crate::game::inventory::encode_stack;
 use crate::game::tests::{Channel, Recorder, pump, state_with};
 use crate::game::{Inbound, ServerState};
 
+mod mount_screen;
+
 const ALEX: ConnectionId = 1;
 const BOB: ConnectionId = 2;
 

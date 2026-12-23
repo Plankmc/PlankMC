@@ -268,6 +268,21 @@ fn the_spawn_stride_is_coprime_to_the_area() {
     assert_eq!(coprime(9), 8);
 }
 
+/// A walk that uses up its attempts ends with the height fix-up at the spawn, which reads the
+/// spawn column: its chunk is waited for too.
+#[test]
+fn an_exhausted_walk_reads_the_spawn_chunk() {
+    let mut world = MemoryWorld::new();
+    let spawn = BlockPos::new(0, -50, 0);
+    // Radius 100 from start 0: 1024 attempts stay more than 10 blocks north of the spawn.
+    assert_eq!(world_spawn_unloaded_chunk(&world, spawn, 100, 0), None);
+    world.unload(spawn.chunk());
+    assert_eq!(
+        world_spawn_unloaded_chunk(&world, spawn, 100, 0),
+        Some(spawn.chunk())
+    );
+}
+
 /// `fixupSpawnHeight`: out of the solid block the spawn sits in, down to the floor, and
 /// liquid counts as collision on the way down.
 #[test]

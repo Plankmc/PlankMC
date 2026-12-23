@@ -24,6 +24,8 @@ mod debug_level;
 mod dimension;
 /// The end's dragon fight without the dragon (M12, D3).
 mod end;
+/// Leaving the end towards a respawn position in unloaded chunks.
+mod end_exit;
 /// The shared game event helpers: the player post and the capture.
 mod game_events_helpers;
 /// Game events posted for interactions, containers and leashes.
@@ -32,8 +34,12 @@ mod game_events_interact;
 mod game_events_items;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
+/// Items used by hand through the real use packets.
+mod hand_use;
 /// The `set_jigsaw_block` packet (jigsaw blocks).
 mod jigsaw_blocks;
+/// A leash whose holder leaves, dies or changes dimension.
+mod leash_holder;
 /// The nether and the end beside the overworld (M12).
 pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).

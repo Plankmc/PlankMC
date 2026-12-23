@@ -915,13 +915,15 @@ impl ServerState {
         let away = &mut self.block_changes.context.away_players;
         let mut count = 0;
         for (connection, player) in self.players.iter().chain(self.levels.away.iter()) {
-            if player.level() == level || player.is_disconnected() {
+            // Still a player of the server while it waits for its exit from this level.
+            if (player.level() == level && !player.awaiting_exit()) || player.is_disconnected() {
                 continue;
             }
-            let sneaking = self.tracking.is_crouching(*connection);
+            let crouching = self.tracking.is_crouching(*connection);
+            let sneaking = self.tracking.is_holding_shift(*connection);
             let height = if player.in_low_pose() {
                 LOW_HEIGHT
-            } else if sneaking {
+            } else if crouching {
                 CROUCHING_HEIGHT
             } else {
                 PLAYER_HEIGHT
@@ -989,7 +991,7 @@ impl ServerState {
         let obstacles: Vec<Aabb> = self
             .players
             .values()
-            .filter(|p| p.level() == level && !p.is_spectator())
+            .filter(|p| p.level() == level && !p.is_spectator() && !p.awaiting_exit())
             .map(|p| {
                 let pos = p.pos();
                 [
@@ -1101,7 +1103,8 @@ fn player_snapshot(
         connections
             .into_iter()
             .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
-            .filter(|(_, player)| player.level() == level)
+            // A player waiting for its exit from the end is gone from it.
+            .filter(|(_, player)| player.level() == level && !player.awaiting_exit())
             .map(|(connection, player)| {
                 let feet = player.pos();
                 let crouching = tracking.is_crouching(connection);
@@ -1148,7 +1151,7 @@ fn player_snapshot(
                     // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                     alive: !player.is_dead(),
                     invulnerable_time: player.living().invulnerable_time,
-                    sneaking: crouching,
+                    sneaking: tracking.is_holding_shift(connection),
                     creative_flying: game_mode == plank_types::GameMode::Creative
                         && player.is_flying(),
                     spectator: player.is_spectator(),
@@ -1192,7 +1195,7 @@ pub(crate) fn player_snapshot_full(
     connections
         .into_iter()
         .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
-        .filter(|(_, player)| player.level() == level)
+        .filter(|(_, player)| player.level() == level && !player.awaiting_exit())
         .map(|(connection, player)| {
             let feet = player.pos();
             let crouching = tracking.is_crouching(connection);
@@ -1240,7 +1243,7 @@ pub(crate) fn player_snapshot_full(
                 // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                 alive: !player.is_dead(),
                 invulnerable_time: player.living().invulnerable_time,
-                sneaking: crouching,
+                sneaking: tracking.is_holding_shift(connection),
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.facts_on_ground(),

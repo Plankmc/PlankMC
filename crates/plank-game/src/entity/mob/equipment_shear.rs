@@ -112,6 +112,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
         if crate::enchant::prevents_armor_change(&stack) && !creative {
             continue;
         }
+        cx.wear_held(1);
         shear_item(cx, player, slot, &stack, &equippable);
         return true;
     }

@@ -1050,7 +1050,7 @@ impl ServerState {
         // The creative drop throttles (M7).
         self.tick_items();
         // (b)–(d) The domain entity phase over the store: all of it while the game runs
-        // normally, else only what carries a player.
+        // normally, else only what carries a player (and the activation boxes).
         let runs = self.tick_rate.runs_normally();
         let riders: Vec<(i32, i32)> = if runs {
             Vec::new()
@@ -1061,31 +1061,27 @@ impl ServerState {
                 .filter_map(|p| Some((p.entity_id(), p.vehicle()?)))
                 .collect()
         };
-        let mut held = Vec::new();
         // The entities that tick in a frozen game; `None` while all of them do.
         let mut ridden = (!runs).then(BTreeSet::new);
-        if runs || !riders.is_empty() {
-            // Portal journeys waiting in this level hold their traveller unticked in the
-            // source (see `portal::Journeys::held_travellers`).
-            let held_travellers = self.levels.journeys.held_travellers(self.world.level);
-            self.block_changes
-                .context
-                .entities
-                .set_frozen(held_travellers);
-            // M10b (B9): the players' port beside the level's blocks.
-            let (mut world, mut players) = self.entity_phase_parts();
-            if runs {
-                level::entities(&mut world, &mut players);
-            } else {
-                ridden = Some(level::ridden_entities(&mut world, &mut players, &riders));
-            }
-            // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
-            // the player port is held.
-            plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
-            // The frozen set is replaced at the next phase's start (without a rider a
-            // frozen game tick runs no entity phase, so a stale set is inert meanwhile).
-            held = std::mem::take(&mut players.held);
+        // Portal journeys waiting in this level hold their traveller unticked in the
+        // source (see `portal::Journeys::held_travellers`).
+        let held_travellers = self.levels.journeys.held_travellers(self.world.level);
+        self.block_changes
+            .context
+            .entities
+            .set_frozen(held_travellers);
+        // M10b (B9): the players' port beside the level's blocks.
+        let (mut world, mut players) = self.entity_phase_parts();
+        if runs {
+            level::entities(&mut world, &mut players);
+        } else {
+            ridden = Some(level::ridden_entities(&mut world, &mut players, &riders));
         }
+        // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
+        // the player port is held.
+        plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
+        // The frozen set is replaced at the next phase's start.
+        let held = std::mem::take(&mut players.held);
         // The port held the events behind a shield-blocked hurt's flush marker: the
         // server flushes the awards queued so far first, then sends them, still before
         // drain 2b's packets of the phase.
@@ -1257,17 +1253,26 @@ impl ServerState {
     /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
     /// `Ready` join it with fresh entity ids and pair at once (D9).
     fn entity_lifecycle(&mut self) {
+        let mut unloaded = FxHashSet::default();
         for pos in std::mem::take(&mut self.world.chunks.items.unloaded_chunks) {
             let store = &mut self.block_changes.context.entities;
             let gone = store.unload_chunk(pos);
             store.set_chunk_level(pos, Visibility::Hidden);
             for entity in gone {
+                unloaded.insert(entity.base.uuid);
                 let id = entity.id();
                 self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, &mut self.players);
                 // The frame's map markers go with it, as on every removal.
                 self.forget_frame_markers(id);
             }
+        }
+        // What a mob that left with its chunk held and stayed loaded drops its lead.
+        if !unloaded.is_empty() {
+            plank_game::entity::mob::leash::holders_gone(
+                &mut self.block_changes.context.entities,
+                &unloaded,
+            );
         }
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
             let record = self.redecode_mob(record);
@@ -2381,6 +2386,17 @@ pub(crate) fn mob_resync_packets(context: &plank_game::world::WorldContext, id: 
     packets
 }
 
+/// `set_equipment` of every slot of the mob `id`.
+pub(crate) fn mob_all_equipment_packet(
+    context: &plank_game::world::WorldContext,
+    id: i32,
+) -> Option<Bytes> {
+    match &context.entities.get(id)?.kind {
+        EntityKind::Mob(mob) => mob_view::all_equipment(id, mob),
+        _ => None,
+    }
+}
+
 /// `Entity.getDisplayName`: the name (`Entity.getName`) with the entity's hover
 /// (`show_entity`) and its UUID as the insertion (no teams, D4).
 fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextComponent {
@@ -2404,6 +2420,8 @@ mod tests_leash;
 mod tests_m10;
 #[cfg(test)]
 mod tests_m11a;
+#[cfg(test)]
+mod tests_mob_items;
 #[cfg(test)]
 mod tests_mount;
 #[cfg(test)]

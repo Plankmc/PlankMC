@@ -95,6 +95,15 @@ pub struct LeashData {
     /// `delayedLeashInfo` being replaced by a live holder): runtime only, never saved, so a
     /// load starts unresolved and restores its holder.
     resolved: bool,
+    /// The holder left its level for good while this entity was loaded (a player that quit,
+    /// died or respawned, a mob that unloaded or changed dimension): the next leash tick cuts
+    /// the leash, even when an entity of the same UUID is back (vanilla keeps the removed
+    /// object as the holder). Runtime only, never saved: a saved entity relinks by UUID.
+    holder_gone: bool,
+    /// The holding player is a spectator: the next leash tick cuts the leash, unless the
+    /// player left spectator before it (vanilla asks the holder's state at that tick only).
+    /// Runtime only.
+    holder_spectator: bool,
 }
 
 impl LeashData {
@@ -105,7 +114,25 @@ impl LeashData {
             raw: None,
             angular_momentum: 0.0,
             resolved: true,
+            holder_gone: false,
+            holder_spectator: false,
         }
+    }
+
+    /// Whether the next leash tick has to cut the leash: the live holder is gone for good or
+    /// is a spectator.
+    pub const fn is_holder_lost(&self) -> bool {
+        self.holder_gone || self.holder_spectator
+    }
+
+    /// Records that the live holder is gone for good; the next leash tick cuts the leash.
+    pub fn mark_holder_gone(&mut self) {
+        self.holder_gone = true;
+    }
+
+    /// Records that the holding player became a spectator, or stopped being one.
+    pub fn set_holder_spectator(&mut self, spectator: bool) {
+        self.holder_spectator = spectator;
     }
 
     /// Whether the holder was resolved since the data was read (`delayedLeashInfo` is gone).
@@ -141,6 +168,8 @@ impl LeashData {
             raw: Some(tag.clone()),
             angular_momentum: 0.0,
             resolved: false,
+            holder_gone: false,
+            holder_spectator: false,
         }
     }
 
@@ -189,6 +218,8 @@ impl LeashData {
     pub fn set_holder(&mut self, holder: Option<Holder>) {
         self.holder = holder;
         self.resolved = holder.is_some();
+        self.holder_gone = false;
+        self.holder_spectator = false;
     }
 
     /// The tag to store: the stored tag when the holder did not change, the canonical

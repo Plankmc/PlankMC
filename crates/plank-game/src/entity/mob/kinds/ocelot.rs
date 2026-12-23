@@ -94,6 +94,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, used_hand: Hand) -> Interac
     if crate::entity::ai::goal::target::dist_sqr(cx.base().pos, visitor_facts.feet) >= 9.0 {
         return InteractionResult::Pass;
     }
+    cx.use_player_item();
     // One roll in three, drawn only now that every guard passed: zero wins the trust.
     let won_trust = cx.e().next_int(3) == 0;
     if won_trust {

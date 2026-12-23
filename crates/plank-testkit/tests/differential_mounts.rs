@@ -6,10 +6,14 @@
 //! Alpha received, normalised), and the texts must be equal. Anything a random decides is
 //! masked.
 //!
+//! * [`mount_screen_two_viewers`]: two players hold a horse's screen open; one takes the armour
+//!   out, leaves and shears the saddle off while the other's screen stays open, clicks and
+//!   closes. The equipment, both inventories and the ground must agree.
 //! * [`mount_pig`]: a saddled pig entered, boosted with a carrot on a stick, left by teleport.
 //! * [`mount_horse_jump`]: a saddled horse entered, its jump bar charged and released.
 //! * [`mount_throw_down`]: a snowball thrown from a horse passes the horse.
 //! * [`mount_camel_dash`]: a saddled camel entered, its dash charged.
+//! * [`mount_camel_grazing`]: a grazing camel entered.
 //! * [`rootvehicle_round_trip`]: a player riding a pig logs out on Paper; Plank loads the same
 //!   world, reattaches the pig and logs out; Paper reads Plank's save and reattaches again. No
 //!   vehicle is duplicated in the world. The `RootVehicle` compound's `Attach` is the UUID of
@@ -35,16 +39,20 @@ use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
 use plank_nbt::Compound;
 use plank_protocol::packets::play::block::InteractionHand;
+use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
-    ClientTickEnd, MovePlayerPos, UseItem, input_flags, move_flags, player_command_action,
+    ClientTickEnd, ContainerClick, Interact, MovePlayerPos, PlayerInput, ServerboundContainerClose,
+    UseItem, input_flags, move_flags, player_command_action,
 };
-use plank_protocol::types::VarInt;
-use plank_testkit::tick_cases::{Kind, TickScript, TickServer};
-use plank_types::{ChunkPos, offline_uuid};
+use plank_protocol::types::{HashedStack, LpVec3, VarInt};
+use plank_testkit::tick_cases::{
+    Kind, RenderExtras, RenderOptions, TickScript, TickServer, render_with,
+};
+use plank_types::{ChunkPos, Vec3, offline_uuid};
 
 use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
-    is_pickup, mask, setup,
+    is_pickup, mask, no_graze_floor, setup,
 };
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
@@ -189,6 +197,149 @@ async fn saddle_shear_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Bravo uses the main hand on `target`, recorded as an action.
+async fn bravo_interact(lab: &mut Lab<'_>, label: &str, target: &str, sneak: bool) -> Result<()> {
+    let id = lab.entity_id(target)?;
+    let marks = lab.s.begin();
+    lab.s
+        .session(BRAVO)?
+        .send(&Interact {
+            entity_id: VarInt(id),
+            hand: InteractionHand::MainHand,
+            location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+            using_secondary_action: sneak,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// `name` clicks slot `slot` of the first container window. The state id is stale on purpose:
+/// both servers then answer with the whole menu.
+async fn click_mount_slot(
+    lab: &mut Lab<'_>,
+    name: &str,
+    label: &str,
+    slot: i16,
+    input: ClickType,
+) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(name)?
+        .send(&ContainerClick {
+            container_id: VarInt(1),
+            state_id: VarInt(0),
+            slot,
+            button: 0,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+async fn close_mount_screen(lab: &mut Lab<'_>, name: &str, label: &str) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(name)?
+        .send(&ServerboundContainerClose {
+            container_id: VarInt(1),
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The lines of a mount screen: its slots, the carried stack and its closing.
+fn mount_menu_line(l: &str) -> Option<String> {
+    ["content w1", "slot w1", "close w1", "cursor "]
+        .iter()
+        .any(|start| l.starts_with(start))
+        .then(|| l.to_owned())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_screen_two_viewers() {
+    differential_two_players("mounts_screen_two_viewers", |lab| {
+        Box::pin(screen_two_viewers_body(lab))
+    });
+}
+
+async fn screen_two_viewers_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 2.5 -60 2.5 180 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let horse = lab
+        .summon(
+            "horse",
+            "horse",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Tame:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1},body:{id:\"minecraft:iron_horse_armor\",count:1}}}",
+        )
+        .await?;
+    lab.cmd("give Bravo minecraft:shears 1").await?;
+    lab.steps("settle", 2).await?;
+    lab.interact_sneak("alpha opens", &horse).await?;
+    bravo_interact(lab, "bravo opens", &horse, true).await?;
+    lab.steps("both open", 2).await?;
+    click_mount_slot(
+        lab,
+        BRAVO,
+        "bravo takes the armour",
+        1,
+        ClickType::QuickMove,
+    )
+    .await?;
+    lab.steps("armour taken", 2).await?;
+    close_mount_screen(lab, BRAVO, "bravo closes").await?;
+    // Bravo lets go of the sneak key and stands up before using the shears.
+    lab.s
+        .session(BRAVO)?
+        .send(&PlayerInput { flags: 0 })
+        .await?;
+    lab.steps("bravo stands", 2).await?;
+    bravo_interact(lab, "bravo shears", &horse, false).await?;
+    lab.steps("saddle sheared", 3).await?;
+    click_mount_slot(lab, ALPHA, "alpha clicks the saddle", 0, ClickType::Pickup).await?;
+    click_mount_slot(lab, ALPHA, "alpha shift-clicks", 0, ClickType::QuickMove).await?;
+    close_mount_screen(lab, ALPHA, "alpha closes").await?;
+    lab.steps("closed", 3).await?;
+    lab.out.push("## Alpha's screen".to_owned());
+    for player in lab.s.players() {
+        if player.name == ALPHA {
+            let lines = render_with(
+                &player.session.trace().packets,
+                RenderOptions::default(),
+                RenderExtras::MENUS,
+            );
+            lab.out
+                .extend(lines.iter().filter_map(|l| mount_menu_line(l)));
+        }
+    }
+    for command in [
+        "data get entity @e[tag=m,limit=1] equipment",
+        "clear Alpha minecraft:saddle 0",
+        "clear Alpha minecraft:iron_horse_armor 0",
+        "clear Bravo minecraft:saddle 0",
+        "clear Bravo minecraft:iron_horse_armor 0",
+        "execute if entity @e[type=item]",
+    ] {
+        let answer = lab.cmd(command).await?;
+        lab.out.push(format!("{command} -> {answer}"));
+    }
+    Ok(())
+}
+
 /// A zombie rides a baby pig: the seat is the piglet's baby passenger point (0.5), not
 /// the adult pig's, so the rider's `Pos` sits 0.2 below the piglet's feet (0.5 less the
 /// zombie's own 0.7 vehicle point) on both servers.
@@ -288,6 +439,8 @@ async fn horse_body(lab: &mut Lab<'_>) -> Result<()> {
     horse_nbt.push_str(",equipment:{saddle:{id:\"minecraft:saddle\",count:1}}");
     horse_nbt.push_str(",attributes:[{id:\"minecraft:jump_strength\",base:1.0}]");
     horse_nbt.push('}');
+    // No grass below: a grazing draw of either server alone would resend the flags byte.
+    no_graze_floor(lab, "horse", [2.5, -60.0, 0.5]).await?;
     let horse = lab
         .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
         .await?;
@@ -374,6 +527,9 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
         "difficulty normal",
     ])
     .await?;
+    // On grass a camel starts to graze by a draw of each server's own (1 in 300 a tick), and
+    // mounting it then resends its flags byte (index 18) on that server alone.
+    no_graze_floor(lab, "camel", [2.5, -60.0, 0.5]).await?;
     let camel = lab
         .summon(
             "camel",
@@ -392,6 +548,47 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("dash", 10).await?;
     lab.input(0).await?;
     lab.window("a camel dash charged", from, Style::QUIET, &camel_line);
+    Ok(())
+}
+
+/// A grazing camel is mounted: the meal ends and its flags byte goes out again.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_camel_grazing() {
+    differential("mounts_camel_grazing", |lab| {
+        Box::pin(camel_grazing_body(lab))
+    });
+}
+
+async fn camel_grazing_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    no_graze_floor(lab, "camel", [2.5, -60.0, 0.5]).await?;
+    let camel = lab
+        .summon(
+            "camel",
+            "camel",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,EatingHaystack:1b}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("mount", &camel).await?;
+    lab.steps("mounted", 3).await?;
+    // Two traces without the flags byte would agree and prove nothing.
+    lab.require_lines(from, "the camel's flags byte at the mount", |l| {
+        l.starts_with("entity_data ")
+            && l.split(' ').nth(1) == Some(camel.as_str())
+            && (l.contains("[18=") || l.contains(" 18="))
+    })?;
+    lab.window("a grazing camel mounted", from, Style::QUIET, &camel_line);
     Ok(())
 }
 

@@ -50,7 +50,10 @@ fn mob_pushable(world: &dyn BlockWorld, id: i32) -> Option<Vec3> {
 }
 
 /// [`mob_pushable`] of a record already read.
-fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Option<Vec3> {
+pub(crate) fn record_pushable(
+    world: &dyn BlockWorld,
+    entity: &crate::entity::Entity,
+) -> Option<Vec3> {
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };

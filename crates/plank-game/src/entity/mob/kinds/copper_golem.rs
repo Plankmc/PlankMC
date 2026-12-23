@@ -450,8 +450,7 @@ pub fn ready_for_shearing(mob: &Mob) -> bool {
     !antenna.is_air() && super::cow::item_tagged(antenna, "minecraft:shearable_from_copper_golem")
 }
 
-/// `mobInteract` (see the module documentation). The caller consumes and damages the hand
-/// item of a consuming result.
+/// `mobInteract` (see the module documentation).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
@@ -475,6 +474,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         shear(cx, crate::world::events::SoundSource::Players);
         cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
+        cx.wear_held(1);
         return InteractionResult::Success(SwingSource::Client);
     }
     // Honeycomb waxes it.
@@ -510,6 +510,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 });
         }
         set_next_weather_age(cx, IGNORE_WEATHERING_TICK);
+        cx.use_player_item();
         return InteractionResult::Success(SwingSource::Server);
     }
     // An axe un-waxes it, or scrapes one stage off.
@@ -518,6 +519,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             play_sound_at(cx, "minecraft:item.axe.wax_off");
             level_event_at_golem(cx, 3004);
             set_next_weather_age(cx, UNSET_WEATHERING_TICK);
+            cx.wear_held(1);
             return InteractionResult::Success(SwingSource::Server);
         }
         let state = weather_state(cx.mob());
@@ -526,6 +528,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             level_event_at_golem(cx, 3005);
             set_next_weather_age(cx, UNSET_WEATHERING_TICK);
             set_weather_state(cx, state.previous());
+            cx.wear_held(1);
             return InteractionResult::Success(SwingSource::Server);
         }
     }

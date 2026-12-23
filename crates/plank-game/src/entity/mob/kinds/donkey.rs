@@ -190,15 +190,16 @@ pub fn interact(
     crate::entity::mob::kinds::horse::interact(cx, player, hand)
 }
 
-/// The chest branch of the interaction: `Some` when a chest was equipped (the caller consumes
-/// the item), `None` when the abstract horse's rules apply instead.
+/// The chest branch of the interaction: `Some` when a chest was equipped, `None` when the
+/// abstract horse's rules apply instead.
 fn chest_use(
     cx: &mut super::super::MobCtx<'_>,
     player: i32,
     hand: crate::interaction::place_context::Hand,
 ) -> Option<crate::interaction::use_on::InteractionResult> {
     use crate::interaction::use_on::{InteractionResult, SwingSource};
-    if cx.base().vehicle.is_some() || cx.mob().is_baby() {
+    // `isVehicle`: carrying a rider.
+    if !cx.base().passenger_ids.is_empty() {
         return None;
     }
     let sneaking = cx
@@ -208,7 +209,20 @@ fn chest_use(
         .find(|facts| facts.entity_id == player)
         .is_some_and(|facts| facts.sneaking);
     let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
-    if tamed && sneaking {
+    let baby = cx.mob().is_baby();
+    if tamed && sneaking && !baby {
+        return None;
+    }
+    // A foal whose player holds a golden dandelion in either hand goes to the `Animal`
+    // rules.
+    let golden =
+        super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|facts| {
+            facts
+                .hands
+                .iter()
+                .any(|held| held.name() == "minecraft:golden_dandelion")
+        });
+    if baby && golden {
         return None;
     }
     let item = super::cow::hand_item(cx, player, hand)?;
@@ -222,6 +236,7 @@ fn chest_use(
         return None;
     }
     abstract_chested_horse::equip_chest(cx, item);
+    cx.consume_held();
     Some(InteractionResult::Success(SwingSource::Server))
 }
 

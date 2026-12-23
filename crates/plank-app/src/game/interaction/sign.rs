@@ -13,17 +13,11 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{SignSide, SignUpdate};
 use tracing::warn;
 
-use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, within_block_interaction_range,
-};
-use plank_types::GameMode;
+use plank_game::interaction::rules::within_block_interaction_range;
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
 use super::super::broadcast::block_entity_packet;
-
-/// The creative mode bonus of `block_interaction_range`.
-const CREATIVE_RANGE_BONUS: f64 = 0.5;
 
 /// Paper resends a refused sign to players closer than this (blocks).
 const REFUSED_RESEND_RANGE: f64 = 32.0;
@@ -109,12 +103,12 @@ impl ServerState {
                 .iter()
                 .find(|player| player.uuid == editor)
                 .is_some_and(|player| {
-                    let range = if player.game_mode == GameMode::Creative {
-                        DEFAULT_BLOCK_INTERACTION_RANGE + CREATIVE_RANGE_BONUS
-                    } else {
-                        DEFAULT_BLOCK_INTERACTION_RANGE
-                    };
-                    within_block_interaction_range(player.eyes, pos, range, 4.0)
+                    within_block_interaction_range(
+                        player.eyes,
+                        pos,
+                        player.block_interaction_range,
+                        4.0,
+                    )
                 })
         });
     }

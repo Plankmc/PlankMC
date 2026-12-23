@@ -64,6 +64,7 @@ pub(in crate::game) use dimension::QueuedLevelWork;
     reason = "M12: the API cross-level `/tp` and the portals call"
 )]
 pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
+pub(in crate::game) use respawn_hold::RespawnReadiness;
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -74,6 +75,12 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const WIN_GAME: u8 = 4;
 /// Smallest view distance vanilla uses for chunk tracking.
 const MIN_VIEW_DISTANCE: u8 = 2;
+
+/// What a player waiting for its exit from the end keeps for later.
+struct ExitWait {
+    cooldown: i32,
+    seen: Vec<i32>,
+}
 
 /// One player in the game.
 #[allow(clippy::struct_excessive_bools)] // independent connection and stored flags
@@ -139,6 +146,8 @@ pub(crate) struct Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
     /// until the client asks to respawn.
     won_game: bool,
+    /// Set while the exit from the end waits for chunks (`respawn_hold`).
+    awaiting_exit: Option<ExitWait>,
     /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
     /// player itself. Not saved.
     camera: Option<i32>,
@@ -332,6 +341,7 @@ impl Player {
                 .and_then(|raw| raw.boolean("seenCredits"))
                 .unwrap_or(false),
             won_game: false,
+            awaiting_exit: None,
             camera: None,
             saved_dead: spawn.saved_dead,
             persistence: spawn.persistence,
@@ -685,6 +695,49 @@ impl Player {
     /// Whether the server kicked the player.
     pub(in crate::game) fn was_kicked(&self) -> bool {
         self.kicked
+    }
+
+    /// Sets the disconnected mark and returns what it was, for work that has to treat a
+    /// leaving player as present.
+    pub(in crate::game) fn swap_disconnected(&mut self, disconnected: bool) -> bool {
+        std::mem::replace(&mut self.disconnected, disconnected)
+    }
+
+    /// Whether the exit from the end waits for chunks.
+    pub(in crate::game) fn awaiting_exit(&self) -> bool {
+        self.awaiting_exit.is_some()
+    }
+
+    /// The exit from the end starts to wait: the player floats no longer, and its portal
+    /// cooldown is put aside, so a quit or a stop now saves a player that the portal takes
+    /// again at once. `seen` are the entities its client still shows.
+    pub(in crate::game) fn await_exit(&mut self, seen: Vec<i32>) {
+        if self.awaiting_exit.is_none() {
+            self.awaiting_exit = Some(ExitWait {
+                cooldown: std::mem::take(&mut self.portal_cooldown),
+                seen,
+            });
+            self.movement.stop_floating();
+        }
+    }
+
+    /// The wait is over; the portal cooldown is back. Returns the entities the client still
+    /// shows, which it has to be told to remove.
+    pub(in crate::game) fn end_exit_wait(&mut self) -> Vec<i32> {
+        self.awaiting_exit.take().map_or_else(Vec::new, |wait| {
+            self.portal_cooldown = wait.cooldown;
+            wait.seen
+        })
+    }
+
+    /// What the client of a player back in its level may have changed on its own while its
+    /// packets were dropped: the inventory, the held slot and the abilities.
+    pub(in crate::game) fn resend_after_wait(&mut self) {
+        self.send_inventory_menu();
+        self.send(&plank_protocol::packets::play::SetHeldSlot {
+            slot: VarInt(i32::from(self.inventory.items.selected())),
+        });
+        self.send_abilities();
     }
 
     /// The portal cooldown and process (M12 Q2, `game::portal`).

@@ -450,7 +450,9 @@ impl PlayerPort for GamePlayers<'_> {
             .chain(self.away.values())
             .find(|p| p.uuid().as_u128() == uuid && !p.is_disconnected())?;
         Some(PlayerElsewhere {
-            alive: !p.is_dead() && !p.body_removed(),
+            // A player waiting for its exit from the end lives and is changing level.
+            alive: !p.is_dead() && (!p.body_removed() || p.awaiting_exit()),
+            changing_level: p.awaiting_exit(),
             won_game: p.won_game(),
             seen_credits: p.seen_credits(),
         })
