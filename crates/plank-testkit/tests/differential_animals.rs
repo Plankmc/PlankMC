@@ -1155,14 +1155,14 @@ async fn require(lab: &mut Lab<'_>, label: &str, condition: &str) -> Result<()> 
     Ok(())
 }
 
-/// A copper golem puts an ingot into a double trapped chest: the signal of both halves holds
-/// for as long as the golem has the chest open, past the first opener recheck.
+/// A copper golem carries an ingot to a double trapped chest: the signal of both halves holds
+/// for as long as the golem has the chest open, past the first opener recheck, and the two
+/// halves are one container, the right one first. The second golem is refused for the
+/// cobblestone in the half it does not walk to.
 async fn golem_chest_body(lab: &mut Lab<'_>) -> Result<()> {
     loot_preamble(lab).await?;
     lab.cmds(&[
         "tp Alpha 4.5 -60 9.5 180 0",
-        "setblock 4 -60 4 minecraft:trapped_chest[facing=north,type=left]",
-        "setblock 5 -60 4 minecraft:trapped_chest[facing=north,type=right]",
         "setblock 3 -60 4 minecraft:redstone_wire",
         "setblock 6 -60 4 minecraft:redstone_wire",
         // A pen beside the chest, so that the golem stays in reach while it rests.
@@ -1173,9 +1173,28 @@ async fn golem_chest_body(lab: &mut Lab<'_>) -> Result<()> {
         "fill 4 -60 2 4 -59 2 minecraft:glass",
     ])
     .await?;
-    lab.steps("settle", 2).await?;
+    golem_visit(lab, "into an empty chest", "").await?;
+    golem_visit(
+        lab,
+        "beside cobblestone",
+        "{Items:[{Slot:0b,id:\"minecraft:cobblestone\",count:3}]}",
+    )
+    .await
+}
+
+/// One golem with an ingot visits the double chest whose right half holds `right`.
+async fn golem_visit(lab: &mut Lab<'_>, visit: &str, right: &str) -> Result<()> {
+    let right = format!("setblock 5 -60 4 minecraft:trapped_chest[facing=north,type=right]{right}");
+    lab.cmds(&[
+        "setblock 4 -60 4 minecraft:air",
+        "setblock 5 -60 4 minecraft:air",
+        &right,
+        "setblock 4 -60 4 minecraft:trapped_chest[facing=north,type=left]",
+    ])
+    .await?;
+    lab.steps(&format!("{visit} settle"), 2).await?;
     lab.summon(
-        "golem",
+        visit,
         "copper_golem",
         [4.5, -60.0, 3.4],
         "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,\
@@ -1188,24 +1207,34 @@ async fn golem_chest_body(lab: &mut Lab<'_>) -> Result<()> {
         if lab.cmd(open).await?.contains("Test passed") {
             break;
         }
-        lab.steps("resting", 2).await?;
+        lab.steps(&format!("{visit} resting"), 2).await?;
     }
-    lab.steps("opened", 20).await?;
+    lab.steps(&format!("{visit} opened"), 20).await?;
     for (half, x) in [("left", 3), ("right", 6)] {
         let wire = format!("block {x} -60 4 minecraft:redstone_wire[power=1]");
-        require(lab, &format!("{half} open"), &wire).await?;
+        require(lab, &format!("{visit} {half} open"), &wire).await?;
     }
-    lab.steps("closed", 70).await?;
+    lab.steps(&format!("{visit} closed"), 70).await?;
     for (half, x) in [("left", 3), ("right", 6)] {
         let wire = format!("block {x} -60 4 minecraft:redstone_wire[power=0]");
-        require(lab, &format!("{half} closed"), &wire).await?;
+        require(lab, &format!("{visit} {half} closed"), &wire).await?;
     }
-    require(
-        lab,
-        "ingot left the hand",
-        "entity @e[tag=m,nbt=!{equipment:{mainhand:{id:\"minecraft:iron_ingot\"}}}]",
-    )
-    .await?;
+    for query in [
+        "data get block 4 -60 4 Items",
+        "data get block 5 -60 4 Items",
+        "data get entity @e[tag=m,limit=1] equipment",
+        "execute if entity @e[tag=m,x=4,y=-60,z=3,dx=0,dy=0,dz=0]",
+    ] {
+        compare(lab, visit, query).await?;
+    }
+    lab.cmd("kill @e[tag=m]").await?;
+    lab.steps(&format!("{visit} clear"), 22).await
+}
+
+/// Writes the answer of `query`, for the two servers to agree on.
+async fn compare(lab: &mut Lab<'_>, label: &str, query: &str) -> Result<()> {
+    let answer = lab.cmd(query).await?;
+    lab.out.push(format!("{label} {query}: {answer}"));
     Ok(())
 }
 
@@ -1227,6 +1256,10 @@ async fn camel_fence_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.steps("walk", 300).await?;
+    for side in ["z=-10,dz=12", "z=6,dz=8"] {
+        let query = format!("execute if entity @e[tag=m,x=-30,y=-61,dx=60,dy=6,{side}]");
+        compare(lab, "camel", &query).await?;
+    }
     require(
         lab,
         "camel over the fence",
@@ -1258,6 +1291,10 @@ async fn ocelot_tempt_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.cmd("tp Alpha 10.5 -60 0.5").await?;
     lab.steps("led away", 60).await?;
+    for distance in ["..2", "..4", "..6"] {
+        let query = format!("execute at @e[tag=m] if entity Alpha[distance={distance}]");
+        compare(lab, "ocelot", &query).await?;
+    }
     require(
         lab,
         "ocelot followed",
