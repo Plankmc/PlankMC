@@ -1021,3 +1021,22 @@ fn a_pearl_makes_no_endermite_with_mob_spawning_off() {
     endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
     assert_eq!(count_of(&h.world, "minecraft:endermite"), 1);
 }
+
+/// `Mob.convertTo` asks `EntityType.create`, which makes nothing that peaceful refuses: the
+/// piglin stays.
+#[test]
+fn a_piglin_is_not_zombified_in_peaceful() {
+    let mut h = Harness::new("minecraft:piglin", AT);
+    h.world.context().environment.difficulty = 0;
+    let zombified = crate::entity::types::type_id("minecraft:zombified_piglin").unwrap();
+    let converted = h.mob(|cx| {
+        crate::entity::mob::convert::convert_to(
+            cx,
+            zombified,
+            crate::hooks::TransformReason::PiglinZombified,
+        )
+    });
+    assert_eq!(converted, None);
+    assert!(h.world.context_ref().entities.get(h.id).is_some());
+    assert_eq!(count_of(&h.world, "minecraft:zombified_piglin"), 0);
+}
