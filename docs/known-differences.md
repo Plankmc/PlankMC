@@ -98,7 +98,6 @@ handled and not listed here.
 | Unsigned commands that need signing | Refused under `enforce-secure-profile` | Run | Later |
 | `/save-off` | Stops all world saving | Stops chunk autosave; chunks unloaded meanwhile are still saved | Intentional (never lose data) |
 | `/save-all flush` | Blocks the main thread until the flush ends | Answers when the storage reports the flush done; the game keeps ticking | Intentional |
-| `/setworldspawn` console text | `... [0.0, 0.0] in minecraft:overworld` | The packet sent to players is the same; the console/RCON text uses the older four-placeholder English string | Later (English table) |
 | `/gamerule` literal order | Hash order of the rule map (varies) | Registry order | Equivalent (unordered in Paper) |
 | `facing` in `/tp` | Vanilla's `atan2` lookup table | Exact `atan2` | Equivalent within rounding |
 | `/give` pickup animation | A stack that fits completely also spawns a fake item entity that plays the pickup animation and is removed | No fake item; the pickup sound, the inventory changes and the feedback are the same | Later |

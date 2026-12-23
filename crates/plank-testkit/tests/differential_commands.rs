@@ -1819,15 +1819,6 @@ const KNOWN: &[Known] = &[
               Plank sends the event and the tree together, before the broadcast",
     },
     Known {
-        label: "rcon: setworldspawn 1 64 2 answer",
-        paper: Expect::Is(
-            "Set the world spawn point to 1, 64, 2 [0.0, 0.0] in minecraft:overworld",
-        ),
-        plank: Expect::Is("Set the world spawn point to 1, 64, 2 [0.0]"),
-        why: "Plank's generated English table has the older text of \
-              `commands.setworldspawn.success` (one angle, no dimension)",
-    },
-    Known {
         label: "rcon: kick Bravo Bye @Alpha",
         paper: Expect::HasOrLate(LEFT_PLAIN),
         plank: Expect::HasOrLate(LEFT_DISPLAY),
