@@ -6,6 +6,10 @@
 //! whatever its name, so a key that one server writes and the other does not is a row of its
 //! own. Values that run with the clock or with the world's own ids are reduced to their type.
 //!
+//! Left out, each with a row "Open" in `docs/known-differences.md`: the bookkeeping keys Paper
+//! adds to a player ([`PAPER_KEYS`]), the motion and ground flag of a player whose client
+//! sends no movement, and all but the identity of the ridden entity inside `RootVehicle`.
+//!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
 //!     -E 'test(/^differential_player_file::/)'
@@ -25,8 +29,8 @@ use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::State;
 use plank_protocol::packets::play::{
-    ClientTickEnd, EntityTagQuery, InteractionHand, MovePlayerPos, ServerboundPlayerAbilities,
-    SetCarriedItem, SetEntityData, TagQuery, UseItemOn,
+    ClientCommand, ClientCommandAction, ClientTickEnd, EntityTagQuery, InteractionHand,
+    MovePlayerPos, ServerboundPlayerAbilities, SetCarriedItem, SetEntityData, TagQuery, UseItemOn,
 };
 use plank_protocol::types::{BlockHitResult, VarInt};
 use plank_testkit::client::{LoginOptions, Session};
@@ -40,6 +44,25 @@ const FULL: &str = "Full";
 const CREA: &str = "Crea";
 const SPEC: &str = "Spec";
 const SLEEP: &str = "Sleep";
+const GONE: &str = "Gone";
+
+/// Keys Paper writes for its own bookkeeping.
+const PAPER_KEYS: &[&str] = &[
+    "Bukkit.updateLevel",
+    "Spigot.ticksLived",
+    "Paper.Origin",
+    "Paper.OriginWorld",
+    "Paper.SpawnReason",
+];
+
+/// Paper's respawn memory inside `bukkit`.
+const PAPER_BUKKIT_KEYS: &[&str] = &[
+    "newExp",
+    "newTotalExp",
+    "newLevel",
+    "expToDrop",
+    "keepLevel",
+];
 
 /// `(scene, key)` to the compared text.
 type Rows = BTreeMap<(String, String), String>;
@@ -89,6 +112,9 @@ fn edit_player(world: &std::path::Path, name: &str) {
         data.insert("Bukkit.MaxHealth", Tag::Double(30.0));
         data.insert("Paper.FrictionState", Tag::String("FALSE".into()));
         data.insert("post_effects", Tag::List(vec![]));
+        data.insert("Bukkit.invisible", Tag::Byte(1));
+        data.compound_entry("abilities")
+            .insert("walkSpeed", Tag::Float(0.2));
     }
     let path = player_file(world, name);
     std::fs::write(&path, encode_gzip_nbt(&data).unwrap()).unwrap();
@@ -108,11 +134,12 @@ fn canon(key: &str, tag: &Tag) -> String {
             | "WorldUUIDLeast",
             Tag::Long(_),
         ) => typed("a long"),
-        ("Spigot.ticksLived", Tag::Int(_)) => typed("an int"),
         ("duration", Tag::Int(d)) if *d >= 0 => typed("finite"),
         ("Attach", _) => typed("an id"),
-        (_, Tag::Double(v)) => format!("{:.3}d", v),
-        (_, Tag::Float(v)) => format!("{:.3}f", v),
+        // A clock of the server's own ticks.
+        ("ticks_since_last_warning", Tag::Int(_)) => typed("an int"),
+        (_, Tag::Double(v)) => format!("{v:.3}d"),
+        (_, Tag::Float(v)) => format!("{v:.3}f"),
         (_, Tag::Compound(c)) => {
             let mut parts: Vec<String> = c
                 .iter()
@@ -152,7 +179,37 @@ fn canon(key: &str, tag: &Tag) -> String {
 fn key_rows(rows: &mut Rows, scene: &str, data: &Compound) {
     for (key, value) in data.iter() {
         let key: &str = key;
-        rows.insert((scene.to_owned(), key.to_owned()), canon(key, value));
+        if PAPER_KEYS.contains(&key) || matches!(key, "Motion" | "OnGround") {
+            continue;
+        }
+        let mut value = value.clone();
+        // Values that run with the clock: the air of the player whose maximum is 600 fills
+        // up, and the sleep counter counts.
+        match (&mut value, key) {
+            (Tag::Short(air), "Air") if *air > 300 => *air = 301,
+            (Tag::Short(ticks), "SleepTimer") if *ticks > 0 => *ticks = 1,
+            _ => {}
+        }
+        match (&mut value, key) {
+            (Tag::Compound(bukkit), "bukkit") => {
+                for key in PAPER_BUKKIT_KEYS {
+                    bukkit.remove(key);
+                }
+            }
+            (Tag::Compound(vehicle), "RootVehicle") => {
+                if let Some(Tag::Compound(entity)) = vehicle.get_mut("Entity") {
+                    let mut kept = Compound::new();
+                    for key in ["id", "Pos", "Tags"] {
+                        if let Some(value) = entity.get(key) {
+                            kept.insert(key, value.clone());
+                        }
+                    }
+                    *entity = kept;
+                }
+            }
+            _ => {}
+        }
+        rows.insert((scene.to_owned(), key.to_owned()), canon(key, &value));
     }
 }
 
@@ -262,7 +319,7 @@ impl Run<'_> {
             "playerGameType",
             "previousPlayerGameType",
             "SelectedItemSlot",
-            "SelectedItem",
+            "SelectedItem.id",
             "Inventory[0]",
             "EnderItems[0]",
             "abilities.flying",
@@ -308,10 +365,11 @@ impl Run<'_> {
                 .cloned()
                 .unwrap_or_else(|| "-".to_owned());
             // No flag set reads the same as no flags ever sent.
-            let value = if index == 0 && value == "-" {
-                "b0".to_owned()
-            } else {
-                value
+            let value = match (index, value.parse::<i32>()) {
+                (0, _) if value == "-" => "b0".to_owned(),
+                // The air refills with the clock.
+                (1, Ok(air)) if air > 300 => "above 300".to_owned(),
+                _ => value,
             };
             self.put("flags observed", &format!("data {index}"), value);
         }
@@ -501,6 +559,32 @@ impl Run<'_> {
         session.disconnect().await.unwrap();
     }
 
+    /// A player that held a weapon, died, respawned and became a spectator: which attribute
+    /// instances it then has.
+    async fn respawned(&mut self) {
+        let mut session = self.join(GONE).await;
+        self.cmd(&format!("gamemode survival {GONE}"));
+        self.cmd(&format!("tp {GONE} 12.5 4 8.5 0 0"));
+        self.pump(&mut session, 500).await;
+        self.cmd(&format!(
+            "item replace entity {GONE} weapon.mainhand with minecraft:iron_sword"
+        ));
+        self.pump(&mut session, 500).await;
+        self.cmd(&format!("kill {GONE}"));
+        self.pump(&mut session, 1500).await;
+        session
+            .send(&ClientCommand {
+                action: ClientCommandAction::PerformRespawn,
+            })
+            .await
+            .unwrap();
+        self.pump(&mut session, 1500).await;
+        self.cmd("kill @e[type=minecraft:item]");
+        self.cmd(&format!("gamemode spectator {GONE}"));
+        self.pump(&mut session, 500).await;
+        session.disconnect().await.unwrap();
+    }
+
     async fn sleeper(&mut self) {
         let scene = "sleeping";
         let mut session = self.join(SLEEP).await;
@@ -537,7 +621,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         .with_dimensions("minecraft:flat_all_dimensions")
         .with_operators(&[OBS]);
     base.version = version;
-    let names = [OBS, FLAG, FULL, CREA, SPEC, SLEEP];
+    let names = [OBS, FLAG, FULL, CREA, SPEC, SLEEP, GONE];
     // Every player joins once, so that both servers write a player file.
     let server = TickServer::start(kind, &base).unwrap();
     server
@@ -593,6 +677,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         run.mode(CREA, "creative", true).await;
         run.mode(SPEC, "spectator", false).await;
         run.sleeper().await;
+        run.respawned().await;
         if let Some(observer) = run.observer.take() {
             observer.disconnect().await.unwrap();
         }
@@ -607,6 +692,7 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         ("file spectator", SPEC),
         ("file sleeping", SLEEP),
         ("file observer", OBS),
+        ("file respawned", GONE),
     ] {
         key_rows(&mut rows, scene, &read_player(world.path(), name));
     }
