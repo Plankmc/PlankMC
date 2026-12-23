@@ -29,9 +29,7 @@
 //! plays `entity.creaking.attack`, then runs `Mob.doHurtTarget`.
 //!
 //! Known differences: the visual clip of the look check is the collider clip here (the same
-//! answer on opaque blocks); a frozen creaking still takes the hurt knockback (its
-//! `knockback` override is not modelled); the pathfinding maluses of a transient creaking are
-//! not set.
+//! answer on opaque blocks); the pathfinding maluses of a transient creaking are not set.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -190,9 +188,13 @@ pub fn is_pushable(mob: &Mob) -> bool {
     can_move(mob)
 }
 
-/// Whether the knockback of a hurt applies (only while it may move).
-pub fn takes_knockback(mob: &Mob) -> bool {
-    can_move(mob)
+/// `Creaking.knockback`: a frozen creaking (the stored mob `id`) refuses every knockback.
+pub fn refuses_knockback(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| matches!(&entity.kind, EntityKind::Mob(mob) if !can_move(mob)))
 }
 
 // =============================================================================================

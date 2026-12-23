@@ -407,6 +407,8 @@ pub struct BlockEntityStore {
     detached: HashMap<u64, (BlockPos, Live)>,
     /// `setChanged` calls of block entities without container slots, until committed.
     set_changes: HashMap<BlockPos, u32>,
+    /// Block entities removed from a position, counted until the chunk unloads.
+    removals: HashMap<BlockPos, u64>,
 }
 
 fn local(pos: BlockPos) -> LocalPos {
@@ -428,6 +430,17 @@ impl BlockEntityStore {
     /// caller [`commit`]s).
     pub fn get_mut(&mut self, pos: BlockPos) -> Option<&mut Live> {
         self.entries.get_mut(&pos.chunk())?.get_mut(&local(pos))
+    }
+
+    /// Counts the removal of the block entity at `pos` (`take_block_entity`): whoever
+    /// remembered the one there knows it is gone.
+    pub fn note_removed(&mut self, pos: BlockPos) {
+        *self.removals.entry(pos).or_default() += 1;
+    }
+
+    /// How many block entities were removed from `pos` since its chunk loaded.
+    pub fn removals(&self, pos: BlockPos) -> u64 {
+        self.removals.get(&pos).copied().unwrap_or(0)
     }
 
     /// The generation of the live entry at `pos`.
@@ -511,6 +524,7 @@ impl BlockEntityStore {
     pub fn unload_chunk(&mut self, chunk: ChunkPos) {
         self.entries.remove(&chunk);
         self.set_changes.retain(|pos, _| pos.chunk() != chunk);
+        self.removals.retain(|pos, _| pos.chunk() != chunk);
     }
 
     /// The next generation number.

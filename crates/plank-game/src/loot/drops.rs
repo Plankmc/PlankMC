@@ -247,6 +247,7 @@ pub fn pop_resource(
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        motion_drawn: false,
     })
 }
 
@@ -278,6 +279,7 @@ pub fn scatter(
             pickup_delay: 0,
             thrower: None,
             owner: None,
+            motion_drawn: false,
         });
     }
 }
@@ -398,6 +400,7 @@ pub fn pre_remove_side_effects(
             pickup_delay: DEFAULT_PICKUP_DELAY,
             thrower: None,
             owner: None,
+            motion_drawn: false,
         });
     }
     let outbox = &mut world.context().events;
@@ -530,6 +533,7 @@ pub fn creative_shulker_drop(
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        motion_drawn: false,
     });
     true
 }

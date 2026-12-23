@@ -112,6 +112,25 @@ impl ServerState {
     /// `addFreshEntity` for an item: see the module documentation. Returns the entity id, or
     /// `None` when the stack is empty or the position's chunk is not loaded.
     pub(crate) fn spawn_item(&mut self, stack: ItemStack, spawn: &SpawnSpec) -> Option<i32> {
+        self.spawn_item_drawing(stack, spawn, false)
+    }
+
+    /// [`Self::spawn_item`] for an item whose constructor motion `spawn.motion` replaces:
+    /// the constructor's two draws still come from the entity random.
+    pub(crate) fn spawn_item_replacing_motion(
+        &mut self,
+        stack: ItemStack,
+        spawn: &SpawnSpec,
+    ) -> Option<i32> {
+        self.spawn_item_drawing(stack, spawn, true)
+    }
+
+    fn spawn_item_drawing(
+        &mut self,
+        stack: ItemStack,
+        spawn: &SpawnSpec,
+        replaced: bool,
+    ) -> Option<i32> {
         if stack.is_empty() {
             return None;
         }
@@ -137,6 +156,8 @@ impl ServerState {
         let mut spawn = spawn.clone();
         if spawn.motion[0].is_nan() {
             spawn.motion = plank_game::entity::item::default_motion(random);
+        } else if replaced {
+            let _ = plank_game::entity::item::default_motion(random);
         }
         let entity = new_entity(0, uuid, stack, &spawn, yaw);
         Some(self.add_store_entity(entity))

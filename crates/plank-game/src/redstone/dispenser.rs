@@ -239,6 +239,7 @@ pub(crate) fn spawn_item(
         pickup_delay: 0,
         thrower: None,
         owner: None,
+        motion_drawn: false,
     });
 }
 

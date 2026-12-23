@@ -71,14 +71,18 @@ pub fn knockback(
 /// [`knockback`] applied to the entity behind `ctx` with its `knockback_resistance`, its
 /// motion and the level's entity random; raises [`LivingEvent::MotionChanged`] (the sync)
 /// also at zero scaled strength, as Paper does. Melee's extra and sweep knockback call it
-/// too (D37).
+/// too (D37). Whether the entity took it: a frozen creaking refuses every knockback.
 pub fn apply_knockback(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
     strength: f64,
     x: f64,
     z: f64,
-) {
+) -> bool {
+    let id = ctx.entity_id();
+    if crate::entity::mob::kinds::creaking::refuses_knockback(ctx.world(), id) {
+        return false;
+    }
     let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
     let motion = ctx.motion();
     let on_ground = ctx.on_ground();
@@ -86,6 +90,7 @@ pub fn apply_knockback(
     let new = knockback(motion, on_ground, strength, x, z, resistance, random);
     ctx.set_motion(new);
     ctx.events().push(LivingEvent::MotionChanged);
+    true
 }
 
 #[cfg(test)]

@@ -1540,6 +1540,7 @@ impl BlockWorld for MemoryWorld {
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.context.block_entities.note_removed(pos);
         self.context.block_entities.invalidate(pos);
         self.context.game_events.unregister_block_entities_at(pos);
         self.context.tickers.remove(pos);

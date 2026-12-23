@@ -6,7 +6,8 @@
 //! [`ItemEntity`]. This module owns the item's tick ([`tick`], [`inactive_tick`]), its damage
 //! ([`hurt`], [`lava_hurt`]), merging, the player's pickup rule ([`try_pickup`]), the kind's
 //! disk keys ([`ItemEntity::from_nbt`]) and the spawn rules of the places that create items
-//! ([`pop_resource`], [`player_drop`], [`container_scatter`]).
+//! ([`pop_resource`], [`player_drop`]; containers scatter with
+//! [`crate::loot::drops::scatter`]).
 //!
 //! # The tick (`ItemEntity.tick`, D13)
 //!
@@ -206,43 +207,6 @@ pub fn player_drop(
         pickup_delay: THROWN_PICKUP_DELAY,
         thrower,
     }
-}
-
-/// `Containers.dropItemStack`: splits `stack` into pieces of 10–30 items, all spawned at one
-/// random point of the block containing `at`, each with a triangular random motion and no
-/// pickup delay (vanilla sets none here).
-pub fn container_scatter(
-    at: [f64; 3],
-    mut stack: ItemStack,
-    random: &mut JavaRandom,
-) -> Vec<(SpawnSpec, ItemStack)> {
-    let span = 1.0 - SIZE;
-    let half = SIZE / 2.0;
-    let x = at[0].floor() + random.next_double() * span + half;
-    let y = at[1].floor() + random.next_double() * span;
-    let z = at[2].floor() + random.next_double() * span + half;
-    let deviation = 0.114_850_001_711_398_36;
-    let mut out = Vec::new();
-    while !stack.is_empty() {
-        let piece = stack.split(random.next_int(21) + 10);
-        // The constructor's random motion is drawn, then replaced.
-        let _ = default_motion(random);
-        let motion = [
-            random.triangle(0.0, deviation),
-            random.triangle(0.2, deviation),
-            random.triangle(0.0, deviation),
-        ];
-        out.push((
-            SpawnSpec {
-                pos: [x, y, z],
-                motion,
-                pickup_delay: 0,
-                thrower: None,
-            },
-            piece,
-        ));
-    }
-    out
 }
 
 /// The `minecraft:entity_type` id of `minecraft:item`.

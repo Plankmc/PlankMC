@@ -23,10 +23,22 @@ fn harness() -> Harness {
     Harness::new("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5))
 }
 
+/// A player 2 blocks away holding `item`, who is tempting the ocelot.
 fn give(h: &mut Harness, item: &str) {
+    set_tempted(h, true);
     let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
     facts.hands[0] = plank_items::ItemId::from_name(item).unwrap();
     h.world.set_players(vec![facts]);
+}
+
+fn set_tempted(h: &mut Harness, tempted: bool) {
+    let id = h.id;
+    match &mut h.world.context().entities.get_mut(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => {
+            data_mut(&mut mob.species).unwrap().tempted = tempted;
+        }
+        _ => unreachable!(),
+    }
 }
 
 fn trusting(h: &mut Harness) -> bool {
@@ -116,6 +128,10 @@ fn m11d_ct_ocelot_trust_needs_food_and_three_blocks() {
     let mut close = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
     close.hands[0] = plank_items::ItemId::from_name("minecraft:cod").unwrap();
     world.set_players(vec![close]);
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => data_mut(&mut mob.species).unwrap().tempted = true,
+        _ => unreachable!(),
+    }
     let mut players = NoPlayers;
     let mut cx = MobCtx {
         world: &mut world,
@@ -229,4 +245,84 @@ fn an_ocelot_hunts_chickens_and_baby_turtles_on_land() {
         let (mut h, _) = with_prey("minecraft:turtle", baby, wet);
         assert_eq!(hunted(&mut h), [None, None], "{baby} {wet}");
     }
+}
+
+/// Paper keeps a named ocelot far from players; an unnamed untrusted one despawns.
+#[test]
+fn a_named_ocelot_is_not_removed_when_far_away() {
+    use crate::entity::mob::despawn::remove_when_far_away;
+    let species = Species::Ocelot(OcelotData::default());
+    assert!(remove_when_far_away(&species, false, 3000));
+    assert!(!remove_when_far_away(&species, true, 3000));
+    assert!(!remove_when_far_away(&species, false, 2400));
+}
+
+/// Whether the tempt goal of an ocelot goes on with a player holding cod beside it who has
+/// moved since the last tick.
+fn keeps_following(trusting: bool) -> bool {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::goal::feline::Tempt;
+    let mut h = harness();
+    let id = h.id;
+    match &mut h.world.context().entities.get_mut(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => {
+            data_mut(&mut mob.species).unwrap().trusting = trusting;
+        }
+        _ => unreachable!(),
+    }
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+    facts.hands[0] = plank_items::ItemId::from_name("minecraft:cod").unwrap();
+    let mut players = crate::world::memory::MemoryPlayers::new();
+    players.add(facts);
+    h.world.add_player(facts);
+    let mut goal = Tempt::ocelot(0.6);
+    goal.tempt.player = Some(EntityRef::Player(PLAYER));
+    goal.tempt.player_pos = Vec3::new(10.5, 64.0, 0.5);
+    let mut mob = MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: h.id,
+    };
+    let mut cx = crate::entity::ai::AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    goal.can_continue(&mut cx)
+}
+
+/// `OcelotTemptGoal.canScare`: only an ocelot that does not trust players is scared off.
+#[test]
+fn a_trusting_ocelot_is_not_scared_while_tempted() {
+    assert!(!keeps_following(false));
+    assert!(keeps_following(true));
+}
+
+/// `Ocelot.mobInteract`: the food is a bid for trust only while the tempt goal runs; the goal
+/// marks the ocelot between its start and its stop.
+#[test]
+fn an_ocelot_is_fed_for_trust_only_while_tempted() {
+    use crate::entity::ai::goal::feline::Tempt;
+    let mut h = harness();
+    give(&mut h, "minecraft:cod");
+    set_tempted(&mut h, false);
+    let random = h.world.context().entity_random.clone();
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Pass
+    );
+    assert_eq!(h.world.context().entity_random, random, "no roll");
+    let mut goal = Tempt::ocelot(0.6);
+    let id = h.id;
+    let tempted = |h: &mut Harness| match &h.world.context_ref().entities.get(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => data(&mob.species).unwrap().tempted,
+        _ => unreachable!(),
+    };
+    h.run(|cx| goal.start(cx));
+    assert!(tempted(&mut h));
+    h.run(|cx| goal.stop(cx));
+    assert!(!tempted(&mut h));
 }

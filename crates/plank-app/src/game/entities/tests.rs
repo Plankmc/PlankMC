@@ -256,6 +256,7 @@ fn outbox_item_events_spawn_at_the_given_position() {
             pickup_delay: 0,
             thrower: Some(7),
             owner: Some(9),
+            motion_drawn: false,
         },
         // Resolved by the loot engine before the broadcast: never rolled here.
         WorldEvent::DropResources {
