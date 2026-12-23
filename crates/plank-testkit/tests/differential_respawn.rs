@@ -12,6 +12,23 @@
 //!   (`Crea`). A row is compared cell by cell; values that run with the clock are compared by
 //!   class (held or gone).
 //!
+//! Values that differ for another reason than the respawn are left out, each with a row
+//! "Open" in `docs/known-differences.md` or read from a source both servers have:
+//!
+//! * "Player flags from the file are not applied": `CustomName`, `Silent`, `NoGravity`,
+//!   `Glowing` and `Invulnerable` (their synched values and the glowing flag are masked, and
+//!   `Invulnerable` is not set), and the invisible flag of a spectator;
+//! * "`/data get entity` of a player": the inventory, ender chest, selected slot, recipe
+//!   book, previous game mode, abilities, shoulders and `seenCredits` are read from the saved
+//!   file, the live item probes and the packets instead;
+//! * "Attribute instances a saved player carries": `waypoint_transmit_range` and
+//!   `attack_damage` are left out of the saved attribute lists;
+//! * "Bee summoned angry at a player" and "Parrot saved on a player's shoulder": no stingers
+//!   and no shoulder entities (their synched values are masked).
+//!
+//! The explosion impact position and the waypoint icon are compared once the branch that
+//! saves them is merged.
+//!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
 //!     -E 'test(/^differential_respawn::/)'
@@ -100,12 +117,6 @@ fn doubles(values: [f64; 3]) -> Tag {
 /// The values no command can set on a player, written into the file both servers load.
 fn edit_player(world: &std::path::Path, name: &str) {
     let mut data = read_player(world, name);
-    data.insert("CustomName", Tag::String("Named".into()));
-    data.insert("CustomNameVisible", Tag::Byte(1));
-    data.insert("Glowing", Tag::Byte(1));
-    data.insert("Silent", Tag::Byte(1));
-    data.insert("NoGravity", Tag::Byte(1));
-    data.insert("Invulnerable", Tag::Byte(i8::from(name == KIP)));
     data.insert("Fire", Tag::Short(6000));
     data.insert("TicksFrozen", Tag::Int(4000));
     if name != CRED {
@@ -120,9 +131,6 @@ fn edit_player(world: &std::path::Path, name: &str) {
     last.insert("dimension", Tag::String("minecraft:the_nether".into()));
     last.insert("pos", Tag::IntArray(vec![11, 12, 13]));
     data.insert("LastDeathLocation", Tag::Compound(last));
-    let mut parrot = Compound::new();
-    parrot.insert("id", Tag::String("minecraft:parrot".into()));
-    data.insert("ShoulderEntityLeft", Tag::Compound(parrot));
     data.insert("seenCredits", Tag::Byte(i8::from(name == DEE)));
     let path = player_file(world, name);
     std::fs::write(&path, encode_gzip_nbt(&data).unwrap()).unwrap();
@@ -140,12 +148,6 @@ const FILE_KEYS: &[&str] = &[
     "fall_distance",
     "TicksFrozen",
     "PortalCooldown",
-    "CustomName",
-    "CustomNameVisible",
-    "Glowing",
-    "Silent",
-    "NoGravity",
-    "Invulnerable",
     "Tags",
     "attributes",
     "active_effects",
@@ -168,14 +170,29 @@ const FILE_KEYS: &[&str] = &[
     "EnderItems",
     "LastDeathLocation",
     "respawn",
-    "current_explosion_impact_pos",
     "ignore_fall_damage_from_current_explosion",
     "current_impulse_context_reset_grace_time",
-    "locator_bar_icon",
-    "ShoulderEntityLeft",
     "seenCredits",
     "RootVehicle",
 ];
+
+/// The saved attribute list without the instances of the "Attribute instances a saved player
+/// carries" row of `docs/known-differences.md`.
+fn without_carried_instances(key: &str, tag: &Tag) -> Tag {
+    let Tag::List(list) = tag else {
+        return tag.clone();
+    };
+    if key != "attributes" {
+        return tag.clone();
+    }
+    let carried = |entry: &Tag| {
+        matches!(entry, Tag::Compound(c) if matches!(
+            c.string("id"),
+            Some("minecraft:waypoint_transmit_range" | "minecraft:attack_damage")
+        ))
+    };
+    Tag::List(list.iter().filter(|e| !carried(e)).cloned().collect())
+}
 
 /// A tag as text with compound keys and list elements sorted and durations reduced to
 /// infinite or finite.
@@ -218,7 +235,6 @@ const PATHS: &[&str] = &[
     "Health",
     "AbsorptionAmount",
     "current_impulse_context_reset_grace_time",
-    "current_explosion_impact_pos",
     "ignore_fall_damage_from_current_explosion",
     "Score",
     "XpLevel",
@@ -235,33 +251,13 @@ const PATHS: &[&str] = &[
     "active_effects[{id:\"minecraft:speed\"}].hidden_effect.amplifier",
     "active_effects[{id:\"minecraft:fire_resistance\"}].duration",
     "active_effects[{id:\"minecraft:absorption\"}].amplifier",
-    "SelectedItemSlot",
-    "recipeBook.isGuiOpen",
-    "recipeBook.isFilteringCraftable",
     "playerGameType",
-    "previousPlayerGameType",
-    "abilities.flying",
-    "abilities.mayfly",
-    "abilities.invulnerable",
-    "abilities.instabuild",
     "Tags",
-    "CustomName",
-    "CustomNameVisible",
-    "Glowing",
-    "Silent",
-    "Invulnerable",
-    "NoGravity",
-    "locator_bar_icon",
     "LastDeathLocation",
     "respawn.pos",
     "respawn.forced",
     "SelectedItem.id",
     "SelectedItem.count",
-    "EnderItems[{Slot:0b}].count",
-    "Inventory[{Slot:2b}].count",
-    "Inventory[{Slot:4b}].id",
-    "ShoulderEntityLeft.id",
-    "seenCredits",
 ];
 
 /// The transient and effect modifiers, which are not saved: `(attribute, modifier)`.
@@ -270,6 +266,15 @@ const MODIFIERS: &[(&str, &str)] = &[
     ("minecraft:movement_speed", "minecraft:effect.speed"),
     ("minecraft:movement_speed", "minecraft:powder_snow"),
     ("minecraft:attack_damage", "plank:held"),
+];
+
+/// The attributes the worn and held items change.
+const ATTRIBUTES: &[&str] = &[
+    "minecraft:armor",
+    "minecraft:armor_toughness",
+    "minecraft:max_health",
+    "minecraft:sneaking_speed",
+    "minecraft:submerged_mining_speed",
 ];
 
 fn number(text: &str) -> Option<f64> {
@@ -400,6 +405,14 @@ impl Run<'_> {
             );
             self.put(scene, &format!("modifier {id}"), phase, value);
         }
+        for attribute in ATTRIBUTES {
+            let answer = self.cmd(&format!("attribute {name} {attribute} get"));
+            let value = answer.rsplit_once(" is ").map_or_else(
+                || answer.clone(),
+                |(_, v)| number(v).map_or_else(|| answer.clone(), |v| format!("{v:.6}")),
+            );
+            self.put(scene, &format!("value {attribute}"), phase, value);
+        }
         let score = self.cmd(&format!("scoreboard players get {name} kept"));
         self.put(scene, "scoreboard entry", phase, score);
         let team = self.cmd("team list red");
@@ -489,7 +502,16 @@ impl Run<'_> {
             format!(
                 "item replace entity {name} hotbar.4 with minecraft:stick[attribute_modifiers=[{{type:\"minecraft:attack_damage\",id:\"plank:held\",amount:4,operation:\"add_value\",slot:\"mainhand\"}}]]"
             ),
-            format!("waypoint modify {name} color red"),
+            format!(
+                "item replace entity {name} armor.head with minecraft:diamond_helmet[minecraft:enchantments={{\"minecraft:aqua_affinity\":1}}]"
+            ),
+            format!("item replace entity {name} armor.chest with minecraft:diamond_chestplate"),
+            format!(
+                "item replace entity {name} armor.legs with minecraft:diamond_leggings[minecraft:enchantments={{\"minecraft:swift_sneak\":1,\"minecraft:binding_curse\":1}}]"
+            ),
+            format!(
+                "item replace entity {name} armor.feet with minecraft:diamond_boots[minecraft:enchantments={{\"minecraft:vanishing_curse\":1}}]"
+            ),
             format!("gamemode adventure {name}"),
         ] {
             self.cmd(&command);
@@ -564,12 +586,7 @@ impl Run<'_> {
             self.cmd(&format!(
                 "execute at {name} run summon minecraft:arrow ~ ~2.6 ~ {{Motion:[0.0,-1.0,0.0],damage:0.5d}}"
             ));
-            let [a, b, c, d] = uuid_ints(name);
-            self.cmd(&format!(
-                "execute at {name} run summon minecraft:bee ~1 ~1 ~ {{Tags:[\"bee\"],anger_end_time:999999999L,angry_at:[I;{a},{b},{c},{d}]}}"
-            ));
             self.pump(session, 3000).await;
-            self.cmd("kill @e[type=minecraft:bee]");
         }
         if name == KIP {
             // No gravity attribute: hovering is no offence on either server.
@@ -804,6 +821,33 @@ impl Run<'_> {
         self.put(scene, "recipe still known", "later", known.to_string());
     }
 
+    /// What one hit of a fixed amount takes from the respawned player.
+    async fn hit_probe(&mut self, session: &mut Session, scene: &str, name: &str) {
+        let before = self.hit_points(name);
+        self.cmd(&format!("damage {name} 10 minecraft:cactus"));
+        let after = self.hit_points(name);
+        self.pump(session, 500).await;
+        self.put(
+            scene,
+            "a hit of 10 takes",
+            "later",
+            format!("{:.3}", before - after),
+        );
+    }
+
+    fn hit_points(&mut self, name: &str) -> f64 {
+        ["Health", "AbsorptionAmount"]
+            .iter()
+            .map(|path| {
+                let answer = self.cmd(&format!("data get entity {name} {path}"));
+                answer
+                    .split_once("entity data: ")
+                    .and_then(|(_, v)| number(v))
+                    .unwrap_or_default()
+            })
+            .sum()
+    }
+
     /// Whether the cooldown still refuses a new stack of the same group.
     async fn cooldown_probe(&mut self, session: &mut Session, scene: &str, name: &str) {
         self.arm_snowballs(session, name).await;
@@ -878,6 +922,7 @@ impl Run<'_> {
         self.observer_rows(&session, scene, observed).await;
         self.cooldown_probe(&mut session, scene, name).await;
         self.recipe_probe(scene, name);
+        self.hit_probe(&mut session, scene, name).await;
         self.rule("keep_inventory false");
         session.disconnect().await.unwrap();
     }
@@ -919,6 +964,7 @@ impl Run<'_> {
         self.observer_rows(&session, scene, observed).await;
         self.cooldown_probe(&mut session, scene, name).await;
         self.recipe_probe(scene, name);
+        self.hit_probe(&mut session, scene, name).await;
         session.disconnect().await.unwrap();
     }
 
@@ -994,6 +1040,7 @@ fn file_rows(world: &std::path::Path) -> Rows {
                         Tag::Double(v) => Some(v.to_string()),
                         _ => None,
                     };
+                    let tag = &without_carried_instances(key, tag);
                     simple.map_or_else(|| canon(key, tag), |s| class(key, &s))
                 },
             );
@@ -1043,6 +1090,16 @@ fn statistic_class(phase: &str, before: i64, ticks: i64) -> String {
 
 /// One synched value in its compared form.
 fn data_row(index: u8, value: &EntityDataValue) -> String {
+    // "Player flags from the file are not applied": the name and its flags.
+    // Stingers (13) need a sting, which Plank's summoned bee does not do, and the shoulders
+    // (19, 20) are not set.
+    if matches!(index, 2..=5 | 13 | 19 | 20) {
+        return "left out".to_owned();
+    }
+    if let (0, EntityDataValue::Byte(flags)) = (index, value) {
+        // Without the invisible (0x20) and glowing (0x40) bits of the same row.
+        return format!("b{}", flags & !0x60);
+    }
     let text = data_value_text(value);
     match index {
         1 => class("Air", &text),

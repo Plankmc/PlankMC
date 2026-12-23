@@ -52,6 +52,8 @@ mod plugins;
 mod portal;
 /// The tag queries of the F3+I debug screen.
 mod query;
+/// What a player keeps over a death and the end credits.
+mod respawn_keeps;
 /// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
 mod sleep_wake;
 mod spawn_prep;
