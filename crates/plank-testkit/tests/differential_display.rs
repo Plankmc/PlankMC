@@ -128,15 +128,24 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("settle", 3).await?;
     lab.window("spawn", from, Style::QUIET, &line);
+    // One part at a time where the whole answer would be cut short over RCON.
     for (tag, path) in [
-        ("b", "transformation"),
+        ("b", "transformation.translation"),
+        ("b", "transformation.left_rotation"),
+        ("b", "transformation.scale"),
+        ("b", "transformation.right_rotation"),
         ("b", "block_state"),
         ("b", "view_range"),
         ("b", "billboard"),
         ("i", "item"),
         ("i", "item_display"),
         ("i", "brightness"),
-        ("t", "text"),
+        ("t", "text.insertion"),
+        ("t", "text.hover_event.action"),
+        ("t", "text.hover_event.id"),
+        ("t", "text.hover_event.name"),
+        ("t", "text.hover_event.uuid"),
+        ("t", "text.translate"),
         ("t", "alignment"),
         ("t", "shadow"),
     ] {
@@ -164,9 +173,8 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
     ] {
         let command = format!("data merge entity @e[tag=b,limit=1] {{transformation:{matrix}}}");
         traced(lab, title, &command).await?;
-        // The whole answer is cut short over RCON, so each part is asked for as well.
+        // The whole answer is cut short over RCON, so each part is asked for.
         for part in [
-            "",
             ".translation",
             ".left_rotation",
             ".scale",

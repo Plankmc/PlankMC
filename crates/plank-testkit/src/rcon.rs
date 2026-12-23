@@ -12,7 +12,8 @@
 //!   a time (never pipelined) and must stay below [`MAX_REQUEST_BODY`] bytes;
 //! * a command reply is split into fragments of 4096 UTF-16 units; a fragment shorter than
 //!   that is the last one, so the quiet period is only waited for after a full fragment;
-//! * every command gets at least one (possibly empty) response packet.
+//! * every command gets at least one (possibly empty) response packet;
+//! * a long answer is cut and marked with `...` ([`is_cut`]).
 //!
 //! [`RconTarget`] names a server (address and password) and runs commands on it: a
 //! [`ThrowawayPaper`](crate::paper::ThrowawayPaper) (see `ThrowawayPaper::rcon_target`) or Plank
@@ -177,7 +178,21 @@ impl Rcon {
     /// cannot have run: the server had already closed its side — the login is remade
     /// and the command sent once more. A failure after a fragment arrived is
     /// propagated: resending could run the command twice.
+    ///
+    /// A cut answer ([`is_cut`]) is an error: a search of it could miss what the server left
+    /// out, and pass. Ask for less at once (one path of the data, one entity).
     pub fn command(&mut self, command: &str) -> Result<String> {
+        let answer = self.command_cut_ok(command)?;
+        ensure!(
+            !is_cut(&answer),
+            "the RCON answer to `{command}` is cut short, ask for less at once: {answer:?}"
+        );
+        Ok(answer)
+    }
+
+    /// [`Self::command`] for a caller that may take a cut answer, because it only prints it
+    /// or compares both servers' raw text: that says nothing about the part left out.
+    pub fn command_cut_ok(&mut self, command: &str) -> Result<String> {
         match self.command_once(command) {
             Ok(text) => Ok(text),
             Err((error, false)) if connection_closed(&error) => {
@@ -355,6 +370,14 @@ pub fn decode_packet(bytes: &[u8]) -> Result<Option<(i32, i32, String, usize)>> 
     )))
 }
 
+/// Whether a server cut the answer. Paper (in both versions, and Plank like it) stops the
+/// plain text of a translated message after 33 pieces and writes `...` there; the rest of the
+/// command's messages still follows. The same dots open the context of a command syntax error,
+/// which ends with its `<--[HERE]` mark.
+pub fn is_cut(answer: &str) -> bool {
+    answer.contains("...") && !answer.ends_with("<--[HERE]")
+}
+
 /// Removes Minecraft formatting codes (`§` followed by one character).
 pub fn strip_colours(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -519,6 +542,27 @@ mod tests {
             format!("{refused:#}").contains("wrong password"),
             "{refused:#}"
         );
+    }
+
+    #[test]
+    fn a_cut_answer_is_refused_unless_the_caller_takes_it() {
+        let addr = fake_server();
+        let mut rcon = Rcon::connect(addr, "secret", Duration::from_secs(5)).unwrap();
+        for cut in [
+            "Block Display has the following entity data: {translation: [0.0f, 0.0...",
+            // A cut message with another message of the same command behind it.
+            "Cow has the following entity data: {a: 1b, b: ...Pig has the following entity data: 2",
+        ] {
+            let error = rcon.command(&format!("echo {cut}")).unwrap_err();
+            assert!(format!("{error:#}").contains("cut short"), "{error:#}");
+            assert_eq!(rcon.command_cut_ok(&format!("echo {cut}")).unwrap(), cut);
+            let target = RconTarget::new(addr, "secret");
+            assert!(target.run(&format!("echo {cut}")).is_err());
+            assert!(target.run_all(&[&format!("echo {cut}")]).is_err());
+        }
+        // The dots in front of a syntax error's context are not a cut.
+        let syntax = "Unknown or incomplete command, see below for error...ta get entity<--[HERE]";
+        assert_eq!(rcon.command(&format!("echo {syntax}")).unwrap(), syntax);
     }
 
     /// A fake server that logs in, answers one command and closes the connection,
