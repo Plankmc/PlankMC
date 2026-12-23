@@ -483,13 +483,12 @@ const SCARE_WALL_TOP: i32 = -59;
 /// The ticks the farmers work and the villagers are frightened.
 const WORK_TICKS: u32 = 4800;
 /// The crops the farms must have harvested together by then. Both limits come from the
-/// official server's own spread alone, measured with walls two blocks high: over three runs it
-/// harvested 58, 21 and 37 crops and 8, 5 and 7 farmers still held their job site. With the
-/// walls of [`FARM_WALL_TOP`] the farms harvest more (92 to 122 crops in twenty runs on
-/// Plank), and the limits stay as they were.
-const LEAST_HARVEST: u32 = 10;
+/// official server's own spread: with the walls of [`FARM_WALL_TOP`] it harvested 112, 119 and
+/// 108 crops and all eight farmers held their job site in each of three runs. The limit is
+/// about half of that.
+const LEAST_HARVEST: u32 = 60;
 /// The farmers that must still hold their job site by then.
-const LEAST_HOLDING: u32 = 4;
+const LEAST_HOLDING: u32 = 6;
 
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
