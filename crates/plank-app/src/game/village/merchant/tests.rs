@@ -1494,9 +1494,10 @@ fn a_refused_trade_hands_out_and_takes_nothing() {
                 assert_eq!(payment(&game), 6, "{case}");
                 assert_eq!(uses(&mut game, id), 0, "{case}");
                 assert_eq!(bread_crafted(&game), 0, "{case}");
-                assert!(
-                    result_slot(&game).is_empty(),
-                    "{case}: the slot stays empty"
+                assert_eq!(
+                    result_slot(&game),
+                    stack("minecraft:bread", 3),
+                    "{case}: the slot fills again"
                 );
             }
         });
@@ -1632,5 +1633,84 @@ fn a_refused_drop_ends_the_repeating_throw_as_paper_does() {
         assert_eq!(payment(&game), 20 - 2 * trades, "{label}");
         assert_eq!(bread_on_the_ground(&game), (0, 0), "{label}");
         assert_eq!(everywhere(&game, "minecraft:bread"), 3 * trades, "{label}");
+    }
+}
+
+/// A trade hook that replaces the offer: `0` emeralds for five apples.
+#[derive(Debug)]
+struct PriceOffer(i32);
+
+impl GameHooks for PriceOffer {
+    fn player_trade(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &PlayerTrade,
+    ) -> Decision<TradeChange> {
+        Decision::Modify(TradeChange {
+            offer: Some(offer(
+                ("minecraft:emerald", self.0),
+                ("minecraft:apple", 5),
+                9,
+                1,
+            )),
+            increase_trade_uses: true,
+            reward_exp: true,
+        })
+    }
+}
+
+/// A dearer replacement that the payment covers: its cost leaves, for the stack in the slot.
+#[test]
+fn a_dearer_replaced_offer_pays_its_cost() {
+    // Seven emeralds, three per trade: the repeating clicks trade twice, then the villager's
+    // own offer (two) no longer fills the slot.
+    let expected = [
+        ("left click", 1, 3),
+        ("right click", 1, 2),
+        ("shift click", 2, 6),
+        ("number key", 1, 0),
+        ("off-hand key", 1, 0),
+        ("drop key", 1, 1),
+        ("ctrl drop key", 2, 6),
+    ];
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for ((label, button, input), (_, trades, counted)) in
+                RESULT_TAKES.into_iter().zip(expected)
+            {
+                let mut game = Game::new();
+                install_hooks(&mut game.state, Arc::new(PriceOffer(3)));
+                bread_stall(&mut game, 7, 9);
+                click_button(&mut game, button, input);
+                let case = format!("{version} {label}");
+                assert_eq!(payment(&game), 7 - 3 * trades, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:bread"), 3 * trades, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:apple"), 0, "{case}");
+                assert_eq!(bread_crafted(&game), counted, "{case}");
+            }
+        });
+    }
+}
+
+/// A replacement the payment cannot cover trades nothing here (Paper gives the result; see
+/// the known differences).
+#[test]
+fn a_replaced_offer_the_payment_cannot_cover_trades_nothing() {
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for (label, button, input) in RESULT_TAKES {
+                let mut game = Game::new();
+                install_hooks(&mut game.state, Arc::new(PriceOffer(10)));
+                let id = bread_stall(&mut game, 7, 9);
+                click_button(&mut game, button, input);
+                let case = format!("{version} {label}");
+                assert_eq!(payment(&game), 7, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:apple"), 0, "{case}");
+                assert_eq!(uses(&mut game, id), 0, "{case}");
+                assert_eq!(bread_crafted(&game), 0, "{case}");
+                assert_eq!(result_slot(&game), stack("minecraft:bread", 3), "{case}");
+            }
+        });
     }
 }

@@ -39,8 +39,8 @@ use plank_game::village::trade_tables::{
     MerchantInfo, add_offers_from_trade_set, trade_data, trade_set_random,
 };
 use plank_game::world::events::SoundSource;
+use plank_items::ItemStack;
 use plank_items::wire::{Wire, Writer};
-use plank_items::{ItemSlot, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
     MerchantOffer, MerchantOffers as MerchantOffersPacket, OpenScreen,
@@ -1436,8 +1436,9 @@ fn refresh_menu_data(state: &mut ServerState, connection: ConnectionId, merchant
 }
 
 /// Paper's refused trade: the taken stack is emptied wherever the click put it (`before`
-/// gives back the cursor and the inventory), the result slot stays empty, and the menu and
-/// the offers are sent again.
+/// gives back the cursor and the inventory), the result slot fills again from the untouched
+/// payment (`Slot.setChanged`, `updateSellItem`, with its trade-updated sound), and the menu
+/// and the offers are sent again.
 pub(crate) fn refuse_trade(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -1459,13 +1460,25 @@ pub(crate) fn refuse_trade(
             if let Some(before) = before {
                 menu.core.carried = before.carried.clone();
             }
-            menu.local[merchant_menu::SLOT_RESULT] = ItemSlot::Empty;
             if let Some(merchant_menu) = menu.logic.as_merchant() {
                 merchant_menu.take_pending();
             }
         }
     }
-    resend_menu(state, connection);
+    // The full send that recomputes the derived slots: the merchant's result.
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.broadcast_full_state(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+    if let Some(merchant) = state
+        .containers
+        .merchants
+        .get(connection)
+        .map(|s| s.merchant)
+    {
+        play_trade_updated_sound(state, connection, merchant);
+    }
     send_offers(state, connection);
 }
 
