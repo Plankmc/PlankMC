@@ -1147,31 +1147,22 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     heal_for(s, &[V], 1200).await?;
 
     // Open item Q3: arrows within the 10 hurt-cooldown ticks of `/damage 10` (the arrow hits in
-    // its first tick): worth 2 two ticks and 300 ms later, worth 12 two ticks later (more than
-    // the last hurt), and worth 2 after 700 ms (the cooldown over). The `/damage` comes from a
-    // position west of the Victim, so its knockback (now dealt, M10b FX2) is not the random
-    // one. Never in the `/damage`'s own tick: whether two RCON commands share a tick is up to
-    // the wall clock, and no single command does both. The same-tick order (the arrow's spawn,
-    // then the victim's motion) is Plank's unit test
+    // its first tick): worth 2 and worth 12 (more than the last hurt) 300 ms later, and worth 2
+    // after 700 ms (the cooldown over). The `/damage` comes from a position west of the Victim,
+    // so its knockback (now dealt, M10b FX2) is not the random one. Never sooner: whether two
+    // RCON commands share a tick is up to the wall clock, no single command does both, and
+    // within the first few ticks the Victim's step sound falls before or after the arrow. The
+    // same-tick order (the arrow's spawn, then the victim's motion) is Plank's unit test
     // `a_summon_in_the_tick_of_a_hit_spawns_before_the_victims_motion`; the health of a
     // `/damage` whose arrow lands in its tick is not compared.
-    for (label, between, speed) in [
-        (
-            "q3 arrow 2 two ticks after damage 10",
-            Act::wait_ticks(2),
-            1.0,
-        ),
-        ("q3 arrow 2 300 ms after damage 10", Act::wait_ms(300), 1.0),
-        (
-            "q3 arrow 12 two ticks after damage 10",
-            Act::wait_ticks(2),
-            6.0,
-        ),
-        ("q3 arrow 2 700 ms after damage 10", Act::wait_ms(700), 1.0),
+    for (label, wait, speed) in [
+        ("q3 arrow 2 300 ms after damage 10", 300, 1.0),
+        ("q3 arrow 12 300 ms after damage 10", 300, 6.0),
+        ("q3 arrow 2 700 ms after damage 10", 700, 1.0),
     ] {
         let steps = vec![
             Act::command("damage Victim 10 minecraft:mob_attack at 0.5 -60 0.5"),
-            between,
+            Act::wait_ms(wait),
             Act::command(&arrow_at_victim(speed)),
             Act::wait_ms(600),
         ];
