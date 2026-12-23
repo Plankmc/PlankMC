@@ -591,12 +591,9 @@ impl Run<'_> {
             self.cmd(&format!(
                 "execute at {name} run summon minecraft:arrow ~ ~2.6 ~ {{Motion:[0.0,-1.0,0.0],damage:0.5d}}"
             ));
-            let [a, b, c, d] = uuid_ints(name);
-            self.cmd(&format!(
-                "execute at {name} run summon minecraft:bee ~1 ~1 ~ {{Tags:[\"bee\"],anger_end_time:999999999L,angry_at:[I;{a},{b},{c},{d}]}}"
-            ));
+            // No stingers here: whether a summoned bee stings within a few seconds varies
+            // from run to run; `plank-app`'s `respawn_keeps` tests their reset.
             self.pump(session, 3000).await;
-            self.cmd("kill @e[type=minecraft:bee]");
         }
         if name == KIP {
             // No gravity attribute: hovering is no offence on either server.
