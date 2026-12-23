@@ -1087,7 +1087,7 @@ fn a_silent_players_contact_sounds() {
     body.silent = true;
     let sound = "minecraft:entity.player.splash";
     play_entity_sound(&mut world, &body, sound, 1.0, 1.0);
-    assert_eq!(world.context().events.entities.len(), 1);
+    assert_eq!(world.context().events.entities.events().len(), 1);
     play_sound(&mut world, &body, BURN_SOUND, 0.4, 2.0);
-    assert_eq!(world.context().events.entities.len(), 1);
+    assert_eq!(world.context().events.entities.events().len(), 1);
 }

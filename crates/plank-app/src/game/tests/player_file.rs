@@ -4,6 +4,7 @@
 use plank_nbt::{Compound, Tag};
 use plank_protocol::packets::play::{ChatCommand, SetCarriedItem, SetEntityData};
 use plank_protocol::types::BoundedString;
+use plank_data::GameVersion;
 use plank_types::GameProfile;
 
 use super::*;

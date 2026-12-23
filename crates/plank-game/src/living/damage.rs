@@ -3384,7 +3384,7 @@ mod tests {
                 ctx.silent = true;
                 ctx.world.put(plank_types::BlockPos::new(0, -1, 0), stone);
                 let mut state = LivingState::new_player();
-                let mut fall = crate::living::tick::FallDamage::plain(10.0);
+                let mut fall = crate::entity::physics::movement::FallDamage::plain(10.0);
                 crate::living::tick::cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
                 let others = ctx
                     .events
