@@ -884,7 +884,7 @@ pub fn powder_snow_modifier(ticks_frozen: i32) -> AttributeModifier {
         ticks_frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
     AttributeModifier::new(
         POWDER_SNOW_MODIFIER_ID,
-        -0.05 * f64::from(percent),
+        f64::from(-0.05_f32 * percent),
         Operation::AddValue,
     )
 }
