@@ -237,6 +237,94 @@ pub fn render_arg(arg: &TranslationArg) -> String {
     }
 }
 
+/// The pieces of text one translated component passes on in Paper's `getString` before the
+/// rest of it reads `...` (`TranslatableContents.visit`, the same in both versions).
+const TRANSLATION_PIECES: u32 = 33;
+
+/// The plain text of an RCON answer: [`render_english`] with Paper's bound on what each
+/// translated component adds.
+fn render_rcon(component: &TextComponent) -> String {
+    let mut plain = Bounded {
+        out: String::new(),
+        pieces: Vec::new(),
+    };
+    // Only a translation bounds the text, and it takes its own overflow.
+    let _ = plain.component(component);
+    plain.out
+}
+
+/// A translation has passed on as many pieces as it may.
+struct Full;
+
+/// Plain text in the making, with the pieces counted by each translation being written.
+struct Bounded {
+    out: String,
+    pieces: Vec<u32>,
+}
+
+impl Bounded {
+    /// One piece of text, counted from the innermost translation outwards.
+    fn piece(&mut self, text: &str) -> Result<(), Full> {
+        for count in self.pieces.iter_mut().rev() {
+            if *count >= TRANSLATION_PIECES {
+                return Err(Full);
+            }
+            *count += 1;
+        }
+        self.out.push_str(text);
+        Ok(())
+    }
+
+    /// The content, then the children. Empty content is no piece.
+    fn component(&mut self, component: &TextComponent) -> Result<(), Full> {
+        match &component.content {
+            Content::Text(text) if text.is_empty() => {}
+            Content::Text(text) => self.piece(text)?,
+            Content::Translatable {
+                key,
+                args,
+                fallback,
+            } => {
+                let template = plank_data::lang::get(key)
+                    .or(fallback.as_deref())
+                    .unwrap_or(key);
+                self.pieces.push(0);
+                let whole = self.translation(template, args);
+                self.pieces.pop();
+                if whole.is_err() {
+                    self.piece("...")?;
+                }
+            }
+            other => {
+                let mut text = String::new();
+                other.write_plain(&mut text);
+                if !text.is_empty() {
+                    self.piece(&text)?;
+                }
+            }
+        }
+        component
+            .extra
+            .iter()
+            .try_for_each(|child| self.component(child))
+    }
+
+    /// The literal parts and arguments of `template`, or the template itself when it does
+    /// not decompose.
+    fn translation(&mut self, template: &str, args: &[TranslationArg]) -> Result<(), Full> {
+        let Some(parts) = plank_data::lang::decompose(template, args.len()) else {
+            return self.piece(template);
+        };
+        parts.into_iter().try_for_each(|part| match part {
+            plank_data::lang::Part::Text(text) => self.piece(text),
+            plank_data::lang::Part::Arg(index) => match &args[index] {
+                TranslationArg::Component(component) => self.component(component),
+                other => self.piece(&render_arg(other)),
+            },
+        })
+    }
+}
+
 impl ServerState {
     /// The feedback rules of the overworld and the server settings.
     pub(crate) fn feedback_rules(&self) -> FeedbackRules {
@@ -314,7 +402,7 @@ impl ServerState {
                 }
             }
             Delivery::Console(message) => info!("System chat: {}", render_english(&message)),
-            Delivery::Rcon(message) => rcon.push_str(&render_english(&message)),
+            Delivery::Rcon(message) => rcon.push_str(&render_rcon(&message)),
             Delivery::CommandBlockOutput { target, message } => {
                 self.capture_command_block_output(target, message);
             }

@@ -1020,6 +1020,30 @@ mod shape {
 #[cfg(test)]
 mod tests {
     use super::super::setblock::test_support::{args, key, server};
+
+    /// The plain text of an RCON answer stops after 33 pieces of a translation; the cut
+    /// answer is the one Paper gives, in both versions.
+    #[test]
+    fn a_long_rcon_answer_is_cut_as_paper_cuts_it() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let mut server = server();
+        let mut rcon = |command: &str| {
+            let (reply, answer) = flume::unbounded();
+            server.state.rcon_command(1, command, reply);
+            answer.try_recv().unwrap_or_default()
+        };
+        rcon("summon minecraft:block_display 0 -60 0");
+        let data = "data get entity @e[type=block_display,limit=1] transformation";
+        assert_eq!(
+            rcon(data),
+            "Block Display has the following entity data: {translation: [0.0f, 0.0f, 0.0f], \
+             right_rotation: [0.0f, 0.0f, 0.0..."
+        );
+        assert_eq!(
+            rcon(&format!("{data}.scale")),
+            "Block Display has the following entity data: [1.0f, 1.0f, 1.0f]"
+        );
+    }
     use super::player_data;
     use plank_types::Identifier;
 
