@@ -82,7 +82,10 @@ mod tests {
                 format!("META-INF/versions/{0}/server-{0}.jar", entry.id)
             );
         }
-        assert_eq!(current().id, plank_data::game_data::current().family());
+        assert_eq!(
+            current().id,
+            plank_data::game_data::current().release_name()
+        );
         assert!(game_version("not.a.version").is_none());
     }
 }

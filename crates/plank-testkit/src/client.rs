@@ -1104,6 +1104,23 @@ impl TestClient {
         Ok(trace.chunks)
     }
 
+    /// Like [`TestClient::join_with_login`], then stays online for `idle` answering keep-alives
+    /// and collecting what the server sends, so a test sees the players that join meanwhile.
+    pub async fn join_idle_with_login(
+        addr: SocketAddr,
+        name: &str,
+        chunks: usize,
+        idle: Duration,
+        login: &LoginOptions,
+    ) -> Result<JoinTrace> {
+        let mut trace = JoinTrace::default();
+        let mut client =
+            Self::login_and_configure_with(addr, name, &mut trace, KnownPacks::Echo, login).await?;
+        let until = tokio::time::Instant::now() + idle;
+        client.play(&mut trace, chunks, Some(until)).await?;
+        Ok(trace)
+    }
+
     /// The offline-compatible form: connects with [`LoginOptions::for_addr`].
     pub(crate) async fn login_and_configure(
         addr: SocketAddr,

@@ -124,6 +124,61 @@ fn both_26_4_releases_join_one_server() {
             }
         }
     }
+    // Both releases play on the same server at once, and each client sees the other.
+    let login = |protocol| {
+        LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(protocol)
+    };
+    let (old, new) = runtime().block_on(async {
+        let first = tokio::spawn({
+            let login = login(778);
+            async move {
+                TestClient::join_idle_with_login(
+                    addr,
+                    "SeenOld",
+                    1,
+                    std::time::Duration::from_secs(6),
+                    &login,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let second = TestClient::join_idle_with_login(
+            addr,
+            "SeenNew",
+            1,
+            std::time::Duration::from_secs(3),
+            &login(779),
+        )
+        .await;
+        (first.await.unwrap(), second)
+    });
+    let (old, new) = (
+        old.expect("the 778 client plays"),
+        new.expect("the 779 client plays"),
+    );
+    let lists = |trace: &plank_testkit::client::JoinTrace, name: &str| {
+        trace
+            .play_since_name(0, "minecraft:player_info_update")
+            .any(|packet| {
+                packet
+                    .body
+                    .windows(name.len())
+                    .any(|w| w == name.as_bytes())
+            })
+    };
+    assert!(
+        lists(&old, "SeenNew"),
+        "the 26.4 client sees the 26.4.1 client"
+    );
+    assert!(
+        lists(&new, "SeenOld"),
+        "the 26.4.1 client sees the 26.4 client"
+    );
+    for (trace, own) in [(&old, 778), (&new, 779)] {
+        assert!(trace.own_entity_id().is_some(), "{own} reaches play");
+        assert!(trace.chunks >= 1, "{own}");
+    }
     for (protocol, key) in [
         (777, "multiplayer.disconnect.outdated_client"),
         (780, "multiplayer.disconnect.outdated_server"),

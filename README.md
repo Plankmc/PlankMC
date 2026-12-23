@@ -181,6 +181,11 @@ the world opens:
   cures rain falling in caves and monsters not spawning there. A 26.3 world gets the 26.3 to
   26.4 fixes and then that one. A world saved by a 26.4.1 pre-release (5137 to 5140) is treated
   as 26.4 data.
+* **26.4.1 world that Paper or vanilla upgraded lazily**: they stamp `level.dat` at the first
+  start but leave the chunk, entity and player files nobody touched at 26.4 (5136). Plank reads
+  those in place (the stored form is the same) and ignores a 5136 chunk's stored final
+  heightmaps, so they are recomputed on load; saving writes 5141. A 26.3 record inside such a
+  world is still refused.
 * **26.4 or 26.4.1 world on a 26.3 server**: refused, with a message saying so; Plank never
   downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a 26.4
   server.

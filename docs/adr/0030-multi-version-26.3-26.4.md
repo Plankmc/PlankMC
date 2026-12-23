@@ -172,7 +172,11 @@ heightmap handling of the chunk, one data fix and a few size limits (see
   `WORLD_SURFACE`, `OCEAN_FLOOR`, `MOTION_BLOCKING` and `MOTION_BLOCKING_NO_LEAVES` heightmaps
   of a chunk are dropped and recomputed on load). The pre-releases 5137 to 5140 are treated as
   26.4 data: the same one fix runs on the records older than 5138 and nothing else changes.
-  Anything newer than 5141 is refused. A world opened by the mode is in 26.4.1 format and
+  Anything newer than 5141 is refused. The `level.dat` must say 5141 exactly (an older one
+  takes the copy-and-upgrade path), but chunk, entity and player records are read from 5136 on:
+  vanilla and Paper upgrade lazily, so a world they moved to 26.4.1 keeps 5136 records nobody
+  touched. A chunk below 5138 is decoded with its four stored final heightmaps ignored, so they
+  are primed again, and saving writes 5141. A 26.3 record in such a world stays refused. A world opened by the mode is in 26.4.1 format and
   cannot go back to a 26.4 server.
 - **Not modelled.** The mod list payload and the client debug information limits do not apply:
   Plank decodes neither.

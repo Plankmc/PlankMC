@@ -1166,10 +1166,10 @@ pub enum UpgradeError {
     /// A region file operation failed.
     #[error(transparent)]
     Region(#[from] RegionError),
-    /// The world is not a 26.3 world to be upgraded to 26.4.
+    /// The world is not a 26.3 or 26.4 world to be upgraded to 26.4.1.
     #[error(
         "the world at {} is stored by Minecraft {} and cannot be upgraded to {}; only a 26.3 \
-         world upgrades to 26.4",
+         or 26.4 world upgrades to 26.4.1",
         world.display(),
         from.release_name(),
         to.release_name()

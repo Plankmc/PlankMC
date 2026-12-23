@@ -1380,6 +1380,71 @@ fn a_chunk_whose_heightmaps_the_upgrade_dropped_recomputes_them() {
     });
 }
 
+/// A world the official server upgraded lazily has a 26.4.1 `level.dat` and 26.4 chunks nobody
+/// touched. Such a chunk loads, its stored final heightmaps (possibly wrong, which is what the
+/// 5138 fix is about) are ignored and primed again, and a 26.3 chunk in that world is refused.
+#[test]
+fn a_5136_chunk_loads_with_recomputed_heightmaps_and_a_5023_chunk_is_refused() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let wrong = |root: &mut Compound| {
+            let maps = root.compound_mut("Heightmaps").unwrap();
+            for kind in HeightmapKind::FINAL {
+                maps.insert(kind.nbt_name(), Tag::LongArray(vec![-1; 37]));
+            }
+            maps.insert("WORLD_SURFACE_WG", Tag::LongArray(vec![7; 37]));
+        };
+        let mut root = flat_root_26_4().with("DataVersion", 5136);
+        wrong(&mut root);
+        let chunk = loaded(decode_flat(root));
+        for kind in HeightmapKind::FINAL {
+            let map = chunk.heightmaps().get(kind).unwrap();
+            assert!((0..256).all(|i| map.get(i) == 4), "{kind:?}");
+        }
+        // The `_WG` kinds are not touched by the fix and stay as stored.
+        let wg = chunk
+            .heightmaps()
+            .get(HeightmapKind::WorldSurfaceWg)
+            .unwrap();
+        assert_eq!(wg.words(), [7u64; 37].as_slice());
+        // Nothing changed, so nothing is saved; saving it later writes the right maps.
+        assert!(!chunk.is_unsaved());
+        let encoded = encode(&chunk, 0, overworld());
+        assert_eq!(encoded.int("DataVersion"), Some(5141));
+        assert!(
+            encoded
+                .compound("Heightmaps")
+                .unwrap()
+                .long_array("MOTION_BLOCKING")
+                .is_some()
+        );
+        // From 5138 on the stored maps are trusted as they are.
+        let mut current = flat_root_26_4().with("DataVersion", 5141);
+        wrong(&mut current);
+        let chunk = loaded(decode_flat(current));
+        assert!(
+            chunk
+                .heightmaps()
+                .get(HeightmapKind::MotionBlocking)
+                .unwrap()
+                .words()
+                .iter()
+                .all(|&word| word == u64::MAX)
+        );
+        // A 26.3 chunk, or one older than 26.4, is still refused.
+        for version in [5023, 5135] {
+            assert_eq!(
+                decode_flat(flat_root_26_4().with("DataVersion", version)),
+                ChunkLoadResult::Refused {
+                    data_version: Some(version)
+                }
+            );
+        }
+    });
+}
+
 #[test]
 fn heightmaps_of_the_wrong_length_are_reprimed() {
     let mut root = flat_root();
