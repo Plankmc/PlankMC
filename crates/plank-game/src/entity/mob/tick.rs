@@ -325,6 +325,10 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         id,
     });
     reattach(world, players, id, ai);
+    // `Mob.tick`'s last line in 26.4: the look control works again.
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.mob.body.override_look_control = false;
+    }
 }
 
 /// The stuck arrows and stingers of the stored mob `id` fall out one by one, their synched
@@ -1199,11 +1203,15 @@ pub fn server_ai_step(
     }
     let nav_done = parts.navigation.is_done();
     // M11c1 GS: `ShulkerLookControl`; MR: `CamelLookControl` does nothing while a passenger
-    // controls the camel.
+    // controls the camel. 26.4: no look control at all after a command turned the mob.
+    let look_off = mob_cx
+        .entity()
+        .is_some_and(|e| matches!(&e.kind, EntityKind::Mob(m) if m.mob.body.override_look_control));
     let shulker = mob_cx.entity().is_some_and(
         |e| matches!(&e.kind, EntityKind::Mob(m) if super::kinds::shulker::is_shulker(&m.species)),
     );
-    if shulker {
+    if look_off {
+    } else if shulker {
         super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
     } else if !super::kinds::happy_ghast::look_tick(&mut mob_cx, parts.look, nav_done)
         && !super::kinds::phantom::is_phantom(&mob_cx.mob().species)

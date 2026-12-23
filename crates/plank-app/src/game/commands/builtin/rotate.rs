@@ -144,6 +144,7 @@ fn force_rotation(
             // `forceSetRotation` also sets the head yaw (`setYHeadRot`).
             if let plank_game::entity::EntityKind::Mob(mob) = &mut record.kind {
                 mob.mob.body.head_yaw = yaw;
+                mob.mob.body.disable_look_control_this_tick();
             }
             if let plank_game::entity::EntityKind::Static(stored) = &mut record.kind {
                 let block = stored.block_pos();
@@ -337,6 +338,41 @@ mod tests {
             .find(|e| e.type_id.to_string() == "minecraft:cow")
             .unwrap();
         assert_eq!(cow.rot, (-90.0, 0.0), "pitch -400 clamps to -90");
+    }
+
+    /// 26.4's `Mob.forceSetRotation` and `LookAt` switch the mob's look control off until
+    /// its next tick; 26.3 has no such switch.
+    #[test]
+    fn a_turned_mob_rests_its_look_control_in_26_4() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("summon minecraft:cow 0 -60 0");
+                let id = server.state.command_entities()[0].id;
+                let off = |server: &super::super::setblock::test_support::Server| {
+                    let record = server.state.block_changes.context.entities.get(id);
+                    let Some(plank_game::entity::EntityKind::Mob(mob)) = record.map(|r| &r.kind)
+                    else {
+                        panic!("the cow is a mob");
+                    };
+                    mob.mob.body.override_look_control
+                };
+                for command in [
+                    "rotate @e[type=minecraft:cow,limit=1] 30 10",
+                    "rotate @e[type=minecraft:cow,limit=1] facing 5 -60 5",
+                    "tp @e[type=minecraft:cow,limit=1] 0 -60 0 facing 5 -60 5",
+                ] {
+                    server.run(command);
+                    let is_26_4 = version == plank_data::GameVersion::V26_4;
+                    assert_eq!(off(&server), is_26_4, "{version}: {command}");
+                    server.state.tick(std::time::Instant::now());
+                    assert!(!off(&server), "{version}: after the tick, {command}");
+                }
+            });
+        }
     }
 
     /// A stored entity rotates too (no packet).
