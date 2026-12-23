@@ -2109,7 +2109,11 @@ impl ServerState {
 
         // 5. Unloads, loads, generation and autosave.
         self.lockstep_tick_start();
-        self.step_chunks(LifecycleStep::Running);
+        self.step_chunks(if self.tick_rate.runs_normally() {
+            LifecycleStep::Running
+        } else {
+            LifecycleStep::Frozen
+        });
 
         // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
         // ticking-level update always, then random ticks.

@@ -286,6 +286,31 @@ fn portal_left(state: &ServerState) -> Option<i64> {
 }
 
 #[test]
+fn timed_tickets_wait_while_the_game_is_frozen() {
+    let (mut state, storage, rx) = state(2);
+    console(&mut state, "tick freeze");
+    state.world.chunks.add_portal_ticket(ChunkPos::new(30, 30));
+    run(&mut state, &storage, &rx, 5);
+    let held = portal_left(&state).expect("the ticket");
+    run(&mut state, &storage, &rx, 400);
+    assert_eq!(portal_left(&state), Some(held), "frozen: no count-down");
+    console(&mut state, "tick step 3");
+    run(&mut state, &storage, &rx, 10);
+    assert_eq!(portal_left(&state), Some(held - 3), "each step counts");
+    console(&mut state, "tick sprint 4");
+    for _ in 0..10 {
+        state.check_sprint_tick(Instant::now());
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    // The tick that lifts the freeze runs normally before the four that sprint.
+    assert_eq!(portal_left(&state), Some(held - 8), "a sprint counts");
+    console(&mut state, "tick unfreeze");
+    run(&mut state, &storage, &rx, 5);
+    assert_eq!(portal_left(&state), Some(held - 13));
+}
+
+#[test]
 fn timed_tickets_count_down_while_paused_even_frozen() {
     let (mut state, storage, rx) = paused();
     console(&mut state, "tick freeze");

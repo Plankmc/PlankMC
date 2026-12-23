@@ -196,6 +196,9 @@ struct PlayerTickets {
 pub(crate) enum LifecycleStep {
     /// A tick of a running server.
     Running,
+    /// A tick of a frozen game (`/tick freeze`, outside a step or a sprint): timed tickets
+    /// keep their time.
+    Frozen,
     /// A tick of a server paused because it is empty (`game::paused`).
     Paused,
 }
@@ -542,6 +545,7 @@ impl ChunkManager {
     }
 
     /// The lifecycle step of a running tick ([`ChunkManager::step`]).
+    #[cfg(test)]
     pub fn tick(&mut self, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
         self.step(LifecycleStep::Running, now, ctx)
     }
@@ -557,14 +561,17 @@ impl ChunkManager {
     }
 
     /// Runs one lifecycle step, in the order of §4.1: the `ender_pearl` tickets' count-down
-    /// (M10b B22), unloads, loads, generation, lighting (M8 D34), autosave. A paused server
-    /// leaves the autosave out.
+    /// (M10b B22), unloads, loads, generation, lighting (M8 D34), autosave. A frozen game
+    /// leaves the count-down out, as the official chunk source does; a paused server counts
+    /// down, frozen or not (Paper's paused tick), and leaves the autosave out.
     pub fn step(&mut self, step: LifecycleStep, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
         let mut stats = ChunkTickStats::default();
         if step == LifecycleStep::Paused {
             self.paused_steps += 1;
         }
-        self.purge_pearl_tickets(now);
+        if step != LifecycleStep::Frozen {
+            self.purge_pearl_tickets(now);
+        }
         self.run_unloads(self.unload_time(now), ctx, &mut stats);
         // A holder can go without having been read while a place waits for its records.
         for pos in self.poi.waiting_releases() {
