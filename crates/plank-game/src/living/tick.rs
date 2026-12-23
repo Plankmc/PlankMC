@@ -805,10 +805,10 @@ fn tick_air(
                 ctx.events().push(LivingEvent::EntityEvent(67));
                 hurt(state, ctx, report, "minecraft:drown", 2.0);
             }
-        } else if state.air < MAX_AIR
+        } else if state.air < state.max_air
             && super::effects::behaviour::should_refill_air_supply(&state.effects)
         {
-            state.air = (state.air + 4).min(MAX_AIR);
+            state.air = (state.air + 4).min(state.max_air);
         }
         let id = ctx.entity_id();
         let world = ctx.world();
@@ -818,8 +818,8 @@ fn tick_air(
             .find(|player| player.entity_id == id)
             .and_then(|player| player.vehicle)
             .is_some_and(|vehicle| mount::dismounts_underwater(world.as_dyn(), vehicle));
-    } else if state.air < MAX_AIR {
-        state.air = (state.air + 4).min(MAX_AIR);
+    } else if state.air < state.max_air {
+        state.air = (state.air + 4).min(state.max_air);
     }
 }
 
@@ -1468,6 +1468,7 @@ pub fn cause_player_fall(
     let below = block_containing(Vec3::new(pos.x, pos.y - f64::from(0.2_f32), pos.z));
     let block = ctx.world().state(below);
     if !plank_data::blocks::is_air(block)
+        && !ctx.silent()
         && let Some(physics) = plank_data::physics::state(block)
     {
         let sound_type = physics.sound_type();

@@ -97,12 +97,9 @@ impl ServerState {
         ids
     }
 
-    /// Takes the saved form of `connection`'s live pearls, in every level, for the next save:
-    /// each pearl's disk compound with its `ender_pearl_dimension` (`saveEnderPearls`).
-    pub(in crate::game) fn save_pearls(&mut self, connection: ConnectionId) {
-        let Some(owner) = self.players.get(&connection).map(|p| p.uuid().as_u128()) else {
-            return;
-        };
+    /// The saved form of `owner`'s live pearls in every level (`saveEnderPearls`), taking
+    /// nothing.
+    pub(in crate::game) fn live_pearls(&self, owner: u128) -> Vec<Compound> {
         let mut pearls: Vec<(i32, Compound)> = Vec::new();
         for (world, store) in self.level_stores() {
             for entity in store.iter().filter(|entity| is_pearl_of(entity, owner)) {
@@ -113,7 +110,16 @@ impl ServerState {
             }
         }
         pearls.sort_unstable_by_key(|(id, _)| *id);
-        let saved = pearls.into_iter().map(|(_, compound)| compound).collect();
+        pearls.into_iter().map(|(_, compound)| compound).collect()
+    }
+
+    /// Takes the saved form of `connection`'s live pearls, in every level, for the next save:
+    /// each pearl's disk compound with its `ender_pearl_dimension` (`saveEnderPearls`).
+    pub(in crate::game) fn save_pearls(&mut self, connection: ConnectionId) {
+        let Some(owner) = self.players.get(&connection).map(|p| p.uuid().as_u128()) else {
+            return;
+        };
+        let saved = self.live_pearls(owner);
         if let Some(player) = self.players.get_mut(&connection) {
             player.pearls.saved = Some(saved);
         }

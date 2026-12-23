@@ -217,3 +217,12 @@ fn a_save_writes_the_official_keys() {
         "{ids:?}"
     );
 }
+
+/// A `Team` the scoreboard does not have joins nothing, so no save may drop it.
+#[test]
+fn a_team_that_does_not_exist_keeps_its_key() {
+    let (mut state, storage, rx) = state(2);
+    let raw = Compound::new().with("Team", "gone");
+    join_with_raw(&mut state, &storage, &rx, 1, "Alex", raw);
+    assert_eq!(player_data(&mut state, 1).string("Team"), Some("gone"));
+}

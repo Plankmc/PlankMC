@@ -155,6 +155,10 @@ pub trait LivingCtx {
     fn invulnerable(&self) -> bool {
         false
     }
+    /// `isSilent`: no sound is made for the entity.
+    fn silent(&self) -> bool {
+        false
+    }
     /// `hasClientLoaded` (players: the join and respawn windows refuse every hurt).
     fn client_loaded(&self) -> bool {
         true

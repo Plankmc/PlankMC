@@ -109,7 +109,15 @@ pub(crate) fn with_suggestion_data<R>(
             .map(|id| id.to_string())
             .collect(),
         stopwatches: state.stopwatches.ids(),
-        player_views: StateWorld::new(state).players(),
+        // The snapshot outlives the borrow of the state, so it holds each player's data.
+        player_views: {
+            let world = StateWorld::new(state);
+            let mut views = world.players();
+            for view in &mut views {
+                view.nbt = world.player_nbt(view);
+            }
+            views
+        },
         entity_views,
         level_ids: state
             .level_ids()

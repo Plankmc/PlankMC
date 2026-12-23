@@ -775,16 +775,9 @@ fn entity_data(
         SelectorTarget::Player(player) => {
             // `/data` reads `NbtPredicate.getEntityTagToCompare`: the saved document with a
             // player's held stack. The client's tag query has the document alone.
-            let mut data = player_data(state, player.connection);
-            let selected = state
-                .players
-                .get(&player.connection)
-                .map(crate::game::player::Player::main_hand_stack)
-                .filter(|stack| !stack.is_empty());
-            if let Some(Ok(tag)) = selected.map(|stack| stack.to_nbt()) {
-                data.insert("SelectedItem", Tag::Compound(tag));
-            }
-            Ok(data)
+            Ok(state
+                .player_tag_to_compare(player.connection)
+                .unwrap_or_default())
         }
         SelectorTarget::Entity(view) => {
             let world = state.level_blocks();
@@ -832,38 +825,7 @@ pub(crate) fn player_data(
     state: &mut crate::game::ServerState,
     connection: plank_ports::ConnectionId,
 ) -> Compound {
-    let Some(player) = state.players.get(&connection) else {
-        return Compound::new();
-    };
-    let mut data = player
-        .living_save_raw()
-        .map_or_default(std::sync::Arc::unwrap_or_clone);
-    data.remove("id");
-    // `Entity.saveWithoutId`: `Tags` is the live set, only when it is not empty. The
-    // loaded document may still hold the list it was saved with.
-    if player.tags().is_empty() {
-        data.remove("Tags");
-    } else {
-        data.insert(
-            "Tags",
-            Tag::List(player.tags().iter().cloned().map(Tag::String).collect()),
-        );
-    }
-    player.write_sleeping(&mut data);
-    let vehicle = player
-        .vehicle()
-        .and_then(|id| state.block_changes.context.entities.get(id))
-        .map(|entity| entity.base.pos);
-    insert_rider_pos(&mut data, vehicle, player.pos());
-    data.insert(
-        "Rotation",
-        Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
-    );
-    if let Some(name) = player.level().name() {
-        data.insert("Dimension", name.to_owned());
-    }
-    data.insert("playerGameType", i32::from(player.game_mode().id()));
-    data
+    state.player_document(connection).unwrap_or_default()
 }
 
 fn set_entity_data(

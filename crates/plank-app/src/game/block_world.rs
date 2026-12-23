@@ -1146,6 +1146,7 @@ fn player_snapshot(
                     // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                     alive: !player.is_dead(),
                     invulnerable_time: player.living().invulnerable_time,
+                    invulnerable: player.flags().invulnerable,
                     sneaking: tracking.is_holding_shift(connection),
                     creative_flying: game_mode == plank_types::GameMode::Creative
                         && player.is_flying(),
@@ -1238,6 +1239,7 @@ pub(crate) fn player_snapshot_full(
                 // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
                 alive: !player.is_dead(),
                 invulnerable_time: player.living().invulnerable_time,
+                invulnerable: player.flags().invulnerable,
                 sneaking: tracking.is_holding_shift(connection),
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),

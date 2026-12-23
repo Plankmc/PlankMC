@@ -399,7 +399,7 @@ fn resolve_nbt(
             .find_targets(source, world, &world.entities())?
             .iter()
             .filter_map(|target| match target {
-                SelectorTarget::Player(player) => player.nbt.clone(),
+                SelectorTarget::Player(player) => world.player_nbt(player),
                 SelectorTarget::Entity(entity) => entity.nbt.clone(),
             })
             .collect(),

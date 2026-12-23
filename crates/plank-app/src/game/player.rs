@@ -46,8 +46,10 @@ mod movement;
 mod death;
 // M12 (T2): changing level, the API cross-level `/tp` and the portals call.
 mod dimension;
+mod document;
 mod experience;
 mod fall;
+mod flags;
 mod gliding;
 pub(in crate::game) mod living;
 mod pearls;
@@ -123,6 +125,8 @@ pub(crate) struct Player {
     /// The command scoreboard tags (`Tags`, `/tag`): read from the stored data at join
     /// and written back at save, capped at the official per-entity limit.
     tags: Vec<String>,
+    /// The entity flags and the other values of the player's file that act on the player.
+    flags: flags::EntityFlags,
     /// The entities riding the shoulders (`ShoulderEntityLeft`/`ShoulderEntityRight`, M11d
     /// PR), read from the stored data at join and written back at save. Each side is a saved
     /// entity compound (empty: none).
@@ -298,6 +302,12 @@ impl Player {
         // motion becomes the body's (a fresh one is not loaded).
         let loaded = spawn.raw.is_some();
         let saved_motion = spawn.motion;
+        // `Player.readAdditionalSaveData`: the counter runs on after the join's wake.
+        let sleep_counter = spawn
+            .raw
+            .as_deref()
+            .and_then(|raw| raw.short("SleepTimer"))
+            .map_or(0, i32::from);
         let mut player = Self {
             connection: request.connection,
             entity_id,
@@ -328,13 +338,17 @@ impl Player {
                 .and_then(|raw| raw.compound("RootVehicle"))
                 .cloned(),
             tags: player_tags(spawn.raw.as_deref()),
+            flags: spawn
+                .raw
+                .as_deref()
+                .map_or_default(flags::EntityFlags::load),
             shoulders: shoulder_data(spawn.raw.as_deref()),
             shoulder_time: 0,
             pending_shoulders: Vec::new(),
             jump_power: 0.0,
             sleeping,
             woke_up: None,
-            sleep_counter: 0,
+            sleep_counter,
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -617,8 +631,8 @@ impl Player {
     }
 
     /// Writes `sleeping_pos` into a saved document (`LivingEntity.addAdditionalSaveData`):
-    /// the bed while sleeping, nothing otherwise (a stale key from an earlier save goes;
-    /// the sleep counter itself is never saved).
+    /// the bed while sleeping, nothing otherwise (a stale key from an earlier save goes),
+    /// and the sleep counter.
     pub(crate) fn write_sleeping(&self, doc: &mut Compound) {
         for legacy in ["SleepingX", "SleepingY", "SleepingZ"] {
             doc.remove(legacy);
@@ -629,6 +643,8 @@ impl Player {
         } else {
             doc.remove("sleeping_pos");
         }
+        let counter = i16::try_from(self.sleep_counter).unwrap_or(i16::MAX);
+        doc.insert("SleepTimer", counter);
     }
 
     /// Wakes the player up: its sleep becomes the wake-up notification the cat reads
@@ -744,6 +760,27 @@ impl Player {
         (&mut self.portal_cooldown, &mut self.portal)
     }
 
+    /// The entity flags of the player's file.
+    pub(in crate::game) fn flags(&self) -> &flags::EntityFlags {
+        &self.flags
+    }
+
+    /// `sendPostEffects`: the post-processing effects of the player's file.
+    pub(in crate::game) fn send_post_effects(&mut self) {
+        let effects = self.flags.post_effects.clone();
+        self.send(&plank_protocol::packets::play::PostEffects { effects });
+    }
+
+    /// The load joined the player to [`Player::saved_team`].
+    pub(in crate::game) fn mark_team_joined(&mut self) {
+        self.flags.team_joined = true;
+    }
+
+    /// The team a player file names (`Team`), which the load puts the player in.
+    pub(in crate::game) fn saved_team(&self) -> Option<&str> {
+        self.raw.as_deref().and_then(|raw| raw.string("Team"))
+    }
+
     /// The command scoreboard tags (`Tags`).
     pub(in crate::game) fn tags(&self) -> &[String] {
         &self.tags
@@ -817,6 +854,16 @@ impl Player {
         if self.persistence == PlayerPersistence::ReadOnly {
             return None;
         }
+        let mut save = self.document_request(world_uuid);
+        save.fields.stats_json = Some(self.stats.save());
+        save.fields.advancements_json = Some(self.advancements.save());
+        Some(save)
+    }
+
+    /// What [`plank_ports::player_document`] builds the player's document from, for a save and
+    /// for the commands that read a live player alike. It changes nothing on the player. The
+    /// statistics and advancements are files of their own and are not in it.
+    pub(in crate::game) fn document_request(&self, world_uuid: Option<Uuid>) -> PlayerSave {
         // M12 Q2: the portal cooldown (`PortalCooldown`) is the player's own; M12 Q3: so is
         // `seenCredits`.
         let raw = self.living_save_raw().map(|raw| {
@@ -870,7 +917,7 @@ impl Player {
             }
             Arc::new(doc)
         });
-        Some(PlayerSave {
+        PlayerSave {
             // M10 D22: the living state's keys replace the stored ones.
             raw,
             fields: PlayerFields {
@@ -891,13 +938,13 @@ impl Player {
                 health_reset: false,
                 items: self.inventory.save(&self.profile.name),
                 recipe_book: Some(self.recipes.save()),
-                stats_json: Some(self.stats.save()),
-                advancements_json: Some(self.advancements.save()),
+                stats_json: None,
+                advancements_json: None,
             },
             name: self.profile.name.clone(),
             world_uuid,
             login_ms: self.login_ms,
-        })
+        }
     }
 
     /// The player's new chunk if they entered another chunk since the last call, so the

@@ -603,7 +603,7 @@ pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
         alive: player.alive,
         spectator: player.spectator,
         creative: player.game_mode == GameMode::Creative,
-        invulnerable: false,
+        invulnerable: player.invulnerable,
         is_player: true,
         baby: false,
         // PlayerFacts carries no water state; the turtle goals only target mobs.

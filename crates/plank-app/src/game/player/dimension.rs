@@ -35,9 +35,9 @@ use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
-    ChangeDifficulty, GameEvent, InitializeBorder, PostEffects, RemoveEntities, Respawn,
-    SetChunkCacheCenter, SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance,
-    UpdateAttributes, game_event,
+    ChangeDifficulty, GameEvent, InitializeBorder, RemoveEntities, Respawn, SetChunkCacheCenter,
+    SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance, UpdateAttributes,
+    game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, Vec3};
@@ -451,10 +451,7 @@ impl ServerState {
         );
         self.resend_player_effects(connection);
         if let Some(player) = self.players.get_mut(&connection) {
-            // `sendPostEffects`: none.
-            player.send(&PostEffects {
-                effects: Vec::new(),
-            });
+            player.send_post_effects();
             if transition.after.plays_sound() {
                 player.send(&portal_sound());
             }
