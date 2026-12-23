@@ -1041,7 +1041,7 @@ impl ServerState {
         // The creative drop throttles (M7).
         self.tick_items();
         // (b)–(d) The domain entity phase over the store: all of it while the game runs
-        // normally, else only what carries a player.
+        // normally, else only what carries a player (and the activation boxes).
         let runs = self.tick_rate.runs_normally();
         let riders: Vec<(i32, i32)> = if runs {
             Vec::new()
@@ -1052,31 +1052,27 @@ impl ServerState {
                 .filter_map(|p| Some((p.entity_id(), p.vehicle()?)))
                 .collect()
         };
-        let mut held = Vec::new();
         // The entities that tick in a frozen game; `None` while all of them do.
         let mut ridden = (!runs).then(BTreeSet::new);
-        if runs || !riders.is_empty() {
-            // Portal journeys waiting in this level hold their traveller unticked in the
-            // source (see `portal::Journeys::held_travellers`).
-            let held_travellers = self.levels.journeys.held_travellers(self.world.level);
-            self.block_changes
-                .context
-                .entities
-                .set_frozen(held_travellers);
-            // M10b (B9): the players' port beside the level's blocks.
-            let (mut world, mut players) = self.entity_phase_parts();
-            if runs {
-                level::entities(&mut world, &mut players);
-            } else {
-                ridden = Some(level::ridden_entities(&mut world, &mut players, &riders));
-            }
-            // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
-            // the player port is held.
-            plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
-            // The frozen set is replaced at the next phase's start (without a rider a
-            // frozen game tick runs no entity phase, so a stale set is inert meanwhile).
-            held = std::mem::take(&mut players.held);
+        // Portal journeys waiting in this level hold their traveller unticked in the
+        // source (see `portal::Journeys::held_travellers`).
+        let held_travellers = self.levels.journeys.held_travellers(self.world.level);
+        self.block_changes
+            .context
+            .entities
+            .set_frozen(held_travellers);
+        // M10b (B9): the players' port beside the level's blocks.
+        let (mut world, mut players) = self.entity_phase_parts();
+        if runs {
+            level::entities(&mut world, &mut players);
+        } else {
+            ridden = Some(level::ridden_entities(&mut world, &mut players, &riders));
         }
+        // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
+        // the player port is held.
+        plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
+        // The frozen set is replaced at the next phase's start.
+        let held = std::mem::take(&mut players.held);
         // The port held the events behind a shield-blocked hurt's flush marker: the
         // server flushes the awards queued so far first, then sends them, still before
         // drain 2b's packets of the phase.

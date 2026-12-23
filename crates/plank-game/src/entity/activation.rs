@@ -12,7 +12,8 @@
 //! and, per entity id, `activatedTick`, `activatedImmunityTick` and `isTemporarilyActive`
 //! ([`EntityActivation`]). Each entity tick of the level runs, in vanilla's order:
 //!
-//! 1. once per stepped tick, before the tick list, [`ActivationState::activate`]
+//! 1. once per server tick, a frozen one too, before the tick list,
+//!    [`ActivationState::activate`]
 //!    (`ActivationRange.activateEntities`): every player's box inflated by each activation
 //!    type's range on the lateral axes and by the level height vertically; an entity whose box
 //!    meets the box of its own type is active through this server tick. The test is a box test
@@ -47,7 +48,7 @@
 //! A mob is checked with [`ActivationState::check_mob`] on its [`MobActivationFacts`]: a mob
 //! leashed to a player is always active, and its immunities ([`mob_immunity`]) follow Paper's
 //! chain for mobs, starting with the per-level wake-up budgets
-//! ([`ActivationState::wakeups`], refilled by one per stepped tick in
+//! ([`ActivationState::wakeups`], refilled by one per server tick in
 //! [`ActivationState::activate`]).
 //!
 //! The state also keeps Paper's per-entity collision counter (`numCollisions`, the cap of
@@ -710,7 +711,7 @@ impl ActivationState {
         }
     }
 
-    /// `ActivationRange.activateEntities` for one stepped tick: `players` are the players'
+    /// `ActivationRange.activateEntities` for one server tick: `players` are the players'
     /// boxes, `candidates` the entities of the level as `(id, type id, box)`. The largest range
     /// is capped by `simulation_distance`; the vertical inflation is the level height
     /// `height`.
