@@ -1104,3 +1104,55 @@ fn shearing_the_antenna_posts_unequip_then_shear() {
         }
     }
 }
+
+/// A golem near a chest another golem has open stops and waits, then walks on once it is
+/// closed (`shouldQueueForTarget`).
+#[test]
+fn a_golem_queues_for_a_chest_somebody_has_open() {
+    use crate::entity::ai::brain::behaviors::copper_golem::{
+        TransportItemState, TransportItemsBetweenContainers,
+    };
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let chest_pos = BlockPos::new(2, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    h.world.put_block_entity(chest_pos, chest);
+    let other = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(3.5, 64.0, 0.5));
+    edit_data(&mut h.world, other, |data| {
+        data.opened_chest_pos = Some(chest_pos);
+    });
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    // The first tick chooses the chest, the second one comes within 3 of it.
+    h.run(|cx| {
+        behavior.tick(cx, &mut memories, 0);
+        behavior.tick(cx, &mut memories, 1);
+    });
+    assert_eq!(behavior.state, TransportItemState::Queuing);
+    h.run(|cx| behavior.tick(cx, &mut memories, 2));
+    assert_eq!(behavior.state, TransportItemState::Queuing);
+    edit_data(&mut h.world, other, |data| data.opened_chest_pos = None);
+    h.run(|cx| behavior.tick(cx, &mut memories, 3));
+    assert_eq!(behavior.state, TransportItemState::Travelling);
+    assert!(memories.has(MemoryId::WalkTarget));
+}

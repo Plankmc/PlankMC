@@ -23,8 +23,10 @@
 //! survive a save and reload as they do in vanilla. When more than 10 positions are visited
 //! or 50 unreachable, the transport cooldown (140 ticks) is set instead.
 //!
-//! Known differences: another mob's open chest does not make the golem queue (the opener
-//! counter tracks no entity); the below-surface path flag and the chest's blocked test are
+//! **Queueing.** Within 3 of a chest that somebody has open (either half of a double chest),
+//! the golem stops and waits until it closes.
+//!
+//! Known differences: the below-surface path flag and the chest's blocked test are
 //! the shared navigation's; the source's `getContainer` for a double chest reads the half at
 //! the target position (the whole double chest is not combined).
 
@@ -57,6 +59,8 @@ pub const IDLE_COOLDOWN: i32 = 140;
 pub const CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE: f64 = 1.0;
 /// `CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_DISTANCE`.
 pub const CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_DISTANCE: f64 = 0.5;
+/// `CLOSE_ENOUGH_TO_START_QUEUING_DISTANCE`.
+pub const CLOSE_ENOUGH_TO_START_QUEUING_DISTANCE: f64 = 3.0;
 /// `CLOSE_ENOUGH_TO_CONTINUE_INTERACTING_WITH_TARGET`.
 pub const CLOSE_ENOUGH_TO_CONTINUE_INTERACTING_WITH_TARGET: f64 = 2.0;
 
@@ -201,10 +205,7 @@ impl TransportItemsBetweenContainers {
         }
         match self.state {
             TransportItemState::Travelling => self.travel(cx, memories, time),
-            TransportItemState::Queuing => {
-                // No other mob can be seen opening a chest: resume at once.
-                self.resume_travelling(cx, memories);
-            }
+            TransportItemState::Queuing => self.queue(cx, memories),
             TransportItemState::Interacting => self.interact_step(cx, memories, time),
         }
     }
@@ -336,6 +337,17 @@ impl TransportItemsBetweenContainers {
             return;
         };
         let pos = cx.mob.base().pos;
+        if Self::is_within_target_distance(
+            CLOSE_ENOUGH_TO_START_QUEUING_DISTANCE,
+            target.pos,
+            pos,
+            cx,
+        ) && Self::is_another_mob_interacting(cx, target.pos)
+        {
+            Self::stop_in_place(cx);
+            self.state = TransportItemState::Queuing;
+            return;
+        }
         let range = Self::interaction_range(cx);
         let close = Self::is_within_target_distance(range, target.pos, pos, cx);
         if close {
@@ -343,6 +355,24 @@ impl TransportItemsBetweenContainers {
         } else {
             self.walk_towards_target(cx, memories);
         }
+    }
+
+    /// `onQueuingForTarget`: walk again once nobody has the target open.
+    fn queue(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+        if let Some(target) = self.target
+            && !Self::is_another_mob_interacting(cx, target.pos)
+        {
+            self.resume_travelling(cx, memories);
+        }
+    }
+
+    /// `isAnotherMobInteractingWithTarget`: somebody, a golem or a player, has the target
+    /// chest or the other half of its double chest open.
+    fn is_another_mob_interacting(cx: &AiCx<'_, '_>, pos: BlockPos) -> bool {
+        let world = cx.mob.world.as_dyn();
+        chest_halves(world, pos)
+            .into_iter()
+            .any(|half| openers::in_use(world, half))
     }
 
     /// `walkTowardsTarget`: a walk target at the chest.
