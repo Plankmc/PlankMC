@@ -351,3 +351,47 @@ fn only_an_accepted_hit_posts_the_camels_entity_action() {
         assert_eq!(hit(&mut world, invulnerable), 0, "{name}: invulnerable");
     }
 }
+
+/// Both camels path over a fence line: a node on the far side is reached
+/// (`setCanWalkOverFences`).
+#[test]
+fn camels_path_over_a_fence_line() {
+    use crate::entity::ai::Navigator;
+    for name in ["minecraft:camel", "minecraft:camel_husk"] {
+        let mut h = crate::entity::ai::test_support::Harness::new(name, Vec3::new(4.5, 64.0, 8.5));
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let fence = plank_data::blocks::block_of_state(
+            plank_data::blocks::default_state("minecraft:oak_fence").unwrap(),
+        )
+        .unwrap()
+        .state_with(&[
+            ("east", "false"),
+            ("north", "true"),
+            ("south", "true"),
+            ("waterlogged", "false"),
+            ("west", "false"),
+        ])
+        .unwrap();
+        for x in -4..=24 {
+            for z in -16..=32 {
+                h.world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        for z in -16..=32 {
+            h.world.put(BlockPos::new(8, 64, z), fence);
+        }
+        let id = h.id;
+        let entity = h.world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        entity.base.on_ground = true;
+        let mut navigation = std::mem::take(&mut mob.ai.as_mut().unwrap().navigation);
+        let end = h.run(|cx| {
+            navigation
+                .create_path_to_pos(cx.mob, BlockPos::new(13, 64, 8), 0)
+                .and_then(|path| path.end_node().map(|node| node.x))
+        });
+        assert_eq!(end, Some(13), "{name}");
+    }
+}
