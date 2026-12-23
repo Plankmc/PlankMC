@@ -1228,4 +1228,40 @@ mod tests {
         assert_eq!(siege_after(false, true), SiegeState::Done);
         assert_eq!(siege_after(true, false), SiegeState::Tonight);
     }
+
+    /// The natural spawner's Monster category reads the level's stored flag too. Outside the
+    /// overworld no custom spawner runs, so the level random shows the category's draws alone.
+    #[test]
+    fn the_levels_natural_spawner_reads_the_stored_monster_flag() {
+        use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+        use crate::game::block_world::BlockChanges;
+
+        let draw_after = |flag: bool, rule: bool| -> i64 {
+            let mut chunks = inhabited_fixture();
+            let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+            let mut changes = BlockChanges::default();
+            changes.context.environment.dimension = "minecraft:the_nether";
+            changes.context.random = LegacyRandom::new(42);
+            changes.context.rules.spawn_mobs = true;
+            changes.context.spawning_monsters = flag;
+            changes.context.rules.spawn_monsters = rule;
+            scheduler.tick(
+                &mut chunks,
+                &mut changes.context,
+                &[standing(7, 8.0, 8.0)],
+                2,
+                Some(plank_types::BlockPos::new(0, 64, 0)),
+                401,
+            );
+            changes.context.random.next_long()
+        };
+        let off = draw_after(false, false);
+        assert_ne!(
+            draw_after(true, false),
+            off,
+            "the flag alone runs the category"
+        );
+        assert_eq!(draw_after(false, true), off, "the live rule is not read");
+    }
 }
