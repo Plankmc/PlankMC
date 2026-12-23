@@ -12,6 +12,7 @@ use plank_protocol::packets::play::{
 };
 
 use super::super::super::chat::{ChatVisibility, chat_type_id, display_name};
+use super::super::super::scoreboard::{apply_team_format, team_for_holder};
 use super::super::super::secure_chat::SignatureCache;
 use super::*;
 
@@ -234,6 +235,16 @@ impl Table {
         table
     }
 
+    /// `name`'s display name as commands see it: in the red team's format.
+    fn named(&self, name: &str) -> TextComponent {
+        let board = &self.state.scoreboard.board;
+        apply_team_format(
+            &display_name(name, uuid_of(name)),
+            TextComponent::text(name),
+            &team_for_holder(board, name).unwrap(),
+        )
+    }
+
     fn console(&mut self, line: &str) {
         self.state.handle(
             Inbound::Console {
@@ -416,14 +427,11 @@ fn command_messages_are_relayed_signed_between_ordinary_chat() {
             "hi @s",
             &signature,
         );
-        assert_eq!(
-            own[0].chat_type.target_name,
-            Some(display_name("Bravo", uuid_of("Bravo")))
-        );
+        assert_eq!(own[0].chat_type.target_name, Some(table.named("Bravo")));
         assert_eq!(other[0].chat_type.target_name, None);
         assert_eq!(
             other[0].unsigned_content,
-            Some(TextComponent::text("hi ").append(display_name("Alpha", uuid_of("Alpha")))),
+            Some(TextComponent::text("hi ").append(table.named("Alpha"))),
             "the selector is resolved in the unsigned content only"
         );
         table.talk(ALPHA, "Alpha", 2);
@@ -671,7 +679,7 @@ fn without_a_session_the_message_is_unsigned_player_chat_or_refused_when_enforce
             sessions: false,
         };
         let mut table = Table::new(offline);
-        let alpha_name = display_name("Alpha", uuid_of("Alpha"));
+        let alpha_name = table.named("Alpha");
         for (command, content) in [("msg Bravo hi @s", "hi @s"), ("teammsg hello", "hello")] {
             table.command_packet(
                 ALPHA,
@@ -699,10 +707,7 @@ fn without_a_session_the_message_is_unsigned_player_chat_or_refused_when_enforce
                     chat_type_id("minecraft:msg_command_incoming")
                 );
                 assert_eq!(chat.chat_type.name, alpha_name);
-                assert_eq!(
-                    own[0].chat_type.target_name,
-                    Some(display_name("Bravo", uuid_of("Bravo")))
-                );
+                assert_eq!(own[0].chat_type.target_name, Some(table.named("Bravo")));
             }
         }
         assert!(disguised(&table.bravo.recorder).is_empty());
@@ -728,7 +733,7 @@ fn a_message_after_execute_run_is_a_system_message() {
     both_versions(|| {
         let mut table = Table::new(SIGNED);
         table.talk(ALPHA, "Alpha", 0);
-        for command in ["execute run say hi", "execute as Bravo run msg Alpha yo"] {
+        for command in ["execute run say hi", "execute run msg Alpha yo"] {
             table.command_packet(
                 ALPHA,
                 command,
@@ -739,7 +744,8 @@ fn a_message_after_execute_run_is_a_system_message() {
             assert!(table.alpha.read().is_empty(), "{command}");
             assert!(table.bravo.read().is_empty(), "{command}");
         }
-        assert_eq!(disguised(&table.alpha.recorder).len(), 2);
+        // `say`, then both lines of the message to oneself.
+        assert_eq!(disguised(&table.alpha.recorder).len(), 3);
         table.talk(ALPHA, "Alpha", 1);
     });
 }
