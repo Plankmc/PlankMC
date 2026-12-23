@@ -1243,7 +1243,7 @@ impl ServerState {
     /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
     /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
     /// `Ready` join it with fresh entity ids and pair at once (D9).
-    fn entity_lifecycle(&mut self) {
+    pub(in crate::game) fn entity_lifecycle(&mut self) {
         let mut unloaded = FxHashSet::default();
         for pos in std::mem::take(&mut self.world.chunks.items.unloaded_chunks) {
             let store = &mut self.block_changes.context.entities;

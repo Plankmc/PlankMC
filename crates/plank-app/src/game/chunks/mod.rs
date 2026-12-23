@@ -191,6 +191,15 @@ struct PlayerTickets {
     ignored: bool,
 }
 
+/// Which tick a chunk lifecycle step belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LifecycleStep {
+    /// A tick of a running server.
+    Running,
+    /// A tick of a server paused because it is empty (`game::paused`).
+    Paused,
+}
+
 /// The loaded chunks of one level and their lifecycle.
 #[derive(Debug)]
 pub(crate) struct ChunkManager {
@@ -249,6 +258,9 @@ pub(crate) struct ChunkManager {
     /// Positions a portal search loads only to read their portal blocks, in request order
     /// (M12 Q2).
     probes: VecDeque<ChunkPos>,
+    /// Steps run while the server was paused: added to the tick count for unload delays,
+    /// which go on while the tick count stands still.
+    paused_steps: u64,
     /// The level's queue into the workers that generate slow chunks off the tick thread, when
     /// the generator asks for them ([`ChunkGenerator::offload`]); without it generation runs
     /// in [`ChunkManager::tick`].
@@ -315,6 +327,7 @@ impl ChunkManager {
             portals: super::portal::PortalIndex::default(),
             poi: super::village::poi::PoiLevel::new(),
             probes: VecDeque::new(),
+            paused_steps: 0,
             generation_pool: None,
             debug: None,
             retrogen_noise: FxHashMap::default(),
@@ -528,12 +541,31 @@ impl ChunkManager {
         ChunkKey::new(self.level, pos)
     }
 
-    /// Runs one lifecycle step, in the order of §4.1: the `ender_pearl` tickets' count-down
-    /// (M10b B22), unloads, loads, generation, lighting (M8 D34), autosave.
+    /// The lifecycle step of a running tick ([`ChunkManager::step`]).
     pub fn tick(&mut self, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
+        self.step(LifecycleStep::Running, now, ctx)
+    }
+
+    /// The time unload delays are counted in, at tick count `now`.
+    fn unload_time(&self, now: u64) -> u64 {
+        now.saturating_add(self.paused_steps)
+    }
+
+    /// Whether lifecycle transitions wait for [`ChunkManager::take_transitions`].
+    pub fn has_transitions(&self) -> bool {
+        !self.transitions.is_empty()
+    }
+
+    /// Runs one lifecycle step, in the order of §4.1: the `ender_pearl` tickets' count-down
+    /// (M10b B22), unloads, loads, generation, lighting (M8 D34), autosave. A paused server
+    /// leaves the autosave out.
+    pub fn step(&mut self, step: LifecycleStep, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
         let mut stats = ChunkTickStats::default();
+        if step == LifecycleStep::Paused {
+            self.paused_steps += 1;
+        }
         self.purge_pearl_tickets(now);
-        self.run_unloads(now, ctx, &mut stats);
+        self.run_unloads(self.unload_time(now), ctx, &mut stats);
         // A holder can go without having been read while a place waits for its records.
         for pos in self.poi.waiting_releases() {
             self.read_once(pos);
@@ -542,7 +574,9 @@ impl ChunkManager {
         self.run_generation(now, ctx, &mut stats);
         self.run_retrogen_checks();
         stats.lit = self.run_lighting();
-        self.run_autosave(now, ctx, &mut stats);
+        if step != LifecycleStep::Paused {
+            self.run_autosave(now, ctx, &mut stats);
+        }
         stats
     }
 
@@ -1971,7 +2005,9 @@ impl ChunkManager {
             && holder.refs == 0
         {
             self.unloads.push_back(Scheduled {
-                due: now.saturating_add(self.tuning.chunk_unload_delay_ticks),
+                due: self
+                    .unload_time(now)
+                    .saturating_add(self.tuning.chunk_unload_delay_ticks),
                 pos,
                 epoch: holder.unload_epoch,
             });

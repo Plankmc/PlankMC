@@ -39,6 +39,7 @@ mod levels;
 pub mod light;
 mod lockstep;
 mod map;
+mod paused;
 mod player;
 mod player_data;
 mod player_packets;
@@ -88,7 +89,7 @@ use uuid::Uuid;
 
 use crate::admin::AdminState;
 use crate::{AppPorts, ServerSettings, SharedState, WorldSetup};
-use chunks::ChunkCtx;
+use chunks::{ChunkCtx, LifecycleStep};
 use player::Player;
 use player_data::{PlayerSaveSchedule, SpawnContext, SpawnRejection, resolve_spawn};
 use tick_rate::{TickRateManager, TickSamples};
@@ -520,6 +521,8 @@ pub(crate) struct ServerState {
     tick_count: u64,
     /// Consecutive ticks with no player, for `pause-when-empty-seconds`.
     empty_ticks: u64,
+    /// The ticks spent paused, which `tick_count` leaves out.
+    paused_ticks: u64,
     started: Instant,
     tick_times: TickTimes,
     /// The command registry and its encoded trees (M6 W1-A), shared with running commands.
@@ -678,6 +681,7 @@ impl ServerState {
             tracking: tracking::Tracking::default(),
             tick_count: 0,
             empty_ticks: 0,
+            paused_ticks: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
             commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
@@ -1521,7 +1525,7 @@ impl ServerState {
             PendingJoin {
                 joiner,
                 previous_name,
-                since_tick: self.tick_count,
+                since_tick: self.loop_ticks(),
                 skip,
                 spawn: None,
                 refusal: None,
@@ -1897,8 +1901,8 @@ impl ServerState {
     /// players of the other levels set aside (`levels`); a level other than the overworld with
     /// no loaded chunk and no player is skipped, since nothing can happen in it.
     /// `pause-when-empty-seconds`: with the threshold reached and no player online (and
-    /// no sprint running), the world pauses: the counter freezes, connections still tick
-    /// (vanilla's `tickConnection`), and entering the pause autosaves once.
+    /// no sprint running), the world pauses (`paused` says what still runs), and entering
+    /// the pause saves everything once.
     fn paused_for_empty(&mut self) -> bool {
         let threshold = self.settings.pause_when_empty_seconds;
         if threshold <= 0 {
@@ -1914,7 +1918,7 @@ impl ServerState {
         if self.empty_ticks >= limit {
             if self.empty_ticks == limit {
                 info!("Server empty for {threshold} seconds, pausing");
-                self.save_level();
+                commands::builtin::save_everything(self);
             }
             return true;
         }
@@ -1929,7 +1933,7 @@ impl ServerState {
 
     fn tick(&mut self, now: Instant) {
         if self.paused_for_empty() {
-            self.tick_connections(now);
+            self.tick_paused(now);
             return;
         }
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
@@ -2103,25 +2107,9 @@ impl ServerState {
         // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
         self.file_player_proxies();
 
-        // 5. Unloads, loads, generation and autosave. Generation reads this tick's level facts
-        // (M11b D8: structure mobs' difficulty, clocks and moon).
-        let environment = self.block_changes.context.environment;
-        self.world
-            .generator
-            .set_generation_facts(plank_ports::GenerationFacts {
-                difficulty: environment.difficulty,
-                day_time: environment.day_time,
-                game_time: self.game_time(),
-                moon_brightness: environment.moon_brightness,
-            });
+        // 5. Unloads, loads, generation and autosave.
         self.lockstep_tick_start();
-        let ctx = ChunkCtx {
-            storage: self.storage.as_ref(),
-            generator: self.world.generator.as_ref(),
-            game_time: self.game_time(),
-            entities: Some(&self.block_changes.context.entities),
-        };
-        self.world.chunks.tick(self.tick_count, &ctx);
+        self.step_chunks(LifecycleStep::Running);
 
         // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
         // ticking-level update always, then random ticks.
@@ -2287,7 +2275,7 @@ impl ServerState {
             .filter(|(_, p)| {
                 p.spawn.is_none()
                     && p.refusal.is_none()
-                    && self.tick_count.saturating_sub(p.since_tick) >= timeout
+                    && self.loop_ticks().saturating_sub(p.since_tick) >= timeout
             })
             .map(|(uuid, p)| (p.joiner.connection, *uuid))
             .collect();
