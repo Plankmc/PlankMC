@@ -33,8 +33,10 @@ use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, clear_victims, differential, differential_two_players,
-    differential_with, is_pickup, mask, no_graze_floor, norm_labels, setup, shape_only, uuid_ints,
+    differential_with, mask, no_graze_floor, norm_labels, setup, shape_only, uuid_ints,
+    without_pickup,
 };
+use plank_testkit::comparison_rules::sound_shape;
 
 /// The pet kinds of the summon grid. The axolotl stands in a pool (it dries out on land).
 const KINDS: [&str; 13] = [
@@ -102,16 +104,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("nbt tick", 3).await?;
     lab.window("pet nbt summons (no AI)", from, Style::QUIET, &|l| {
-        // Paper resends default-valued attributes that Plank elides (a TK pin): only
-        // attributes carrying modifiers are compared (a modifier is the only `:`).
-        if l.starts_with("attributes ") && !l.contains(':') {
-            return None;
-        }
-        // The axolotl's synched index 1 is a default Paper does not resend (a TK pin).
-        if l.starts_with("entity_data E14 [1=") {
-            return None;
-        }
-        Some(l.replace(", 16=false", ""))
+        Some(l.to_owned())
     });
 
     lab.cmd("kill @e[tag=m]").await?;
@@ -145,20 +138,9 @@ fn pet_states() {
 
 /// A line of an interaction: sounds lose their drawn pitch, spawns their drawn position.
 fn pet_line_raw(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
-    // Plank does not send the horse jump-strength value Paper does (an SK-R sync gap,
-    // owned by another agent).
-    if l.starts_with("entity_data ") && l.contains("[18=") {
-        return None;
-    }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    let l = &without_pickup(l)?;
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("add_entity ") {
         return Some(mask(l, " at (", ") data"));
@@ -540,9 +522,7 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
         from,
         Style::QUIET,
         &|l| {
-            if is_pickup(l) {
-                return None;
-            }
+            let l = &without_pickup(l)?;
             let l = if l.starts_with("add_entity") {
                 mask(&mask(l, " at (", ")"), " data ", "")
             } else if l.contains("entity_data") {

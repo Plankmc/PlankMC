@@ -56,40 +56,13 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::InteractionHand;
+use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
 use plank_testkit::tick_cases::{TickSetup, command_coordinate};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
     ALPHA, Lab, Style, differential, differential_with, mask, preamble, setup,
 };
-
-/// A sound line reduced to its name, source and volume: the position and the pitch are drawn
-/// from the level random.
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
-
-/// The synched values a tracker resends at their default, which Paper does not send (the known
-/// TK pin, as in [`crate::differential_mobs::pinned`]): the wither's false flag and its zero
-/// head targets, an adult's baby flag.
-pub(crate) fn strip_defaults(l: &str) -> String {
-    let mut out = l.to_owned();
-    for token in ["5=false, ", "16=false, ", "16=0, ", "17=0, ", "18=0, "] {
-        out = out.replace(token, "");
-    }
-    for token in [", 5=false", ", 16=false", ", 16=0", ", 17=0", ", 18=0"] {
-        out = out.replace(token, "");
-    }
-    for token in ["[5=false]", "[16=false]", "[16=0]"] {
-        out = out.replace(token, "[]");
-    }
-    out
-}
 
 /// The lines a wither build and its charge may show: everything deterministic but the
 /// random-driven motion (already hidden by [`Style::QUIET`]).
@@ -98,7 +71,7 @@ fn wither_line(l: &str) -> Option<String> {
         return Some(sound);
     }
     if l.starts_with("entity_data ") {
-        return Some(strip_defaults(l));
+        return Some(l.to_owned());
     }
     let kept = l.starts_with("add_entity ")
         || l.starts_with("attributes ")
@@ -126,12 +99,7 @@ fn breeze_line(l: &str) -> Option<String> {
         return Some(format!("add_entity <e> {kind} {after}"));
     }
     if l.starts_with("entity_data E1 ") {
-        // A value reset to its default (the breeze standing again) is not sent by Plank's
-        // synched-data tracker: pinned.
-        if l == "entity_data E1 [6=pose 0]" {
-            return None;
-        }
-        return Some(strip_defaults(l));
+        return Some(l.to_owned());
     }
     if l.starts_with("attributes E1 ") || l.starts_with("entity_event E1 ") {
         return Some(l.to_owned());
@@ -142,21 +110,6 @@ fn breeze_line(l: &str) -> Option<String> {
     // The hits are left out: the shot direction is drawn, so whether the charge hits Alpha
     // (its damage and hurt animation) varies between runs.
     None
-}
-
-/// A synched-data line without its pose values (the breeze's pose is not synched yet, BR; the
-/// warden's is WD's), or `None` when only the pose was in it.
-pub(crate) fn without_pose(l: &str) -> Option<String> {
-    let (head, rest) = l.split_once('[')?;
-    let (list, tail) = rest.split_once(']')?;
-    let kept: Vec<&str> = list
-        .split(", ")
-        .filter(|value| !value.starts_with("6=pose"))
-        .collect();
-    if kept.is_empty() {
-        return None;
-    }
-    Some(format!("{head}[{}]{tail}", kept.join(", ")))
 }
 
 /// A block entity line with the creaking UUID masked (each server draws its own).
@@ -175,37 +128,24 @@ fn mask_creaking_uuid(l: &str) -> String {
 /// position, block updates, sounds without position or pitch.
 fn creaking_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
-        // The creaking's spawn and step sounds are not broadcast by Plank (the spawn sound
-        // goes through a mob context with no player port): pinned.
-        if sound.contains("entity.creaking.") {
-            return None;
-        }
         return Some(sound);
     }
     if l.starts_with("block_entity ") {
         return Some(mask_creaking_uuid(l));
     }
     if l.starts_with("add_entity ") {
+        // The heart's spawn draws the creaking's position and yaw.
+        let l = l.split_once(" rot ").map_or(l, |(head, _)| head);
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
-        // Plank resends the creaking's full health (the TK default pin) and sends no death
-        // health; the mob flags (left-handed) are synced but their 5 % roll uses each
-        // server's own random, so flag-15 lines stay pinned.
-        let l = l.replace("9=1f, ", "").replace(", 9=1f", "");
-        if l.contains("15=") || l.ends_with("[9=1f]") || l.ends_with("[9=0f]") {
-            return None;
-        }
-        return Some(strip_defaults(&l));
-    }
-    // Plank sends the teardown event at the spawn as well: pinned.
-    if l == "entity_event E1 60" {
-        return None;
+        return without_mob_flags(l);
     }
     let kept = l.starts_with("attributes ")
         || l.starts_with("block_update ")
         || l.starts_with("section_update ")
         || l.starts_with("level_event ")
+        || l.starts_with("entity_event ")
         || l.starts_with("remove ");
     kept.then(|| l.to_owned())
 }

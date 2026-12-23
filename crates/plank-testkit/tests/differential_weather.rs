@@ -28,10 +28,10 @@ use anyhow::Result;
 use crate::differential_hostiles::without_fire;
 use crate::differential_mobs::{Lab, Style, differential, preamble};
 
-/// The lines a lightning scenario compares: everything but the particles, the thunder's
+/// The lines a lightning scenario compares: everything but the thunder's
 /// wandering listeners and the mobs' own movement.
 fn bolt_line(l: &str) -> Option<String> {
-    if l == "bundle" || l.starts_with("other minecraft:level_particles") {
+    if l == "bundle" {
         return None;
     }
     if l == "~tick~" || l.starts_with("remove") {

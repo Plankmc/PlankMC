@@ -30,24 +30,14 @@
 
 use anyhow::Result;
 use plank_protocol::packets::play::{self, move_flags};
+use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
 use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, preamble};
 
-/// A sound line reduced to its name, source and volume: the position and the pitch are drawn
-/// from the level random.
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
-
 /// The lines every sculk scenario may show: block updates of the sculk blocks, sounds without
-// their drawn position and pitch, level events, game events, block entity data and the
-// entities' synched data.
+/// their drawn position and pitch ([`sound_shape`]), level events, game events, block entity
+/// data and the entities' synched data.
 fn sculk_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
@@ -56,19 +46,7 @@ fn sculk_line(l: &str) -> Option<String> {
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
-        // The mob flags (left-handed) are synced, but their 5 % roll draws from each server's
-        // own level random (`Mob.finalizeSpawn`), so the warden's flag can differ between the
-        // two runs: the flags entry is dropped, the rest of the metadata still counts.
-        let masked = mask(l, " at (", ")");
-        let Some((head, tail)) = masked.split_once('[') else {
-            return Some(masked);
-        };
-        let entries: Vec<&str> = tail
-            .trim_end_matches(']')
-            .split(", ")
-            .filter(|entry| !entry.starts_with("15="))
-            .collect();
-        return (!entries.is_empty()).then(|| format!("{head}[{}]", entries.join(", ")));
+        return without_mob_flags(&mask(l, " at (", ")"));
     }
     if l.starts_with("attributes ") {
         return Some(mask(l, " at (", ")"));
@@ -85,19 +63,10 @@ fn sculk_line(l: &str) -> Option<String> {
     kept.then(|| l.to_owned())
 }
 
-/// The sensor's lines, with Paper's second activation at power 15 pinned out (it follows the
-/// destroy with a vibration at the sensor's own block; Plank does not reproduce it).
-fn sensor_line(l: &str) -> Option<String> {
-    if l.starts_with("block_update ") && l.contains("power=15,") {
-        return None;
-    }
-    sculk_line(l)
-}
-
 /// The shrieker chain's lines: the sensor's updates and sounds, the shrieker's state and
 /// level event, the warden's spawn by type only (a mob's add data is its owner, only resolved
 /// for players, M10b B10), its sounds (the step sound follows its wandering) and synched data
-/// without poses (not synched yet) or default values.
+/// without the drawn mob flags.
 fn shrieker_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return (!sound.contains("warden.step")).then_some(sound);
@@ -105,11 +74,6 @@ fn shrieker_line(l: &str) -> Option<String> {
     if l.starts_with("add_entity ") {
         let kind = l.split(' ').nth(2).unwrap_or("");
         return Some(format!("add_entity <e> {kind}"));
-    }
-    if l.starts_with("entity_data ") {
-        let line = crate::differential_bosses::without_pose(l)?;
-        let line = crate::differential_bosses::strip_defaults(&line);
-        return (!line.ends_with("[]")).then_some(line);
     }
     sculk_line(l)
 }
@@ -138,7 +102,7 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
         "sensor on scripted vibrations",
         from,
         Style::QUIET,
-        &sensor_line,
+        &sculk_line,
     );
     Ok(())
 }
@@ -189,7 +153,7 @@ async fn walking_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.run_ticks("walk", 1).await?;
     }
     lab.s.run_ticks("settle", 40).await?;
-    lab.window("the sensor on walking", from, Style::QUIET, &sensor_line);
+    lab.window("the sensor on walking", from, Style::QUIET, &sculk_line);
     assert!(
         lab.out.iter().any(|line| line.contains("power=")),
         "the sensor heard the walk"
@@ -273,12 +237,11 @@ async fn catalyst_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.run_ticks("spread", 100).await?;
     // Counts rather than lines in order: the app groups a tick's block changes per section,
     // and the spread's directions follow the shared level random, whose state differs after
-    // the death's loot and orb draws. Paper also resends the dying mob's attributes (TK pin).
+    // the death's loot and orb draws.
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for index in from..lab.s.records().len() {
         for line in lab.record_lines(index, Style::QUIET) {
-            if line.starts_with("attributes ")
-                || line.contains("experience_orb")
+            if line.contains("experience_orb")
                 || line.starts_with("take ")
                 || line.contains("set_experience")
             {
@@ -311,6 +274,7 @@ async fn catalyst_body(lab: &mut Lab<'_>) -> Result<()> {
                 }
                 *counts.entry(format!("block_update {state}")).or_default() += 1;
             } else if line.starts_with("entity_data ")
+                || line.starts_with("attributes ")
                 || line.starts_with("entity_event ")
                 || line.starts_with("remove ")
             {

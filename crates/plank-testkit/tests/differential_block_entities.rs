@@ -86,34 +86,80 @@ use plank_types::{BlockPos, ChunkPos};
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
 const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[
-    (
-        "block_entities_vault",
-        Known {
-            label: "t=1..120 @Alpha",
-            paper: Expect::Has("block.vault.close_shutter"),
-            plank: Expect::Has("block.vault.close_shutter"),
-            why: "the outbox sends block updates after sounds and item spawns after level events, so the packets of one tick arrive in another order (the set and the saved data agree)",
-        },
-    ),
-    (
-        "block_entities_ominous_vault",
-        Known {
-            label: "t=1..120 @Alpha",
-            paper: Expect::Has("item I1 at (2.500, -58.925, 0.500)"),
-            plank: Expect::Has("item I1 at (2.500, -58.925, 0.500)"),
-            why: "the outbox sends level events, sounds and item spawns of one tick in another order (the set and the saved data agree)",
-        },
-    ),
-    (
-        "block_entities_vault_luck",
-        Known {
-            label: "t=1..120 @Alpha",
-            paper: Expect::Has("block.vault.close_shutter"),
-            plank: Expect::Has("block.vault.close_shutter"),
-            why: "the outbox sends level events, sounds and item spawns of one tick in another order (the set and the saved data agree)",
-        },
-    ),
+    ("block_entities_vault", VAULT_ORDER),
+    ("block_entities_ominous_vault", VAULT_ORDER),
+    ("block_entities_vault_luck", VAULT_ORDER),
 ];
+
+/// The arrival order of one tick's packets while a vault ejects, shown by the `order t=...`
+/// rows only ([`split_order`]); what each tick holds is compared exactly by the `t=...` rows.
+const VAULT_ORDER: Known = Known {
+    label: "order t=*",
+    paper: Expect::Has(""),
+    plank: Expect::Has(""),
+    why: "Plank flushes the world's and the entities' outboxes one after the other, not in push \
+          order, so level events, sounds, block updates and item spawns of one tick arrive in \
+          another order. known-differences: `Order of a vault's ejection packets`",
+};
+
+/// The report with each tick row's lines (`t=<n> ...`) sorted, so what a tick holds is compared
+/// as a multiset, and a row `order t=<n> ...` with the lines as they arrived. The rows of the
+/// ticks that only aligned the servers (`approach`, `align`) are left out.
+fn split_order(report: Report) -> Report {
+    let mut out = Report::default();
+    let mut orders = Vec::new();
+    for (label, value) in report.rows {
+        if label.starts_with("approach ") || label.starts_with("align ") {
+            continue;
+        }
+        if !label.starts_with("t=") {
+            out.rows.push((label, value));
+            continue;
+        }
+        let mut lines: Vec<&str> = value.split(" | ").collect();
+        lines.sort_unstable();
+        out.rows.push((label.clone(), lines.join(" | ")));
+        orders.push((format!("order {label}"), value));
+    }
+    out.rows.extend(orders);
+    out
+}
+
+#[test]
+fn split_order_compares_each_tick_as_a_multiset() {
+    let report = |rows: &[(&str, &str)]| {
+        let mut report = Report::default();
+        for (label, value) in rows {
+            report.put(*label, *value);
+        }
+        split_order(report)
+    };
+    let paper = report(&[("align @A", "-"), ("t=1 @A", "a | b"), ("t=2 @A", "c")]);
+    let plank = report(&[("t=1 @A", "b | a"), ("t=2 @A", "c")]);
+    let differing = |paper: &Report, plank: &Report| -> Vec<String> {
+        rows(paper, plank)
+            .into_iter()
+            .filter(|r| r.paper != r.plank)
+            .map(|r| r.label)
+            .collect()
+    };
+    assert_eq!(differing(&paper, &plank), ["order t=1 @A"]);
+    assert!(compare(&rows(&paper, &plank), &[VAULT_ORDER]).is_empty());
+    // A missing, doubled or late line is not an order difference.
+    for wrong in [
+        [("t=1 @A", "a"), ("t=2 @A", "c")],
+        [("t=1 @A", "a | b | b"), ("t=2 @A", "c")],
+        [("t=1 @A", "a"), ("t=2 @A", "c | b")],
+    ] {
+        let plank = report(&wrong);
+        assert!(
+            compare(&rows(&paper, &plank), &[VAULT_ORDER])
+                .iter()
+                .any(|f| f.starts_with("DIFFERENT t=1 @A")),
+            "{wrong:?}"
+        );
+    }
+}
 
 // =============================================================================================
 // Running and comparing
@@ -405,6 +451,15 @@ async fn run_to(s: &mut TickScript<'_>, target: u32) -> Result<()> {
     if target >= from {
         let n = target + 1 - from;
         s.run_ticks(&format!("t={from}..{target}"), n).await?;
+    }
+    Ok(())
+}
+
+/// Steps `ticks` single ticks labelled `t=1` to `t=<ticks>`, whatever ran before them (so both
+/// servers label a tick the same way).
+async fn steps_from_one(s: &mut TickScript<'_>, ticks: u32) -> Result<()> {
+    for i in 1..=ticks {
+        s.step(&format!("t={i}")).await?;
     }
     Ok(())
 }
@@ -1187,6 +1242,9 @@ async fn vault_script(server: &TickServer) -> Result<Report> {
         item_motion: false,
         ..RenderExtras::default()
     });
+    // The vault checks its players and its display item every 20 ticks of game time: both
+    // servers start at the same phase, so each tick holds the same work.
+    step_to_multiple(&mut s, 20, "align").await?;
     build(
         &mut s,
         &[
@@ -1200,9 +1258,9 @@ async fn vault_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
-    run_to(&mut s, 120).await?;
+    steps_from_one(&mut s, 120).await?;
     save_vault(&mut s, "after the ejection").await?;
-    finish(s).await
+    Ok(split_order(finish(s).await?))
 }
 
 /// The saved vault row with the absolute resume time masked: `state_updating_resumes_at` is
@@ -1256,6 +1314,9 @@ async fn vault_luck_script(server: &TickServer) -> Result<Report> {
         item_motion: false,
         ..RenderExtras::default()
     });
+    // The vault checks its players and its display item every 20 ticks of game time: both
+    // servers start at the same phase, so each tick holds the same work.
+    step_to_multiple(&mut s, 20, "align").await?;
     build(
         &mut s,
         &[
@@ -1270,9 +1331,9 @@ async fn vault_luck_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
-    run_to(&mut s, 120).await?;
+    steps_from_one(&mut s, 120).await?;
     save_vault(&mut s, "after the ejection").await?;
-    finish(s).await
+    Ok(split_order(finish(s).await?))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1557,6 +1618,9 @@ async fn ominous_vault_script(server: &TickServer) -> Result<Report> {
         item_motion: false,
         ..RenderExtras::default()
     });
+    // The vault checks its players and its display item every 20 ticks of game time: both
+    // servers start at the same phase, so each tick holds the same work.
+    step_to_multiple(&mut s, 20, "align").await?;
     build(
         &mut s,
         &[
@@ -1572,12 +1636,12 @@ async fn ominous_vault_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
-    run_to(&mut s, 120).await?;
+    steps_from_one(&mut s, 120).await?;
     let records = s.saved(&[chunk_of(VAULT)]).await?;
     for (row, value) in block_entity_rows(&records, "saved ominous vault", &[("vault", VAULT)]) {
         s.put(row, mask_resume_time(&value));
     }
-    finish(s).await
+    Ok(split_order(finish(s).await?))
 }
 
 // =============================================================================================

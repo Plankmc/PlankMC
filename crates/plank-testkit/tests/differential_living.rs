@@ -5,7 +5,7 @@
 //! Players are never frozen by `/tick freeze`, so each scenario runs in real time with scripted
 //! survival clients ([`plank_testkit::living_cases`]) and is compared as **sequences of
 //! observed values per event**: every packet a player received since the case began, normalised
-//! by [`LivingCrew::lines`] (noise left out, entities named by spawn order, sound pitches and
+//! by [`LivingCrew::lines`] (noise left out, entities named by spawn order, random sound pitches and
 //! random volumes hidden, `update_attributes` compared as a set of attributes — Paper's order is
 //! a per-start hash order, D21 — and each run of effect packets of one tick compared as a set —
 //! Paper ticks a player's effects in hash-map order, D27). The rows are **per packet kind**
@@ -95,12 +95,12 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         "damage_and_armor",
         "protection_4_player_attack @Bravo sound",
         OneOf(&[
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15",
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15 pitch 1.000",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15 pitch 1.000",
         ]),
         OneOf(&[
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15",
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15 pitch 1.000",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15 pitch 1.000",
         ]),
         KNOCKBACK_STEP,
     ),

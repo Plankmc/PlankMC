@@ -36,22 +36,13 @@
 )]
 
 use anyhow::Result;
+use plank_testkit::comparison_rules::sound_shape;
 use plank_testkit::tick_cases::{chunks_of, saved_tick_entries};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup,
+    ALPHA, Lab, Style, differential, differential_with, mask, setup, without_pickup,
 };
-
-/// A sound line reduced to its name and volume (the pitch is drawn).
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
 
 /// A spawn reduced to its kind (the position, yaw and motion are drawn).
 fn spawn_shape(l: &str) -> Option<String> {
@@ -207,9 +198,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("after", 3).await?;
     lab.window("shears on a full hive", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -232,9 +221,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("after", 3).await?;
     lab.window("a bottle on a full hive", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -258,9 +245,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("after", 3).await?;
     lab.window("stacked bottles on a full hive", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -366,9 +351,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("iron after", 3).await?;
     lab.window("an iron golem built", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -394,9 +377,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("snow after", 3).await?;
     lab.window("a snow golem built", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -421,9 +402,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("copper after", 8).await?;
     lab.window("a copper golem built", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -608,9 +587,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("shear", &mooshroom).await?;
     lab.steps("after", 5).await?;
     lab.window("a mooshroom sheared", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -634,9 +611,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("stew", &mooshroom).await?;
     lab.steps("after", 3).await?;
     lab.window("a bowl on a mooshroom", from, Style::QUIET, &|l| {
-        if is_pickup(l) {
-            return None;
-        }
+        let l = &without_pickup(l)?;
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }

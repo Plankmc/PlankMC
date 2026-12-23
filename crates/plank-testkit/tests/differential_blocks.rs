@@ -336,14 +336,30 @@ struct Known {
 }
 
 /// Compares the rows: equal values pass; a row listed in `known` must show the pinned value
-/// on each side. Every failure is collected before panicking.
+/// on each side and must differ (a pin on equal sides is stale). Every failure is collected
+/// before panicking.
 fn compare(test: &str, rows: &[Row], known: &[Known]) {
+    let failures = problems(rows, known);
+    println!("{test}: {} rows compared", rows.len());
+    assert!(
+        failures.is_empty(),
+        "{test}: {} problems\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// What [`compare`] fails on.
+fn problems(rows: &[Row], known: &[Known]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
     for row in rows {
         match known.iter().find(|k| k.label == row.label) {
             Some(k) => {
                 used.insert(k.label);
+                if row.paper == row.plank {
+                    failures.push(format!("pin no longer needed: {} is equal", row.label));
+                }
                 if !(k.paper.matches(&row.paper) && k.plank.matches(&row.plank)) {
                     failures.push(format!(
                         "KNOWN DIFFERENCE CHANGED {}\n  Paper: {}\n  Plank: {}",
@@ -363,13 +379,27 @@ fn compare(test: &str, rows: &[Row], known: &[Known]) {
             failures.push(format!("KNOWN DIFFERENCE WITHOUT A ROW {}", k.label));
         }
     }
-    println!("{test}: {} rows compared", rows.len());
-    assert!(
-        failures.is_empty(),
-        "{test}: {} problems\n\n{}",
-        failures.len(),
-        failures.join("\n\n")
+    failures
+}
+
+#[test]
+fn a_pin_on_an_equal_row_is_reported() {
+    let known = [Known {
+        label: "a",
+        paper: Expect::Has("x"),
+        plank: Expect::Has("x"),
+        why: "was different once",
+    }];
+    let row = |plank: &str| Row {
+        label: "a".to_owned(),
+        paper: "x".to_owned(),
+        plank: plank.to_owned(),
+    };
+    assert_eq!(
+        problems(&[row("x")], &known),
+        ["pin no longer needed: a is equal"]
     );
+    assert!(problems(&[row("xy")], &known).is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1730,11 +1760,6 @@ fn world_rows(paper: &World, plank: &World) -> Vec<Row> {
 // Known differences
 // ---------------------------------------------------------------------------------------------
 
-/// Why the drops of a broken loot chest differ after the spawns.
-const LOOT_MERGES: &str = "The rolled stacks, their slot order and the spawn packets are equal on both servers; \
-     the item entities then merge by chance (random motion), so which ones merge and vanish \
-     afterwards differs";
-
 /// Paper and Plank differences of [`blocks_differential`] (see the module docs).
 const KNOWN_BLOCKS: &[Known] = &[
     // ---- Experience and infested blocks (design §5) ------------------------------------------
@@ -1754,31 +1779,6 @@ const KNOWN_BLOCKS: &[Known] = &[
         ),
         why: "the silverfish spawn reaches the observer before the break's world-event packets",
     },
-    // ---- Seeded loot chest drops ---------------------------------------------------------------
-    Known {
-        label: "creative break a chest with a loot table @Alpha",
-        paper: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
-        plank: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
-        why: LOOT_MERGES,
-    },
-    Known {
-        label: "creative break a chest with a loot table @Bravo",
-        paper: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
-        plank: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
-        why: LOOT_MERGES,
-    },
-    Known {
-        label: "survival break a chest with a loot table @Alpha",
-        paper: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
-        plank: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
-        why: LOOT_MERGES,
-    },
-    Known {
-        label: "survival break a chest with a loot table @Bravo",
-        paper: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
-        plank: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
-        why: LOOT_MERGES,
-    },
     // ---- Light timing (design §5, D35) -------------------------------------------------------
     Known {
         label: "light: glowstone in a border chunk, light_update before block_update @Alpha",
@@ -1789,6 +1789,99 @@ const KNOWN_BLOCKS: &[Known] = &[
               light engine ran in time (S6; the content is compared and equal)",
     },
 ];
+
+/// The rows of a broken loot-table chest, whose drops [`canonical_merges`] rewrites.
+const LOOT_CHEST_BREAKS: [&str; 2] = [
+    "creative break a chest with a loot table",
+    "survival break a chest with a loot table",
+];
+
+/// The dropped items of a broken container merge by chance: each item entity gets a random
+/// velocity, so which ones come to touch, and therefore merge, differs between two runs of one
+/// server. A merge shows as a later `entity_data` of an item already listed (its new count)
+/// and a `remove` of the other. Both are taken out, after every spawn and its first stack
+/// stayed compared in order; what they leave is added as one line with the total count of each
+/// item over the item entities not removed (a merged one's count is in the survivor's), so a
+/// lost or doubled item still shows. Pickups (`take`) stay as they are.
+fn canonical_merges(row: &str) -> String {
+    let mut items: BTreeSet<&str> = BTreeSet::new();
+    // Each item entity's latest stack.
+    let mut stacks: BTreeMap<&str, (u32, &str)> = BTreeMap::new();
+    let mut kept: Vec<String> = Vec::new();
+    for part in row.split(" | ") {
+        if let Some((id, kind)) = part
+            .strip_prefix("add_entity ")
+            .and_then(|rest| rest.split_once(' '))
+            && kind.starts_with("item ")
+        {
+            items.insert(id);
+        }
+        if let Some((id, stack)) = item_stack(part)
+            && items.contains(id)
+        {
+            if stacks.insert(id, stack).is_some() {
+                continue;
+            }
+        } else if let Some(removed) = part
+            .strip_prefix("remove [")
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            let (gone, others): (Vec<&str>, Vec<&str>) =
+                removed.split(", ").partition(|id| items.contains(id));
+            // A picked-up item leaves with its stack; a merged one gave it to another.
+            for id in gone {
+                stacks.remove(id);
+            }
+            if !others.is_empty() {
+                kept.push(format!("remove [{}]", others.join(", ")));
+            }
+            continue;
+        }
+        kept.push(part.to_owned());
+    }
+    let mut totals: BTreeMap<&str, u32> = BTreeMap::new();
+    for (count, item) in stacks.into_values() {
+        *totals.entry(item).or_default() += count;
+    }
+    if !totals.is_empty() {
+        let totals: Vec<String> = totals
+            .into_iter()
+            .map(|(item, count)| format!("{count} {item}"))
+            .collect();
+        kept.push(format!("items left: {}", totals.join(", ")));
+    }
+    kept.join(" | ")
+}
+
+/// The entity and the `(count, item)` of an item stack line `entity_data eN {8: <count> <item>}`.
+fn item_stack(part: &str) -> Option<(&str, (u32, &str))> {
+    let (id, data) = part.strip_prefix("entity_data ")?.split_once(' ')?;
+    let (count, item) = data
+        .strip_prefix("{8: ")?
+        .strip_suffix('}')?
+        .split_once(' ')?;
+    Some((id, (count.parse().ok()?, item)))
+}
+
+#[test]
+fn canonical_merges_keeps_spawns_and_totals() {
+    let spawns = "add_entity e1 item at (1, -60, 34) data 0 | entity_data e1 {8: 2 bone} | \
+                  add_entity e2 item at (1, -60, 34) data 0 | entity_data e2 {8: 3 bone} | \
+                  add_entity e3 item at (1, -60, 34) data 0 | entity_data e3 {8: 1 saddle}";
+    let first = format!("{spawns} | entity_data e1 {{8: 5 bone}} | remove [e2]");
+    let second = format!("{spawns} | entity_data e2 {{8: 5 bone}} | remove [e1]");
+    let none = spawns.to_owned();
+    assert_eq!(canonical_merges(&first), canonical_merges(&second));
+    assert_eq!(canonical_merges(&first), canonical_merges(&none));
+    assert!(canonical_merges(&none).ends_with("items left: 5 bone, 1 saddle"));
+    // Another spawn, another stack or a lost item still differs.
+    let lost = format!("{spawns} | remove [e2]");
+    let grown = format!("{spawns} | entity_data e1 {{8: 6 bone}} | remove [e2]");
+    let other = none.replace("1 saddle", "1 apple");
+    for wrong in [lost, grown, other] {
+        assert_ne!(canonical_merges(&wrong), canonical_merges(&none), "{wrong}");
+    }
+}
 
 /// The rows whose experience orbs [`canonical_orbs`] rewrites.
 const ORE_EXPERIENCE: &str = "survival diamond ore with a diamond pickaxe (experience)";
@@ -1955,6 +2048,13 @@ fn blocks_differential() {
             } else {
                 plank
             };
+        }
+        if LOOT_CHEST_BREAKS
+            .iter()
+            .any(|step| row.label.starts_with(step))
+        {
+            row.paper = canonical_merges(&row.paper);
+            row.plank = canonical_merges(&row.plank);
         }
         if row.label.starts_with(ORE_EXPERIENCE) {
             row.paper = canonical_orbs(&row.paper);

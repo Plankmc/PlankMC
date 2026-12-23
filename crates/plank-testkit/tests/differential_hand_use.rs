@@ -26,11 +26,12 @@ use std::pin::Pin;
 
 use anyhow::Result;
 use plank_protocol::packets::play::InteractionHand;
+use plank_testkit::comparison_rules::without_random_pitch;
 use plank_testkit::interaction::face_centre;
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, setup, without_data_entry,
+    ALPHA, Lab, Style, differential, differential_with, setup, without_data_entry, without_pickup,
 };
 
 /// `Direction` ids of the wire.
@@ -41,23 +42,14 @@ const NORTH: u8 = 2;
 /// degrees down).
 const GROUND: BlockPos = BlockPos::new(10, -61, 8);
 
-/// A line of the trace. A sound loses its pitch, which every item draws; where sounds play
+/// A line of the trace. A sound loses only a drawn pitch (the shared rule); where sounds play
 /// and where boats, carts and mobs appear is compared. Motion is left out.
 fn line(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = without_pickup(l)?;
     if l.starts_with("motion ") || l.starts_with("sync ") || l.starts_with("move ") {
         return None;
     }
-    if l.starts_with("sound ") {
-        return Some(
-            l.split_once(" pitch ")
-                .map_or(l, |(head, _)| head)
-                .to_owned(),
-        );
-    }
-    Some(l.to_owned())
+    Some(without_random_pitch(&l).to_owned())
 }
 
 /// [`line`] for a fish poured from its bucket: its AI draws its first swim at once, so the

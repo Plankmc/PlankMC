@@ -4,7 +4,7 @@
 //! Every scenario is a script run on Paper and, beside it, on an in-process Plank; both produce
 //! the same kind of text (what Alpha received, normalised) and the texts must be equal. The
 //! comparison is structural: entities are named by spawn order, attributes compared as a set
-//! (Paper sends them in a per-start hash order), pitches, movement, head turns and ambient
+//! (Paper sends them in a per-start hash order), random pitches, movement, head turns and ambient
 //! sounds are left out, and anything a random decides (health after a fist hit, orb counts,
 //! drop positions) is masked. The packet goldens of spike X0
 //! (`tests/fixtures/26.3/m11a/x0/`) describe the same sequences.
@@ -36,7 +36,7 @@
     clippy::cast_precision_loss
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
@@ -52,11 +52,12 @@ use plank_game::world::memory::MemoryWorld;
 use plank_nbt::Tag;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    Attack, Interact, InteractionHand, PlayerInput, Punch, RotateHead, SetEntityLink,
-    SetPassengers, UpdateAttributes,
+    AddEntity, Attack, Interact, InteractionHand, LevelParticles, PlayerInput, Punch,
+    RemoveEntities, RotateHead, SetEntityLink, SetPassengers, UpdateAttributes,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
+use plank_testkit::comparison_rules::{data_entries, data_line, particle_line};
 use plank_testkit::fixtures::target_dir;
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::paper::RuntimeCache;
@@ -166,6 +167,51 @@ fn is_noise(name: &str) -> bool {
     .any(|n| name.contains(n))
 }
 
+/// The entity ids `packets` spawned as dropped items or experience orbs.
+fn drop_ids(packets: &[plank_testkit::client::Captured]) -> BTreeSet<i32> {
+    let types = plank_data::registry::static_registry_for(
+        plank_data::translation::canonical_version(),
+        "minecraft:entity_type",
+    );
+    packets
+        .iter()
+        .filter(|p| p.state == plank_protocol::State::Play && p.id == cb::ADD_ENTITY)
+        .filter_map(|p| decode::<AddEntity>(&p.body))
+        .filter(|add| {
+            let kind = u32::try_from(add.entity_type.0)
+                .ok()
+                .and_then(|id| types.and_then(|types| types.entry(id)));
+            matches!(kind, Some("minecraft:item" | "minecraft:experience_orb"))
+        })
+        .map(|add| add.entity_id.0)
+        .collect()
+}
+
+/// A `remove_entities` with every dropped item and orb as [`DROP`], so that
+/// [`without_pickup`] can tell them from other entities (`None`: another packet).
+fn removal_line(
+    packet: &plank_testkit::client::Captured,
+    labels: &EntityLabels,
+    drops: &BTreeSet<i32>,
+) -> Option<String> {
+    if packet.state != plank_protocol::State::Play || packet.id != cb::REMOVE_ENTITIES {
+        return None;
+    }
+    let removed = decode::<RemoveEntities>(&packet.body)?;
+    let names: Vec<String> = removed
+        .entity_ids
+        .iter()
+        .map(|id| {
+            if drops.contains(&id.0) {
+                DROP.to_owned()
+            } else {
+                labels.label(id.0)
+            }
+        })
+        .collect();
+    Some(format!("remove [{}]", names.join(", ")))
+}
+
 /// One packet as a line (`None`: not shown).
 pub(crate) fn packet_line(
     packet: &plank_testkit::client::Captured,
@@ -226,6 +272,16 @@ pub(crate) fn packet_line(
                 labels.label(u.entity_id.0),
                 parts.join("; ")
             )
+        }),
+        cb::LEVEL_PARTICLES => decode::<LevelParticles>(body).map(|p| {
+            let name = u32::try_from(p.particle.type_id())
+                .ok()
+                .and_then(|id| plank_items::registry::entry_of("minecraft:particle_type", id))
+                .map_or_else(
+                    || format!("#{}", p.particle.type_id()),
+                    |n| n.trim_start_matches("minecraft:").to_owned(),
+                );
+            particle_line(&name, &p)
         }),
         cb::SET_PASSENGERS => decode::<SetPassengers>(body).map(|set| {
             let passengers: Vec<String> =
@@ -489,14 +545,15 @@ impl<'a> Lab<'a> {
             return Vec::new();
         };
         let mut labels = self.s.labels().clone();
-        player
-            .session
-            .trace()
-            .packets
+        let trace = &player.session.trace().packets;
+        let drops = drop_ids(trace.get(..step.end).unwrap_or_default());
+        trace
             .get(step.start..step.end)
             .unwrap_or_default()
             .iter()
-            .filter_map(|p| packet_line(p, &mut labels, style))
+            .filter_map(|p| {
+                removal_line(p, &labels, &drops).or_else(|| packet_line(p, &mut labels, style))
+            })
             .collect()
     }
 
@@ -780,16 +837,57 @@ pub(crate) fn norm_labels(l: &str, victim: &str) -> String {
     out
 }
 
-/// Alpha picking up drops (timing follows the drops' random motion) and Alpha's own
-/// bookkeeping packets.
-pub(crate) fn is_pickup(l: &str) -> bool {
-    l.starts_with("take ")
+/// What a removal line shows for a dropped item or an experience orb (see [`Lab`]).
+const DROP: &str = "drop";
+
+/// A line without what Alpha picking up drops changes (the timing follows the drops' random
+/// motion): `take`, `set_experience`, the slot and advancement packets a pickup brings, the
+/// removed items and orbs of a `remove` list, and Alpha's score. Everything else stays: other
+/// removals, Alpha's attributes, health, flags and arrows. `None` when nothing is left.
+pub(crate) fn without_pickup(l: &str) -> Option<String> {
+    if l.starts_with("take ")
         || l.starts_with("set_experience")
-        || l.starts_with("entity_data @Alpha")
-        || l.starts_with("remove [")
-        || l.starts_with("attributes @Alpha")
         || l == "other minecraft:container_set_slot"
         || l == "other minecraft:update_advancements"
+    {
+        return None;
+    }
+    if let Some(list) = l
+        .strip_prefix("remove [")
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        let kept: Vec<&str> = list.split(", ").filter(|&entity| entity != DROP).collect();
+        return (!kept.is_empty()).then(|| format!("remove [{}]", kept.join(", ")));
+    }
+    if let Some((label @ "@Alpha", mut entries)) = data_entries(l) {
+        // Synched index 18 of a player: the score.
+        entries.retain(|&(index, _)| index != "18");
+        return (!entries.is_empty()).then(|| data_line(label, &entries));
+    }
+    Some(l.to_owned())
+}
+
+#[test]
+fn a_pickup_filter_keeps_every_other_entity() {
+    assert_eq!(
+        without_pickup("remove [drop, E2]").as_deref(),
+        Some("remove [E2]")
+    );
+    assert_eq!(without_pickup("remove [drop]"), None);
+    assert_eq!(
+        without_pickup("remove [#4]").as_deref(),
+        Some("remove [#4]")
+    );
+    assert_eq!(without_pickup("take E2 by @Alpha 1"), None);
+    assert_eq!(
+        without_pickup("entity_data @Alpha [9=20f, 18=3]").as_deref(),
+        Some("entity_data @Alpha [9=20f]")
+    );
+    assert_eq!(without_pickup("entity_data @Alpha [18=3]"), None);
+    assert_eq!(
+        without_pickup("attributes @Alpha [armor []]").as_deref(),
+        Some("attributes @Alpha [armor []]")
+    );
 }
 
 /// Replaces the text between the first `from` and the next `to` with `<mask>`.
@@ -856,34 +954,6 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
         Some(end) => format!("{}{}", &l[..i], &l[end + separator..]),
         None => l.to_owned(),
     }
-}
-
-/// Gaps between the servers that are known and owned elsewhere; every line that matches is
-/// dropped from both sides (or rewritten), so a scenario keeps checking everything else. A pin
-/// that is closed by a later package shows as a difference of its own once removed.
-///
-/// * An entity-data flag that never left its default (`16=false`, the baby flag of an adult) is
-///   not sent by Paper; Plank resends it with the first tracker update (TK).
-/// * Attribute values that never left their default are not resent by Paper after the spawn
-///   (cow, chicken, armadillo, baby cow and chicken: labels E4 E5 E6 E8 E9 of the summon
-///   scenario); Plank sends them with the first tick (TK).
-/// * An NBT zombie's or husk's loaded movement speed (its `setBaby` creates the instance)
-///   goes out in its pairing on both servers; Paper sends it again with the armour's
-///   modifiers in the first update after the mob's first tick, where Plank's update after the
-///   pairing has already drained it (TK: the update timing after a pairing).
-pub(crate) fn pinned(l: &str) -> Option<String> {
-    if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
-        && l.ends_with("; movement_speed=0.23000000417232513 []]")
-    {
-        return Some(l.replace("; movement_speed=0.23000000417232513 []]", "]"));
-    }
-    if l.starts_with("attributes E") {
-        let label = l.split(' ').nth(1).unwrap_or("");
-        if ["E4", "E5", "E6", "E8", "E9"].contains(&label) {
-            return None;
-        }
-    }
-    Some(l.replace(", 16=false", ""))
 }
 
 /// The standing preamble: Alpha in creative at the origin, a dark night, normal difficulty.
@@ -985,10 +1055,10 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
     }
     lab.steps("nbt tick", 3).await?;
-    // The spawn action and the ticks after it as one set: Paper sends the equipment twice and
-    // the attributes in the action where Plank sends them a tick later, and a value that never
-    // left its default is not sent by Paper at all (see `PINS`).
-    lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| pinned(l));
+    // The spawn action and the ticks after it as one set.
+    lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
+        Some(l.to_owned())
+    });
 
     // The same with AI: the packet kinds of the spawn only.
     lab.cmd("kill @e[tag=m]").await?;
@@ -1018,8 +1088,7 @@ fn fish_summons() {
 
 /// The four fish summoned with NBT and no AI into a closed pool (no flow): their pairing data
 /// (`FROM_BUCKET`, the salmon's size, the puff state, the tropical variant, the scaled boxes'
-/// positions) and three quiet ticks in water (the air stays full, nothing flops). The
-/// attribute lines are left out (the summons' pinned timing of the attribute sync).
+/// positions) and three quiet ticks in water (the air stays full, nothing flops).
 async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
@@ -1051,7 +1120,7 @@ async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("fish ticks", 3).await?;
     lab.window("fish nbt summons (no AI)", from, Style::QUIET, &|l| {
-        (!l.starts_with("attributes ")).then(|| l.replace(", 16=false", ""))
+        Some(l.to_owned())
     });
     Ok(())
 }
@@ -1105,7 +1174,7 @@ async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
         "scaled summons and attribute set (no AI)",
         from,
         Style::QUIET,
-        &|l| pinned(l),
+        &|l| Some(l.to_owned()),
     );
     Ok(())
 }
@@ -1145,25 +1214,22 @@ pub(crate) async fn victim(
 }
 
 /// A line of a hit or a death, normalised (see the module documentation): the victim is `E1`,
-/// other entities `<e>`, every experience orb one `<orb>` line, pickups, particles, the
-/// attack sound's variant, the victim's tracker movement, the drops' own movement and a
+/// other entities `<e>`, every experience orb one `<orb>` line, pickups ([`without_pickup`]),
+/// the attack sound's variant, the victim's tracker movement, the drops' own movement and a
 /// repeated drop `entity_data` dropped.
 pub(crate) fn hit_line(
     l: &str,
     victim: &str,
     seen: &std::cell::RefCell<std::collections::HashSet<String>>,
 ) -> Option<String> {
-    if l == "bundle" || l == "other minecraft:level_particles" {
+    if l == "bundle" {
         return None;
     }
     // Alpha's level-up sound follows when a random orb reaches it.
     if l.starts_with("sound entity.player.levelup") {
         return None;
     }
-    if is_pickup(l) && !l.contains(&format!("remove [{victim}]")) {
-        return None;
-    }
-    let mut l = norm_labels(l, victim);
+    let mut l = norm_labels(&without_pickup(l)?, victim);
     // Other entities' own movement; entities never labelled (drops of an earlier kill that
     // are still settling) show as `#id`.
     if ["motion", "sync", "move", "teleport", "rot"]
@@ -1312,9 +1378,7 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
         from,
         Style::QUIET,
         &|l| {
-            if is_pickup(l) {
-                return None;
-            }
+            let l = &without_pickup(l)?;
             // Which parent shows the hearts at the mating tick is a coin flip.
             let l = if l.starts_with("add_entity") {
                 mask(l, " at (", ") data")

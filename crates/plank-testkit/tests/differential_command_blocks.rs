@@ -24,22 +24,13 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::{Context as _, Result, ensure};
+use plank_testkit::comparison_rules::sound_shape;
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, differential_with, preamble};
 use plank_testkit::harness::{TempWorld, ensure_paper_26_4};
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
-
-/// A sound line reduced to its name, source and volume (its pitch is drawn).
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
 
 /// The lines a command-block scenario compares: block updates (the blocks themselves,
 /// the button, the comparator), block entity data, level events and sounds.

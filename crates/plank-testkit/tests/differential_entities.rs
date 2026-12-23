@@ -5,11 +5,12 @@
 //!
 //! Comparison rules (D3, D8 amended after S1): Paper's entity trackers run on the wall clock in
 //! frozen ticks, so movement packets are never compared line by line. Each step is compared by
-//! its **event lines** ([`event_lines`]: spawn bundles, removals, pickups, explosions, transient
-//! blocks, teleports, entity events, sounds, block lines), and positions and motion by **saved
+//! its **event lines** ([`EventFilter`]: spawn bundles, removals, pickups, explosions, transient
+//! blocks, teleports, entity events, sounds, block lines, synched values that change), and
+//! positions and motion by **saved
 //! snapshots** (`save-all flush`, then the entity chunks read back, keys compared on both
-//! servers: Plank's `tellraw` resolves no `nbt` component). Sound pitches are hidden (most draw
-//! from a random); spawn motion is hidden. Random values are compared structurally or
+//! servers: Plank's `tellraw` resolves no `nbt` component). The sound pitches drawn at random
+//! are hidden; spawn motion is hidden. Random values are compared structurally or
 //! statistically:
 //!
 //! * [`entities_falling_blocks`]: summoned sand at six heights (landing steps), sand set over
@@ -77,8 +78,8 @@ use plank_testkit::inventory_cases::{
     Expect, Known, Report, blind, clip, compare, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
-    EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup,
-    block_entity_rows, block_state_histogram, chunks_of, entity_tags, entity_text, event_lines,
+    EntityRender, EventFilter, Kind, RenderExtras, RenderOptions, TickScript, TickServer,
+    TickSetup, block_entity_rows, block_state_histogram, chunks_of, entity_tags, entity_text,
     vanilla_keys,
 };
 use plank_types::{BlockPos, ChunkPos};
@@ -96,10 +97,10 @@ const KNOWN_ENTITIES: &[(&str, Known)] = &[
         Known {
             label: "a: Alpha flips the lever @Alpha",
             paper: Expect::Has(
-                "entity.tnt.primed block at (6.5, -60, 6.5) volume 1 pitch - | sound block.lever.click",
+                "entity.tnt.primed block at (6.5, -60, 6.5) volume 1 pitch 1.000 | sound block.lever.click",
             ),
             plank: Expect::Has(
-                "sound block.lever.click block at (5.5, -59.5, 6.5) volume 0.3 pitch - | bundle",
+                "sound block.lever.click block at (5.5, -59.5, 6.5) volume 0.3 pitch 0.600 | bundle",
             ),
             why: "plank bug, reported: a lever pull plays its click before the neighbour \
                   updates it causes (Paper: the TNT's spawn bundle and primed sound first, then \
@@ -435,54 +436,9 @@ const SNAP_KEYS: &[&str] = &[
     "fuse",
 ];
 
-/// A pseudo-key: with it in a snapshot's keys, numbers are rounded to four decimals (falling
-/// blocks, whose drag Plank applies in double precision: pinned once in
-/// `entities_falling_blocks`).
-const ROUNDED: &str = "~rounded";
-
-/// `text` with a negative zero written as zero (`-0d`). Plank zeroes a collided axis as -0.0
-/// where Paper writes 0.0 (pinned once in `entities_item_glide`).
-fn unsigned_zeros(text: &str) -> String {
-    text.replace("[-0d", "[0d").replace(", -0d", ", 0d")
-}
-
-/// `text` with every decimal number cut to four decimals (`1.23456789d` → `1.2346d`).
-fn rounded(text: &str) -> String {
-    let mut out = String::new();
-    let mut number = String::new();
-    let flush = |number: &mut String, out: &mut String| {
-        if number.contains('.')
-            && let Ok(value) = number.parse::<f64>()
-        {
-            let r = format!("{value:.4}");
-            out.push_str(if r == "-0.0000" { "0.0000" } else { &r });
-        } else {
-            out.push_str(number);
-        }
-        number.clear();
-    };
-    for c in text.chars() {
-        let starts = c.is_ascii_digit() || (c == '-' && number.is_empty());
-        if starts || (!number.is_empty() && (c == '.' || c == 'e' || c.is_ascii_digit())) {
-            number.push(c);
-        } else {
-            flush(&mut number, &mut out);
-            out.push(c);
-        }
-    }
-    flush(&mut number, &mut out);
-    out
-}
-
-/// An entity as a snapshot line: its `keys` (see [`ROUNDED`]), negative zeros unsigned.
+/// An entity as a snapshot line: its `keys`, every number exact.
 fn snap_text(entity: &plank_nbt::Compound, keys: &[&str]) -> String {
-    let plain: Vec<&str> = keys.iter().copied().filter(|k| *k != ROUNDED).collect();
-    let text = unsigned_zeros(&entity_text(entity, &plain));
-    if keys.contains(&ROUNDED) {
-        rounded(&text)
-    } else {
-        text
-    }
+    entity_text(entity, keys)
 }
 
 /// The second tag of a summoned entity (`untagged` for entities the scene spawned).
@@ -631,8 +587,13 @@ fn alias(line: &str, aliases: &[(String, String)]) -> String {
 /// rows where the scene is deterministic), labels aliased, raw records left out; every player
 /// quits.
 async fn finish(s: TickScript<'_>, aliases: &[(String, String)]) -> Result<Report> {
-    let mut report = s.report_with(|lines| {
-        event_lines(lines)
+    // One filter per player: what each client holds is followed from record to record.
+    let mut filters: BTreeMap<String, EventFilter> = BTreeMap::new();
+    let mut report = s.report_by_player(|player, lines| {
+        filters
+            .entry(player.to_owned())
+            .or_default()
+            .event_lines(lines)
             .iter()
             .map(|l| alias(&blur_explode(l), aliases))
             .collect()
@@ -642,12 +603,27 @@ async fn finish(s: TickScript<'_>, aliases: &[(String, String)]) -> Result<Repor
     Ok(report)
 }
 
-/// Alpha's lines (event lines) of every record whose label starts with `prefix`.
-fn lines_of(s: &TickScript<'_>, prefix: &str) -> Vec<String> {
+/// Alpha's event lines per record, in order: the label, the lines before the `ticking_step`
+/// and the record's lines, one filter following every record.
+fn alpha_events(s: &TickScript<'_>) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let mut filter = EventFilter::default();
     s.records()
         .iter()
-        .filter(|r| r.label.starts_with(prefix))
-        .flat_map(|r| event_lines(r.lines("Alpha")))
+        .filter_map(|r| {
+            let player = r.player("Alpha")?;
+            let early = filter.event_lines(&player.early);
+            let lines = filter.event_lines(&player.lines);
+            Some((r.label.clone(), early, lines))
+        })
+        .collect()
+}
+
+/// Alpha's lines (event lines) of every record whose label starts with `prefix`.
+fn lines_of(s: &TickScript<'_>, prefix: &str) -> Vec<String> {
+    alpha_events(s)
+        .into_iter()
+        .filter(|(label, _, _)| label.starts_with(prefix))
+        .flat_map(|(_, _, lines)| lines)
         .collect()
 }
 
@@ -819,16 +795,8 @@ async fn falling_blocks_script(server: &TickServer) -> Result<Report> {
         "saved BlockState of non-default falling states",
         states.join(" | "),
     );
-    let keys: Vec<&'static str> = vec![
-        "Pos",
-        "Motion",
-        "OnGround",
-        "Time",
-        "BlockState",
-        "Item",
-        ROUNDED,
-    ];
-    let untagged_keys: Vec<&'static str> = vec!["Pos", "Motion", "OnGround", "Time", ROUNDED];
+    let keys: Vec<&'static str> = vec!["Pos", "Motion", "OnGround", "Time", "BlockState", "Item"];
+    let untagged_keys: Vec<&'static str> = vec!["Pos", "Motion", "OnGround", "Time"];
     let tags_for_snap = tags.clone();
     let chunks = area.clone();
     let snap = move |_n: u32| {
@@ -1691,13 +1659,11 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
             gone.get(tag).map_or_else(|| "-".to_owned(), u32::to_string),
         );
     }
-    let sounds: Vec<String> = s
-        .records()
-        .iter()
-        .filter(|r| r.label.starts_with(&format!("{RAW}burn")))
-        .flat_map(|r| {
-            let label = r.label.clone();
-            event_lines(r.lines("Alpha"))
+    let sounds: Vec<String> = alpha_events(&s)
+        .into_iter()
+        .filter(|(label, _, _)| label.starts_with(&format!("{RAW}burn")))
+        .flat_map(|(label, _, lines)| {
+            lines
                 .into_iter()
                 .filter(|l| l.starts_with("sound "))
                 .map(move |l| format!("{} {l}", label.trim_start_matches(RAW)))
@@ -2019,16 +1985,10 @@ async fn tnt_statistics_script(server: &TickServer) -> Result<Report> {
     let mut fuses = Vec::new();
     let mut explosions = 0;
     let raw_chain = format!("{RAW}chain");
-    let chain_lines: Vec<String> = s
-        .records()
-        .iter()
-        .filter(|r| r.label.starts_with("chain") || r.label.starts_with(&raw_chain))
-        .filter_map(|r| r.player("Alpha"))
-        .flat_map(|p| {
-            event_lines(&p.early)
-                .into_iter()
-                .chain(event_lines(&p.lines))
-        })
+    let chain_lines: Vec<String> = alpha_events(&s)
+        .into_iter()
+        .filter(|(label, _, _)| label.starts_with("chain") || label.starts_with(&raw_chain))
+        .flat_map(|(_, early, lines)| early.into_iter().chain(lines))
         .collect();
     for line in &chain_lines {
         if let Some(rest) = line.strip_prefix("add_entity ") {
@@ -2458,7 +2418,7 @@ async fn freeze_and_chunks_script(server: &TickServer) -> Result<Report> {
     .await?;
     let near = chunks_between(p(0, -60, -16), p(31, -60, -1));
     let tags = ["frz_item", "frz_sand"];
-    let keys: Vec<&str> = SNAP_KEYS.iter().copied().chain([ROUNDED]).collect();
+    let keys: Vec<&str> = SNAP_KEYS.to_vec();
     snapshot(&mut s, "frozen: before", &near, &tags, &keys).await?;
     let before = s.saved_entity_list(&near).await?;
     let marks = s.begin();
@@ -2607,6 +2567,87 @@ fn entities_freeze_and_chunks() {
         "entities_freeze_and_chunks",
         &TickSetup::default(),
         freeze_and_chunks,
+        None,
+    );
+}
+
+// =============================================================================================
+// Synched values that go back to their default
+// =============================================================================================
+
+/// Summons one mob without AI with `before`, then `/data merge`s `after` and records both its
+/// synched data and the saved `key`.
+async fn reset_scene(
+    server: &TickServer,
+    kind: &str,
+    key: &'static str,
+    before: &str,
+    after: &str,
+) -> Result<Report> {
+    let mut s = start(server, &["Alpha"], 6000, "creative").await?;
+    let pos = [3.5, -60.0, 0.5];
+    let chunks = chunks_of(&[p(3, -60, 0)]);
+    let nbt = format!("{{{key}:{before},NoAI:1b,PersistenceRequired:1b}}");
+    summon(&mut s, "summon", kind, pos, "reset", &nbt).await?;
+    for n in 1..=3 {
+        s.step(&format!("before t={n}")).await?;
+    }
+    snapshot(&mut s, "before", &chunks, &["reset"], &[key]).await?;
+    act(
+        &mut s,
+        "merge",
+        &format!("data merge entity @e[tag=reset,limit=1] {{{key}:{after}}}"),
+    )
+    .await?;
+    for n in 1..=5 {
+        s.step(&format!("after t={n}")).await?;
+    }
+    snapshot(&mut s, "after", &chunks, &["reset"], &[key]).await?;
+    finish(s, &[]).await
+}
+
+fn armadillo_unrolls(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(reset_scene(
+        server,
+        "armadillo",
+        "state",
+        "\"scared\"",
+        "\"idle\"",
+    ))
+}
+
+/// A curled armadillo (`state` scared) goes back to idle, the value's default: the clients must
+/// be sent it, or they keep drawing a ball.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn entities_armadillo_unrolls() {
+    differential(
+        "entities_armadillo_unrolls",
+        &TickSetup::default(),
+        armadillo_unrolls,
+        None,
+    );
+}
+
+fn enderman_drops_block(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(reset_scene(
+        server,
+        "enderman",
+        "carriedBlockState",
+        "\"minecraft:grass_block\"",
+        "\"minecraft:air\"",
+    ))
+}
+
+/// An enderman's carried block goes away (an air state reads as none, the value's default): the
+/// clients must be sent it, or the block stays in its arms.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn entities_enderman_drops_block() {
+    differential(
+        "entities_enderman_drops_block",
+        &TickSetup::default(),
+        enderman_drops_block,
         None,
     );
 }
