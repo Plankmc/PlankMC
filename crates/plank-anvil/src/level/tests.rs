@@ -1167,11 +1167,12 @@ fn a_new_world_has_papers_layout_and_reads_back() {
         doc(&world.overworld(saved_data::WORLD_CLOCKS)),
         doc(&flat.root_copy(saved_data::WORLD_CLOCKS))
     );
-    // level_overrides equals Paper's but for the game time; metadata has its shape.
+    // level_overrides equals Paper's but for the game time and the `initialized` flag (the
+    // fixture's world has run its spawn search, this one has not); metadata has its shape.
     let mut paper_overrides = doc(&flat.overworld(saved_data::LEVEL_OVERRIDES));
-    paper_overrides
-        .compound_entry("data")
-        .insert("game_time", 0i64);
+    let data = paper_overrides.compound_entry("data");
+    data.insert("game_time", 0i64);
+    data.insert("initialized", false);
     assert_eq!(
         doc(&world.overworld(saved_data::LEVEL_OVERRIDES)),
         paper_overrides
