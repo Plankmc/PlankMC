@@ -709,3 +709,45 @@ fn a_fox_strolls_towards_a_village_at_night() {
         assert_eq!(moved, !near, "{wanted:?}");
     }
 }
+
+/// A home claimed in the section `sections` east of the mob's.
+fn village_east(h: &mut crate::entity::ai::test_support::Harness, sections: i32) {
+    home(h, BlockPos::new(sections * 16 + 8, 64, 0), false);
+}
+
+#[test]
+fn a_village_six_sections_away_draws_the_zombie_but_not_seven() {
+    for (sections, looks) in [(6, true), (7, false)] {
+        let mut h = harness("zombie", Vec3::new(12.5, 64.0, 0.5));
+        village_east(&mut h, sections);
+        pathing(&mut h, BlockPos::new(8, 64, 0));
+        let mut goal = MoveThroughVillageGoal::new(1.0, true, 4);
+        seed_e(&mut h, 1);
+        // No point of interest is in reach from here, so no path either way.
+        assert!(!h.run(|cx| goal.can_use(cx)), "{sections}");
+        assert!(h.nav.requests.is_empty(), "{sections}");
+        // Land positions are drawn only within six sections.
+        assert_eq!(next_e(&mut h) != expected(1, |_| {}), looks, "{sections}");
+    }
+}
+
+#[test]
+fn a_fox_six_sections_from_a_village_strolls_towards_it_but_not_seven() {
+    let interval = FoxStrollThroughVillageGoal::default().interval;
+    let seed = (0..100_000)
+        .find(|&seed| JavaRandom::new(seed).next_int(interval) == 0)
+        .unwrap();
+    for (sections, strolls) in [(6, true), (7, false)] {
+        let mut h = harness("fox", Vec3::new(12.5, 64.0, 0.5));
+        village_east(&mut h, sections);
+        pathing(&mut h, BlockPos::new(8, 64, 0));
+        let mut goal = FoxStrollThroughVillageGoal::default();
+        seed_e(&mut h, seed);
+        assert_eq!(h.run(|cx| goal.can_use(cx)), strolls, "{sections}");
+        if strolls {
+            // A position five sections from the village beats those six away.
+            let wanted = goal.wanted.unwrap();
+            assert!(wanted.x >= 16, "{wanted:?}");
+        }
+    }
+}
