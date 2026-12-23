@@ -25,8 +25,10 @@ use plank_game::entity::mob::kinds::wandering_trader::TraderState;
 use plank_game::entity::mob::sounds::sound_id;
 use plank_game::entity::mob::species::Species;
 use plank_game::entity::orb;
+use plank_game::hooks::ItemRef;
 use plank_game::hooks::{PlayerRef, PlayerTrade, TradeChange, TradeSelect};
 use plank_game::interaction::rules::{STANDING_EYE_HEIGHT, distance_to_box_squared};
+use plank_game::inventory::player::{CONTAINER_SIZE, ItemDrop};
 use plank_game::living::effects::{MobEffectInstance, effect_id};
 use plank_game::menu::MenuOutput;
 use plank_game::menu::merchant::{
@@ -612,6 +614,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             external: None,
             local_changed: false,
             local_notifications: 0,
+            equipment_sets: 0,
             take_craft: plank_game::menu::TakeCraft::Removed,
             random: None,
         };
@@ -935,22 +938,49 @@ fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, p
     state.drain_entity_events();
 }
 
-/// Finishes a pending result take: the trade event, then the trade or Paper's cancel.
-#[allow(clippy::too_many_lines, reason = "one pending-trade sequence")]
-pub(crate) fn process_pending_trade(state: &mut ServerState, connection: ConnectionId) {
-    let Some(session) = state.containers.merchants.get(connection).copied() else {
-        return;
-    };
+/// What the trade event answered for a pending result take.
+pub(crate) enum TradeAnswer {
+    /// No result was taken.
+    NoTake,
+    /// The event was cancelled.
+    Refused,
+    /// The trade goes on, as the event left it.
+    Allowed(Box<(PendingTrade, TradeChange)>),
+}
+
+/// The cursor and the inventory as they were before a click on a merchant screen.
+pub(crate) struct BeforeTake {
+    carried: ItemStack,
+    items: Vec<Option<ItemStack>>,
+}
+
+/// [`BeforeTake`] of a player who is trading.
+pub(crate) fn before_take(state: &ServerState, connection: ConnectionId) -> Option<BeforeTake> {
+    state.containers.merchants.get(connection)?;
+    let inventory = state.players.get(&connection)?.inventory();
+    Some(BeforeTake {
+        carried: inventory.menus.open_menu()?.core.carried.clone(),
+        items: (0..CONTAINER_SIZE)
+            .map(|slot| inventory.items.stack(slot))
+            .collect(),
+    })
+}
+
+/// Fires the trade event for a pending result take; `None` without a merchant screen.
+pub(crate) fn ask_pending_trade(
+    state: &mut ServerState,
+    connection: ConnectionId,
+) -> Option<TradeAnswer> {
+    state.containers.merchants.get(connection)?;
     // Brain-side changes since the last tick reach the menu before the trade reads it.
     sync_live_offers(state, connection, false);
     let Some((pending, offer, who)) = pending_facts(state, connection) else {
-        // No take: the click's own result sync may ask for the trade-updated sound.
-        play_trade_updated_sound(state, connection, session.merchant);
-        return;
+        return Some(TradeAnswer::NoTake);
     };
+    let merchant = state.containers.merchants.get(connection)?.merchant;
     let event = PlayerTrade {
         player: who,
-        merchant: session.merchant,
+        merchant,
         offer: offer.clone(),
         increase_trade_uses: true,
         reward_exp: true,
@@ -962,16 +992,47 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         .hooks
         .ask(|hooks| hooks.player_trade(scope, &event));
     let change = match decision {
-        plank_game::hooks::Decision::Cancel => {
-            cancel_pending(state, connection);
-            return;
-        }
+        plank_game::hooks::Decision::Cancel => return Some(TradeAnswer::Refused),
         plank_game::hooks::Decision::Allow => TradeChange {
             offer: None,
             increase_trade_uses: true,
             reward_exp: true,
         },
         plank_game::hooks::Decision::Modify(change) => change,
+    };
+    Some(TradeAnswer::Allowed(Box::new((pending, change))))
+}
+
+/// Finishes a pending result take of a repeating click: the trade event, then the trade or
+/// Paper's refusal. Returns the trade when one took place.
+pub(crate) fn process_pending_trade(
+    state: &mut ServerState,
+    connection: ConnectionId,
+) -> Option<CompletedTrade> {
+    let answer = ask_pending_trade(state, connection);
+    finish_pending_trade(state, connection, answer, None)
+}
+
+/// Carries out what the trade event answered. `before` is what a refusal gives back.
+#[allow(clippy::too_many_lines, reason = "one pending-trade sequence")]
+pub(crate) fn finish_pending_trade(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    answer: Option<TradeAnswer>,
+    before: Option<&BeforeTake>,
+) -> Option<CompletedTrade> {
+    let session = state.containers.merchants.get(connection).copied()?;
+    let (pending, change) = match answer? {
+        TradeAnswer::NoTake => {
+            // The click's own result sync may ask for the trade-updated sound.
+            play_trade_updated_sound(state, connection, session.merchant);
+            return None;
+        }
+        TradeAnswer::Refused => {
+            refuse_trade(state, connection, before);
+            return None;
+        }
+        TradeAnswer::Allowed(allowed) => *allowed,
     };
     let outcome = with_menus(state, connection, |menus, items, _external, _| {
         let menu = menus.open_menu_mut()?;
@@ -983,6 +1044,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: plank_game::menu::TakeCraft::Removed,
                 random: None,
             };
@@ -1001,8 +1063,8 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         Some((completed, out))
     });
     let Some(Some((Some(completed), out))) = outcome else {
-        cancel_pending(state, connection);
-        return;
+        refuse_trade(state, connection, before);
+        return None;
     };
     deliver_now(state, connection, out);
     // The merchant's own copy of the list gets the counted uses back.
@@ -1010,6 +1072,17 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     // `notifyTrade` resets the ambient timer before the experience is rewarded.
     notify_trade(state, session.merchant);
     let level_up = apply_trade(state, connection, session.merchant, &completed);
+    // `MerchantResultSlot.checkTakeAchievements`: the result as the slot showed it.
+    if pending.crafted > 0 {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Crafted,
+                completed.result.item().name(),
+            ),
+            pending.crafted,
+        );
+    }
     // `AbstractVillager.notifyTrade`: the traded-with-villager statistic and the trigger.
     state.award_stat(
         connection,
@@ -1040,6 +1113,72 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     // same item as the one taken (the result is recomputed from the payment left): finish the
     // next take as well.
     repeat_quick_move(state, connection, &completed, pending.quick_move);
+    Some(completed)
+}
+
+/// `doClick`'s throw of a whole stack (Ctrl+Q) takes and drops the result again while the
+/// slot refills with the same item. The first take is `first`; each further one trades when
+/// it is taken.
+pub(crate) fn repeat_throw(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    first: &CompletedTrade,
+) {
+    loop {
+        if !state
+            .players
+            .get(&connection)
+            .is_some_and(|player| player_state(player).can_drop_items())
+        {
+            return;
+        }
+        let taken = with_menus(state, connection, |menus, _items, _external, _| {
+            let menu = menus.open_menu_mut()?;
+            let stack = menu.local[merchant_menu::SLOT_RESULT]
+                .stack()
+                .filter(|stack| stack.is_same_item(&first.result))?
+                .clone();
+            // Every take asks for what the first one did.
+            let asked = first.result.count().min(stack.count());
+            menu.logic.as_merchant()?.take_again(asked).then_some(stack)
+        });
+        let Some(stack) = taken.flatten() else {
+            return;
+        };
+        if process_pending_trade(state, connection).is_none()
+            || !drop_result(state, connection, stack)
+        {
+            return;
+        }
+    }
+}
+
+/// Throws a taken result, as `player.drop` does after the trade; `false` when
+/// `player.drop_item` refuses, which gives the stack back.
+pub(crate) fn drop_result(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    stack: ItemStack,
+) -> bool {
+    let Some(player) = state.players.get(&connection) else {
+        return false;
+    };
+    let who = PlayerRef {
+        entity_id: player.entity_id(),
+        uuid: player.uuid().as_u128(),
+    };
+    if state.drop_refused(who, ItemRef::of(&stack)) {
+        state.put_back(connection, stack, true);
+        return false;
+    }
+    let mut out = MenuOutput::default();
+    out.push_drop(ItemDrop {
+        stack,
+        thrown_from_hand: true,
+        predicted: true,
+    });
+    deliver_now(state, connection, out);
+    true
 }
 
 /// The yes/no trade sounds of a merchant (`getNotifyTradeSound`/`getTradeUpdatedSound`):
@@ -1146,6 +1285,7 @@ fn repeat_quick_move(
             merchant.set_pending(PendingTrade {
                 offer: completed.offer,
                 quick_move: true,
+                crafted: completed.result.count(),
             });
         }
         Some(same)
@@ -1207,6 +1347,7 @@ pub(crate) fn sync_live_offers(
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: plank_game::menu::TakeCraft::Removed,
                 random: None,
             };
@@ -1263,6 +1404,7 @@ pub(crate) fn refresh_prices_after_witnessed_kill(
             external: None,
             local_changed: false,
             local_notifications: 0,
+            equipment_sets: 0,
             take_craft: plank_game::menu::TakeCraft::Removed,
             random: None,
         };
@@ -1293,19 +1435,50 @@ fn refresh_menu_data(state: &mut ServerState, connection: ConnectionId, merchant
     }
 }
 
-/// Paper's cancelled trade: the cursor loses the taken result, the menu and the offers are
-/// sent again.
-fn cancel_pending(state: &mut ServerState, connection: ConnectionId) {
+/// Paper's refused trade: the taken stack is emptied wherever the click put it (`before`
+/// gives back the cursor and the inventory), the result slot fills again from the untouched
+/// payment (`Slot.setChanged`, `updateSellItem`, with its trade-updated sound), and the menu
+/// and the offers are sent again.
+pub(crate) fn refuse_trade(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    before: Option<&BeforeTake>,
+) {
     clear_trade_updated(state, connection);
-    if let Some(player) = state.players.get_mut(&connection)
-        && let Some(menu) = player.inventory_mut().menus.open_menu_mut()
-    {
-        menu.core.carried = ItemStack::EMPTY;
-        if let Some(merchant_menu) = menu.logic.as_merchant() {
-            merchant_menu.take_pending();
+    if let Some(player) = state.players.get_mut(&connection) {
+        let inventory = player.inventory_mut();
+        if let Some(before) = before {
+            for (slot, stack) in before.items.iter().enumerate() {
+                if let Some(stack) = stack
+                    && inventory.items.stack(slot).as_ref() != Some(stack)
+                {
+                    inventory.items.set_stack(slot, stack.clone());
+                }
+            }
+        }
+        if let Some(menu) = inventory.menus.open_menu_mut() {
+            if let Some(before) = before {
+                menu.core.carried = before.carried.clone();
+            }
+            if let Some(merchant_menu) = menu.logic.as_merchant() {
+                merchant_menu.take_pending();
+            }
         }
     }
-    resend_menu(state, connection);
+    // The full send that recomputes the derived slots: the merchant's result.
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.broadcast_full_state(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+    if let Some(merchant) = state
+        .containers
+        .merchants
+        .get(connection)
+        .map(|s| s.merchant)
+    {
+        play_trade_updated_sound(state, connection, merchant);
+    }
     send_offers(state, connection);
 }
 

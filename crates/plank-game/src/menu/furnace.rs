@@ -250,7 +250,7 @@ impl MenuLogic for FurnaceMenu {
         if index == RESULT_SLOT {
             self.award();
             let count = match std::mem::take(&mut access.take_craft) {
-                TakeCraft::Removed => taken.count(),
+                TakeCraft::Removed | TakeCraft::Asked(_) => taken.count(),
                 TakeCraft::Quick(count) => count,
                 TakeCraft::Swap(_) => 0,
             };

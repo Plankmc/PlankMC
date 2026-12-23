@@ -63,11 +63,11 @@ impl CraftingLogic {
     ) {
         self.note_take();
         // `checkTakeAchievements`: the `crafted` statistic by `removeCount` — what a removal
-        // took, the swap count, or what a quick move moved. The slot itself was emptied by
+        // asked for, the swap count, or what a quick move moved. The slot itself was emptied by
         // the take, so it cannot be read here.
         let count = match std::mem::take(&mut access.take_craft) {
             TakeCraft::Removed => taken.count(),
-            TakeCraft::Swap(count) | TakeCraft::Quick(count) => count,
+            TakeCraft::Asked(count) | TakeCraft::Swap(count) | TakeCraft::Quick(count) => count,
         };
         if count > 0 && !taken.is_empty() {
             self.ctx

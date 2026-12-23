@@ -232,6 +232,7 @@ fn handle(
             click.input,
         );
     }
+    core.equipment_sets |= access.equipment_sets;
     if access.local_changed {
         access.local_changed = false;
         let times = std::mem::take(&mut access.local_notifications);
@@ -515,6 +516,7 @@ pub fn try_remove(
     }
     let amount = amount.min(max_amount);
     let result = if slot.is_result() {
+        access.take_craft = TakeCraft::Asked(amount.min(item.count()));
         // `ResultContainer.removeItem` takes the whole stack.
         std::mem::take(&mut item)
     } else if amount > 0 {

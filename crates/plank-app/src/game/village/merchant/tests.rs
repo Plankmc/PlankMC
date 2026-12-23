@@ -1291,3 +1291,426 @@ fn m11e_me_disconnect_returns_the_payment_and_stops_the_trade() {
         });
     assert!(queued || spawned, "the payment was dropped into the world");
 }
+
+/// A villager selling 3 bread for 2 emeralds, `uses` times, with `emeralds` chosen.
+fn bread_stall(game: &mut Game, emeralds: i32, uses: i32) -> i32 {
+    let id = open_villager(
+        game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            uses,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", emeralds));
+    game.select(0);
+    game.take();
+    id
+}
+
+fn bread_crafted(game: &Game) -> i32 {
+    game.state.players[&ALEX]
+        .stats()
+        .get(&plank_game::stat::StatKey::new(
+            plank_game::stat::StatKind::Crafted,
+            "minecraft:bread",
+        ))
+}
+
+fn click_button(game: &mut Game, button: i8, input: play::inventory::ClickType) {
+    let packet = ContainerClick {
+        container_id: VarInt(game.open_id()),
+        state_id: VarInt(game.state_id()),
+        slot: 2,
+        button,
+        input,
+        changed_slots: Vec::new(),
+        carried: HashedStack::EMPTY,
+    };
+    game.packet(play::Serverbound::ContainerClick(packet));
+}
+
+fn bread_on_the_ground(game: &Game) -> (usize, i32) {
+    let counts: Vec<i32> = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            plank_game::entity::EntityKind::Item(item)
+                if item.stack().item().name() == "minecraft:bread" =>
+            {
+                Some(item.stack().count())
+            }
+            _ => None,
+        })
+        .collect();
+    (counts.len(), counts.iter().sum())
+}
+
+/// `MerchantResultSlot` counts `minecraft:crafted` by what a removal asked for or a quick
+/// move moved; a number key counts nothing (`onSwapCraft` is not overridden).
+#[test]
+fn a_trade_counts_the_crafted_statistic_as_the_result_slot_does() {
+    use play::inventory::ClickType;
+
+    for (label, button, input, crafted) in [
+        ("left click", 0, ClickType::Pickup, 3),
+        ("right click", 1, ClickType::Pickup, 2),
+        ("drop key", 0, ClickType::Throw, 1),
+        ("number key", 0, ClickType::Swap, 0),
+    ] {
+        let mut game = Game::new();
+        bread_stall(&mut game, 2, 4);
+        click_button(&mut game, button, input);
+        assert_eq!(game.count("minecraft:emerald"), 0, "{label}: traded");
+        assert_eq!(bread_crafted(&game), crafted, "{label}");
+    }
+    let mut game = Game::new();
+    bread_stall(&mut game, 4, 4);
+    game.quick_click(2);
+    assert_eq!(bread_crafted(&game), 6);
+}
+
+/// Ctrl+Q takes again while the result refills: until the payment or the stock runs out.
+#[test]
+fn throwing_the_whole_result_trades_while_it_refills() {
+    use play::inventory::ClickType;
+
+    for (label, emeralds, uses, trades) in [("payment", 7, 9, 3), ("stock", 10, 2, 2)] {
+        let mut game = Game::new();
+        let id = bread_stall(&mut game, emeralds, uses);
+        click_button(&mut game, 1, ClickType::Throw);
+        assert_eq!(
+            bread_on_the_ground(&game),
+            (usize::try_from(trades).unwrap(), 3 * trades),
+            "{label}"
+        );
+        assert_eq!(bread_crafted(&game), 3 * trades, "{label}");
+        let villager = villager_state(&mut game.state, id).unwrap();
+        let offer = villager.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(offer.uses, trades, "{label}");
+        game.close();
+        assert_eq!(
+            game.count("minecraft:emerald"),
+            emeralds - 2 * trades,
+            "{label}"
+        );
+    }
+}
+
+/// The clicks that take a trade result: label, button, input.
+const RESULT_TAKES: [(&str, i8, play::inventory::ClickType); 7] = {
+    use play::inventory::ClickType;
+    [
+        ("left click", 0, ClickType::Pickup),
+        ("right click", 1, ClickType::Pickup),
+        ("shift click", 0, ClickType::QuickMove),
+        ("number key", 0, ClickType::Swap),
+        ("off-hand key", 40, ClickType::Swap),
+        ("drop key", 0, ClickType::Throw),
+        ("ctrl drop key", 1, ClickType::Throw),
+    ]
+};
+
+const BOTH_VERSIONS: [plank_data::GameVersion; 2] = [
+    plank_data::GameVersion::V26_3,
+    plank_data::GameVersion::V26_4,
+];
+
+/// Everything of `item` the player has or threw: inventory (off hand included), cursor and
+/// ground.
+fn everywhere(game: &Game, item: &str) -> i32 {
+    let player = &game.state.players[&ALEX];
+    let items = &player.inventory().items;
+    let held: i32 = (0..plank_game::inventory::player::CONTAINER_SIZE)
+        .filter_map(|slot| items.stack(slot))
+        .filter(|stack| stack.item().name() == item)
+        .map(|stack| stack.count())
+        .sum();
+    let carried = player
+        .inventory()
+        .menus
+        .open_menu()
+        .map(|menu| &menu.core.carried)
+        .filter(|stack| !stack.is_empty() && stack.item().name() == item)
+        .map_or(0, ItemStack::count);
+    let ground: i32 = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            plank_game::entity::EntityKind::Item(dropped)
+                if dropped.stack().item().name() == item =>
+            {
+                Some(dropped.stack().count())
+            }
+            _ => None,
+        })
+        .sum();
+    held + carried + ground
+}
+
+fn payment(game: &Game) -> i32 {
+    game.state.players[&ALEX]
+        .inventory()
+        .menus
+        .open_menu()
+        .unwrap()
+        .local[SLOT_INPUT_1]
+        .stack()
+        .map_or(0, ItemStack::count)
+}
+
+fn uses(game: &mut Game, villager: i32) -> i32 {
+    let villager = villager_state(&mut game.state, villager).unwrap();
+    villager
+        .offers
+        .as_ref()
+        .unwrap()
+        .offers()
+        .next()
+        .unwrap()
+        .uses
+}
+
+/// Paper's refused trade zeroes the taken stack wherever the click put it: no result and no
+/// payment, whichever way it was taken.
+#[test]
+fn a_refused_trade_hands_out_and_takes_nothing() {
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for (label, button, input) in RESULT_TAKES {
+                let mut game = Game::new();
+                install_hooks(&mut game.state, Arc::new(CancelTrade));
+                let id = bread_stall(&mut game, 6, 4);
+                click_button(&mut game, button, input);
+                let case = format!("{version} {label}");
+                assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
+                assert_eq!(payment(&game), 6, "{case}");
+                assert_eq!(uses(&mut game, id), 0, "{case}");
+                assert_eq!(bread_crafted(&game), 0, "{case}");
+                assert_eq!(
+                    result_slot(&game),
+                    stack("minecraft:bread", 3),
+                    "{case}: the slot fills again"
+                );
+            }
+        });
+    }
+}
+
+/// The result a second take would add to the cursor, and a shift click made while holding
+/// something else: the cursor keeps what it held.
+#[test]
+fn a_refused_trade_leaves_the_cursor_as_it_was() {
+    use play::inventory::ClickType;
+
+    for (label, held, input) in [
+        ("onto the same item", "minecraft:bread", ClickType::Pickup),
+        (
+            "shift click while holding",
+            "minecraft:dirt",
+            ClickType::QuickMove,
+        ),
+    ] {
+        let mut game = Game::new();
+        install_hooks(&mut game.state, Arc::new(CancelTrade));
+        bread_stall(&mut game, 6, 4);
+        game.set_item(10, stack(held, 3));
+        // Inventory slot 10 is menu slot 4.
+        game.click(4);
+        game.click_with(2, input);
+        assert_eq!(everywhere(&game, held), 3, "{label}");
+        assert_eq!(payment(&game), 6, "{label}");
+        assert_eq!(
+            everywhere(&game, "minecraft:bread"),
+            if held == "minecraft:bread" { 3 } else { 0 },
+            "{label}"
+        );
+    }
+}
+
+fn result_slot(game: &Game) -> ItemStack {
+    game.state.players[&ALEX]
+        .inventory()
+        .menus
+        .open_menu()
+        .unwrap()
+        .local[SLOT_RESULT]
+        .stack()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A trade hook that replaces the offer: one emerald for five apples.
+#[derive(Debug)]
+struct SwapOffer;
+
+impl GameHooks for SwapOffer {
+    fn player_trade(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &PlayerTrade,
+    ) -> Decision<TradeChange> {
+        Decision::Modify(TradeChange {
+            offer: Some(offer(
+                ("minecraft:emerald", 1),
+                ("minecraft:apple", 5),
+                9,
+                1,
+            )),
+            increase_trade_uses: true,
+            reward_exp: true,
+        })
+    }
+}
+
+/// The replacement decides the payment; the stack the slot showed is what the player gets,
+/// what the statistic counts and what the repeating clicks look for.
+#[test]
+fn a_replaced_offer_pays_its_cost_for_the_stack_in_the_slot() {
+    // Six emeralds. One per trade now, and the villager's own offer (two) refills the slot
+    // while at least two are left: five takes for the repeating clicks.
+    let expected = [
+        ("left click", 1, 3),
+        ("right click", 1, 2),
+        ("shift click", 5, 15),
+        ("number key", 1, 0),
+        ("off-hand key", 1, 0),
+        ("drop key", 1, 1),
+        ("ctrl drop key", 5, 15),
+    ];
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for ((label, button, input), (_, trades, counted)) in
+                RESULT_TAKES.into_iter().zip(expected)
+            {
+                let mut game = Game::new();
+                install_hooks(&mut game.state, Arc::new(SwapOffer));
+                bread_stall(&mut game, 6, 9);
+                click_button(&mut game, button, input);
+                let case = format!("{version} {label}");
+                assert_eq!(payment(&game), 6 - trades, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:bread"), 3 * trades, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:apple"), 0, "{case}");
+                assert_eq!(bread_crafted(&game), counted, "{case}");
+            }
+        });
+    }
+}
+
+/// A hook that refuses every drop of the player.
+#[derive(Debug)]
+struct KeepDrops;
+
+impl GameHooks for KeepDrops {
+    fn drop_item(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &plank_game::hooks::DropItem,
+    ) -> Decision {
+        Decision::Cancel
+    }
+}
+
+/// The first drop of a Ctrl+Q is not looked at; a refused drop inside the loop ends it, after
+/// its trade.
+#[test]
+fn a_refused_drop_ends_the_repeating_throw_as_paper_does() {
+    use play::inventory::ClickType;
+
+    for (label, button, trades) in [("drop key", 0, 1), ("ctrl drop key", 1, 2)] {
+        let mut game = Game::new();
+        install_hooks(&mut game.state, Arc::new(KeepDrops));
+        let id = bread_stall(&mut game, 20, 9);
+        click_button(&mut game, button, ClickType::Throw);
+        assert_eq!(uses(&mut game, id), trades, "{label}");
+        assert_eq!(payment(&game), 20 - 2 * trades, "{label}");
+        assert_eq!(bread_on_the_ground(&game), (0, 0), "{label}");
+        assert_eq!(everywhere(&game, "minecraft:bread"), 3 * trades, "{label}");
+    }
+}
+
+/// A trade hook that replaces the offer: `0` emeralds for five apples.
+#[derive(Debug)]
+struct PriceOffer(i32);
+
+impl GameHooks for PriceOffer {
+    fn player_trade(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &PlayerTrade,
+    ) -> Decision<TradeChange> {
+        Decision::Modify(TradeChange {
+            offer: Some(offer(
+                ("minecraft:emerald", self.0),
+                ("minecraft:apple", 5),
+                9,
+                1,
+            )),
+            increase_trade_uses: true,
+            reward_exp: true,
+        })
+    }
+}
+
+/// A dearer replacement that the payment covers: its cost leaves, for the stack in the slot.
+#[test]
+fn a_dearer_replaced_offer_pays_its_cost() {
+    // Seven emeralds, three per trade: the repeating clicks trade twice, then the villager's
+    // own offer (two) no longer fills the slot.
+    let expected = [
+        ("left click", 1, 3),
+        ("right click", 1, 2),
+        ("shift click", 2, 6),
+        ("number key", 1, 0),
+        ("off-hand key", 1, 0),
+        ("drop key", 1, 1),
+        ("ctrl drop key", 2, 6),
+    ];
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for ((label, button, input), (_, trades, counted)) in
+                RESULT_TAKES.into_iter().zip(expected)
+            {
+                let mut game = Game::new();
+                install_hooks(&mut game.state, Arc::new(PriceOffer(3)));
+                bread_stall(&mut game, 7, 9);
+                click_button(&mut game, button, input);
+                let case = format!("{version} {label}");
+                assert_eq!(payment(&game), 7 - 3 * trades, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:bread"), 3 * trades, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:apple"), 0, "{case}");
+                assert_eq!(bread_crafted(&game), counted, "{case}");
+            }
+        });
+    }
+}
+
+/// A replacement the payment cannot cover trades nothing here (Paper gives the result; see
+/// the known differences).
+#[test]
+fn a_replaced_offer_the_payment_cannot_cover_trades_nothing() {
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for (label, button, input) in RESULT_TAKES {
+                let mut game = Game::new();
+                install_hooks(&mut game.state, Arc::new(PriceOffer(10)));
+                let id = bread_stall(&mut game, 7, 9);
+                click_button(&mut game, button, input);
+                let case = format!("{version} {label}");
+                assert_eq!(payment(&game), 7, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
+                assert_eq!(everywhere(&game, "minecraft:apple"), 0, "{case}");
+                assert_eq!(uses(&mut game, id), 0, "{case}");
+                assert_eq!(bread_crafted(&game), 0, "{case}");
+                assert_eq!(result_slot(&game), stack("minecraft:bread", 3), "{case}");
+            }
+        });
+    }
+}

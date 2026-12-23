@@ -270,11 +270,7 @@ impl ServerState {
         let scope = self.hook_scope();
         let item = ItemRef::of(&stack);
         let hooks = Arc::clone(&self.ports.hooks);
-        let decision = hooks.ask(|hooks| {
-            let event = hooks::DropItem { player: who, item };
-            hooks.drop_item(scope, &event)
-        });
-        if decision.is_cancelled() {
+        if self.drop_refused(who, item) {
             self.put_back(connection, stack, thrown_from_hand);
             return None;
         }
@@ -289,9 +285,26 @@ impl ServerState {
         id
     }
 
+    /// Whether `player.drop_item` cancels `player`'s drop of `item`.
+    pub(crate) fn drop_refused(&mut self, player: PlayerRef, item: ItemRef) -> bool {
+        let scope = self.hook_scope();
+        self.ports
+            .hooks
+            .ask(|hooks| {
+                let event = hooks::DropItem { player, item };
+                hooks.drop_item(scope, &event)
+            })
+            .is_cancelled()
+    }
+
     /// Paper's return of a cancelled drop: into the empty main hand, onto a similar main-hand
     /// stack when one item was thrown from the hand and it has room, else wherever it fits.
-    fn put_back(&mut self, connection: ConnectionId, stack: ItemStack, thrown_from_hand: bool) {
+    pub(crate) fn put_back(
+        &mut self,
+        connection: ConnectionId,
+        stack: ItemStack,
+        thrown_from_hand: bool,
+    ) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

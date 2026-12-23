@@ -12,6 +12,7 @@
 //! The menus own no block: the application keeps where the station is and when it stops
 //! being valid.
 
+use crate::recipe::RecipeIdx;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use plank_items::components::records::Enchantments as EnchantmentsComponent;
@@ -157,6 +158,23 @@ impl WorkContext {
     /// Sets the player's recipe book (the application, when the menu opens).
     pub fn set_book(&self, book: super::crafting::CraftingContext) {
         self.lock().book = Some(book);
+    }
+
+    /// `awardUsedRecipes` of a take that consumed `ingredients`: the `recipe_crafted`
+    /// trigger, and a recipe that is not special becomes known.
+    pub fn note_used_recipe(&self, recipe: RecipeIdx, ingredients: Vec<ItemStack>) {
+        let book = self.lock().book.clone();
+        if let Some(book) = book {
+            let manager = crate::recipe::manager();
+            let mut context = book.lock();
+            context.book.note_crafted(recipe, ingredients);
+            if manager
+                .get(recipe)
+                .is_some_and(|recipe| !recipe.is_special())
+            {
+                context.book.award_crafted(manager, recipe);
+            }
+        }
     }
 
     /// Remembers a taken result for the `crafted` statistic, when a book is set.

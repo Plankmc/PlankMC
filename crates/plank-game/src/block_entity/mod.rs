@@ -747,12 +747,13 @@ fn register_listener(
 
 /// `BlockEntity.setRemoved` of `entity`, just taken from `pos` by a block change
 /// (`LevelChunk.removeBlockEntity`): jukeboxes send their stop event
-/// ([`jukebox::set_removed`]); every other kind does nothing the clients see.
+/// ([`jukebox::set_removed`]) and beacons sound their deactivation
+/// ([`beacon::set_removed`]); every other kind does nothing the clients see.
 pub fn set_removed(world: &mut dyn BlockWorld, pos: BlockPos, entity: &plank_world::BlockEntity) {
-    if plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind)
-        == Some("minecraft:jukebox")
-    {
-        jukebox::set_removed(world, pos);
+    match plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind) {
+        Some("minecraft:jukebox") => jukebox::set_removed(world, pos),
+        Some("minecraft:beacon") => beacon::set_removed(world, pos, entity),
+        _ => {}
     }
 }
 

@@ -400,6 +400,7 @@ mod tests {
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: crate::menu::TakeCraft::Removed,
                 random: None,
             };
@@ -470,6 +471,7 @@ mod tests {
                 external: Some(chest),
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: crate::menu::TakeCraft::Removed,
                 random: None,
             };
