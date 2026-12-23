@@ -1708,6 +1708,19 @@ impl ServerState {
         false
     }
 
+    /// `Entity.load`: the file's `Team` takes the player in, under its UUID as Paper's load
+    /// names it.
+    fn join_saved_team(&mut self, player: &mut Player, id: Uuid) {
+        if let Some(team) = player.saved_team().map(str::to_owned)
+            && self.scoreboard.board.team(&team).is_some()
+        {
+            let holder = id.hyphenated().to_string();
+            self.scoreboard_change().join_team(&holder, &team);
+            self.broadcast_scoreboard(&scoreboard::team_join(&team, &[holder]));
+            player.mark_team_joined();
+        }
+    }
+
     /// [`Self::place_player`] once the game works on the player's level.
     fn place_player_in_level(
         &mut self,
@@ -1755,16 +1768,7 @@ impl ServerState {
         // sends the others' waypoints here, before the tab list entries).
         self.tracking.set_team_colors(&self.scoreboard.board);
         self.tracking.add_player(&mut player, &self.players);
-        // `Entity.load`: the file's `Team` takes the player in, under its UUID as Paper's
-        // load names it.
-        if let Some(team) = player.saved_team().map(str::to_owned)
-            && self.scoreboard.board.team(&team).is_some()
-        {
-            let holder = id.hyphenated().to_string();
-            self.scoreboard_change().join_team(&holder, &team);
-            self.broadcast_scoreboard(&scoreboard::team_join(&team, &[holder]));
-            player.mark_team_joined();
-        }
+        self.join_saved_team(&mut player, id);
         // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
         self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
