@@ -58,6 +58,7 @@ type RingCell = Arc<OnceLock<Option<Arc<RingPositions>>>>;
 #[derive(Debug, Clone)]
 pub struct PrefetchedRings {
     inner: Arc<PrefetchedInner>,
+    biomes: BiomeSource,
 }
 
 /// What a prefetch was computed from: the ring seed, the biome source's possible
@@ -130,9 +131,16 @@ struct PrefetchedInner {
 }
 
 impl PrefetchedRings {
+    /// The biome source the positions are searched with. The generator that installs the
+    /// prefetch takes a clone of it instead of building the same tables again.
+    pub const fn biome_source(&self) -> &BiomeSource {
+        &self.biomes
+    }
+
     /// A pending prefetch, to be completed by [`Self::complete`].
-    fn pending() -> Self {
+    fn pending(biomes: BiomeSource) -> Self {
         Self {
+            biomes,
             inner: Arc::new(PrefetchedInner {
                 published: Mutex::new(None),
                 ready: Condvar::new(),
@@ -296,7 +304,7 @@ pub fn prefetch_rings(
     settings_id: &str,
     biomes: BiomeSource,
 ) -> Result<PrefetchedRings, String> {
-    let prefetched = PrefetchedRings::pending();
+    let prefetched = PrefetchedRings::pending(biomes);
     let worker = prefetched.clone();
     let version = plank_data::game_data::current();
     let settings_id = settings_id.to_owned();
@@ -304,7 +312,8 @@ pub fn prefetch_rings(
         .name("Plank structure rings".into())
         .spawn(move || {
             plank_data::game_data::with_version(version, || {
-                worker.complete(compute_prefetched_rings(seed, &settings_id, &biomes));
+                let rings = compute_prefetched_rings(seed, &settings_id, &worker.biomes);
+                worker.complete(rings);
             });
         })
         .map_err(|error| error.to_string())?;

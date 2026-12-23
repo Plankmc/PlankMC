@@ -1218,6 +1218,12 @@ fn parse_level_type_for(
     parsed
 }
 
+/// Whether a prefetch made for `stored` belongs to the world that was just opened: a
+/// world this start created, with that stored generator.
+fn computed_for(stored: &StoredGenerator, created: bool, world: &StoredGenerator) -> bool {
+    created && stored == world
+}
+
 /// Opens the world, chooses its generator, starts storage and pregenerates a new world.
 fn open_and_pregenerate(
     config: &LaunchConfig,
@@ -1265,7 +1271,7 @@ fn open_and_pregenerate(
     // from; any other case (or none) computes them at first use, started in the
     // background by the choice below as before.
     let prefetched = match early_rings {
-        Some((stored, prefetched)) if info.created && stored == *info.generator() => {
+        Some((stored, prefetched)) if computed_for(&stored, info.created, info.generator()) => {
             Some(prefetched)
         }
         _ => None,
@@ -1497,7 +1503,13 @@ fn choose_generator_with_prefetched(
             settings,
             biome_source,
             generate_structures,
-        } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
+        } => match noise_generator(
+            seed,
+            settings.as_deref(),
+            biome_source,
+            dimension,
+            prefetched.as_ref().map(PrefetchedRings::biome_source),
+        ) {
             Ok(generator) => {
                 let has_prefetched = prefetched.is_some();
                 let generator = generator
@@ -1604,17 +1616,22 @@ fn stored_biome_source(biome_source: &StoredBiomeSource) -> Result<BiomeSource, 
 }
 
 /// Vanilla's noise generator for a stored noise stem: its settings id and biome source in
-/// the level of `dimension`.
+/// the level of `dimension`. `built` is the stem's biome source when the caller has it
+/// already; otherwise it is built here.
 fn noise_generator(
     seed: i64,
     settings: Option<&str>,
     biome_source: &StoredBiomeSource,
     dimension: &'static DimensionType,
+    built: Option<&BiomeSource>,
 ) -> Result<NoiseChunkGenerator, String> {
     let settings = settings.ok_or("the noise settings are inline")?;
     let spec = GeneratorSpec {
         settings: settings.to_owned(),
-        biome_source: stored_biome_source(biome_source)?,
+        biome_source: match built {
+            Some(source) => source.clone(),
+            None => stored_biome_source(biome_source)?,
+        },
         dimension,
     };
     NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())
@@ -1693,7 +1710,7 @@ fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static Dimens
             settings,
             biome_source,
             ..
-        }) => noise_generator(seed, settings.as_deref(), &biome_source, overworld)
+        }) => noise_generator(seed, settings.as_deref(), &biome_source, overworld, None)
             .map_or(64, |generator| generator.surface_spawn_height(overworld)),
         Some(StoredGenerator::Debug) => DebugGenerator::new().spawn_height(overworld),
         _ => FlatGenerator::classic().spawn_height(overworld),
@@ -2927,6 +2944,75 @@ permissions-level = 1
                 "{level_type}: no noise overworld, no prefetch"
             );
         }
+    }
+
+    /// A prefetch for the world just created hands its biome source to the generator;
+    /// for any other world it is dropped and the generator builds its own. Positions and
+    /// biomes are the same both ways.
+    #[test]
+    fn the_prefetched_biome_source_is_used_only_for_the_world_it_was_computed_for() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        cfg.settings.seed = 42;
+        let (stored, prefetched) = early_ring_prefetch(&cfg).expect("fresh noise world");
+        let StoredGenerator::Noise {
+            settings,
+            biome_source,
+            generate_structures,
+        } = &stored
+        else {
+            panic!("not a noise generator: {stored:?}");
+        };
+        let other = StoredGenerator::Noise {
+            settings: Some("minecraft:large_biomes".to_owned()),
+            biome_source: biome_source.clone(),
+            generate_structures: *generate_structures,
+        };
+        assert!(!computed_for(&stored, false, &stored));
+        assert!(!computed_for(&stored, true, &other));
+        assert!(computed_for(&stored, true, &stored));
+
+        let build = |built: Option<&BiomeSource>| {
+            noise_generator(42, settings.as_deref(), biome_source, overworld(), built)
+                .expect("a noise generator")
+                .with_structures(true)
+        };
+        let shared =
+            build(Some(prefetched.biome_source())).with_prefetched_rings(prefetched.clone());
+        let own = build(None);
+        assert!(
+            shared
+                .biome_source()
+                .shares_tables_with(prefetched.biome_source())
+        );
+        assert!(
+            !own.biome_source()
+                .shares_tables_with(prefetched.biome_source())
+        );
+
+        let observed = |generator: &NoiseChunkGenerator| {
+            let env = generator.structure_env();
+            let rings: Vec<_> = env
+                .registry
+                .sets()
+                .iter()
+                .filter_map(|set| generator.structure_starts().rings().positions(&env, set))
+                .map(|rings| rings.positions().to_vec())
+                .collect();
+            let router = env.router.expect("a noise router");
+            let BiomeSource::MultiNoise(source) = env.biomes else {
+                panic!("not a multi-noise source");
+            };
+            let biomes: Vec<_> = (-8..8)
+                .flat_map(|x| (-8..8).map(move |z| (x * 97, z * 89)))
+                .map(|(x, z)| source.biome_at(router, x, 16, z))
+                .collect();
+            assert!(!rings.is_empty(), "no ring set");
+            (rings, biomes)
+        };
+        assert_eq!(observed(&shared), observed(&own));
     }
 
     #[test]
