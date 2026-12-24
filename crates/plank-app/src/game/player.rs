@@ -454,6 +454,12 @@ impl Player {
         self.last_action_ms
     }
 
+    /// `tickCount` (tests of the common tick).
+    #[cfg(test)]
+    pub(in crate::game) fn tick_count(&self) -> i32 {
+        self.movement.vitals.body.tick_count
+    }
+
     /// `resetLastActionTime`.
     pub(in crate::game) fn reset_last_action(&mut self, now_ms: i64) {
         self.last_action_ms = now_ms;
