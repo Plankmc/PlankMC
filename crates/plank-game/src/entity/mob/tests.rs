@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::spawn::{self, SpawnGroupData};
 use super::{Mob, living};
+use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
 use crate::entity::nbt::{Decoded, decode_with, encode};
 use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason};
@@ -937,7 +938,7 @@ fn hurt_stored_on_a_cow() {
         crate::entity::data::index(entity.base.type_id, "DATA_HEALTH_ID").expect("slot");
     assert_eq!(
         entity.base.data.get(health_slot),
-        Some(&crate::entity::data::DataValue::Float(7.0))
+        Some(&DataValue::Float(7.0))
     );
     let events = world.context().events.entities.take();
     assert!(
@@ -1524,6 +1525,33 @@ fn decoded_with(name: &str, extra: &Compound) -> Box<crate::entity::Entity> {
     }
     let mut random = JavaRandom::new(0);
     super::nbt::decode(&stored, name, type_id(name), &mut random).unwrap()
+}
+
+/// The constructor gives a mob its maximum health (`setHealth`), a synched value: it is dirty
+/// even when the stored keys bring it back to the default (a magma cube of size 1 has 1
+/// health), so the first tracker pass sends it, as for a mob stored at 1 health. A creaking's
+/// maximum is the default: nothing.
+#[test]
+fn a_loaded_mobs_health_stays_dirty_from_its_constructor() {
+    let sent = |name: &str, extra: &Compound| {
+        let mut entity = decoded_with(name, extra);
+        let type_id = entity.base.type_id;
+        let slot = crate::entity::data::index(type_id, "DATA_HEALTH_ID").unwrap();
+        assert_eq!(
+            entity.base.data.get(slot),
+            None,
+            "{name}: not in the pairing"
+        );
+        let packed = entity.base.data.pack_dirty_typed(type_id);
+        packed.into_iter().find(|(index, _)| *index == slot)
+    };
+    let none = Compound::new();
+    assert_eq!(sent("magma_cube", &none), Some((9, DataValue::Float(1.0))));
+    assert_eq!(sent("slime", &none), Some((9, DataValue::Float(1.0))));
+    assert_eq!(sent("creaking", &none), None);
+    // A zombie stored at 1 health: the default again, dirty all the same.
+    let hurt = Compound::new().with("Health", Tag::Float(1.0));
+    assert_eq!(sent("zombie", &hurt), Some((9, DataValue::Float(1.0))));
 }
 
 /// A raider that left its raid keeps no `RaidId` in its save.
