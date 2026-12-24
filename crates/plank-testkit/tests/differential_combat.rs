@@ -1630,10 +1630,101 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         .names()
         .id_of_type("fireball")
         .context("the fireball was not announced")?;
-    act(s, r, "hit the fireball", &hit(ball)).await?;
+    // The ball flies for some ticks before it kills: the record stays open for ticks, since a
+    // slow server can be quiet for longer than the record's own wait before the kill.
+    let [attack, punch] = hit(ball);
+    act(
+        s,
+        r,
+        "hit the fireball",
+        &[attack, punch, Act::wait_ticks(5)],
+    )
+    .await?;
     require_lines(r, "hit the fireball")?;
+    for (label, value) in &mut r.rows {
+        if label.starts_with("hit the fireball @") {
+            *value = two_orbs_of_the_three(value);
+        }
+    }
     // 50 ticks (2.5 s at 20 TPS): the kill, the ghast's experience orbs and their merges are
     // tick counts, so wait ticks and not wall time (a loaded Paper ticks slower than Plank).
+    // The orbs are thrown several blocks at random, and an orb follows and is taken by any
+    // player within 8 blocks: the other two stop taking part before one can reach them (6 and
+    // more blocks away), so that all of the orbs' worth goes to the attacker.
+    for name in [V, O] {
+        s.command(&format!("gamemode spectator {name}"))?;
+    }
     s.wait_ticks(50).await?;
+    collect_orbs(s).await?;
+    // What the orbs were worth, the count of a merged one included: the advancements' own
+    // experience and the ghast's 5 points.
+    for unit in ["levels", "points"] {
+        command(s, r, &format!("experience query {A} {unit}")).await?;
+    }
     Ok(())
+}
+
+/// Brings the attacker to one experience orb after another until it has taken them all.
+async fn collect_orbs(s: &mut CombatScript<'_>) -> Result<()> {
+    for _ in 0..100 {
+        let answer = s.command("execute if entity @e[type=minecraft:experience_orb]")?;
+        if answer.starts_with("Test failed") {
+            return Ok(());
+        }
+        s.command(&format!(
+            "execute at @e[type=minecraft:experience_orb,limit=1] run tp {A} ~ ~ ~"
+        ))?;
+        s.wait_ticks(5).await?;
+    }
+    anyhow::bail!("{A} did not take every experience orb")
+}
+
+/// The ghast's 5 points are orbs of 3, 1 and 1, and the second orb of 1 joins the first in 1
+/// kill of 40, on either server: `tryMergeToExisting` draws `nextInt(40)` of the level random
+/// and a merged orb only counts twice on the server. A row that shows the three orbs (three
+/// spawns, and the two orbs of 1 one after the other in both of their value's two sends)
+/// reads here as the row of the merged pair; any other row is left as it is.
+fn two_orbs_of_the_three(row: &str) -> String {
+    const SPAWN: &str = "add_entity experience_orb ";
+    const SMALL: &str = "data experience_orb 8=Int(1)";
+    let mut parts: Vec<&str> = row.split(" | ").collect();
+    let spawns: Vec<usize> = (0..parts.len())
+        .filter(|&i| parts[i].starts_with(SPAWN))
+        .collect();
+    let small: Vec<usize> = (0..parts.len()).filter(|&i| parts[i] == SMALL).collect();
+    let [first, second, third, fourth] = small[..] else {
+        return row.to_owned();
+    };
+    if spawns.len() != 3 || second != first + 1 || fourth != third + 1 {
+        return row.to_owned();
+    }
+    // A third orb that appears anywhere else is no orb of the pair.
+    if parts[spawns[2]] != parts[spawns[1]] {
+        return row.to_owned();
+    }
+    for index in [fourth, second, spawns[2]] {
+        parts.remove(index);
+    }
+    parts.join(" | ")
+}
+
+#[test]
+fn only_the_three_orbs_of_a_ghast_read_as_two() {
+    let spawn = "add_entity experience_orb at (6.5, -59, 0.5)";
+    let (three, one) = (
+        "data experience_orb 8=Int(3)",
+        "data experience_orb 8=Int(1)",
+    );
+    let apart = [spawn, spawn, spawn, three, one, one, three, one, one].join(" | ");
+    let merged = [spawn, spawn, three, one, three, one].join(" | ");
+    assert_eq!(two_orbs_of_the_three(&apart), merged);
+    assert_eq!(two_orbs_of_the_three(&merged), merged);
+    // A lost resend, or an orb too many or too few, stays as it is and shows.
+    let lost = [spawn, spawn, spawn, three, one, one, three, one].join(" | ");
+    assert_eq!(two_orbs_of_the_three(&lost), lost);
+    let short = [spawn, spawn, three, one, one, three, one, one].join(" | ");
+    assert_eq!(two_orbs_of_the_three(&short), short);
+    let elsewhere = "add_entity experience_orb at (7.5, -59, 0.5)";
+    let moved = [spawn, spawn, elsewhere, three, one, one, three, one, one].join(" | ");
+    assert_eq!(two_orbs_of_the_three(&moved), moved);
 }

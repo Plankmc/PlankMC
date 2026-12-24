@@ -180,6 +180,7 @@ async fn button(s: &mut TickScript<'_>, label: &str, window: i32, id: i32) -> Re
             button_id: VarInt(id),
         })
         .await?;
+    s.handled(ALPHA).await?;
     s.end(label, &marks).await?;
     Ok(())
 }
@@ -191,6 +192,7 @@ async fn rename(s: &mut TickScript<'_>, label: &str, name: &str) -> Result<()> {
             name: BoundedString(name.to_owned()),
         })
         .await?;
+    s.handled(ALPHA).await?;
     s.end(label, &marks).await?;
     Ok(())
 }
@@ -250,21 +252,21 @@ async fn anvil_script(server: &TickServer) -> Result<Report> {
     .await?;
     let w = s.open_menu("open anvil", ALPHA, ANVIL).await?;
     // Hotbar slots 0.. are menu slots 30..: sword 1 goes into the input slot.
-    s.click_step(
+    s.click_step_handled(
         "sword into the input",
         ALPHA,
         &click(w, 30, ClickType::QuickMove),
     )
     .await?;
     rename(&mut s, "rename", "Excalibur").await?;
-    s.click_step(
+    s.click_step_handled(
         "second sword into the addition",
         ALPHA,
         &click(w, 31, ClickType::QuickMove),
     )
     .await?;
     // The combined result and its cost.
-    s.click_step(
+    s.click_step_handled(
         "take the combined sword",
         ALPHA,
         &click(w, 2, ClickType::QuickMove),
@@ -272,29 +274,29 @@ async fn anvil_script(server: &TickServer) -> Result<Report> {
     .await?;
     s.steps("settled", 2).await?;
     // The book on the (now empty) input: a book needs an item to enchant.
-    s.click_step(
+    s.click_step_handled(
         "book into the input",
         ALPHA,
         &click(w, 32 - 1, ClickType::QuickMove),
     )
     .await?;
-    s.click_step("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
+    s.click_step_handled("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
         .await?;
     s.steps("book and pickaxe", 2).await?;
     s.close_menu("close", ALPHA, w).await?;
     // A repair with its material, and a rename that is too expensive.
     let w = s.open_menu("open again", ALPHA, ANVIL).await?;
-    s.click_step("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
+    s.click_step_handled("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
         .await?;
-    s.click_step("diamonds", ALPHA, &click(w, 33, ClickType::QuickMove))
+    s.click_step_handled("diamonds", ALPHA, &click(w, 33, ClickType::QuickMove))
         .await?;
-    s.click_step(
+    s.click_step_handled(
         "take the repaired pickaxe",
         ALPHA,
         &click(w, 2, ClickType::QuickMove),
     )
     .await?;
-    s.click_step(
+    s.click_step_handled(
         "expensive sword",
         ALPHA,
         &click(w, 35, ClickType::QuickMove),
@@ -343,18 +345,18 @@ async fn recipe_takes_script(server: &TickServer) -> Result<Report> {
     let w = s.open_menu("open smithing", ALPHA, SMITHING).await?;
     // The hotbar starts at menu slot 31.
     for (label, slot) in [("template", 31), ("chestplate", 32), ("redstone", 33)] {
-        s.click_step(label, ALPHA, &click(w, slot, ClickType::QuickMove))
+        s.click_step_handled(label, ALPHA, &click(w, slot, ClickType::QuickMove))
             .await?;
     }
-    s.click_step("take the trim", ALPHA, &click(w, 3, ClickType::QuickMove))
+    s.click_step_handled("take the trim", ALPHA, &click(w, 3, ClickType::QuickMove))
         .await?;
     s.steps("trimmed", 2).await?;
     s.close_menu("close smithing", ALPHA, w).await?;
     let w = s.open_menu("open cutter", ALPHA, CUTTER).await?;
-    s.click_step("stone", ALPHA, &click(w, 32, ClickType::QuickMove))
+    s.click_step_handled("stone", ALPHA, &click(w, 32, ClickType::QuickMove))
         .await?;
     button(&mut s, "first cut", w, 0).await?;
-    s.click_step("take the cut", ALPHA, &click(w, 1, ClickType::QuickMove))
+    s.click_step_handled("take the cut", ALPHA, &click(w, 1, ClickType::QuickMove))
         .await?;
     s.steps("cut", 2).await?;
     s.close_menu("close cutter", ALPHA, w).await?;
@@ -406,30 +408,30 @@ async fn grindstone_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     let w = s.open_menu("open grindstone", ALPHA, GRINDSTONE).await?;
-    s.click_step(
+    s.click_step_handled(
         "sword into the input",
         ALPHA,
         &click(w, 30, ClickType::QuickMove),
     )
     .await?;
-    s.click_step("second sword", ALPHA, &click(w, 31, ClickType::QuickMove))
+    s.click_step_handled("second sword", ALPHA, &click(w, 31, ClickType::QuickMove))
         .await?;
-    s.click_step(
+    s.click_step_handled(
         "take the merged sword",
         ALPHA,
         &click(w, 2, ClickType::QuickMove),
     )
     .await?;
     s.steps("taken", 2).await?;
-    s.click_step("book", ALPHA, &click(w, 32, ClickType::QuickMove))
+    s.click_step_handled("book", ALPHA, &click(w, 32, ClickType::QuickMove))
         .await?;
-    s.click_step(
+    s.click_step_handled(
         "take the plain book",
         ALPHA,
         &click(w, 2, ClickType::QuickMove),
     )
     .await?;
-    s.click_step(
+    s.click_step_handled(
         "a stick does not fit",
         ALPHA,
         &click(w, 33, ClickType::QuickMove),
@@ -469,13 +471,13 @@ async fn stonecutter_script(server: &TickServer) -> Result<Report> {
     .await?;
     let w = s.open_menu("open stonecutter", ALPHA, STONECUTTER).await?;
     // The hotbar starts at menu slot 29.
-    s.click_step(
+    s.click_step_handled(
         "stone into the input",
         ALPHA,
         &click(w, 29, ClickType::QuickMove),
     )
     .await?;
-    s.click_step(
+    s.click_step_handled(
         "dirt does not fit",
         ALPHA,
         &click(w, 30, ClickType::QuickMove),
@@ -485,11 +487,11 @@ async fn stonecutter_script(server: &TickServer) -> Result<Report> {
     button(&mut s, "select recipe 1 again", w, 1).await?;
     button(&mut s, "select an invalid recipe", w, 99).await?;
     button(&mut s, "select recipe 0", w, 0).await?;
-    s.click_step("take one", ALPHA, &click(w, 1, ClickType::Pickup))
+    s.click_step_handled("take one", ALPHA, &click(w, 1, ClickType::Pickup))
         .await?;
-    s.click_step("drop it back", ALPHA, &click(w, 38, ClickType::Pickup))
+    s.click_step_handled("drop it back", ALPHA, &click(w, 38, ClickType::Pickup))
         .await?;
-    s.click_step("shift-take", ALPHA, &click(w, 1, ClickType::QuickMove))
+    s.click_step_handled("shift-take", ALPHA, &click(w, 1, ClickType::QuickMove))
         .await?;
     s.steps("done", 2).await?;
     s.close_menu("close", ALPHA, w).await?;
@@ -553,17 +555,17 @@ async fn enchanting_script(server: &TickServer) -> Result<Report> {
     let sword = ItemStack::of(ItemId::from_name("minecraft:diamond_sword").unwrap(), 1);
     // The hotbar starts at menu slot 29: the sword, lapis and a stick.
     // Any item may sit in the item slot (a stick has no offers); it is taken back out.
-    s.click_step(
+    s.click_step_handled(
         "a stick in the item slot",
         ALPHA,
         &click(w, 31, ClickType::QuickMove),
     )
     .await?;
-    s.click_step("the stick out", ALPHA, &click(w, 0, ClickType::QuickMove))
+    s.click_step_handled("the stick out", ALPHA, &click(w, 0, ClickType::QuickMove))
         .await?;
-    s.click_step("sword", ALPHA, &click(w, 29, ClickType::QuickMove))
+    s.click_step_handled("sword", ALPHA, &click(w, 29, ClickType::QuickMove))
         .await?;
-    s.click_step("lapis", ALPHA, &click(w, 30, ClickType::QuickMove))
+    s.click_step_handled("lapis", ALPHA, &click(w, 30, ClickType::QuickMove))
         .await?;
     s.steps("offers", 2).await?;
     // The offers of the table with the player's seed: Paper's packets against the algorithm.
