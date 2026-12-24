@@ -1387,6 +1387,20 @@ fn dragon_contact_health_line(l: &str) -> Option<String> {
     dragon_contact_motion_line(l)
 }
 
+/// Alpha's saved health, exhaustion and saturation, also printed with `when`.
+async fn exhaustion(lab: &mut Lab<'_>, when: &str) -> Result<String> {
+    let mut values = Vec::new();
+    for field in ["Health", "foodExhaustionLevel", "foodSaturationLevel"] {
+        let answer = lab.cmd(&format!("data get entity Alpha {field}")).await?;
+        let value = answer.rsplit_once(": ").map(|(_, value)| value.to_owned());
+        let value = value.with_context(|| format!("no {field} in {answer:?}"))?;
+        values.push(format!("{field} {value}"));
+    }
+    let values = values.join(", ");
+    println!("{:?}: {when}: {values}", lab.s.kind());
+    Ok(values)
+}
+
 /// Alpha stands at a hovering dragon's head, then under its wing. The dragon hovers at
 /// (100.5, 79, 12) facing -Z, so its head hangs at (100.5, 78, 5.5) with Alpha's platform
 /// under it, and wing1's inflated box covers (104.5, 78, 12.5). The head phase compares the
@@ -1396,6 +1410,7 @@ fn dragon_contact_health_line(l: &str) -> Option<String> {
 /// motion packets on a zombie under the wing.
 async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
+    exhaustion(lab, "at the start").await?;
     // Players heal in wall time while the game is frozen, which would add heal lines.
     lab.s
         .rule_off("minecraft:the_end", "natural_health_regeneration")
@@ -1414,6 +1429,7 @@ async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     // client's own player_loaded, whichever lands first) so the head hurt is not
     // refused as not-yet-loaded under load.
     lab.steps("arrival", 80).await?;
+    exhaustion(lab, "after the arrival").await?;
     lab.cmd(
         "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 79 12 \
          {Tags:[\"d\"],DragonPhase:10,PersistenceRequired:1b,Rotation:[0f,0f]}",
@@ -1423,6 +1439,12 @@ async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 3).await?;
     lab.cmd("execute in minecraft:the_end run tp Alpha 100.5 78 5.5 0 0")
         .await?;
+    // The head hurt's exhaustion can take the last of a saturation point, so both players
+    // must reach it with the same food data. The earlier readings are printed to say when a
+    // difference arose.
+    let before = exhaustion(lab, "before the head contact").await?;
+    lab.out
+        .push(format!("food data before the head contact: {before}"));
     // The window is the contact tick only (the teleport's own record is not part of the
     // contact).
     let from = lab.s.records().len();
