@@ -1,9 +1,8 @@
 //! The first position of a new player (26.3 and 26.4), Plank against Paper.
 //!
 //! Both servers run the same commands (blocks, world spawn, rules), then new players join and
-//! the position each is sent first is compared. A search with one column, or none, must give
-//! the same place on both; a random one must give, on both, places of the same set (inside
-//! the square, on the surface).
+//! the position each is sent first is compared exactly. Where the search walks a square, the
+//! blocks leave one column of it valid, so every random start ends there.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -91,12 +90,17 @@ impl Side {
         std::thread::sleep(Duration::from_secs(5));
     }
 
-    /// Fills the box with `block`, once its chunks are loaded.
+    /// [`Side::fill_in`] in the overworld, by name: the console's own level follows the world
+    /// spawn's on Plank.
     fn fill(&mut self, from: (i32, i32, i32), to: (i32, i32, i32), block: &str) {
-        // The overworld by name: the console's own level follows the world spawn's on Plank.
-        self.load(OVERWORLD, (from.0, from.2), (to.0, to.2));
+        self.fill_in(OVERWORLD, from, to, block);
+    }
+
+    /// Fills the box in `level` with `block`, once its chunks are loaded.
+    fn fill_in(&mut self, level: &str, from: (i32, i32, i32), to: (i32, i32, i32), block: &str) {
+        self.load(level, (from.0, from.2), (to.0, to.2));
         let command = format!(
-            "execute in minecraft:overworld run fill {} {} {} {} {} {} {block}",
+            "execute in {level} run fill {} {} {} {} {} {} {block}",
             from.0, from.1, from.2, to.0, to.1, to.2
         );
         for _ in 0..100 {
@@ -157,10 +161,6 @@ impl Side {
         println!("{}: {name} joined at {position:?}", self.who);
         position
     }
-
-    fn joins(&mut self, count: usize) -> Vec<Pos> {
-        (0..count).map(|_| self.join()).collect()
-    }
 }
 
 /// Starts both servers with the default game mode `mode` and runs `body` on each, Paper
@@ -209,9 +209,9 @@ struct Survival {
     air: Pos,
     ocean: Pos,
     nether: Pos,
-    square: Vec<Pos>,
-    nether_square: Vec<Pos>,
-    border: Vec<Pos>,
+    square: Pos,
+    nether_square: Pos,
+    border: Pos,
 }
 
 const OVERWORLD: &str = "minecraft:overworld";
@@ -228,9 +228,11 @@ fn survival(side: &mut Side) -> Survival {
     side.spawn(OVERWORLD, 0, (1100, -30, 1100));
     let air = side.join();
 
-    side.fill((1190, -60, 1190), (1210, -58, 1210), "stone");
+    // Water over the whole square but one stone column.
+    side.fill((1190, -60, 1190), (1210, -60, 1210), "water");
+    side.fill((1204, -60, 1193), (1204, -60, 1193), "stone");
     side.spawn(OVERWORLD, 10, (1200, -62, 1200));
-    let square = side.joins(6);
+    let square = side.join();
 
     side.fill((1290, -60, 1290), (1310, -58, 1310), "water");
     side.spawn(OVERWORLD, 3, (1300, -60, 1300));
@@ -239,15 +241,21 @@ fn survival(side: &mut Side) -> Survival {
     side.load(NETHER, (90, 90), (110, 110));
     side.spawn(NETHER, 0, (100, 70, 100));
     let nether = side.join();
+    // Lava under the whole square, open air up to where the column scan starts, and one
+    // stone block in the lava.
+    side.fill_in(NETHER, (90, 57, 90), (110, 57, 110), "lava");
+    side.fill_in(NETHER, (90, 58, 90), (110, 69, 110), "air");
+    side.fill_in(NETHER, (103, 57, 96), (103, 57, 96), "stone");
     side.spawn(NETHER, 10, (100, 70, 100));
-    let nether_square = side.joins(4);
+    let nether_square = side.join();
 
-    // A fence on the spawn column: no place there, so only the 3×3 walk finds one near.
-    side.fill((1400, -60, 1400), (1400, -60, 1400), "oak_fence");
+    // Fences on eight of the nine columns of the 3×3 walk, the spawn column among them.
+    side.fill((1399, -60, 1399), (1401, -60, 1401), "oak_fence");
+    side.fill((1401, -60, 1399), (1401, -60, 1399), "air");
     side.spawn(OVERWORLD, 0, (1400, -60, 1400));
     side.run("execute in minecraft:overworld run worldborder center 1400 1400");
     side.run("execute in minecraft:overworld run worldborder set 2");
-    let border = side.joins(3);
+    let border = side.join();
 
     Survival {
         buried,
@@ -260,16 +268,6 @@ fn survival(side: &mut Side) -> Survival {
     }
 }
 
-/// Whether every place is a block's bottom centre within `reach` blocks of `(x, z)`.
-fn in_square(places: &[Pos], (x, z): (f64, f64), reach: f64) -> bool {
-    places.iter().all(|p| {
-        (p.0 - x).abs() <= reach
-            && (p.2 - z).abs() <= reach
-            && (p.0 - p.0.floor() - 0.5).abs() < f64::EPSILON
-            && (p.2 - p.2.floor() - 0.5).abs() < f64::EPSILON
-    })
-}
-
 fn first_join(version: GameVersion) {
     plank_mojang::testing::install_registries().expect("official server jar");
 
@@ -279,36 +277,30 @@ fn first_join(version: GameVersion) {
     assert_eq!(plank.air, paper.air, "spawn in the air");
     assert_eq!(plank.ocean, paper.ocean, "spawn over water");
     assert_eq!(plank.nether, paper.nether, "nether spawn at radius 0");
-    for (who, side) in [("Paper", &paper), ("Plank", &plank)] {
-        assert!(
-            in_square(&side.square, (1200.5, 1200.5), 10.0)
-                && side
-                    .square
-                    .iter()
-                    .all(|p| (p.1 + 57.0).abs() < f64::EPSILON),
-            "{who}: on the platform inside the square: {:?}",
-            side.square
-        );
-        assert!(
-            side.square.iter().any(|p| *p != side.square[0]),
-            "{who}: a random place: {:?}",
-            side.square
-        );
-        assert!(
-            in_square(&side.nether_square, (100.5, 100.5), 10.0)
-                && side.nether_square.iter().all(|p| p.1 < 120.0),
-            "{who}: under the roof inside the square: {:?}",
-            side.nether_square
-        );
-        assert!(
-            in_square(&side.border, (1400.5, 1400.5), 1.0)
-                && side
-                    .border
-                    .iter()
-                    .all(|p| (p.1 + 60.0).abs() < f64::EPSILON && (p.0, p.2) != (1400.5, 1400.5)),
-            "{who}: a neighbour of the fenced spawn column: {:?}",
-            side.border
-        );
+    // The one column each prepared square leaves.
+    let one = [
+        (
+            "radius 10",
+            paper.square,
+            plank.square,
+            (1204.5, -59.0, 1193.5),
+        ),
+        (
+            "nether radius 10",
+            paper.nether_square,
+            plank.nether_square,
+            (103.5, 58.0, 96.5),
+        ),
+        (
+            "near border",
+            paper.border,
+            plank.border,
+            (1401.5, -60.0, 1399.5),
+        ),
+    ];
+    for (case, paper, plank, expected) in one {
+        assert_eq!(paper, expected, "Paper, {case}");
+        assert_eq!(plank, paper, "{case}");
     }
 
     let (paper, plank) = both(version, GameMode::Adventure, |side| {
