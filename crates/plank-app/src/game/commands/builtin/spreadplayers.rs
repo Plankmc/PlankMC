@@ -259,22 +259,11 @@ impl SpreadPosition {
     }
 
     fn clamp(&mut self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> bool {
-        let mut changed = false;
-        if self.x < min_x {
-            self.x = min_x;
-            changed = true;
-        } else if self.x > max_x {
-            self.x = max_x;
-            changed = true;
-        }
-        if self.z < min_z {
-            self.z = min_z;
-            changed = true;
-        } else if self.z > max_z {
-            self.z = max_z;
-            changed = true;
-        }
-        changed
+        let x_bound = crossed_bound(self.x, min_x, max_x);
+        let z_bound = crossed_bound(self.z, min_z, max_z);
+        self.x = x_bound.unwrap_or(self.x);
+        self.z = z_bound.unwrap_or(self.z);
+        x_bound.is_some() || z_bound.is_some()
     }
 
     /// `Position.getSpawnY`: the first solid top with two air blocks above, from above
@@ -310,6 +299,18 @@ impl SpreadPosition {
         // Vanilla's `!state.liquid()`: the LiquidBlock flag, only water and lava
         // themselves (a waterlogged slab's fluid does not count).
         !is_liquid_block(state) && can_teleport_to(state)
+    }
+}
+
+/// The bound `value` lies beyond, if any. The lower one is tested first, so it wins when
+/// the two cross.
+fn crossed_bound(value: f64, min: f64, max: f64) -> Option<f64> {
+    if value < min {
+        Some(min)
+    } else if value > max {
+        Some(max)
+    } else {
+        None
     }
 }
 
