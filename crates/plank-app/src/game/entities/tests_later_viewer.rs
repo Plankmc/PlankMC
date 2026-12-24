@@ -10,7 +10,7 @@ use plank_game::living::effects::{MobEffectInstance, add_effect, effect_id};
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::MemoryStorage;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::{self, EntityDataValue, SetEntityData};
+use plank_protocol::packets::play::{self, EntityDataValue, ParticleOptions, SetEntityData};
 use plank_types::{GameProfile, Vec3};
 
 use super::super::tests::{Channel, Recorder, pump};
@@ -105,9 +105,13 @@ impl Scene {
     }
 
     fn give(&mut self, id: i32, effect: &str, ambient: bool) {
+        self.give_for(id, effect, 6000, ambient);
+    }
+
+    fn give_for(&mut self, id: i32, effect: &str, duration: i32, ambient: bool) {
         let mut world = self.state.level_blocks();
         mob::living::with_living(&mut world, id, |living, ctx| {
-            let mut instance = MobEffectInstance::new(effect_id(effect), 6000, 0);
+            let mut instance = MobEffectInstance::new(effect_id(effect), duration, 0);
             instance.ambient = ambient;
             add_effect(living, ctx, instance);
         });
@@ -316,5 +320,76 @@ fn a_later_viewer_sees_a_lit_furnace_cart() {
             values(&scene.bob, id, slot).first(),
             Some(&EntityDataValue::Boolean(true))
         );
+    });
+}
+
+/// An effect that ran out is not in a later pairing.
+#[test]
+fn an_expired_effect_is_not_in_a_later_pairing() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.clear();
+        scene.give_for(id, "minecraft:invisibility", 3, false);
+        scene.ticks(8);
+        assert_eq!(flags(&scene.alex, id), 0);
+        assert_eq!(particle_count(&scene.alex, id), 0);
+        assert!(!values(&scene.alex, id, 10).is_empty(), "it was there");
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), 0);
+        assert!(values(&scene.bob, id, 10).is_empty());
+    });
+}
+
+/// An effect whose particle carries no colour goes through the record's stored bytes.
+#[test]
+fn a_simple_particle_is_in_a_later_pairing() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.clear();
+        scene.give(id, "minecraft:oozing", false);
+        scene.ticks(3);
+        let sent = values(&scene.alex, id, 10);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [EntityDataValue::Particles(list)]
+                    if matches!(list.as_slice(), [ParticleOptions::Simple(_)])
+            ),
+            "{sent:?}"
+        );
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(values(&scene.bob, id, 10), sent);
+    });
+}
+
+/// `/data merge` that replaces the effects is compared with the values the mob holds: an
+/// ambience and a particle list that no longer apply are not left behind.
+#[test]
+fn merged_effects_replace_the_values_the_mob_held() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.give(id, "minecraft:invisibility", true);
+        scene.ticks(3);
+        scene.clear();
+        scene.state.console_command(
+            "data merge entity @e[type=minecraft:pig,limit=1] \
+             {active_effects:[{id:\"minecraft:oozing\",duration:600}]}",
+        );
+        scene.ticks(3);
+        assert_eq!(
+            values(&scene.alex, id, 11),
+            [EntityDataValue::Boolean(false)]
+        );
+        assert_eq!(particle_count(&scene.alex, id), 1);
+        scene.clear();
+        scene.bring_back("Bob");
+        assert!(values(&scene.bob, id, 11).is_empty(), "the default");
+        assert_eq!(particle_count(&scene.bob, id), 1);
+        assert_eq!(flags(&scene.bob, id), 0);
     });
 }
