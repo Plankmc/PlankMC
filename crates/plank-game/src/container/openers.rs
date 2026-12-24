@@ -340,10 +340,15 @@ fn on_open_or_close(
     open: bool,
 ) {
     play_sound(world, kind, pos, state, open);
-    if kind == ContainerKind::Barrel
-        && let Some(new) = with_open(state, open).filter(|&new| new != state)
-    {
-        world.set_block_default(pos, new, UpdateFlags::ALL);
+    // Only the barrel shows its opening in the block state.
+    if kind != ContainerKind::Barrel {
+        return;
+    }
+    let Some(toggled) = with_open(state, open) else {
+        return;
+    };
+    if toggled != state {
+        world.set_block_default(pos, toggled, UpdateFlags::ALL);
     }
 }
 
