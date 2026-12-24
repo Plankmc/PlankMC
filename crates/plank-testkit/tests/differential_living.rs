@@ -77,8 +77,8 @@ use plank_protocol::packets::play::{InteractionHand, input_flags};
 use plank_testkit::inventory_cases::Expect::{Between, Has, Is, OneOf};
 use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::living_cases::{
-    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, server_tick_row,
-    server_ticks_close, tick_offsets, ticks_close,
+    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, fold_used_stack_resend,
+    server_tick_row, server_ticks_close, tick_offsets, ticks_close,
 };
 use plank_testkit::tick_cases::{Kind, TickServer, TickSetup};
 use plank_types::BlockPos;
@@ -386,8 +386,8 @@ fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
 /// Runs `script` on both servers and panics with every problem.
 fn differential(test: &str, script: Script) {
     let (mut paper, mut plank) = both(script);
-    for report in [&mut paper, &mut plank] {
-        without_racy_lines(report);
+    for (kind, report) in [(Kind::Paper, &mut paper), (Kind::Plank, &mut plank)] {
+        without_racy_lines(kind, report);
     }
     let failures = problems(test, &paper, &plank);
     assert!(
@@ -411,12 +411,9 @@ const FLOOR_RESEND: &str = "block_update (0, -61, 0) grass_block[snowy=false]";
 /// a difference between the servers' rules:
 ///
 /// * a resend of the unchanged floor block ([`FLOOR_RESEND`]), with its tick;
-/// * the trackers' resend of a completed use's stack (`eat set_equipment @<watcher>`: the
-///   entry before the remainder). Paper builds that packet around the live used stack, which
-///   the completion shrinks right after: on a fast host it goes out as the used stack, on a
-///   slow one as the shrunk one (`0=-` for the last bottle or bucket). The entry is written
-///   as the used stack (the one before it) on both servers when it reads either way.
-fn without_racy_lines(report: &mut Report) {
+/// * Paper's resend of a completed use's stack to the trackers (`eat set_equipment
+///   @<watcher>`), in Paper's report only ([`fold_used_stack_resend`]).
+fn without_racy_lines(kind: Kind, report: &mut Report) {
     let mut drop_ticks: Vec<(String, Vec<usize>)> = Vec::new();
     for (label, value) in &mut report.rows {
         if label.starts_with(TICKS) {
@@ -440,14 +437,10 @@ fn without_racy_lines(report: &mut Report) {
             drop_ticks.push((format!("{TICKS}{label}"), floor));
             continue;
         }
-        if label.starts_with("eat set_equipment @") && entries.len() >= 3 {
-            let n = entries.len();
-            let (used, resend) = (entries[n - 3], entries[n - 2]);
-            if resend != used && is_shrunk(used, resend) {
-                let mut fixed: Vec<&str> = entries.clone();
-                fixed[n - 2] = used;
-                *value = fixed.join(" | ");
-            }
+        if label.starts_with("eat set_equipment @") {
+            let mut fixed = entries.clone();
+            fold_used_stack_resend(kind, &mut fixed);
+            *value = fixed.join(" | ");
         }
     }
     for (ticks_label, dropped) in drop_ticks {
@@ -463,29 +456,6 @@ fn without_racy_lines(report: &mut Report) {
     }
     // A row left with nothing was only the racy line: as if it never came.
     report.rows.retain(|(_, value)| !value.is_empty());
-}
-
-/// Whether `resend` is `used` (a `set_equipment … <slot>=<count> <item>…` line) shrunk by one:
-/// the same slot emptied (`=-`) or the same stack with one less.
-fn is_shrunk(used: &str, resend: &str) -> bool {
-    let (Some((head, stack)), Some((resend_head, resend_stack))) =
-        (used.split_once('='), resend.split_once('='))
-    else {
-        return false;
-    };
-    if head != resend_head {
-        return false;
-    }
-    let Some((count, item)) = stack.split_once(' ') else {
-        return false;
-    };
-    let Ok(count) = count.parse::<u32>() else {
-        return false;
-    };
-    if count == 1 {
-        return resend_stack == "-";
-    }
-    resend_stack == format!("{} {item}", count - 1)
 }
 
 // =============================================================================================
@@ -1694,6 +1664,11 @@ async fn clock_script(server: &TickServer) -> Result<Report> {
                     .entry(format!("@{name} {}", line.packet))
                     .or_default()
                     .push(line.text);
+            }
+        }
+        for (kind, values) in &mut kinds {
+            if kind.ends_with(" set_equipment") {
+                fold_used_stack_resend(server.kind(), values);
             }
         }
         seen.push(kinds);
