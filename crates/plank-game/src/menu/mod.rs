@@ -1594,4 +1594,24 @@ mod tests {
             assert!(out.sounds.is_empty(), "no sound, nothing played");
         });
     }
+
+    #[test]
+    fn matching_items_are_counted_or_removed() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let item = ItemId::from_name("minecraft:stone").unwrap();
+        let run = |amount: i32, count_only: bool, matches: bool| {
+            let mut stack = ItemStack::of(item, 10);
+            let found = clear_or_count_stack(&mut stack, &|_| matches, amount, count_only);
+            (found, stack.count())
+        };
+        assert_eq!(run(3, false, false), (0, 10));
+        assert_eq!(run(3, true, true), (10, 10));
+        assert_eq!(run(-1, false, true), (10, 0));
+        assert_eq!(run(3, false, true), (3, 7));
+        assert_eq!(run(30, false, true), (10, 0));
+        assert_eq!(run(0, false, true), (0, 10));
+        let mut empty = ItemStack::EMPTY;
+        let asked = |_: &ItemStack| -> bool { panic!("an empty stack is not tested") };
+        assert_eq!(clear_or_count_stack(&mut empty, &asked, -1, true), 0);
+    }
 }

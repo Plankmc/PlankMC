@@ -1282,4 +1282,21 @@ mod tests {
             "arguments.nbtpath.too_deep"
         );
     }
+
+    #[test]
+    fn parse_keeps_the_text_and_node_ends() {
+        let mut reader = StringReader::new("x a.b[0].c{d:1}[].e. tail");
+        reader.set_cursor(2);
+        let parsed = NbtPath::parse(&mut reader).unwrap();
+        assert_eq!(parsed.as_str(), "a.b[0].c{d:1}[].e.");
+        assert_eq!(parsed.positions, [1, 3, 6, 13, 15, 17]);
+        assert_eq!(parsed.nodes.len(), 6);
+        assert_eq!(reader.cursor(), 20);
+        let (key, _, cursor) = failure(&NbtPathArgument, "a[0]b");
+        assert_eq!(
+            (key.as_str(), cursor),
+            ("parsing.expected", Some(4)),
+            "a node needs a dot unless a bracket, brace or space follows"
+        );
+    }
 }

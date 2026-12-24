@@ -697,4 +697,32 @@ mod tests {
             Some(Fraction { num: 1, den: 16 })
         );
     }
+
+    #[test]
+    fn mutable_bundle_removal_falls_back_to_the_first_entry_and_frees_its_weight() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let pearls = ItemStackTemplate {
+            item: item("ender_pearl"),
+            count: 3,
+            patch: ComponentPatch::EMPTY,
+        };
+        let entries = vec![
+            pearls.clone(),
+            ItemStackTemplate::of(item("dirt")),
+            ItemStackTemplate::of(item("stone")),
+        ];
+        let weight = |entries: &[ItemStackTemplate]| {
+            MutableBundle::from_contents(&BundleContents::new(entries.to_vec())).weight
+        };
+        for selected in [-1, 3, i32::MIN] {
+            let mut mutable = MutableBundle::from_contents(&BundleContents::new(entries.clone()));
+            mutable.selected = selected;
+            let taken = mutable.remove_one().unwrap();
+            assert_eq!((taken.item(), taken.count()), (item("ender_pearl"), 3));
+            assert_eq!(mutable.selected(), -1);
+            assert_eq!(mutable.weight, weight(&entries[1..]));
+        }
+        let mut empty = MutableBundle::from_contents(&BundleContents::new(Vec::new()));
+        assert!(empty.remove_one().is_none());
+    }
 }

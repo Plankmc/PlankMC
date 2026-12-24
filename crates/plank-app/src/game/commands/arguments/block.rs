@@ -1266,4 +1266,56 @@ mod tests {
             stairs.state
         );
     }
+
+    /// The parser leaves the suggestions of the last point it reached, also after an error.
+    #[test]
+    fn suggestions_stay_where_the_parser_stopped() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let state = |text: &str| {
+            texts(
+                &BlockStateArgument::suggest(&SuggestionsBuilder::new(text, 0)),
+                text,
+            )
+        };
+        let predicate = |text: &str| {
+            texts(
+                &BlockPredicateArgument::suggest(&SuggestionsBuilder::new(text, 0)),
+                text,
+            )
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(predicate("#minecraft:logs"), ["#minecraft:logs["]);
+        assert_eq!(
+            predicate("#minecraft:signs"),
+            ["#minecraft:signs[", "#minecraft:signs{"]
+        );
+        assert_eq!(predicate("#logs[axis=y]"), none);
+        assert_eq!(state("oak_stairs[facing=east]"), none);
+        assert_eq!(state("chest{"), none);
+        assert_eq!(state("chest[facing=north]{a:"), none);
+        assert!(predicate("#minecraft:nope").is_empty());
+        assert!(predicate("#logs[axis=y,").is_empty());
+        assert_eq!(state("oak_stairs[facing=up").len(), 4);
+    }
+
+    #[test]
+    fn vague_property_errors_restore_the_cursor_they_should() {
+        let check = |text: &str, key: &str, cursor: usize| {
+            let (k, _, c) = failure(&BlockPredicateArgument, text);
+            assert_eq!((k.as_str(), c), (key, Some(cursor)), "{text}");
+        };
+        check(
+            "#logs[axis=y,axis=z]",
+            "argument.block.property.duplicate",
+            13,
+        );
+        check("#logs[axis=y,axis", "argument.block.property.duplicate", 13);
+        check("#logs[axis ;", "argument.block.property.novalue", 6);
+        // A separator or a space after the value drops the value's restore point.
+        check("#logs[axis=y,", "argument.block.property.unclosed", 13);
+        check("#logs[axis=y ;", "argument.block.property.unclosed", 13);
+        // The restore point is the last value read.
+        check("#logs[a=1,axis=y", "argument.block.property.unclosed", 15);
+        check("#logs[", "argument.block.property.unclosed", 6);
+    }
 }

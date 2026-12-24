@@ -1451,3 +1451,46 @@ fn bundle_selection_toggles_through_the_packet_handler() {
     h.menus
         .set_selected_bundle_item_index(&mut h.inv, Some(&mut h.chest), 99, 0);
 }
+
+/// `try_remove`'s guards and what it leaves in the slot, per kind of slot.
+#[test]
+fn try_remove_guards_and_leftovers() {
+    let mut h = Harness::new();
+    let take = |h: &mut Harness, kind: SlotKind, held: i32, amount: i32, max: i32| {
+        h.chest[0] = ItemSlot::from_stack(item("stone", held));
+        let slot = Slot::new(Source::External, 0, kind);
+        let mut out = MenuOutput::default();
+        let mut local = Vec::new();
+        let mut access = Access {
+            inventory: &mut h.inv,
+            local: &mut local,
+            external: Some(&mut h.chest),
+            local_changed: false,
+            local_notifications: 0,
+            equipment_sets: 0,
+            take_craft: super::super::TakeCraft::Removed,
+            random: None,
+        };
+        let got = super::try_remove(&mut access, &slot, &h.player, amount, max, &mut out);
+        let asked = access.take_craft;
+        let left = access.stack(&slot).map(|s| s.count());
+        (got.map(|s| s.count()), left, asked)
+    };
+    let removed = super::super::TakeCraft::Removed;
+    let asked = super::super::TakeCraft::Asked;
+    let plain = SlotKind::Plain;
+    let result = SlotKind::Result;
+    assert_eq!(take(&mut h, plain, 4, 3, 99), (Some(3), Some(1), removed));
+    assert_eq!(take(&mut h, plain, 4, 9, 2), (Some(2), Some(2), removed));
+    assert_eq!(take(&mut h, plain, 4, 9, 99), (Some(4), Some(0), removed));
+    assert_eq!(take(&mut h, plain, 4, 0, 99), (None, Some(4), removed));
+    assert_eq!(take(&mut h, plain, 4, -1, 99), (None, Some(4), removed));
+    assert_eq!(take(&mut h, plain, 0, 3, 99), (None, Some(0), removed));
+    // A result slot gives the whole stack and remembers the amount asked for.
+    assert_eq!(take(&mut h, result, 4, 1, 99), (Some(4), Some(0), asked(1)));
+    assert_eq!(take(&mut h, result, 4, 9, 99), (Some(4), Some(0), asked(4)));
+    // Nothing can be placed there, so it cannot be taken in part.
+    assert_eq!(take(&mut h, result, 4, 9, 3), (None, Some(4), removed));
+    let display = SlotKind::NonInteractive;
+    assert_eq!(take(&mut h, display, 4, 9, 99), (None, Some(4), removed));
+}

@@ -751,4 +751,156 @@ mod tests {
             "the landing chunk at {land_chunk} was generated and kept"
         );
     }
+
+    /// Where both bounds are crossed, the lower one wins; either axis alone reports a change.
+    #[test]
+    fn clamp_prefers_the_lower_bound_and_reports_either_axis() {
+        let clamped = |x: f64, z: f64, bounds: (f64, f64, f64, f64)| {
+            let mut position = super::SpreadPosition { x, z };
+            let changed = position.clamp(bounds.0, bounds.1, bounds.2, bounds.3);
+            (position.x, position.z, changed)
+        };
+        let overlapping = (2.0, 3.0, -2.0, -3.0);
+        assert_eq!(clamped(0.0, 0.0, overlapping), (2.0, 3.0, true));
+        assert_eq!(clamped(5.0, 5.0, overlapping), (-2.0, -3.0, true));
+        let plain = (-1.0, -1.0, 1.0, 1.0);
+        assert_eq!(clamped(0.0, 0.0, plain), (0.0, 0.0, false));
+        assert_eq!(clamped(-1.0, 1.0, plain), (-1.0, 1.0, false));
+        assert_eq!(clamped(-4.0, 0.0, plain), (-1.0, 0.0, true));
+        assert_eq!(clamped(0.0, 4.0, plain), (0.0, 1.0, true));
+        assert_eq!(clamped(4.0, -4.0, plain), (1.0, -1.0, true));
+    }
+
+    /// The cells are read downwards, one per step, never below the minimum height; the answer
+    /// is the cell above the first solid one that has two air cells over it.
+    #[test]
+    fn spawn_height_reads_downwards() {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let scan = |solid: &[i32], max_height: i32, min_y: i32| {
+            let mut reads = Vec::new();
+            let mut read = |pos: plank_types::BlockPos| {
+                assert_eq!((pos.x, pos.z), (-3, 2));
+                reads.push(pos.y);
+                if solid.contains(&pos.y) { stone } else { 0 }
+            };
+            let position = super::SpreadPosition { x: -2.5, z: 2.5 };
+            let y = position.spawn_y(&mut read, max_height, min_y);
+            (y, reads)
+        };
+        assert_eq!(scan(&[0], 4, -4), (1, vec![5, 4, 3, 2, 1, 0]));
+        // A solid cell without two air cells above it does not count.
+        assert_eq!(scan(&[4, 2, 0], 4, -4).0, 5);
+        assert_eq!(scan(&[4, 1], 4, -4).0, 2);
+        assert_eq!(scan(&[-4], 0, -4), (-3, vec![1, 0, -1, -2, -3, -4]));
+        assert_eq!(scan(&[], 0, -2), (1, vec![1, 0, -1, -2]));
+        // Too low to step down at all: the two starting cells only.
+        assert_eq!(scan(&[], -4, -4), (-3, vec![-3, -4]));
+    }
+
+    /// The search itself, from a fixed seed: where the spots end and how many draws it took.
+    #[test]
+    fn spread_search_keeps_its_arithmetic_and_draws() {
+        use plank_game::loot::random::{RandomSource as _, Seed128, Xoroshiro};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+        let mut random = Xoroshiro::from_seed128(Seed128::upgrade(12345));
+        let mut read = |pos: plank_types::BlockPos| match pos.y {
+            0 if pos.x < 0 => water,
+            0 => stone,
+            _ => 0,
+        };
+        let mut positions: Vec<super::SpreadPosition> = [
+            (1.0, 1.0),
+            (1.0, 1.0),
+            (1.5, 1.2),
+            (3.0, 3.0),
+            (-4.0, 2.0),
+            (5.0, -5.0),
+        ]
+        .map(|(x, z)| super::SpreadPosition { x, z })
+        .to_vec();
+        super::spread_positions(
+            &mut read,
+            &mut random,
+            0.0,
+            0.0,
+            2.5,
+            (-5.0, -5.0, 5.0, 5.0),
+            4,
+            -4,
+            &mut positions,
+            false,
+        )
+        .unwrap();
+        let spots: Vec<(f64, f64)> = positions.iter().map(|p| (p.x, p.z)).collect();
+        let expected = vec![
+            (0.387_026_964_522_493_9, -4.054_616_774_549_033),
+            (2.494_771_409_259_066_7, 2.195_593_498_444_595),
+            (4.334_370_887_778_693, -0.206_519_509_254_429_02),
+            (4.090_656_117_552_149, 4.676_413_824_142_584),
+            (1.240_152_775_588_928, -0.719_032_557_386_166_2),
+            (5.0, -5.0),
+        ];
+        assert_eq!(
+            (spots, random.next_long()),
+            (expected, 6_849_793_655_635_597_528)
+        );
+    }
+
+    /// The failure after the iteration cap names the targets or teams, the centre and the
+    /// closest distance of the last pass (0 when there was no other spot).
+    #[test]
+    fn spread_search_failure_reports_the_closest_distance() {
+        use plank_game::loot::random::{RandomSource as _, Seed128, Xoroshiro};
+        use plank_types::TextComponent;
+        use plank_types::text::TranslationArg;
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let fail = |count: usize, max_x: f64, respect_teams: bool| {
+            let mut random = Xoroshiro::from_seed128(Seed128::upgrade(7));
+            let mut read = |pos: plank_types::BlockPos| if pos.y == 0 { stone } else { 0 };
+            let mut positions = vec![super::SpreadPosition { x: 0.0, z: 0.0 }; count];
+            let error = super::spread_positions(
+                &mut read,
+                &mut random,
+                1.5,
+                -2.0,
+                100.0,
+                (0.0, 0.0, max_x, 0.0),
+                if count == 1 { -4 } else { 4 },
+                -4,
+                &mut positions,
+                respect_teams,
+            )
+            .unwrap_err();
+            (format!("{:?}", error.raw_message()), random.next_long())
+        };
+        let expected = |key: &'static str, count: i32, closest: &str| {
+            let error = crate::game::commands::command_error_key_with(
+                key,
+                vec![
+                    TranslationArg::Int(count),
+                    TranslationArg::Float(1.5),
+                    TranslationArg::Float(-2.0),
+                    TranslationArg::Component(TextComponent::text(closest.to_owned())),
+                ],
+            );
+            format!("{:?}", error.raw_message())
+        };
+        let entities = "commands.spreadplayers.failed.entities";
+        let teams = "commands.spreadplayers.failed.teams";
+        // The third case is one spot that never finds ground: no other spot to measure.
+        assert_eq!(
+            (fail(2, 0.0, false), fail(2, 1.0, false), fail(1, 0.0, true)),
+            (
+                (expected(entities, 2, "0.00"), -614_075_058_195_126_945),
+                (expected(entities, 2, "1.00"), 4_190_106_153_678_085_083),
+                (expected(teams, 1, "0.00"), 96_084_619_320_421_466),
+            )
+        );
+    }
 }

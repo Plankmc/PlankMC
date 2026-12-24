@@ -380,4 +380,21 @@ mod tests {
         assert!(keys[2].contains("unknown"), "{keys:?}");
         let _ = &server;
     }
+
+    /// A named sequence exists even when the range is refused; a refused range draws nothing.
+    #[test]
+    fn refused_ranges_create_the_sequence_but_draw_nothing() {
+        let mut server = server();
+        let level_random = server.state.block_changes.context.random.clone();
+        server.run("random value 5..5");
+        server.chats();
+        let mut before = level_random;
+        let mut after = server.state.block_changes.context.random.clone();
+        assert_eq!(after.next_long(), before.next_long());
+        server.run("random value 5..5 test:refused");
+        assert_eq!(server.only_key(), "commands.random.error.range_too_small");
+        server.run("random reset *");
+        let chats = server.chats();
+        assert_eq!(args(&chats[0]), ["1"]);
+    }
 }
