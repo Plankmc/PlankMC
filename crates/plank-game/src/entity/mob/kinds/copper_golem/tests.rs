@@ -1592,8 +1592,7 @@ fn a_half_blocked_during_the_visit() {
     assert_eq!(hand, if kept { 8 } else { 0 });
 }
 
-/// A golem pushed away from the chest it is working at goes back to travelling before the
-/// interaction counts another tick.
+/// A golem pushed away from the chest it is working at goes back to travelling.
 #[test]
 fn a_golem_moved_away_from_its_chest_travels_again() {
     use crate::entity::ai::brain::behaviors::copper_golem::{

@@ -741,7 +741,7 @@ fn moving_a_block_posts_its_game_events() {
 }
 
 #[test]
-fn structure_gm32_look_goal_wait_skips_the_rest_of_the_tick() {
+fn look_goal_wait_skips_the_rest_of_the_tick() {
     let mut world = MemoryWorld::new();
     floor(&mut world, 12);
     world.light_all();

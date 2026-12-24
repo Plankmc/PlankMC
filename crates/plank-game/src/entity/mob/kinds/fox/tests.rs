@@ -1539,7 +1539,7 @@ fn an_eating_fox_posts_the_eat_event() {
 /// Waking comes before the sitting test, the faceplant draws one level float only while
 /// faceplanted, and the eased amounts move even without AI.
 #[test]
-fn structure_gm32_fox_post_tick_keeps_its_order() {
+fn fox_post_tick_keeps_its_order() {
     // Woken by a target out of water: the sitting test sees the fox awake already.
     let mut h = harness();
     h.world.context().environment.thundering = false;

@@ -464,7 +464,7 @@ fn m11e_wt_removal_clears_the_customer() {
 }
 
 #[test]
-fn structure_gm32_use_item_without_a_finish_sound_draws_nothing() {
+fn use_item_without_a_finish_sound_draws_nothing() {
     let mut h = Harness::new("minecraft:wandering_trader", AT);
     let mut silent = UseItem::milk();
     silent.finish_sound = None;

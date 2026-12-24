@@ -1276,7 +1276,7 @@ fn m11c1_gs_guardian_trace_matches_the_oracle() {
 }
 
 #[test]
-fn structure_gm32_shulker_peek_saves_the_old_value_and_closes_to_its_target() {
+fn shulker_peek_saves_the_old_value_and_closes_to_its_target() {
     let mut h = shulker_on_floor();
     h.mob(|cx| shulker::set_raw_peek(cx, 100));
     for _ in 0..3 {

@@ -1107,7 +1107,7 @@ fn lightning_kills_a_turtle() {
 /// The two swim slowdowns apply one after the other, and a dry turtle off the ground keeps
 /// its speed (still mirrored into the forward input).
 #[test]
-fn structure_gm32_turtle_speed_slowdowns_stack() {
+fn turtle_speed_slowdowns_stack() {
     let mut h = harness();
     h.mob(|cx| {
         cx.base_mut().physics.in_water = true;

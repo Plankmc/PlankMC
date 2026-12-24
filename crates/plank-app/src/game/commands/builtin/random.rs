@@ -378,9 +378,9 @@ mod tests {
         let _ = &server;
     }
 
-    /// A named sequence exists even when the range is refused; a refused range draws nothing.
+    /// A named sequence exists even when the range is refused; the level random is not drawn from.
     #[test]
-    fn refused_ranges_create_the_sequence_but_draw_nothing() {
+    fn refused_ranges_create_the_sequence_and_spare_the_level_random() {
         let mut server = server();
         let level_random = server.state.block_changes.context.random.clone();
         server.run("random value 5..5");

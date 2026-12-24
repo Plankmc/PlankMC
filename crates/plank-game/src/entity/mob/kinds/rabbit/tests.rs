@@ -1251,10 +1251,10 @@ fn m11d_rb_the_slow_hop_push_is_shorter_for_a_baby() {
     );
 }
 
-/// `MoveToBlockGoal.start` of the garden raid: the walk to the block above the target, then
+/// `MoveToBlockGoal.start` of the garden raid: the walk to the block above the target,
 /// the try ticks cleared and the two stay draws.
 #[test]
-fn the_raid_garden_start_walks_then_draws_the_stay() {
+fn the_raid_garden_start_walks_and_draws_the_stay_twice() {
     use crate::entity::ai::test_support::Harness;
 
     let mut h = Harness::new("minecraft:rabbit", AT);

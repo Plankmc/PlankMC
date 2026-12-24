@@ -209,7 +209,7 @@ fn a_cancelled_break_restarts_the_goal() {
 /// The search reads the path nodes up to the next index plus two, takes the first wooden
 /// door in reach, then tries above the mob; a finished path ends it before any of that.
 #[test]
-fn structure_gm32_door_search_order_and_fallback() {
+fn door_search_order_and_fallback() {
     let node = |x: i32, z: i32| PathNode {
         x,
         y: 64,

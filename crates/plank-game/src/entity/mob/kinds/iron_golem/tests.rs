@@ -1403,7 +1403,7 @@ fn m11e_ig_check_spawn_obstruction_wants_a_floor_and_three_free_blocks() {
 }
 
 #[test]
-fn structure_gm32_golem_counters_fall_only_while_positive() {
+fn golem_counters_fall_only_while_positive() {
     let mut world = MemoryWorld::new();
     let id = world.add_mob("minecraft:iron_golem", AT);
     let mut players = NoPlayers;
@@ -1427,7 +1427,7 @@ fn structure_gm32_golem_counters_fall_only_while_positive() {
 }
 
 #[test]
-fn structure_gm32_stroll_draws_before_it_asks_for_a_position() {
+fn stroll_draws_before_it_asks_for_a_position() {
     use crate::entity::ai::goal::reduced_tick_delay;
     let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
     let spot = Vec3::new(1.0, 2.0, 3.0);
@@ -1472,7 +1472,7 @@ fn structure_gm32_stroll_draws_before_it_asks_for_a_position() {
 }
 
 #[test]
-fn structure_gm32_towards_target_stores_the_target_and_keeps_its_range() {
+fn towards_target_stores_the_target_and_keeps_its_range() {
     let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
     for x in -8..32 {
         for z in -8..24 {
@@ -1516,7 +1516,7 @@ fn structure_gm32_towards_target_stores_the_target_and_keeps_its_range() {
 }
 
 #[test]
-fn structure_gm32_golem_needs_the_feet_and_both_cells_above() {
+fn golem_needs_the_feet_and_both_cells_above() {
     let mut world = MemoryWorld::new();
     let stone = block("minecraft:stone");
     for x in 4..13 {
