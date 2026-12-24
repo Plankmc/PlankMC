@@ -111,6 +111,8 @@ async fn dead_player_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle", 5).await?;
+    // The bot must not press the respawn button.
+    s.session(ALPHA)?.stay_dead();
     s.command("kill Alpha").await?;
     s.steps("die", 3).await?;
     let mark = s.session(ALPHA)?.mark();
