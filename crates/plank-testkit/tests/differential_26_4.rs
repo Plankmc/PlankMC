@@ -4347,8 +4347,14 @@ fn block_state_digest(world: &Path) -> u64 {
     hasher.finish()
 }
 
-/// The oracle opens `world` (a copy), the same player joins so its file is upgraded too, and
-/// the saved result is copied to `dest`.
+/// The oracle opens `world` (a copy), the same player joins so its file is upgraded too and
+/// stays until the server has sent its whole view, and the saved result is copied to `dest`.
+///
+/// The wait matters. The server computes the four final heightmaps of a converted chunk only
+/// when it loads the chunk in full; a chunk it has reached for a neighbour's sake only can be
+/// stored without them. Saved right after the first chunk, the two sides stopped at different
+/// places, and chunks the source held in full had the maps on one side only. Once the view is
+/// loaded, all of them are full and hold the maps.
 fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let copy = TempWorld::copy_from(world).unwrap();
     let (props, _services) = reference_26_4_props();
@@ -4356,10 +4362,31 @@ fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     // Stop the clock and the random ticks: the runs then differ by as little as possible.
     freeze_until_confirmed(|command| server.rcon(command));
     rcon_all(&server, &[STOP_RANDOM_TICKS]);
-    let trace = runtime()
-        .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
-        .expect("join the 26.4 oracle");
-    assert!(trace.chunks >= 1);
+    let chunks = runtime().block_on(async {
+        let login = LoginOptions::for_version(server.addr(), plank_data::GameVersion::V26_4);
+        let mut session = Session::join_login(server.addr(), "Oracle", &login)
+            .await
+            .expect("join the 26.4 oracle");
+        session
+            .wait_ready()
+            .await
+            .expect("the oracle's player loads");
+        let version = session.trace().version;
+        let loaded = session
+            .pump_until_signal_quiet(
+                Duration::from_secs(5),
+                Duration::from_secs(180),
+                &mut |packet| packet.name_for(version) == "minecraft:level_chunk_with_light",
+            )
+            .await
+            .expect("the oracle sends its chunks");
+        assert!(loaded, "the oracle was still sending chunks");
+        let trace = session.disconnect().await.expect("leave the oracle");
+        chunk_positions(&trace).len()
+    });
+    // At least the square two chunks short of the view distance.
+    let square = usize::from(2 * (props.view_distance - 2) + 1);
+    assert!(chunks >= square * square, "the oracle sent {chunks} chunks");
     assert_clean_oracle_log(&server, expect_datafix);
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
