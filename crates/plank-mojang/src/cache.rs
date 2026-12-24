@@ -24,7 +24,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -63,6 +63,28 @@ const LIMITS: Limits = Limits {
     metadata: Duration::from_secs(30),
 };
 
+/// A download the caller stopped through its cancel flag; see [`cancelled`].
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the download of the server jar was cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Whether `error` is [`Assets::ensure_cancellable`] giving up because its cancel flag was set.
+pub fn cancelled(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Cancelled>().is_some()
+}
+
+fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
+    ensure!(!cancel.load(Ordering::SeqCst), Cancelled);
+    Ok(())
+}
+
 /// A verified official server jar for one release.
 #[derive(Debug, Clone)]
 pub struct Assets {
@@ -80,7 +102,20 @@ impl Assets {
     /// An inner jar already in the cache with its pinned SHA-1 is used without any network
     /// access, and so is a verified outer jar that only has to be extracted.
     pub fn ensure(version: &'static GameVersion, cache_dir: &Path) -> Result<Self> {
-        Self::ensure_with(version, cache_dir, download)
+        Self::ensure_cancellable(version, cache_dir, &AtomicBool::new(false))
+    }
+
+    /// [`Self::ensure`] whose download stops when `cancel` is set: between two requests or
+    /// two reads of the body, so a waiting request or read ends first (by its own limit at
+    /// the latest). Nothing is then left in the cache and the error is [`cancelled`].
+    pub fn ensure_cancellable(
+        version: &'static GameVersion,
+        cache_dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        Self::ensure_with(version, cache_dir, |version, dest| {
+            download(version, dest, cancel)
+        })
     }
 
     /// [`Self::ensure`] with the network fetch injected, so tests can fetch without one.
@@ -320,19 +355,50 @@ fn ensure_outer(
     Ok(())
 }
 
-/// Downloads and verifies the server jar into `dest`.
-fn download(version: &GameVersion, dest: &Path) -> Result<()> {
-    download_from(version, dest, MANIFEST_URL, LIMITS)
+/// Where a download goes and how: tests serve the manifest themselves, shorten the limits
+/// and take no proxy from the environment.
+struct Source<'a> {
+    manifest_url: &'a str,
+    limits: Limits,
+    proxy: Option<ureq::Proxy>,
 }
 
-/// [`download`] with the manifest address and the limits injected, so tests can serve both.
+/// Downloads and verifies the server jar into `dest`.
+fn download(version: &GameVersion, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    let official = Source {
+        manifest_url: MANIFEST_URL,
+        limits: LIMITS,
+        proxy: ureq::Proxy::try_from_env(),
+    };
+    download_from(version, dest, official, cancel)
+}
+
+/// [`download`] from `source`. Whatever fails once `cancel` is set counts as cancelled.
 fn download_from(
     version: &GameVersion,
     dest: &Path,
-    manifest_url: &str,
-    limits: Limits,
+    source: Source<'_>,
+    cancel: &AtomicBool,
 ) -> Result<()> {
+    fetch_from(version, dest, source, cancel).map_err(|error| {
+        if cancel.load(Ordering::SeqCst) {
+            Cancelled.into()
+        } else {
+            error
+        }
+    })
+}
+
+/// The requests of one download.
+fn fetch_from(
+    version: &GameVersion,
+    dest: &Path,
+    source: Source<'_>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let limits = source.limits;
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(source.proxy)
         .timeout_resolve(Some(limits.connect))
         .timeout_connect(Some(limits.connect))
         .timeout_send_request(Some(limits.response))
@@ -342,8 +408,9 @@ fn download_from(
         .http_status_as_error(false)
         .build()
         .into();
+    check_cancelled(cancel)?;
     let manifest: serde_json::Value =
-        serde_json::from_slice(&get_json(&agent, manifest_url, limits.metadata)?)
+        serde_json::from_slice(&get_json(&agent, source.manifest_url, limits.metadata)?)
             .context("parsing the Mojang version manifest")?;
     let entry = manifest["versions"]
         .as_array()
@@ -352,6 +419,7 @@ fn download_from(
         .find(|entry| entry["id"] == version.id)
         .with_context(|| format!("Minecraft {} is not in the Mojang manifest", version.id))?;
     let meta_url = entry["url"].as_str().context("version metadata url")?;
+    check_cancelled(cancel)?;
     let meta: serde_json::Value =
         serde_json::from_slice(&get_json(&agent, meta_url, limits.metadata)?)
             .context("parsing the Mojang version metadata")?;
@@ -367,12 +435,13 @@ fn download_from(
         version.id,
         version.server_sha1
     );
+    check_cancelled(cancel)?;
     info!(
         "Downloading the official Minecraft {} server jar from {url} into {}",
         version.id,
         dest.display()
     );
-    let bytes = get_jar(&agent, url)?;
+    let bytes = get_jar(&agent, url, cancel)?;
     let actual = sha1_hex(&bytes);
     ensure!(
         actual == sha1,
@@ -419,7 +488,7 @@ fn get_json(agent: &ureq::Agent, url: &str, total: Duration) -> Result<Vec<u8>> 
 }
 
 /// The jar: as long as it keeps coming, with a line now and then about how far it is.
-fn get_jar(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
+fn get_jar(agent: &ureq::Agent, url: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let mut response = request(agent, url, None)?;
     let mut progress = Progress::new(response.body().content_length());
     let mut reader = response
@@ -431,6 +500,7 @@ fn get_jar(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buffer = vec![0u8; 1 << 16];
     loop {
+        check_cancelled(cancel)?;
         let read = reader
             .read(&mut buffer)
             .with_context(|| format!("reading the response from {url}"))?;
@@ -561,6 +631,7 @@ pub(crate) fn write_atomic_with(
 mod tests {
     use super::*;
     use crate::version::GAME_VERSIONS;
+    use std::sync::Arc;
 
     #[test]
     fn hashes_match_the_known_test_vectors() {
@@ -852,9 +923,13 @@ mod tests {
         let mut differences = Vec::new();
         for version in GAME_VERSIONS {
             let outer = cache.join(format!("mojang_{}.jar", version.id));
-            crate::testing::with_lock(&cache, || ensure_outer(version, &outer, download))
-                .unwrap()
-                .unwrap();
+            crate::testing::with_lock(&cache, || {
+                ensure_outer(version, &outer, |version, dest| {
+                    download(version, dest, &AtomicBool::new(false))
+                })
+            })
+            .unwrap()
+            .unwrap();
             assert_eq!(sha1_file(&outer).unwrap(), version.server_sha1);
             let mut archive = zip::ZipArchive::new(fs::File::open(&outer).unwrap()).unwrap();
             let mut entry = archive.by_name(version.inner_jar).unwrap();
@@ -967,12 +1042,15 @@ mod tests {
         CutOff,
         /// A complete body that is not the jar.
         Other,
+        /// Half the body, then the flag is set and the body goes on byte by byte, a minute
+        /// at most and never to its end.
+        CancelledHalfway(Arc<AtomicBool>),
     }
 
     /// Serves the manifest, the version metadata and the jar of `fixture` over HTTP on this
     /// host and returns the manifest's address. The jar's address redirects once, so that
     /// every limit on it is also one after a redirect. `manifest_pause` is waited before
-    /// each of the manifest's twenty pieces.
+    /// each piece of the manifest; its about 64 bytes are sent in 16 pieces.
     fn serve(fixture: &Fixture, jar: Jar, manifest_pause: Duration) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1021,6 +1099,16 @@ mod tests {
                             Jar::CutOff => header(&mut stream, bytes.len())
                                 .and_then(|()| stream.write_all(&bytes[..bytes.len() / 2])),
                             Jar::Other => send(&mut stream, b"another file", 1, Duration::ZERO),
+                            Jar::CancelledHalfway(cancel) => header(&mut stream, bytes.len())
+                                .and_then(|()| stream.write_all(&bytes[..bytes.len() / 2]))
+                                .and_then(|()| {
+                                    cancel.store(true, Ordering::SeqCst);
+                                    for byte in bytes[bytes.len() / 2..].iter().take(600) {
+                                        std::thread::sleep(Duration::from_millis(100));
+                                        stream.write_all(std::slice::from_ref(byte))?;
+                                    }
+                                    Ok(())
+                                }),
                         },
                     };
                 });
@@ -1081,8 +1169,22 @@ mod tests {
 
     /// The first start of a server with an empty cache, against the local server.
     fn first_start(fixture: &Fixture, manifest: &str, limits: Limits) -> Result<Assets> {
+        cancellable_first_start(fixture, manifest, limits, &AtomicBool::new(false))
+    }
+
+    fn cancellable_first_start(
+        fixture: &Fixture,
+        manifest: &str,
+        limits: Limits,
+        cancel: &AtomicBool,
+    ) -> Result<Assets> {
         Assets::ensure_with(fixture.version, fixture.dir.path(), |version, dest| {
-            download_from(version, dest, manifest, limits)
+            let local = Source {
+                manifest_url: manifest,
+                limits,
+                proxy: None,
+            };
+            download_from(version, dest, local, cancel)
         })
     }
 
@@ -1090,16 +1192,19 @@ mod tests {
         assert_eq!(fs::read_dir(fixture.dir.path()).unwrap().count(), 0);
     }
 
-    /// The body takes four seconds, twice the only short limit, with a fifth of a second
-    /// between its pieces.
+    /// The body takes four seconds, with a fifth of a second between its pieces, and every
+    /// limit a caller can set is half of that. A limit written into the download as a
+    /// number would not be seen by a test of this length.
     #[test]
     fn a_download_that_keeps_coming_may_take_longer_than_any_limit() {
         let fixture = Fixture::new();
         let jar = Jar::Pieces(20, Duration::from_millis(200));
         let manifest = serve(&fixture, jar, Duration::ZERO);
         let limits = Limits {
+            connect: Duration::from_secs(2),
+            response: Duration::from_secs(2),
             stall: Duration::from_secs(2),
-            ..WIDE
+            metadata: Duration::from_secs(2),
         };
         first_start(&fixture, &manifest, limits).unwrap();
         assert!(fs::read(fixture.outer_path()).unwrap() == fixture.outer);
@@ -1137,7 +1242,7 @@ mod tests {
         assert_nothing_cached(&fixture);
     }
 
-    /// The manifest comes in pieces that never stall, four seconds in all.
+    /// The manifest comes in pieces that never stall, a little over three seconds in all.
     #[test]
     fn a_json_request_keeps_its_total_limit() {
         let fixture = Fixture::new();
@@ -1153,6 +1258,24 @@ mod tests {
         );
         assert!(message.contains("timeout: global"), "{message}");
         assert_nothing_cached(&fixture);
+    }
+
+    /// The server goes on for a minute without completing the body, so a download that
+    /// ignored the flag would return only then. A flag set before the start asks for
+    /// nothing.
+    #[test]
+    fn a_cancelled_download_ends_as_cancelled_and_keeps_no_file() {
+        let fixture = Fixture::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let jar = Jar::CancelledHalfway(Arc::clone(&cancel));
+        let manifest = serve(&fixture, jar, Duration::ZERO);
+        for manifest in [manifest.as_str(), "http://127.0.0.1:1/unused"] {
+            let started = Instant::now();
+            let error = cancellable_first_start(&fixture, manifest, WIDE, &cancel).unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert!(cancelled(&error), "{error:#}");
+            assert_nothing_cached(&fixture);
+        }
     }
 
     /// A cut or wrong download leaves no file, and the error tells the owner which jar it
