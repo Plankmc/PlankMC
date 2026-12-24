@@ -3113,14 +3113,6 @@ const TEAMS_ADDED: Filter = Filter::PaperOnly {
     unordered: false,
 };
 const TEAM_WHY: &str = "known-differences: `Team created by command`";
-/// The pitch of the cow that `/rotate` turned to 400, which the spectator copies
-/// (known-differences: `` `/rotate` with a pitch beyond 90 ``).
-const SPECTATE_PITCH: Filter = Filter::Fragment {
-    paper: "rot 0 90 relative 0x0",
-    plank: "rot 0 40 relative 0x0",
-};
-const SPECTATE_WHY: &str = "known-differences: `` `/rotate` with a pitch beyond 90 ``";
-
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
@@ -3155,24 +3147,6 @@ const RULES_1: &[Rule] = &[
         label: "Alpha: /team add red @Bravo",
         filter: TEAM_ADDED,
         why: TEAM_WHY,
-    },
-    Rule {
-        label: "Alpha: /spectate @Alpha",
-        filter: SPECTATE_PITCH,
-        why: SPECTATE_WHY,
-    },
-    Rule {
-        label: "Alpha: /gamemode survival Bravo @Bravo",
-        filter: SPECTATE_PITCH,
-        why: SPECTATE_WHY,
-    },
-    Rule {
-        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha #2",
-        filter: Filter::Fragment {
-            paper: "{extra: [{translate: \"block.minecraft.air\"}], text: \"\"}",
-            plank: "{extra: [\"\"], text: \"\"}",
-        },
-        why: "known-differences: `Name of an empty stack in a feedback`",
     },
     Rule {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
@@ -4683,16 +4657,6 @@ const RULES_SB: &[Rule] = &[
         why: TEAM_WHY,
     },
     Rule {
-        label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Alpha",
-        filter: GROUNDED,
-        why: GROUNDED_WHY,
-    },
-    Rule {
-        label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Bravo",
-        filter: GROUNDED,
-        why: GROUNDED_WHY,
-    },
-    Rule {
         label: "rcon: execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone @Bravo",
         filter: Filter::PaperOnly {
             lines: &[&["waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2)"]],
@@ -4701,17 +4665,6 @@ const RULES_SB: &[Rule] = &[
         why: "known-differences: `Locator bar after a teleport onto a slab`",
     },
 ];
-
-/// One line per grounded entity, in the entity lookup's order; Plank does not find the two
-/// players (known-differences: `Players in an OnGround selector`).
-const GROUNDED: Filter = Filter::PaperOnly {
-    lines: &[
-        &["disguised_chat", "\"grounded\"", "/tell Alpha "],
-        &["disguised_chat", "\"grounded\"", "/tell Bravo "],
-    ],
-    unordered: true,
-};
-const GROUNDED_WHY: &str = "known-differences: `Players in an OnGround selector`";
 
 /// The two players `execute as @a` runs `/say` as. Paper decorates each message on its chat
 /// threads (`ImprovedChatDecorator.decorate`, `supplyAsync` on `MinecraftServer.chatExecutor`)
