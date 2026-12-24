@@ -28,7 +28,7 @@ use crate::differential_mobs::{
 
 /// The targets: the entity, where its lane puts it and its saved keys. The stone behind the
 /// lane carries the frame and the painting.
-const TARGETS: [(&str, [f64; 3], &str); 6] = [
+const TARGETS: [(&str, [f64; 3], &str); 7] = [
     ("end_crystal", [12.5, -40.0, 8.5], "{Tags:[\"t\"]}"),
     ("oak_boat", [12.5, -40.0, 8.5], "{Tags:[\"t\"]}"),
     ("minecart", [12.5, -40.0, 8.5], "{Tags:[\"t\"]}"),
@@ -43,7 +43,27 @@ const TARGETS: [(&str, [f64; 3], &str); 6] = [
         [12.96875, -39.5, 8.5],
         "{Tags:[\"t\"],facing:1b,variant:\"minecraft:kebab\"}",
     ),
+    (
+        "armor_stand",
+        [12.5, -40.0, 8.5],
+        "{Tags:[\"t\"],equipment:{head:{id:\"minecraft:iron_helmet\",count:1},\
+         mainhand:{id:\"minecraft:stick\",count:1}}}",
+    ),
 ];
+
+/// The line that shows that `projectile` really hit `target`: each lane requires it, on both
+/// servers, so that two misses never pass as equal.
+fn hit_sign(projectile: &str, target: &str, label: &str, shot: &str) -> String {
+    match (projectile, target) {
+        // The stack leaves the frame and drops.
+        (_, "item_frame") => "add_entity ".to_owned(),
+        // A trident breaks a vehicle at once; the others make it wobble.
+        ("arrow" | "snowball", "oak_boat" | "minecart") => format!("entity_data {label} [8="),
+        // A snowball does not hurt a stand: it breaks on it.
+        ("snowball", "armor_stand") => format!("entity_event {shot} 3"),
+        _ => format!("remove [{label}]"),
+    }
+}
 
 /// A line of the trace: sounds lose their drawn pitch, spawns their drawn position and the
 /// movement, which the drops draw at random, is left out.
@@ -82,7 +102,8 @@ async fn shots(lab: &mut Lab<'_>, projectile: &str) -> Result<()> {
     lab.steps("arrival", 10).await?;
     for (index, (target, at, nbt)) in TARGETS.iter().enumerate() {
         let from = lab.s.records().len();
-        lab.summon(&format!("target{index}"), target, *at, nbt)
+        let label = lab
+            .summon(&format!("target{index}"), target, *at, nbt)
             .await?;
         lab.steps("settle", 3).await?;
         let y = if target.ends_with("frame") || *target == "painting" {
@@ -90,16 +111,22 @@ async fn shots(lab: &mut Lab<'_>, projectile: &str) -> Result<()> {
         } else {
             -39.6
         };
-        lab.summon(
-            &format!("shot{index}"),
-            projectile,
-            [10.2, y, 8.5],
-            "{Motion:[1.0d,0.0d,0.0d],NoGravity:1b,Tags:[\"p\"]}",
-        )
-        .await?;
+        let flight = lab.s.records().len();
+        let shot = lab
+            .summon(
+                &format!("shot{index}"),
+                projectile,
+                [10.2, y, 8.5],
+                "{Motion:[1.0d,0.0d,0.0d],NoGravity:1b,Tags:[\"p\"]}",
+            )
+            .await?;
         lab.steps("flight", 6).await?;
+        let sign = hit_sign(projectile, target, &label, &shot);
+        lab.require_lines(flight, &format!("{projectile} at {target}"), |l| {
+            l.starts_with(&sign) && (*target != "item_frame" || l.contains(" item "))
+        })?;
         let left = lab.cmd("execute if entity @e[tag=t]").await?;
-        let health = lab
+        let invulnerable = lab
             .cmd("data get entity @e[tag=t,limit=1] Invulnerable")
             .await?;
         let projectiles = lab.cmd("execute if entity @e[tag=p]").await?;
@@ -107,7 +134,7 @@ async fn shots(lab: &mut Lab<'_>, projectile: &str) -> Result<()> {
         let title = format!("{projectile} at {target}");
         lab.window(&title, from, Style::QUIET, &line);
         lab.out.push(format!(
-            "  target: {left} / {health} / projectile: {projectiles} / drops: {drops}"
+            "  target: {left} / {invulnerable} / projectile: {projectiles} / drops: {drops}"
         ));
         for item in [
             "apple",
@@ -116,6 +143,8 @@ async fn shots(lab: &mut Lab<'_>, projectile: &str) -> Result<()> {
             "oak_boat",
             "minecart",
             "armor_stand",
+            "iron_helmet",
+            "stick",
         ] {
             let found = lab
                 .cmd(&format!(
@@ -128,6 +157,87 @@ async fn shots(lab: &mut Lab<'_>, projectile: &str) -> Result<()> {
         lab.steps("clear", 25).await?;
     }
     Ok(())
+}
+
+/// A creative player's hit discards a container vehicle without its item: what it carries
+/// stays behind, every stack once.
+async fn creative_hits(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "difficulty peaceful",
+        "gamerule spawn_mobs false",
+        "time set 18000",
+        "fill 6 -41 5 14 -41 11 minecraft:stone",
+        "tp Alpha 12.5 -40 10.5 180 0",
+    ])
+    .await?;
+    lab.steps("arrival", 10).await?;
+    for (index, target) in ["chest_minecart", "hopper_minecart", "oak_chest_boat"]
+        .into_iter()
+        .enumerate()
+    {
+        let from = lab.s.records().len();
+        let label = lab
+            .summon(
+                &format!("vehicle{index}"),
+                target,
+                [12.5, -40.0, 8.5],
+                "{Tags:[\"t\"],Items:[{Slot:0b,id:\"minecraft:diamond\",count:7},\
+                 {Slot:3b,id:\"minecraft:stick\",count:2}]}",
+            )
+            .await?;
+        lab.steps("settle", 3).await?;
+        lab.attack("hit", &label).await?;
+        lab.steps("after", 5).await?;
+        let gone = format!("remove [{label}]");
+        lab.require_lines(from, target, |l| l.starts_with(&gone))?;
+        lab.window(
+            &format!("creative hit on {target}"),
+            from,
+            Style::QUIET,
+            &line,
+        );
+        let left = lab.cmd("execute if entity @e[tag=t]").await?;
+        lab.out.push(format!("  vehicle: {left}"));
+        for item in ["diamond", "stick", target] {
+            let found = lab
+                .cmd(&format!(
+                    "execute if entity @e[type=item,nbt={{Item:{{id:\"minecraft:{item}\"}}}}]"
+                ))
+                .await?;
+            lab.out.push(format!("  drop {item}: {found}"));
+        }
+        for item in ["diamond", "stick"] {
+            let count = lab
+                .cmd(&format!(
+                    "data get entity @e[type=item,nbt={{Item:{{id:\"minecraft:{item}\"}}}},\
+                     limit=1] Item.count"
+                ))
+                .await?;
+            lab.out.push(format!("  count {item}: {count}"));
+        }
+        lab.cmd("kill @e[type=!player]").await?;
+        lab.steps("clear", 25).await?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn creative_hit_on_containers() {
+    differential_with(&setup(), "projectile_targets_creative", |lab| {
+        Box::pin(creative_hits(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn creative_hit_on_containers_26_4() {
+    let setup = versioned(setup(), plank_data::GameVersion::V26_4);
+    differential_with(&setup, "projectile_targets_creative_26_4", |lab| {
+        Box::pin(creative_hits(lab))
+    });
 }
 
 /// The setup of `version`, its reference server present.
@@ -150,9 +260,10 @@ fn apply_pins(paper: &mut Vec<String>, plank: &mut [String], vehicles_left: usiz
     let stand_speed = |line: &String| {
         line.starts_with("  attributes E") && line.ends_with(" [movement_speed=0.7 []]")
     };
+    // One line a stand lane.
     assert_eq!(
         paper.iter().filter(|l| stand_speed(l)).count(),
-        1,
+        2,
         "Paper's stand"
     );
     assert_eq!(

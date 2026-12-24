@@ -192,55 +192,11 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_mace",
         label: "wind burst smash on armor_stand*",
-        fix: Fix::Unordered("motion armor_stand (0.3772202893242995,"),
-        why: PUSH_ORDER,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.2")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.1")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.0")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0, ")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0.2")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0.1")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0.0")),
-        why: STAND_SLOT,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst smash on armor_stand*",
-        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0, ")),
+        fix: Fix::Path {
+            of: "motion armor_stand (",
+            path: &STAND_PATH,
+            every: 3,
+        },
         why: STAND_SLOT,
     },
     KnownCombat {
@@ -299,8 +255,29 @@ const RANDOM_STEP: &str = "varies between runs: the step sound of the travel aft
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const STAND_STEPS: &str = "plank bug, known differences: a pushed armor stand makes a step sound on Paper, Plank's stand makes none";
-const STAND_SLOT: &str = "varies between runs: the stand's velocity goes out every third tick after the push (x 0.377, compared), and which of those ticks depends on when the live server started to track it; both servers' values lie on one path";
-const PUSH_ORDER: &str = "order only: the pushed stand's first velocity goes out before the attacker's own motion on Plank, after it on Paper (the two entities' tracker order)";
+const STAND_SLOT: &str = "varies between runs: the stand's velocity goes out at the push and then every third tick, and which ticks those are depends on when the live server started to track it; every sample of both servers is on the one path of the push (stone friction, then air drag, landing and rest)";
+/// The wire value of the pushed stand's velocity at every tick from the push to rest.
+const STAND_PATH: [&str; 19] = [
+    "motion armor_stand (0.3772202893242995, 0.36861380699505575, -0.5029603857657328)",
+    "motion armor_stand (0.20594518708417264, 0.2828541781114571, -0.27461392907281934)",
+    "motion armor_stand (0.18745040590856377, 0.19880363791735345, -0.24989318195690657)",
+    "motion armor_stand (0.1705426356589148, 0.11640114753097719, -0.22743087346639812)",
+    "motion armor_stand (0.15522187633522555, 0.035707745834096416, -0.20692180919245562)",
+    "motion armor_stand (0.14124397241042552, -0.04345968381859244, -0.1883049502533114)",
+    "motion armor_stand (0.12854788500274683, -0.12097906366355371, -0.17139718000366233)",
+    "motion armor_stand (0.11695049746688646, -0.19697247146432273, -0.15595434291643773)",
+    "motion armor_stand (0.10645180980284441, -0.27137886833913205, -0.14191540010987003)",
+    "motion armor_stand (0.09686870536531766, -0.34438137093328447, -0.12915827382042366)",
+    "motion armor_stand (0.08814014527253855, -0.41591894036501253, -0.11749984740279562)",
+    "motion armor_stand (0.0802050906427394, -0.0783739241897089, -0.1069401208569859)",
+    "motion armor_stand (0.043764878227430914, -0.0783739241897089, -0.05841420985167556)",
+    "motion armor_stand (0.02392724165293303, -0.0783739241897089, -0.03186229628273207)",
+    "motion armor_stand (0.013062320698284724, -0.0783739241897089, -0.017396081303790556)",
+    "motion armor_stand (0.007141549166819194, -0.0783739241897089, -0.009522065555759074)",
+    "motion armor_stand (0.003906488433131905, -0.0783739241897089, -0.005188304950253353)",
+    "motion armor_stand (0.002136360861868969, -0.0783739241897089, -0.0028077885613135845)",
+    "motion armor_stand (0, -0.0783739241897089, 0)",
+];
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
 
 // =============================================================================================
