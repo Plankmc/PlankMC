@@ -82,12 +82,13 @@ impl Side {
 
     /// Fills the box with `block`, once its chunks are loaded.
     fn fill(&mut self, from: (i32, i32, i32), to: (i32, i32, i32), block: &str) {
+        // The overworld by name: the console's own level follows the world spawn's on Plank.
         self.run(&format!(
-            "forceload add {} {} {} {}",
+            "execute in minecraft:overworld run forceload add {} {} {} {}",
             from.0, from.2, to.0, to.2
         ));
         let command = format!(
-            "fill {} {} {} {} {} {} {block}",
+            "execute in minecraft:overworld run fill {} {} {} {} {} {} {block}",
             from.0, from.1, from.2, to.0, to.1, to.2
         );
         for _ in 0..100 {
@@ -234,8 +235,8 @@ fn survival(side: &mut Side) -> Survival {
     // A fence on the spawn column: no place there, so only the 3×3 walk finds one near.
     side.fill((1400, -60, 1400), (1400, -60, 1400), "oak_fence");
     side.spawn(OVERWORLD, 0, (1400, -60, 1400));
-    side.run("worldborder center 1400 1400");
-    side.run("worldborder set 2");
+    side.run("execute in minecraft:overworld run worldborder center 1400 1400");
+    side.run("execute in minecraft:overworld run worldborder set 2");
     let border = side.joins(3);
 
     Survival {
