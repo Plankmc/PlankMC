@@ -360,17 +360,19 @@ pub const PAPER_26_4_RELEASE: &str = "26.4.1";
 /// re-run).
 pub const PAPER_26_4_BUILD: &str = "88";
 
-/// Address of the 26.4 Paper reference server.
-pub const PAPER_26_4_ADDR: &str = "127.0.0.1:25568";
+/// Address of the 26.4 Paper reference server. The 26.4.1 references have ports, container
+/// names and volumes of their own: a 26.4 reference of an older tree on the same host stays
+/// as it is (a 26.4.1 server would replace it and convert its world).
+pub const PAPER_26_4_ADDR: &str = "127.0.0.1:25570";
 
 /// Address of the online-mode 26.4 Paper reference server (key exchange).
-pub const PAPER_26_4_ONLINE_ADDR: &str = "127.0.0.1:25569";
+pub const PAPER_26_4_ONLINE_ADDR: &str = "127.0.0.1:25571";
 
 /// Container name of the 26.4 Paper reference server.
-pub const PAPER_26_4_CONTAINER: &str = "plank-paper-26-4";
+pub const PAPER_26_4_CONTAINER: &str = "plank-paper-26-4-1";
 
 /// Container name of the online-mode 26.4 Paper reference server.
-pub const PAPER_26_4_ONLINE_CONTAINER: &str = "plank-paper-26-4-online";
+pub const PAPER_26_4_ONLINE_CONTAINER: &str = "plank-paper-26-4-1-online";
 
 /// Starts (or reuses) the Paper reference container and waits until it is healthy.
 pub fn ensure_paper() -> Result<SocketAddr> {
@@ -386,10 +388,10 @@ pub fn ensure_paper_26_4() -> Result<SocketAddr> {
         &[
             ("PAPER_VERSION", PAPER_26_4_RELEASE),
             ("PAPER_BUILD", PAPER_26_4_BUILD),
-            ("PAPER_HOST_PORT", "25568"),
+            ("PAPER_HOST_PORT", "25570"),
             ("PAPER_CONTAINER_NAME", PAPER_26_4_CONTAINER),
-            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4"),
-            ("PAPER_DATA_VOLUME", "plank-reference-26-4_paper-data"),
+            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4-1"),
+            ("PAPER_DATA_VOLUME", "plank-reference-26-4-1_paper-data"),
         ],
         PAPER_26_4_ADDR,
         PAPER_26_4_CONTAINER,
@@ -405,12 +407,12 @@ pub fn ensure_paper_26_4_online() -> Result<SocketAddr> {
         &[
             ("PAPER_VERSION", PAPER_26_4_RELEASE),
             ("PAPER_BUILD", PAPER_26_4_BUILD),
-            ("PAPER_HOST_PORT", "25569"),
+            ("PAPER_HOST_PORT", "25571"),
             ("PAPER_CONTAINER_NAME", PAPER_26_4_ONLINE_CONTAINER),
-            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4-online"),
+            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4-1-online"),
             (
                 "PAPER_DATA_VOLUME",
-                "plank-reference-26-4-online_paper-data",
+                "plank-reference-26-4-1-online_paper-data",
             ),
             ("PAPER_ONLINE_MODE", "TRUE"),
         ],

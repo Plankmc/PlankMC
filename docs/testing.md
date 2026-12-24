@@ -32,10 +32,13 @@ the default everywhere:
 Paper 26.4.1 builds are published on Paper's downloads API (`fill.papermc.io/v3`); build 88
 (2026-12-23) is the newest, on the BETA channel. It is pinned because unpinned containers take
 the newest build at every start; moving to a newer build is a deliberate step with every 26.4
-suite re-run. The 26.3 pins (Paper build 259, the compose defaults) are unchanged. The 26.4
-containers (`plank-paper-26-4` and `plank-paper-26-4-online`) are recreated by `docker compose
-up` when their version or build changes; remove their data volumes too, so the reference world
-is created by 26.4.1 and not converted from a 26.4 one.
+suite re-run. The 26.3 pins (Paper build 259, the compose defaults) are unchanged. The 26.4.1
+references have names of their own: containers `plank-paper-26-4-1` (port 25570) and
+`plank-paper-26-4-1-online` (port 25571), each with its own compose project and data volume.
+The 26.4 references that an older checkout started on the same host (ports 25568 and 25569)
+are not touched: they keep their world, and the 26.4.1 world is created by 26.4.1 and not
+converted from a 26.4 one. A later change of version or build recreates the containers; remove
+their data volumes then too.
 
 The 26.4 mode serves two protocols: the test client speaks 778 (26.4) or 779 (26.4.1, the
 default of the mode) with `LoginOptions::with_protocol`, and both are covered in process by
