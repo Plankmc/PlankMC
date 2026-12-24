@@ -1471,19 +1471,18 @@ fn clear_or_count_stack(
     amount: i32,
     count_only: bool,
 ) -> i32 {
+    let present = stack.count();
     if stack.is_empty() || !predicate(stack) {
-        return 0;
-    }
-    if count_only {
-        return stack.count();
-    }
-    let count = if amount < 0 {
-        stack.count()
+        0
+    } else if count_only {
+        present
     } else {
-        amount.min(stack.count())
-    };
-    stack.shrink(count);
-    count
+        // A negative amount sets no limit.
+        let limit = if amount < 0 { i32::MAX } else { amount };
+        let taken = present.min(limit);
+        stack.shrink(taken);
+        taken
+    }
 }
 
 /// `AbstractContainerMenu.removed` with Paper's order (the carried stack is cleared before it
