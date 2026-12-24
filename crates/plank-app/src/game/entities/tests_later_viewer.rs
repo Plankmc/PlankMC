@@ -1,0 +1,285 @@
+//! What a player who comes into range later is paired with: a mob's effect values, and that
+//! the players who had the entity get each change once.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_data::GameVersion;
+use plank_game::entity::mob;
+use plank_game::living::effects::{MobEffectInstance, add_effect, effect_id};
+use plank_nbt::{Compound, Tag};
+use plank_ports::testing::MemoryStorage;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{self, EntityDataValue, SetEntityData};
+use plank_types::{GameProfile, Vec3};
+
+use super::super::tests::{Channel, Recorder, pump};
+use super::super::{Inbound, JoinRequest, ServerState};
+use super::tests::{decode, packets, ready};
+
+/// The shared flags' invisible and glowing bits.
+const INVISIBLE: u8 = 1 << 5;
+const GLOWING: u8 = 1 << 6;
+
+/// A server with `Alex` near the mob and `Bob` sent away, out of its tracking range.
+struct Scene {
+    state: ServerState,
+    storage: Arc<MemoryStorage>,
+    channel: Channel,
+    alex: Recorder,
+    bob: Recorder,
+    home: Vec3,
+    /// Where the entity under test goes, in a force-loaded chunk.
+    at: Vec3,
+}
+
+impl Scene {
+    fn new() -> Self {
+        let (mut state, storage, channel, alex) = ready(|_| {});
+        let bob = Recorder::default();
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: 2,
+                profile: GameProfile::offline("Bob"),
+                client_info: None,
+                latency_ms: 0,
+                address: None,
+                sink: Box::new(bob.clone()),
+            }),
+            Instant::now(),
+        );
+        let home = state.players[&1].pos();
+        let at = Vec3::new(home.x + 2.0, home.y, home.z);
+        let mut scene = Self {
+            state,
+            storage,
+            channel,
+            alex,
+            bob,
+            home,
+            at,
+        };
+        scene.ticks(3);
+        scene
+            .state
+            .handle_packet(2, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, z) = (at.x.floor() as i64, at.z.floor() as i64);
+        scene
+            .state
+            .console_command(&format!("forceload add {x} {z}"));
+        scene.send_away("Bob");
+        scene
+    }
+
+    fn ticks(&mut self, count: u32) {
+        for _ in 0..count {
+            pump(&mut self.state, &self.storage, &self.channel);
+            self.state.tick(Instant::now());
+        }
+    }
+
+    fn send_away(&mut self, name: &str) {
+        let Vec3 { x, y, z } = self.home;
+        self.state
+            .console_command(&format!("tp {name} {} {y} {z}", x + 140.0));
+        self.ticks(5);
+    }
+
+    fn bring_back(&mut self, name: &str) {
+        let Vec3 { x, y, z } = self.home;
+        self.state
+            .console_command(&format!("tp {name} {x} {y} {z}"));
+        self.ticks(5);
+    }
+
+    fn clear(&self) {
+        self.alex.0.lock().unwrap().clear();
+        self.bob.0.lock().unwrap().clear();
+    }
+
+    fn summon(&mut self, name: &str, nbt: &Compound) -> i32 {
+        let id = self.state.summon_entity(name, self.at, Some(nbt)).unwrap();
+        self.ticks(5);
+        id
+    }
+
+    fn give(&mut self, id: i32, effect: &str, ambient: bool) {
+        let mut world = self.state.level_blocks();
+        mob::living::with_living(&mut world, id, |living, ctx| {
+            let mut instance = MobEffectInstance::new(effect_id(effect), 6000, 0);
+            instance.ambient = ambient;
+            add_effect(living, ctx, instance);
+        });
+    }
+}
+
+fn pig() -> Compound {
+    Compound::new().with("NoAI", true)
+}
+
+/// The `set_entity_data` packets `recorder` got for the entity `id`, each as its items.
+fn data_packets(recorder: &Recorder, id: i32) -> Vec<Vec<(u8, EntityDataValue)>> {
+    packets(recorder)
+        .iter()
+        .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+        .map(|(_, body)| decode::<SetEntityData>(body))
+        .filter(|data| data.entity_id.0 == id)
+        .map(|data| data.items.into_iter().map(|i| (i.index, i.value)).collect())
+        .collect()
+}
+
+/// Every value `recorder` got for index `index` of the entity `id`, in order.
+fn values(recorder: &Recorder, id: i32, index: u8) -> Vec<EntityDataValue> {
+    data_packets(recorder, id)
+        .into_iter()
+        .flatten()
+        .filter(|(i, _)| *i == index)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// The last value `recorder` holds for the shared flags; the default when never sent.
+fn flags(recorder: &Recorder, id: i32) -> u8 {
+    match values(recorder, id, 0).last() {
+        Some(EntityDataValue::Byte(flags)) => *flags,
+        None => 0,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn particle_count(recorder: &Recorder, id: i32) -> usize {
+    match values(recorder, id, 10).last() {
+        Some(EntityDataValue::Particles(list)) => list.len(),
+        None => 0,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn in_both_versions(test: impl Fn()) {
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, &test);
+    }
+}
+
+/// Invisibility, glowing and their particles given while no player is in range: the first
+/// one to come is paired with them.
+#[test]
+fn effects_given_with_nobody_in_range_are_in_the_pairing() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.send_away("Alex");
+        scene.give(id, "minecraft:invisibility", false);
+        scene.give(id, "minecraft:glowing", false);
+        scene.ticks(3);
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), INVISIBLE | GLOWING);
+        assert_eq!(particle_count(&scene.bob, id), 2);
+        assert!(
+            values(&scene.bob, id, 11).is_empty(),
+            "not ambient: default"
+        );
+    });
+}
+
+/// A player who has the mob gets the change once and nothing when a second one comes; the
+/// second one is paired with every value, the ambience too.
+#[test]
+fn a_second_viewer_is_paired_with_the_effects_the_first_got_once() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.clear();
+        scene.give(id, "minecraft:invisibility", true);
+        scene.ticks(3);
+        assert_eq!(
+            values(&scene.alex, id, 0),
+            [EntityDataValue::Byte(INVISIBLE)]
+        );
+        assert_eq!(values(&scene.alex, id, 10).len(), 1);
+        assert_eq!(
+            values(&scene.alex, id, 11),
+            [EntityDataValue::Boolean(true)]
+        );
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), INVISIBLE);
+        assert_eq!(particle_count(&scene.bob, id), 1);
+        assert_eq!(values(&scene.bob, id, 11), [EntityDataValue::Boolean(true)]);
+        assert!(
+            data_packets(&scene.alex, id).is_empty(),
+            "nothing for Alex: {:?}",
+            data_packets(&scene.alex, id)
+        );
+    });
+}
+
+/// Cleared effects are not in a later pairing. The ambience flag stays as it was
+/// (`removeEffectParticles` empties the list only).
+#[test]
+fn cleared_effects_are_not_in_a_later_pairing() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.give(id, "minecraft:invisibility", true);
+        scene.give(id, "minecraft:glowing", true);
+        scene.ticks(3);
+        scene.clear();
+        scene
+            .state
+            .console_command("effect clear @e[type=minecraft:pig]");
+        scene.ticks(3);
+        assert_eq!(values(&scene.alex, id, 0), [EntityDataValue::Byte(0)]);
+        assert_eq!(
+            values(&scene.alex, id, 10),
+            [EntityDataValue::Particles(Vec::new())]
+        );
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), 0);
+        assert!(values(&scene.bob, id, 10).is_empty());
+        assert_eq!(values(&scene.bob, id, 11), [EntityDataValue::Boolean(true)]);
+    });
+}
+
+/// A mob loaded with a saved effect (a new tracker): the player in range gets the values, and
+/// a later one is paired with them.
+#[test]
+fn a_loaded_mobs_effects_reach_both_viewers() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        scene.clear();
+        let effect = Compound::new()
+            .with("id", "minecraft:invisibility")
+            .with("duration", 6000);
+        let id = scene.summon(
+            "minecraft:pig",
+            &pig().with("active_effects", Tag::List(vec![Tag::Compound(effect)])),
+        );
+        assert_eq!(flags(&scene.alex, id), INVISIBLE);
+        assert_eq!(particle_count(&scene.alex, id), 1);
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), INVISIBLE);
+        assert_eq!(particle_count(&scene.bob, id), 1);
+    });
+}
+
+/// The entity's own glowing tag outlives the effects' flag update (`isCurrentlyGlowing`).
+#[test]
+fn a_glowing_tag_stays_glowing() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        scene.clear();
+        let id = scene.summon("minecraft:pig", &pig().with("Glowing", true));
+        assert_eq!(flags(&scene.alex, id), GLOWING);
+        scene.give(id, "minecraft:speed", false);
+        scene.ticks(3);
+        assert_eq!(flags(&scene.alex, id), GLOWING);
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), GLOWING);
+    });
+}
