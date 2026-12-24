@@ -19,10 +19,11 @@
 use anyhow::{Result, bail};
 use plank_testkit::comparison_rules::sound_shape;
 use plank_testkit::harness::ensure_paper_26_4;
-use plank_testkit::tick_cases::TickSetup;
+use plank_testkit::tick_cases::{Kind, TickSetup};
 
 use crate::differential_mobs::{
-    Body, Lab, Style, differential_with, mask, setup, uuid_ints, without_pickup,
+    ALPHA, Body, Lab, Style, diff, differential_with, mask, run_with_names, setup, uuid_ints,
+    without_pickup,
 };
 
 /// The targets: the entity, where its lane puts it and its saved keys. The stone behind the
@@ -92,7 +93,7 @@ async fn shots(lab: &mut Lab<'_>, projectile: &str) -> Result<()> {
         lab.summon(
             &format!("shot{index}"),
             projectile,
-            [10.5, y, 8.5],
+            [10.2, y, 8.5],
             "{Motion:[1.0d,0.0d,0.0d],NoGravity:1b,Tags:[\"p\"]}",
         )
         .await?;
@@ -138,8 +139,75 @@ fn versioned(mut setup: TickSetup, version: plank_data::GameVersion) -> TickSetu
     setup
 }
 
+/// Two differences that predate what this file compares, each an Open row of
+/// `docs/known-differences.md`. Both are pinned exactly: a run fails when either side changes.
+///
+/// * Paper sends a summoned armor stand's `movement_speed` after its first tick, Plank does
+///   not.
+/// * `data get` of a key a summoned boat or minecart was not given: Paper answers the
+///   default, Plank finds nothing.
+fn apply_pins(paper: &mut Vec<String>, plank: &mut [String], vehicles_left: usize) {
+    let stand_speed = |line: &String| {
+        line.starts_with("  attributes E") && line.ends_with(" [movement_speed=0.7 []]")
+    };
+    assert_eq!(
+        paper.iter().filter(|l| stand_speed(l)).count(),
+        1,
+        "Paper's stand"
+    );
+    assert_eq!(
+        plank.iter().filter(|l| stand_speed(l)).count(),
+        0,
+        "Plank's stand"
+    );
+    paper.retain(|line| !stand_speed(line));
+
+    // The boat's lane comes before the minecart's.
+    let mut names = ["Oak Boat", "Minecart"].into_iter().take(vehicles_left);
+    let missing = "Found no elements matching Invulnerable";
+    for line in plank.iter_mut().filter(|l| l.contains(missing)) {
+        let name = names.next().expect("a third vehicle");
+        *line = line.replace(
+            missing,
+            &format!("{name} has the following entity data: 0b"),
+        );
+    }
+    assert_eq!(names.next(), None, "Plank's boat and minecart");
+}
+
+/// [`differential_with`] with [`apply_pins`] between the two traces and their comparison.
 fn run(test: &str, version: plank_data::GameVersion, body: Body) {
-    differential_with(&versioned(setup(), version), test, body);
+    let setup = versioned(setup(), version);
+    let (mut paper, mut plank) = std::thread::scope(|scope| {
+        let plank = scope.spawn(|| run_with_names(&setup, Kind::Plank, body, None, &[ALPHA]));
+        let paper = run_with_names(&setup, Kind::Paper, body, None, &[ALPHA]);
+        (
+            paper,
+            plank
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+        )
+    });
+    // A trident breaks a boat or a minecart at once, an arrow or a snowball leaves them.
+    let vehicles_left = if test.contains("trident") { 0 } else { 2 };
+    apply_pins(&mut paper, &mut plank, vehicles_left);
+    let problems = diff(&paper, &plank);
+    println!(
+        "{test}: Paper {} lines, Plank {} lines",
+        paper.len(),
+        plank.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences (first 40)\n{}",
+        problems.len(),
+        problems
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
 }
 
 /// The fight's dragon held hovering with a crystal beside it, and an arrow of Alpha's at the
