@@ -1592,15 +1592,18 @@ fn drop_spawn(line: &str) -> Option<(&str, [&str; 3], &str)> {
 /// stack, `LivingEntity.createItemStackToDrop`); their height stays compared, and so does the
 /// spawn at [`DROPPED_AT`].
 fn without_drawn_drop_places(row: &str) -> String {
-    row.split(" | ")
+    let mut lines: Vec<String> = row
+        .split(" | ")
         .map(|line| match drop_spawn(line) {
             Some((entity, [x, y, z], rest)) if format!("({x}, {y}, {z})") != DROPPED_AT => {
                 format!("{entity} type 74 at (~, {y}, ~){rest}")
             }
             _ => line.to_owned(),
         })
-        .collect::<Vec<_>>()
-        .join(" | ")
+        .collect();
+    // The row is a sorted set of lines, sorted before the places were hidden.
+    lines.sort();
+    lines.join(" | ")
 }
 
 /// How often `row` spawns each of the two drops.
@@ -1634,6 +1637,21 @@ fn only_x_and_z_of_drops_sent_again_are_hidden() {
         )
     );
     assert_eq!(drop_spawns(&row), SENT_TWICE);
+    // A second spawn whose drawn x sorts before the first spawn's reads the same as one that
+    // sorts after it.
+    let spawns = |x: &str| {
+        let mut lines = [
+            format!("add_entity E1 type 74 at {DROPPED_AT}"),
+            format!("add_entity E1 type 74 at ({x}, -60.00, 20.50)"),
+        ];
+        lines.sort();
+        lines.join(" | ")
+    };
+    assert_ne!(spawns("20.44"), spawns("20.58"));
+    assert_eq!(
+        without_drawn_drop_places(&spawns("20.44")),
+        without_drawn_drop_places(&spawns("20.58"))
+    );
     // A drop that is not sent again shows.
     let once = format!("{first} | add_entity E2 type 74 at {DROPPED_AT}");
     assert_eq!(drop_spawns(&once), "E1: 1, E2: 1");
