@@ -48,6 +48,9 @@ fn run(kind: Kind, version: GameVersion, script: Script) -> Report {
 }
 
 fn differential(version: GameVersion, script: Script) {
+    if version == GameVersion::V26_4 {
+        plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    }
     let (paper, plank) = side_by_side(
         |_started| run(Kind::Paper, version, script),
         || run(Kind::Plank, version, script),
