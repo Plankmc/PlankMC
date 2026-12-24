@@ -52,6 +52,61 @@ fn line(l: &str) -> Option<String> {
     Some(without_random_pitch(&l).to_owned())
 }
 
+/// The mobs a bucket pours out, whose yaw is drawn (`EntityType.create`).
+const BUCKET_MOBS: [&str; 3] = ["cod", "axolotl", "tadpole"];
+
+/// The pouring block's acknowledgement.
+const ACK: &str = "  other minecraft:block_changed_ack";
+
+/// Puts Alpha's `attribute` line before the block acknowledgement where the two stand
+/// exchanged, so that the pair compares without its order. The order is one of wall time: the
+/// acknowledgement goes out with the connection's next tick after the click, the attributes
+/// (the damaged tool's modifiers applied again) with the player's next tracker pass, and
+/// which of the two comes first depends on where in a frozen server's tick the click
+/// arrives.
+fn without_ack_order(lines: &mut [String], attribute: &str) {
+    let attribute = format!("  {attribute}");
+    for i in 1..lines.len() {
+        if lines[i - 1] == ACK && lines[i] == attribute {
+            lines.swap(i - 1, i);
+        }
+    }
+}
+
+/// The tools whose use sends both, and the attribute line each sends.
+const TOOL_ATTRIBUTES: [(&str, &str); 3] = [
+    (
+        "iron_axe",
+        "attributes @Alpha [attack_speed=4 [minecraft:base_attack_speed:-3.0999999046325684:0]]",
+    ),
+    (
+        "iron_hoe",
+        "attributes @Alpha [attack_speed=4 [minecraft:base_attack_speed:-1:0]]",
+    ),
+    (
+        "iron_shovel",
+        "attributes @Alpha [attack_speed=4 [minecraft:base_attack_speed:-3:0]]",
+    ),
+];
+
+#[test]
+fn only_the_tool_attribute_and_the_acknowledgement_compare_without_order() {
+    let attribute = TOOL_ATTRIBUTES[0].1;
+    let line = format!("  {attribute}");
+    let other = "  block_update (1, 2, 3) air".to_owned();
+    let mut lines = vec![other.clone(), ACK.to_owned(), line.clone()];
+    without_ack_order(&mut lines, attribute);
+    assert_eq!(lines, [other.clone(), line.clone(), ACK.to_owned()]);
+    // Another line between the two, or another attribute, keeps its place.
+    let kept = vec![ACK.to_owned(), other.clone(), line];
+    let mut lines = kept.clone();
+    without_ack_order(&mut lines, attribute);
+    assert_eq!(lines, kept);
+    let mut lines = vec![ACK.to_owned(), format!("  {}", TOOL_ATTRIBUTES[1].1)];
+    without_ack_order(&mut lines, attribute);
+    assert_eq!(lines[0], ACK);
+}
+
 /// [`line`] for a fish poured from its bucket: its AI draws its first swim at once, so the
 /// splash it makes has a drawn volume, and `finalizeSpawn` draws its left hand (entry 15,
 /// the mob flags).
@@ -61,6 +116,13 @@ fn fish_line(l: &str) -> Option<String> {
     }
     if l.starts_with("entity_data ") {
         return line(&without_data_entry(l, "15"));
+    }
+    if l.starts_with("add_entity ")
+        && l.split(' ')
+            .nth(2)
+            .is_some_and(|kind| BUCKET_MOBS.contains(&kind))
+    {
+        return line(l).map(|l| crate::differential_spawning::drawn_yaw(&l, false));
     }
     line(l)
 }
@@ -281,7 +343,11 @@ async fn items(lab: &mut Lab<'_>) -> Result<()> {
         hold(lab, item).await?;
         use_on(lab, item, target, UP).await?;
         lab.cmd("setblock 10 -60 8 minecraft:air").await?;
+        let start = lab.out.len();
         from = part(lab, item, from).await?;
+        if let Some((_, attribute)) = TOOL_ATTRIBUTES.iter().find(|(tool, _)| *tool == item) {
+            without_ack_order(&mut lab.out[start..], attribute);
+        }
     }
     Ok(())
 }

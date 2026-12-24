@@ -2536,9 +2536,13 @@ async fn freeze_and_chunks_script(server: &TickServer) -> Result<Report> {
             .collect()
     });
     put_kept(&mut s, "unloaded", &saved);
-    // Back: the chunk loads again and its entities tick on from the saved state.
+    // Back: the chunk loads again and its entities tick on from the saved state. A server
+    // that loads them anew spawns them under new ids: the spawns are followed, though not
+    // compared, so that the reloaded TNT is still known as TNT (its fuse is no event).
+    let back = s.begin();
     build(&mut s, &["tp Alpha 124.5 -60 124.5 0 0".to_owned()]).await?;
     s.settle_chunks(CHUNK_QUIET).await?;
+    s.end_unreported(&back).await?;
     let reloaded = s.saved_entity_list(&[FAR_CHUNK]).await?;
     put_kept(&mut s, "reloaded", &reloaded);
     // How long the chunk kept ticking after Alpha left depends on wall time: the clocks are
