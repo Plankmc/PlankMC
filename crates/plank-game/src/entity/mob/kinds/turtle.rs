@@ -468,30 +468,36 @@ pub fn move_control(cx: &mut MobCtx<'_>, moves: &mut MoveControl, nav_done: bool
 /// when home is farther than 16 and a baby's thirds, all with floors; on ground the speed
 /// halves with a floor.
 pub fn update_speed(cx: &mut MobCtx<'_>) {
-    let in_water = in_water(cx);
-    let on_ground = cx.base().on_ground;
-    let home = data(cx).map(|turtle| turtle.home_pos);
-    let pos = cx.base().pos;
-    let baby = cx.mob().is_baby();
-    if in_water {
-        // `setDeltaMovement(getDeltaMovement().add(0, 0.005, 0))`.
+    let mut speed = cx.mob().mob.body.speed;
+    if in_water(cx) {
         cx.base_mut().motion.y += 0.005;
+        speed = swim_speed(cx, speed);
+    } else if cx.base().on_ground {
+        speed = slowed(speed, 2.0, 0.06);
     }
+    // The forward input follows the speed, changed or not.
     let body = &mut cx.mob_mut().mob.body;
-    let mut speed = body.speed;
-    if in_water {
-        if home.is_none_or(|home| !closer(home, pos, 16.0)) {
-            speed = (speed / 2.0).max(0.08);
-        }
-        if baby {
-            speed = (speed / 3.0).max(0.06);
-        }
-    } else if on_ground {
-        speed = (speed / 2.0).max(0.06);
-    }
     body.speed = speed;
-    // `Mob.setSpeed` also sets `zza`.
     body.zza = speed;
+}
+
+/// What is left of `speed` for a swimming turtle: it dawdles far from home, and a baby is
+/// slower still. The two slowdowns stack in that order, each with its own floor.
+fn swim_speed(cx: &MobCtx<'_>, mut speed: f32) -> f32 {
+    let at = cx.base().pos;
+    let near_home = data(cx).is_some_and(|turtle| closer(turtle.home_pos, at, 16.0));
+    if !near_home {
+        speed = slowed(speed, 2.0, 0.08);
+    }
+    if cx.mob().is_baby() {
+        speed = slowed(speed, 3.0, 0.06);
+    }
+    speed
+}
+
+/// `speed` cut to one part in `parts`, but never below `floor`.
+fn slowed(speed: f32, parts: f32, floor: f32) -> f32 {
+    (speed / parts).max(floor)
 }
 
 /// `BlockPos.closerToCenterThan(Vec3, double)`.
