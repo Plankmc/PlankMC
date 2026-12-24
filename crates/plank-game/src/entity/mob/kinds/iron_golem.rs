@@ -686,30 +686,32 @@ impl MoveTowardsTargetGoal {
 
     /// `canUse`: a target within `within`, and a random position towards it.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        // The target is remembered even when the rest refuses.
         self.target = cx.mob.target();
-        let Some(target) = self.target else {
+        let Some(quarry) = self.target.and_then(|held| cx.mob.living(held)) else {
             return false;
         };
-        let Some(facts) = cx.mob.living(target) else {
-            return false;
-        };
-        let distance = facts.pos.distance_squared(cx.mob.base().pos);
-        if distance > f64::from(self.within) * f64::from(self.within) {
+        if quarry.pos.distance_squared(cx.mob.base().pos) > self.reach_sqr() {
             return false;
         }
-        let towards = facts.pos;
-        let Some(pos) = random_pos::default_pos_towards(
+        // Drawn only for a target in range; a failed search leaves the old destination.
+        let step = random_pos::default_pos_towards(
             cx.mob,
             &*cx.nav,
             16,
             7,
-            towards,
+            quarry.pos,
             std::f64::consts::FRAC_PI_2,
-        ) else {
-            return false;
-        };
-        self.wanted = pos;
-        true
+        );
+        if let Some(destination) = step {
+            self.wanted = destination;
+        }
+        step.is_some()
+    }
+
+    /// `within`, squared in double width for the distance tests.
+    fn reach_sqr(&self) -> f64 {
+        f64::from(self.within) * f64::from(self.within)
     }
 
     /// `canContinueToUse`: the navigation runs, the target lives and is still near.
@@ -723,9 +725,7 @@ impl MoveTowardsTargetGoal {
         let Some(facts) = cx.mob.living(target) else {
             return false;
         };
-        facts.alive
-            && facts.pos.distance_squared(cx.mob.base().pos)
-                < f64::from(self.within) * f64::from(self.within)
+        facts.alive && facts.pos.distance_squared(cx.mob.base().pos) < self.reach_sqr()
     }
 
     /// `start`: navigate to the wanted position.
