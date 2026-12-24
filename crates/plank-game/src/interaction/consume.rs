@@ -125,13 +125,12 @@ pub fn start_consuming(
     if !can_consume(state, stack, invulnerable) {
         return ConsumeStart::Refused;
     }
-    let ticks = consume_ticks(consumable);
-    if ticks > 0 {
-        state.use_state.start(hand, stack.clone(), ticks);
-        ConsumeStart::Started(ticks)
-    } else {
-        ConsumeStart::Instant
+    let duration = consume_ticks(consumable);
+    if duration <= 0 {
+        return ConsumeStart::Instant;
     }
+    state.use_state.start(hand, stack.clone(), duration);
+    ConsumeStart::Started(duration)
 }
 
 /// `Consumable.shouldEmitParticlesAndSounds(remaining)`.
