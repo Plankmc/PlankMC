@@ -178,6 +178,31 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     },
     KnownCombat {
         test: "combat_mace",
+        label: "wind burst smash on*",
+        fix: Fix::Varies("r 3.5 blocks"),
+        why: WIND_BURST_BLOCKS,
+    },
+    // No smash on a boat: the attacker keeps the motion it fell with.
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on oak_boat*",
+        fix: Fix::Varies("motion Attacker (0,"),
+        why: FALL_TICKS,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::PaperOnlyContaining("motion armor_stand ("),
+        why: STAND_NOT_PUSHED,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("sound block.grass.step neutral")),
+        why: STAND_NOT_PUSHED,
+    },
+    KnownCombat {
+        test: "combat_mace",
         label: "smash 3 victim in the air*",
         fix: Fix::Varies("motion Victim (0,"),
         why: FALL_TICKS,
@@ -225,6 +250,7 @@ const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has nei
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
+const STAND_NOT_PUSHED: &str = "plank bug, known differences: a Wind Burst pushes an armor stand, which then moves and steps; Plank pushes no stand by an explosion";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
 
 // =============================================================================================
@@ -1293,6 +1319,14 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // The same mace on what is neither player nor mob: the burst on both, and on the armor
     // stand, which is living, the smash too. No drops: theirs fly off at random.
     command(s, r, "gamerule entity_drops false").await?;
+    // The official server still owes the Attacker the dust of an earlier smash on the ground
+    // at its next landing with a fall, which a boat hit leaves; Plank has no such dust (known
+    // differences). Land once outside the record.
+    s.place(A, [0.5, GROUND + 2.0, 0.5], -90.0, 0.0).await?;
+    let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 2.0, GROUND);
+    steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
+    s.act("land the owed dust", &steps).await?;
+    heal_ticks(s, &[A], 40).await?;
     for kind in ["oak_boat", "armor_stand"] {
         s.act(
             &format!("summon {kind}"),
