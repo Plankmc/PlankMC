@@ -570,28 +570,36 @@ impl<'a> Lab<'a> {
         self.records_of_section(from, style, map);
     }
 
-    /// [`Self::section`] with the records `from` and `from + 1` as one, their tick delimiters
-    /// left out: for an action whose packets the settle may cut off before the next tick's.
-    pub(crate) fn section_joining_first(
+    /// [`Self::section`] where the lines `either` accepts may stand in record `from` or in
+    /// `from + 1`: they are written as one list after the two records, in the order received.
+    /// Every other line stays in its own record.
+    pub(crate) fn section_first_two_sharing(
         &mut self,
         title: &str,
         from: usize,
         style: Style,
         map: &dyn Fn(&str) -> Option<String>,
+        either: &dyn Fn(&str) -> bool,
     ) {
         self.out.push(format!("## {title}"));
-        let both = [from, from + 1];
-        let label = both.map(|i| self.s.records()[i].label.clone()).join(" + ");
-        self.out.push(format!("[{label}]"));
-        for index in both {
-            let lines: Vec<String> = self
+        let mut shared = Vec::new();
+        for index in [from, from + 1] {
+            let label = self.s.records()[index].label.clone();
+            let (moving, own): (Vec<String>, Vec<String>) = self
                 .record_lines(index, style)
                 .iter()
                 .filter_map(|l| map(l))
-                .filter(|l| l != "~tick~")
-                .collect();
-            self.out.extend(lines.into_iter().map(|l| format!("  {l}")));
+                .partition(|l| either(l));
+            shared.extend(moving);
+            if own.iter().all(|l| l == "~tick~") {
+                continue;
+            }
+            self.out.push(format!("[{label}]"));
+            self.out.extend(own.into_iter().map(|l| format!("  {l}")));
         }
+        self.out.push("[either of the two]".to_owned());
+        self.out
+            .extend(shared.into_iter().map(|l| format!("  {l}")));
         self.records_of_section(from + 2, style, map);
     }
 

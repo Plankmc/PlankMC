@@ -230,6 +230,18 @@ fn hit_death_ghast() {
     });
 }
 
+/// The lines of a kill that were seen both in the attack's record and in "death 1": the
+/// action's record ends after a quiet spell of real time. The death event and the attack's
+/// sound are sent by the attack's handling itself, so the official server sends them in the
+/// kill's tick; the pose with health 0 and the `max_health` attribute go out with the next
+/// pass of the entity tracker.
+fn kill_or_first_death_tick(l: &str) -> bool {
+    (l.starts_with("entity_event ") && l.ends_with(" 3"))
+        || l.starts_with("sound entity.player.attack.")
+        || (l.starts_with("entity_data ") && l.contains("6=pose 7"))
+        || (l.starts_with("attributes ") && l.contains("max_health="))
+}
+
 async fn hits(lab: &mut Lab<'_>, victims: &[(&str, &str)]) -> Result<()> {
     preamble(lab).await?;
     for &(kind, extra) in victims {
@@ -253,13 +265,12 @@ async fn hits(lab: &mut Lab<'_>, victims: &[(&str, &str)]) -> Result<()> {
             lab.steps(&format!("death {i}"), 1).await?;
         }
         let seen = std::cell::RefCell::new(std::collections::HashSet::new());
-        // The kill's own packets and the first death tick's are one record: the action's
-        // settle ends after a quiet spell of real time, so where one stops is the clock's.
-        lab.section_joining_first(
+        lab.section_first_two_sharing(
             &format!("{kind}: killing hit and death"),
             from,
             Style::QUIET,
             &|l| hit_line(l, &v, &seen),
+            &kill_or_first_death_tick,
         );
         clear_victims(lab).await?;
         lab.steps("clear", 2).await?;
