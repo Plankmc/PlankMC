@@ -378,7 +378,7 @@ pub fn random_tick(
         mob.mob.aware = false;
     }
     // `entity.setPortalCooldown()`: a mob's dimension changing delay.
-    entity.base.portal_cooldown = process::dimension_changing_delay(false);
+    entity.base.portal_cooldown = process::dimension_changing_delay(world.as_dyn(), &entity);
     crate::entity::mob::spawn::add_mob(world, entity, crate::hooks::SpawnReason::NetherPortal);
 }
 
