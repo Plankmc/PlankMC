@@ -858,6 +858,36 @@ mod tests {
         })
     }
 
+    /// The resolver's profile fetch asks for the secure profile: the session
+    /// service signs the properties only when asked with `unsigned=false`.
+    #[test]
+    fn a_fetched_profile_asks_for_and_keeps_the_signature() {
+        let target = FakeServer::start(|request| {
+            if request.parameter("unsigned") == Some("false") {
+                FakeResponse::json(PROFILE)
+            } else {
+                FakeResponse::json(
+                    r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch",
+                        "properties":[{"name":"textures","value":"dGV4dHVyZXM="}]}"#,
+                )
+            }
+        });
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(settings(&discovery));
+        let id = Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid");
+
+        let profile = client.fetch_by_id(id).expect("a profile");
+
+        assert_eq!(profile.properties[0].signature.as_deref(), Some("c2ln"));
+        let requests = target.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].path,
+            "/session/profile/069a79f444e94726a5befca90e38aaf5"
+        );
+        assert_eq!(requests[0].query, "unsigned=false");
+    }
+
     #[test]
     fn maps_a_200_profile_and_its_properties() {
         let target = profile_server(PROFILE);
