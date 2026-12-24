@@ -7,6 +7,7 @@ use plank_game::entity::ai::brain::memory::{MemoryId, MemoryValue, NearestVisibl
 use plank_game::entity::{EntityKind, EntityRef, RemovalReason};
 use plank_game::hooks::HookId;
 use plank_game::hooks::recording::{Answer, RecordingHooks};
+use plank_game::world::BlockWorld;
 use plank_game::world::game_event::GameEvent;
 use plank_game::world::memory::GameEventPost;
 use plank_items::components::equippable::EquipmentSlot;
@@ -533,4 +534,51 @@ fn a_spawn_egg_comes_before_the_leash() {
     scene.click(cow, false);
     assert!(scene.leashed(cow), "the leash stays");
     scene.assert_one(GameEvent::ENTITY_INTERACT, at, "the egg");
+}
+
+/// Mining a block the piglins guard angers the ones near the digger.
+#[test]
+fn mining_a_guarded_block_angers_the_piglins() {
+    let mut scene = Scene::new();
+    #[allow(clippy::cast_possible_truncation)]
+    let chest = plank_types::BlockPos::new(
+        scene.feet.x.floor() as i32,
+        scene.feet.y.floor() as i32,
+        scene.feet.z.floor() as i32 + 2,
+    );
+    let block = plank_data::blocks::default_state("minecraft:chest").expect("chest");
+    assert!(scene.state.level_blocks().set_block_default(
+        chest,
+        block,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    let beside = Vec3::new(scene.feet.x + 2.0, scene.feet.y, scene.feet.z);
+    let piglin = scene
+        .state
+        .summon_entity("minecraft:piglin", beside, None)
+        .expect("piglin");
+    scene.sees_alex(piglin);
+    let dig = |scene: &mut Scene, action, sequence| {
+        scene.state.handle_packet(
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action,
+                pos: chest,
+                face: 1,
+                sequence: VarInt(sequence),
+            }),
+        );
+    };
+    dig(&mut scene, play::PlayerActionKind::StartDestroyBlock, 1);
+    scene.state.started = scene
+        .state
+        .started
+        .checked_sub(std::time::Duration::from_secs(60))
+        .expect("clock");
+    scene.state.tick(Instant::now());
+    scene.sees_alex(piglin);
+    assert!(!scene.brain(piglin).memories.has(MemoryId::AngryAt));
+    dig(&mut scene, play::PlayerActionKind::StopDestroyBlock, 2);
+    assert_eq!(scene.state.level_blocks().state(chest), 0, "broken");
+    assert!(scene.brain(piglin).memories.has(MemoryId::AngryAt));
 }

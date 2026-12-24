@@ -887,3 +887,24 @@ fn a_dead_or_sleeping_player_cannot_act() {
         assert_eq!(state.players[&1].pos(), before, "asleep {asleep}");
     }
 }
+
+/// `Block.playerWillDestroy` sees the digger: a creative break of unstable TNT does not
+/// prime it.
+#[test]
+fn the_dig_view_knows_the_digger() {
+    let (mut state, _storage, _channel, _recorder, target) = setup(|_| {});
+    set_mode(&mut state, 1, GameMode::Creative);
+    let tnt = plank_data::blocks::default_state("minecraft:tnt").unwrap();
+    let unstable = plank_game::blocks::families::state::with_bool(tnt, "unstable", true);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, unstable, UpdateFlags::ALL)
+    );
+    dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
+    assert_eq!(state.level_blocks().state(target), 0, "broken");
+    assert!(
+        state.block_changes.context.entities.is_empty(),
+        "nothing primed"
+    );
+}

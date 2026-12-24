@@ -13,7 +13,7 @@ use tracing::debug;
 
 use super::super::ServerState;
 use super::super::broadcast::block_entity_packet;
-use super::blocks;
+use super::dig_blocks;
 use super::limits::check_sequence;
 
 impl ServerState {
@@ -38,22 +38,14 @@ impl ServerState {
         let Some(digger) = self.digger_of(connection, &main_hand) else {
             return;
         };
-        let game_time = self.game_time();
         let mut dig = self
             .interaction
             .digs
             .remove(&connection)
             .unwrap_or_else(|| DigState::new(now_tick));
         let outcome = {
-            let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
-            dig.handle(
-                &mut view,
-                &mut self.interaction.random,
-                &digger,
-                action,
-                pos,
-                face,
-            )
+            let (mut view, random) = dig_blocks(self);
+            dig.handle(&mut view, random, &digger, action, pos, face)
         };
         self.interaction.digs.insert(connection, dig);
         self.apply_debug_stick(
@@ -86,10 +78,9 @@ impl ServerState {
         let Some(digger) = self.digger_of(connection, &main_hand) else {
             return;
         };
-        let game_time = self.game_time();
         let outcome = {
-            let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
-            dig.tick(&mut view, &mut self.interaction.random, &digger, now_tick)
+            let (mut view, random) = dig_blocks(self);
+            dig.tick(&mut view, random, &digger, now_tick)
         };
         self.interaction.digs.insert(connection, dig);
         self.apply_debug_stick(
