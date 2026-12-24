@@ -206,7 +206,7 @@ mod tests {
         });
         assert_eq!(
             stored,
-            [[5023, 5023], [5136, 5136]],
+            [[5023, 5023], [5141, 5141]],
             "(statistics, advancements) in 26.3 and 26.4"
         );
     }

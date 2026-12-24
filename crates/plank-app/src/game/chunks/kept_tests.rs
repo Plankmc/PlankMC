@@ -496,7 +496,7 @@ fn upgraded_chunk_26_4(pos: ChunkPos) -> Compound {
     if let Some(record) = root.remove("below_zero_retrogen") {
         root.insert("retrogen", record);
     }
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     if let Some(Tag::List(sections)) = root.get_mut("sections")
         && let Some(Tag::Compound(section)) = sections
             .iter_mut()
@@ -570,7 +570,7 @@ fn a_full_chunk_with_64_cell_biomes_survives_autosave_and_stop() {
 /// The POI record of that chunk, at the 26.4 data version.
 fn upgraded_poi_26_4(pos: ChunkPos) -> Compound {
     let mut root = upgraded_poi(pos);
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     root
 }
 
@@ -1121,6 +1121,93 @@ fn a_26_4_retrogen_runs_the_biomes_step_and_saves_full() {
     assert_eq!(biomes.long_array("data").map(<[_]>::len), Some(64));
 }
 
+/// Runs a stored 26.4 record that owes its biomes step through the chunk manager, as the app
+/// does after the 26.3 upgrade, and returns the finished chunk's final heightmaps (the chunk is
+/// all air, so every column of every final kind must be 0 once they are computed again).
+fn finished_final_heightmaps(record: &Compound) -> Vec<(plank_world::HeightmapKind, Vec<u16>)> {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let pos = ChunkPos::new(0, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let opened = open(&dir);
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, record).unwrap();
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, pos, now);
+    run_until_with_generator(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        |chunks, _| chunks.holders.values().all(ChunkHolder::is_ready),
+    );
+    let chunk = chunks.get(pos).unwrap();
+    assert!(chunk.carried().root().get("retrogen").is_none());
+    let maps = plank_world::HeightmapKind::FINAL
+        .iter()
+        .map(|kind| {
+            let map = chunk.heightmaps().get(*kind).expect("a final heightmap");
+            (
+                *kind,
+                (0..256)
+                    .map(|i| u16::try_from(map.get(i)).unwrap())
+                    .collect(),
+            )
+        })
+        .collect();
+    storage.shutdown();
+    maps
+}
+
+/// The 26.3 conversion turns a full chunk into `noise_biomes` plus a retrogen record that the
+/// app finishes. Whatever heightmaps the record holds (none, which is what the upgrade leaves,
+/// or deliberately wrong ones in a record stamped 5136), the finished chunk has all four final
+/// heightmaps equal to freshly computed ones.
+#[test]
+fn a_converted_chunk_finishes_with_freshly_computed_heightmaps() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pos = ChunkPos::new(0, 0);
+    let wrong = |root: &mut Compound| {
+        let mut maps = Compound::new();
+        for name in [
+            "WORLD_SURFACE",
+            "OCEAN_FLOOR",
+            "MOTION_BLOCKING",
+            "MOTION_BLOCKING_NO_LEAVES",
+        ] {
+            maps.insert(name, Tag::LongArray(vec![-1; 37]));
+        }
+        root.insert("Heightmaps", maps);
+    };
+    // The upgrade's own output: wrong maps cleared, stamped 5141.
+    let mut converted = retrogen_ready_chunk(pos);
+    wrong(&mut converted);
+    plank_anvil::upgrade::clear_heightmaps(&mut converted);
+    converted.insert("DataVersion", 5141i32);
+    // A record without the compound at all.
+    let mut bare = retrogen_ready_chunk(pos);
+    bare.remove("Heightmaps");
+    bare.insert("DataVersion", 5141i32);
+    // A lazily upgraded 26.4 record that still holds wrong maps.
+    let mut lazy = retrogen_ready_chunk(pos);
+    wrong(&mut lazy);
+    lazy.insert("DataVersion", 5136i32);
+    for (name, record) in [("converted", converted), ("bare", bare), ("lazy", lazy)] {
+        for (kind, columns) in finished_final_heightmaps(&record) {
+            assert!(
+                columns.iter().all(|&value| value == 0),
+                "{name} {kind:?}: {columns:?}"
+            );
+        }
+    }
+}
+
 /// The same chunk beside a generator that cannot run the step: it waits, autosaves and the
 /// server stops, and the stored record is unchanged (no half done chunk).
 #[test]
@@ -1422,4 +1509,335 @@ fn a_retrogen_generation_counts_only_on_the_tick_thread_path() {
     };
     assert_eq!(count(false), 1, "the tick-thread biomes step is counted");
     assert_eq!(count(true), 0, "the worker path counts no generation");
+}
+
+// --- a 26.3 world upgraded with chunks that were still being generated ------------------------
+
+/// Every status a 26.3 world stores, in generation order, and whether the stored blocks of
+/// such a chunk are its content (`light` and later) or what generation had written so far.
+const STATUSES_26_3: [(&str, bool); 10] = [
+    ("minecraft:empty", false),
+    ("minecraft:structure_starts", false),
+    ("minecraft:structure_references", false),
+    ("minecraft:biomes", false),
+    ("minecraft:terrain", false),
+    ("minecraft:features", false),
+    ("minecraft:initialize_light", false),
+    ("minecraft:light", true),
+    ("minecraft:spawn", true),
+    ("minecraft:full", true),
+];
+
+/// Where the chunk of the status at `index` is stored.
+fn status_pos(index: usize) -> ChunkPos {
+    let index = i32::try_from(index).unwrap();
+    ChunkPos::new(index % 5 - 2, index / 5 - 1)
+}
+
+/// A 26.3 chunk record at `status`: diamond blocks in the lowest section, an inhabited time,
+/// structure references and, below `full`, a generated entity and a point of interest.
+fn chunk_26_3(pos: ChunkPos, status: &str) -> Compound {
+    let section = Compound::new()
+        .with("Y", -4i8)
+        .with(
+            "block_states",
+            Compound::new().with(
+                "palette",
+                Tag::List(vec![Tag::from("minecraft:diamond_block")]),
+            ),
+        )
+        .with(
+            "biomes",
+            Compound::new().with("palette", Tag::List(vec![Tag::from("minecraft:plains")])),
+        );
+    let references = Compound::new().with("minecraft:village_plains", Tag::LongArray(vec![0x1234]));
+    let mut root = Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("xPos", pos.x)
+        .with("yPos", -4i32)
+        .with("zPos", pos.z)
+        .with("Status", status)
+        .with("InhabitedTime", 42i64)
+        .with("LastUpdate", 1i64)
+        .with("sections", Tag::List(vec![Tag::Compound(section)]))
+        .with(
+            "structures",
+            Compound::new()
+                .with("starts", Compound::new())
+                .with("References", references),
+        );
+    if status != "minecraft:full" {
+        root.insert(
+            "entities",
+            Tag::List(vec![Tag::Compound(stored_stand_of(
+                pos,
+                pos.x + 2 + 8 * (pos.z + 1),
+            ))]),
+        );
+    }
+    root
+}
+
+/// The armor stand of [`stored_stand_named`], alone.
+fn stored_stand_of(pos: ChunkPos, last: i32) -> Compound {
+    let record = stored_stand_named(pos, last);
+    record.list("Entities").unwrap()[0]
+        .as_compound()
+        .unwrap()
+        .clone()
+}
+
+/// The upgraded chunk of every status takes a block and keeps it over an unload and a
+/// reload, as the same chunk does in 26.3 mode: no chunk of the upgraded world is served
+/// from memory only.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one world through upgrade, edit and reload"
+)]
+fn chunks_still_being_generated_are_saved_after_the_upgrade() {
+    use plank_data::GameVersion;
+
+    plank_data::game_data::install(GameVersion::V26_4);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    drop(open(&dir));
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    let poi = region.parent().unwrap().join("poi");
+    std::fs::create_dir_all(&poi).unwrap();
+    for (index, (status, _)) in STATUSES_26_3.iter().enumerate() {
+        let pos = status_pos(index);
+        let root = chunk_26_3(pos, status);
+        inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, &root).unwrap();
+    }
+    // A bed the generated chunk will not have.
+    let terrain = status_pos(4);
+    inspect::write_raw_chunk_nbt(
+        &poi,
+        terrain,
+        RegionCompression::Zlib,
+        &upgraded_poi(terrain),
+    )
+    .unwrap();
+    plank_anvil::upgrade::upgrade_world(&dir, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+
+    let positions: Vec<ChunkPos> = (0..STATUSES_26_3.len()).map(status_pos).collect();
+    let diamond = plank_data::blocks::default_state("minecraft:diamond_block").unwrap();
+    let gold = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    let y = overworld().min_y;
+    let opened = open(&dir);
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let entities = EntityStore::new();
+    let mut now = 0;
+    let ready = |chunks: &ChunkManager, _: u64| positions.iter().all(|&pos| chunks.is_ready(pos));
+    chunks.add_player(1, ChunkPos::new(0, 0), now);
+    run_with(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        Some(&entities),
+        ready,
+    );
+    for (index, &(status, stored)) in STATUSES_26_3.iter().enumerate() {
+        let pos = positions[index];
+        chunks.reconcile_poi(pos);
+        assert!(chunks.is_persistent(pos), "{status} is saved");
+        let chunk = chunks.get_mut(pos).unwrap();
+        assert_eq!(chunk.block(0, y, 0) == diamond, stored, "{status}");
+        assert_eq!(chunk.inhabited_time(), 42, "{status}");
+        chunk.set_block(5, y + 100, 5, gold);
+    }
+    chunks.remove_player(1, now);
+    run_with(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        Some(&entities),
+        |chunks, _| chunks.loaded_count() == 0,
+    );
+    chunks.add_player(1, ChunkPos::new(0, 0), now);
+    run_with(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        Some(&entities),
+        ready,
+    );
+    for (index, &(status, stored)) in STATUSES_26_3.iter().enumerate() {
+        let pos = positions[index];
+        let chunk = chunks.get_mut(pos).unwrap();
+        assert_eq!(
+            chunk.block(5, y + 100, 5),
+            gold,
+            "{status}: the placed block"
+        );
+        assert_eq!(chunk.block(0, y, 0) == diamond, stored, "{status}");
+        assert_eq!(chunk.inhabited_time(), 42, "{status}");
+    }
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: Some(&entities),
+    });
+    storage.shutdown();
+
+    let stored_entities = region.parent().unwrap().join("entities");
+    for (index, &(status, stored)) in STATUSES_26_3.iter().enumerate() {
+        let pos = positions[index];
+        let record = inspect::read_chunk_nbt(&region, pos).unwrap().unwrap();
+        assert!(
+            format!("{:?}", record.compound("structures")).contains("village_plains"),
+            "{status}: the structure references are carried"
+        );
+        // The entities a proto chunk held go with it, as in 26.3 mode; the ones of a chunk
+        // read from its blocks reach the entity record.
+        let stands = inspect::read_chunk_nbt(&stored_entities, pos)
+            .unwrap()
+            .and_then(|root| root.list("Entities").map(<[Tag]>::len))
+            .unwrap_or(0);
+        let expected = usize::from(stored && status != "minecraft:full");
+        assert_eq!(stands, expected, "{status}: stored entities");
+    }
+    // The record may be gone altogether: nothing is left to store for the chunk.
+    let points = inspect::read_chunk_nbt(&poi, terrain).unwrap();
+    assert!(
+        !format!("{points:?}").contains("minecraft:home"),
+        "the point of interest of the replaced blocks is gone: {points:?}"
+    );
+}
+
+/// Loads the chunks around the origin, edits the chunk at `pos`, unloads, loads and edits
+/// again, and stops.
+fn play_twice_and_stop(dir: &Path, pos: ChunkPos) {
+    let gold = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    let opened = open(dir);
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let entities = EntityStore::new();
+    let mut now = 0;
+    for round in 0..2 {
+        chunks.add_player(1, pos, now);
+        run_with(
+            &mut chunks,
+            &storage,
+            &sink,
+            &mut now,
+            &UpscaleGenerator,
+            Some(&entities),
+            |chunks, _| chunks.holders.values().all(ChunkHolder::is_ready),
+        );
+        chunks
+            .get_mut(pos)
+            .unwrap()
+            .set_block(round, overworld().min_y + 100, 0, gold);
+        if round == 0 {
+            chunks.remove_player(1, now);
+            run_with(
+                &mut chunks,
+                &storage,
+                &sink,
+                &mut now,
+                &UpscaleGenerator,
+                Some(&entities),
+                |chunks, _| chunks.loaded_count() == 0,
+            );
+        }
+    }
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: Some(&entities),
+    });
+    storage.shutdown();
+}
+
+/// A record in the entity folder of a chunk that is generated anew is not part of what is
+/// replaced: it is loaded into the new chunk and stored once.
+#[test]
+fn an_entity_record_of_a_chunk_generated_anew_is_kept_once() {
+    use plank_data::GameVersion;
+
+    plank_data::game_data::install(GameVersion::V26_4);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    drop(open(&dir));
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    let entities = region.parent().unwrap().join("entities");
+    let pos = ChunkPos::new(0, 0);
+    let mut root = chunk_26_3(pos, "minecraft:terrain");
+    root.remove("entities");
+    for (folder, record) in [(&region, root), (&entities, stored_stand(pos))] {
+        std::fs::create_dir_all(folder).unwrap();
+        inspect::write_raw_chunk_nbt(folder, pos, RegionCompression::Zlib, &record).unwrap();
+    }
+    plank_anvil::upgrade::upgrade_world(&dir, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+
+    play_twice_and_stop(&dir, pos);
+
+    let stored = inspect::read_chunk_nbt(&entities, pos).unwrap().unwrap();
+    let stands = stored.list("Entities").unwrap();
+    assert_eq!(stands.len(), 1, "{stored:?}");
+    assert_eq!(
+        stands[0].as_compound().unwrap().get("UUID"),
+        Some(&Tag::IntArray(vec![1, 2, 3, 4]))
+    );
+}
+
+/// The header entry of `pos` and the sectors it names.
+fn stored_sectors(region: &Path, pos: ChunkPos) -> (u32, Vec<u8>) {
+    let file = std::fs::read(region.join(region_file_name(pos))).unwrap();
+    let slot = usize::try_from((pos.x & 31) + (pos.z & 31) * 32).unwrap();
+    let entry = u32::from_be_bytes(file[slot * 4..slot * 4 + 4].try_into().unwrap());
+    let start = usize::try_from(entry >> 8).unwrap() * 4096;
+    let length = usize::try_from(entry & 0xff).unwrap() * 4096;
+    (
+        entry,
+        file[start..(start + length).min(file.len())].to_vec(),
+    )
+}
+
+/// A damaged record is still the same bytes after the upgrade and after its area was
+/// played and saved: the generated stand-in is never written over it.
+#[test]
+fn a_damaged_record_is_unchanged_after_its_area_was_played() {
+    use plank_data::GameVersion;
+
+    plank_data::game_data::install(GameVersion::V26_4);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    drop(open(&dir));
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    let (damaged, neighbour) = (ChunkPos::new(0, 0), ChunkPos::new(1, 0));
+    for pos in [damaged, neighbour] {
+        let root = chunk_26_3(pos, "minecraft:full");
+        inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, &root).unwrap();
+    }
+    // The stream claims more than the record's sectors hold.
+    let path = region.join(region_file_name(damaged));
+    let (entry, _) = stored_sectors(&region, damaged);
+    let at = usize::try_from(entry >> 8).unwrap() * 4096;
+    let mut file = std::fs::read(&path).unwrap();
+    file[at..at + 4].copy_from_slice(&100_000u32.to_be_bytes());
+    std::fs::write(&path, file).unwrap();
+    let before = stored_sectors(&region, damaged);
+    let report =
+        plank_anvil::upgrade::upgrade_world(&dir, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+    assert_eq!(report.damaged_records, 1);
+
+    play_twice_and_stop(&dir, damaged);
+
+    assert!(stored_sectors(&region, damaged) == before, "unchanged");
 }

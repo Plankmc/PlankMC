@@ -928,6 +928,37 @@ fn m11b_natural_pre_spawn_allow_constructs_and_counts_supported_mobs() {
     assert_eq!(state.category_counts[0], outcome.spawned);
 }
 
+/// `EntityType.create` answers null for a `notInPeaceful` type in peaceful: the natural
+/// spawner's attempt ends at the first candidate that passes the type checks.
+#[test]
+fn a_type_not_allowed_in_peaceful_ends_the_natural_attempt() {
+    for name in ["blaze", "hoglin", "pillager"] {
+        let mut world = pack_world(PreSpawnDecision::Allow);
+        world.context().environment.difficulty = 0;
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby {
+            owners: vec![0],
+            ..Nearby::default()
+        };
+        let mut random = LegacyRandom::new(0);
+        trace::TESTED.with(|tested| tested.borrow_mut().clear());
+        let outcome = spawn_packs_for_entries(
+            &mut world,
+            BlockPos::new(8, 0, 8),
+            MobCategory::Monster,
+            Some(&[one(name)]),
+            &mut state,
+            &mut nearby,
+            Some(BlockPos::new(1_000, 0, 1_000)),
+            &mut random,
+        );
+        assert_eq!(outcome.spawned, 0, "{name}");
+        assert_eq!(world.context_ref().entities.len(), 0, "{name}");
+        let tested = trace::TESTED.with(|tested| tested.borrow().len());
+        assert_eq!(tested, 1, "{name}: the attempt ends there");
+    }
+}
+
 /// The 24-block world-spawn exclusion applies only in the spawn point's own dimension:
 /// with the spawn in another dimension (`None` here) candidates beside its coordinates
 /// spawn, and in its dimension (`Some`) none within 24 blocks of its centre passes.

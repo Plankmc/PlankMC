@@ -145,11 +145,15 @@ pub struct LoginAttempt<'a> {
 /// Pre-encoded packets (`VarInt id` + body) sent during the configuration phase.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigurationPlan {
-    /// Sent as soon as configuration starts: brand, feature flags, known packs request.
+    /// Sent as soon as configuration starts: brand, feature flags, known packs request. The
+    /// last packet is the known packs request, for a client of the canonical release.
     pub initial: Vec<Bytes>,
     /// The packs offered in the known packs request; the client must answer with exactly
     /// these to receive registries without data.
     pub known_packs: Vec<KnownPack>,
+    /// The known packs request of the other protocols the server accepts, whose clients know
+    /// the core pack under their own release (a 26.4 client does not know the 26.4.1 pack).
+    pub alternate_offers: Vec<PackOffer>,
     /// Registry data with entries *without* data (the client confirmed the known packs),
     /// followed by Update Tags.
     pub registries: Vec<Bytes>,
@@ -165,6 +169,40 @@ pub struct ConfigurationPlan {
     pub resource_pack_required: bool,
     /// Finish configuration.
     pub finish: Bytes,
+}
+
+/// The known packs request for the clients of one protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackOffer {
+    /// The protocol of the clients this offer is for.
+    pub protocol: i32,
+    /// The packs offered; the client must answer with exactly these to receive registries
+    /// without data.
+    pub known_packs: Vec<KnownPack>,
+    /// The encoded known packs request (`VarInt id` + body).
+    pub request: Bytes,
+}
+
+impl ConfigurationPlan {
+    /// The packets to send when configuration starts for a client of `protocol`, and the
+    /// packs its answer must match: the offer of its own release when there is one, else the
+    /// canonical one.
+    pub fn opening(&self, protocol: i32) -> (Vec<&Bytes>, &[KnownPack]) {
+        let alternate = self
+            .alternate_offers
+            .iter()
+            .find(|offer| offer.protocol == protocol);
+        match (alternate, self.initial.split_last()) {
+            (Some(offer), Some((_, before))) => (
+                before
+                    .iter()
+                    .chain(std::iter::once(&offer.request))
+                    .collect(),
+                &offer.known_packs,
+            ),
+            _ => (self.initial.iter().collect(), &self.known_packs),
+        }
+    }
 }
 
 /// Provides the configuration-phase content.

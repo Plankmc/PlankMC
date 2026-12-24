@@ -309,10 +309,13 @@ pub fn remove_when_far_away(
 }
 
 /// Paper's pearl endermite: one at `feet` with the owner's rotation (reason `ENDER_PEARL`, not
-/// finalized) when the level spawns monsters (the rule on and the difficulty not peaceful).
+/// finalized) when the level spawns monsters (both rules on and the difficulty not peaceful).
 pub fn spawn_from_pearl(world: &mut dyn BlockWorld, feet: Vec3, yaw: f32, pitch: f32) {
     let rules = world.context_ref().rules;
-    if !rules.spawn_monsters || world.context_ref().environment.difficulty == 0 {
+    // `isSpawningMonsters` reads both rules as they are now, not the level's stored flag.
+    if !(rules.spawn_mobs && rules.spawn_monsters)
+        || world.context_ref().environment.difficulty == 0
+    {
         return;
     }
     let Some(type_id) = crate::entity::types::type_id("minecraft:endermite") else {

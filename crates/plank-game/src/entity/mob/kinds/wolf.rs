@@ -553,6 +553,19 @@ fn toggle_sitting(cx: &mut MobCtx<'_>, mut wolf: WolfData) -> InteractionResult 
     InteractionResult::SuccessWithoutItem(crate::interaction::use_on::SwingSource::Client)
 }
 
+/// `TamableAnimal.readAdditionalSaveData`: a wolf without an owner runs `setTame(false,
+/// true)`, whose side effect is a `max_health` base of 8. A name string is an old owner the
+/// official server may still resolve, so it is left alone.
+pub fn after_load(mob: &mut Mob) {
+    if let Species::Wolf(wolf) = &mob.species
+        && wolf.tame.owner.is_none()
+        && !matches!(wolf.tame.raw_owner(), Some(Tag::String(_)))
+    {
+        mob.living.attributes.set_base("minecraft:max_health", 8.0);
+        mob.living.health = mob.living.health.min(mob.living.max_health());
+    }
+}
+
 /// `applyTamingSideEffects`: a tamed wolf has 40 max health and full health.
 fn apply_taming_side_effects(cx: &mut MobCtx<'_>) {
     cx.mob_mut()

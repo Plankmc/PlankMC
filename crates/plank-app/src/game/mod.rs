@@ -121,6 +121,10 @@ const PANIC_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const DATA_UNAVAILABLE_MESSAGE: &str =
     "Your player data could not be read; please try again later.";
 
+/// What a player is told when their data is at a version this server cannot read, or names none.
+const DATA_REFUSED_MESSAGE: &str = "This server cannot read your saved player data. Nothing \
+     you do in this session is saved; please tell an operator.";
+
 /// A message from the outside world to the game loop.
 #[derive(Debug)]
 pub enum Inbound {
@@ -794,6 +798,8 @@ impl ServerState {
         }
         let bar = self.world.level_state.rules().get_bool("locator_bar");
         self.tracking.set_locator_bar(bar, &mut self.players);
+        // Every level is loaded now: the load computes their monster flag.
+        self.update_mob_spawning_flags();
     }
 
     /// Applies the settings the world setup reads at load: the broadcast range
@@ -1797,6 +1803,14 @@ impl ServerState {
             scope,
         );
         if let Some(player) = self.players.get_mut(&connection) {
+            // Only a refused file makes the data read-only: the player is not left to think
+            // this is a new character that will be kept.
+            if player.persistence() == player_data::PlayerPersistence::ReadOnly {
+                player.send(&play::SystemChat {
+                    content: TextComponent::text(DATA_REFUSED_MESSAGE),
+                    overlay: false,
+                });
+            }
             // Paper's second `initInventoryMenu` (window 0 again, state ids 3 and 4), after
             // the join message, the tab list and its second level-info burst (M7 W5).
             player.send_inventory_menu();

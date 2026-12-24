@@ -30,18 +30,26 @@ pub const LAYOUT_DATA_VERSION: i32 = 4772;
 /// The `DataVersion` of Minecraft 26.3, written into everything Plank saves in 26.3 mode.
 pub const DATA_VERSION: i32 = 5023;
 
+/// The `DataVersion` of Minecraft 26.4, the oldest record the 26.4 mode reads.
+pub const FIRST_26_4_DATA_VERSION: i32 = 5136;
+
+/// The first `DataVersion` whose chunks no longer store stale final heightmaps (26.4.1).
+pub const HEIGHTMAPS_CLEARED_VERSION: i32 = 5138;
+
 /// The oldest `DataVersion` accepted in `version`'s mode.
 ///
-/// 26.4 mode accepts exactly the 26.4 release for `level.dat`, chunks and players: a 26.3
-/// object is upgraded by the world upgrader before it opens, so an un-upgraded one inside a
-/// 26.4 world is refused (and left untouched), never read with the wrong key names. Saved data
+/// 26.4 mode accepts exactly the 26.4.1 release (5141) for `level.dat`: an older one goes
+/// through the world upgrader first. Chunk, entity and player records are accepted from 26.4
+/// (5136) on: vanilla and Paper upgrade lazily, stamping `level.dat` at the first start while
+/// the records nobody touched keep their old version, and the stored form is the same. A chunk
+/// below 5138 has its stored final heightmaps ignored when it decodes (they are primed again).
+/// A 26.3 record inside such a world stays refused. Saved data
 /// kept its form in 26.4 (the upgrader copies older files unchanged, and Paper 26.4 rewrites
 /// them only when they change), and a structure template's palette format did too.
 pub fn floor_for(version: GameVersion, kind: DataKind) -> i32 {
     match (version, kind) {
-        (GameVersion::V26_4, DataKind::LevelDat | DataKind::Chunk | DataKind::Player) => {
-            GameVersion::V26_4.data_version()
-        }
+        (GameVersion::V26_4, DataKind::LevelDat) => GameVersion::V26_4.data_version(),
+        (GameVersion::V26_4, DataKind::Chunk | DataKind::Player) => FIRST_26_4_DATA_VERSION,
         _ => floor(kind),
     }
 }
@@ -223,6 +231,53 @@ mod tests {
             let kind = DataKind::SavedData(id);
             assert_eq!(gate_for(GameVersion::V26_3, kind, Some(100)), Gate::Accept);
         }
+    }
+
+    #[test]
+    fn the_26_4_mode_reads_26_4_records_and_only_a_26_4_1_level_file() {
+        let version = GameVersion::V26_4;
+        assert_eq!(ceiling_for(version), 5141);
+        // Chunks and players of a lazily upgraded world keep 5136 and are read.
+        for kind in [DataKind::Chunk, DataKind::Player] {
+            assert_eq!(floor_for(version, kind), 5136);
+            for found in [5136, 5137, 5140, 5141] {
+                assert_eq!(
+                    gate_for(version, kind, Some(found)),
+                    Gate::Accept,
+                    "{found}"
+                );
+            }
+            for found in [5016, 5023, 5135, 5142, i32::MAX] {
+                assert_eq!(
+                    gate_for(version, kind, Some(found)),
+                    Gate::Refuse { found: Some(found) },
+                    "{found}"
+                );
+            }
+        }
+        for kind in [DataKind::LevelDat] {
+            assert_eq!(floor_for(version, kind), 5141);
+            for found in [5016, 5023, 5136, 5137, 5140, 5142, i32::MAX] {
+                assert_eq!(
+                    gate_for(version, kind, Some(found)),
+                    Gate::Refuse { found: Some(found) },
+                    "{found}"
+                );
+            }
+            assert_eq!(gate_for(version, kind, Some(5141)), Gate::Accept);
+            assert_eq!(gate_for(version, kind, None), Gate::Refuse { found: None });
+        }
+        // A structure template keeps its form across both releases.
+        for found in [5016, 5136, 5141] {
+            assert_eq!(
+                gate_for(version, DataKind::StructureTemplate, Some(found)),
+                Gate::Accept
+            );
+        }
+        assert_eq!(
+            gate_for(version, DataKind::StructureTemplate, Some(5142)),
+            Gate::Refuse { found: Some(5142) }
+        );
     }
 
     #[test]

@@ -938,6 +938,48 @@ fn online_mode_adopts_the_offline_file_only_after_parse_and_gate() {
     assert_eq!(snapshot(&paths.players_dir()), before);
 }
 
+/// A player file nobody saved since the 26.4 to 26.4.1 move keeps 5136 and is read in the 26.4
+/// mode; a 26.3 one is refused and left as it is.
+#[test]
+fn a_5136_player_file_is_read_in_26_4_mode() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = WorldPaths::new(temp.path());
+        fs::create_dir_all(paths.players_dir()).unwrap();
+        let request = offline("Lazy");
+        let file = paths.players_dir().join(format!("{}.dat", request.uuid));
+        let item = Compound::new()
+            .with("Slot", 0i8)
+            .with("id", "minecraft:diamond")
+            .with("count", 3i32);
+        write_player(
+            &file,
+            &Compound::new()
+                .with("DataVersion", 5136i32)
+                .with("Pos", doubles([7.5, -60.0, -6.5]))
+                .with("Inventory", Tag::List(vec![Tag::Compound(item.clone())])),
+        );
+        let data = loaded(load_player(&paths, &request, now()));
+        assert_eq!(data.raw.get("Pos"), Some(&doubles([7.5, -60.0, -6.5])));
+        assert_eq!(
+            data.raw.get("Inventory"),
+            Some(&Tag::List(vec![Tag::Compound(item)]))
+        );
+        assert_eq!(data.stored.pos, Some([7.5, -60.0, -6.5]));
+
+        write_player(&file, &Compound::new().with("DataVersion", 5023i32));
+        let before = fs::read(&file).unwrap();
+        assert!(matches!(
+            load_player(&paths, &request, now()),
+            PlayerLoadResult::Refused {
+                data_version: Some(5023),
+                ..
+            }
+        ));
+        assert_eq!(fs::read(&file).unwrap(), before);
+    });
+}
+
 #[test]
 fn vectors_are_read_leniently() {
     let temp = tempfile::tempdir().unwrap();

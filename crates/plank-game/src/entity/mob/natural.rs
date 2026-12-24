@@ -326,6 +326,10 @@ pub(crate) fn spawn_category_for_position(
             if cost.is_some_and(|cost| !state.potential.within_budget(candidate, cost)) {
                 continue;
             }
+            // `getMobForSpawn`: `create` answers nothing, which ends the category's attempt.
+            if spawn::refused_in_peaceful(world, entry.type_id) {
+                return outcome;
+            }
             let mut entity = spawn::create(world, entry.type_id, at);
             // `snapTo` keeps the drawn yaw as it is (not wrapped).
             let yaw = random.next_float() * 360.0;

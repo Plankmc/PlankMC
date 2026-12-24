@@ -2130,7 +2130,7 @@ mod tests {
     fn the_loader_reads_the_providers_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
         for version in plank_data::game_version::ALL {
-            let release = crate::version::game_version(version.name()).unwrap();
+            let release = crate::version::game_version(version.release_name()).unwrap();
             let loaded = crate::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()
@@ -2229,7 +2229,7 @@ mod tests {
     fn the_loader_reads_the_trades_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
         for version in plank_data::game_version::ALL {
-            let release = crate::version::game_version(version.name()).unwrap();
+            let release = crate::version::game_version(version.release_name()).unwrap();
             let loaded = crate::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()
@@ -2310,7 +2310,7 @@ mod tests {
     fn the_loader_reads_the_worldgen_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
         for version in plank_data::game_version::ALL {
-            let release = crate::version::game_version(version.name()).unwrap();
+            let release = crate::version::game_version(version.release_name()).unwrap();
             let assets = crate::testing::assets_for(release).expect("official server jar");
             let loaded = assets.registry_data().expect("registry data");
             let installed =
@@ -2513,7 +2513,7 @@ mod tests {
     fn the_loader_reads_both_releases_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
         for version in plank_data::game_version::ALL {
-            let release = crate::version::game_version(version.name()).unwrap();
+            let release = crate::version::game_version(version.release_name()).unwrap();
             let loaded = crate::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()
@@ -2748,7 +2748,7 @@ mod tests {
     #[test]
     fn an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
-        let version = crate::version::game_version("26.4").unwrap();
+        let version = crate::version::game_version("26.4.1").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains(version.server_sha1), "{message}");
@@ -2780,7 +2780,7 @@ mod tests {
     #[test]
     fn installing_advancements_from_an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
-        let version = crate::version::game_version("26.4").unwrap();
+        let version = crate::version::game_version("26.4.1").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains(version.server_sha1), "{message}");

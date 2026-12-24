@@ -56,7 +56,7 @@ pub fn install_recipes(version: GameVersion, entries: Vec<(String, String)>) -> 
         return false;
     }
     let block = crate::packed::pack_entries(entries)
-        .unwrap_or_else(|error| panic!("packing the recipes of {}: {error}", version.name()));
+        .unwrap_or_else(|error| panic!("packing the recipes of {}: {error}", version.family()));
     *slot = Some(block);
     true
 }
@@ -89,7 +89,7 @@ mod tests {
 
     /// The plain entries of `version` as read from its official server jar.
     fn jar_entries(version: GameVersion) -> Vec<(String, String)> {
-        let release = plank_mojang::game_version(version.name()).expect("a listed release");
+        let release = plank_mojang::game_version(version.release_name()).expect("a listed release");
         plank_mojang::testing::assets_for(release)
             .expect("official server jar")
             .registry_data()

@@ -108,3 +108,15 @@ fn resolved_drops_spawn_the_silverfish() {
     assert_eq!(silverfish(&world).len(), 1);
     assert!(plank_data::blocks::is_air(world.state(POS)));
 }
+
+/// Paper's `snapTo(..., 0, 0)` sets the head yaw with the yaw.
+#[test]
+fn the_silverfish_faces_yaw_zero_with_its_head() {
+    let mut world = MemoryWorld::new();
+    spawn_infestation(&mut world, POS);
+    let entity = world.context_ref().entities.iter().next().unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!((entity.base.yaw, mob.mob.body.head_yaw), (0.0, 0.0));
+}

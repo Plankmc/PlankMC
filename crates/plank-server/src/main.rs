@@ -44,8 +44,8 @@ struct Args {
     /// Override `server-port` (Paper: --port, --server-port or -p).
     #[arg(long, short = 'p', visible_alias = "server-port")]
     port: Option<u16>,
-    /// Override `[world] game-version` from `plank.toml` (26.3 or 26.4).
-    #[arg(long, value_name = "26.3|26.4")]
+    /// Override `[world] game-version` from `plank.toml` (26.3, 26.4 or 26.4.1).
+    #[arg(long, value_name = "26.3|26.4|26.4.1")]
     game_version: Option<plank_data::GameVersion>,
     /// What to do when the world needs a copy before it can run (v1.0: it uses data packs):
     /// `yes` copies it and starts on the copy, `no` stops. Overrides `plank.toml`; without it
@@ -102,10 +102,14 @@ fn main() -> Result<ExitCode> {
 
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
-    if let Err(e) = world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
-        error!("{e:#}");
-        return Err(e);
-    }
+    let records_marker =
+        match world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
+            Ok(world) => world,
+            Err(e) => {
+                error!("{e:#}");
+                return Err(e);
+            }
+        };
 
     // The stop handlers are installed before the world is opened, so Ctrl-C or `stop` during
     // pregeneration cancels it (R83) instead of being lost. A stop request sent while
@@ -151,6 +155,10 @@ fn main() -> Result<ExitCode> {
     info!("Stopping the server ({reason})");
     // Returns once the game loop ended and storage wrote everything.
     server.shutdown();
+    // The stop saved `level.dat`: what the guard found about the records still holds.
+    if let Some(world) = records_marker {
+        world_copy::refresh_records_marker(&world);
+    }
     if failed.load(Ordering::SeqCst) {
         error!("The server stopped after an internal error");
         return Ok(ExitCode::FAILURE);

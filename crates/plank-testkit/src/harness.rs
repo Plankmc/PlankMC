@@ -353,6 +353,13 @@ pub fn start_plank_for_version(
     )
 }
 
+/// The Paper release the 26.4 mode is compared with: the canonical release of the mode.
+pub const PAPER_26_4_RELEASE: &str = "26.4.1";
+
+/// The Paper build of the 26.4.1 reference (a BETA build; bump deliberately with the suites
+/// re-run).
+pub const PAPER_26_4_BUILD: &str = "88";
+
 /// Address of the 26.4 Paper reference server.
 pub const PAPER_26_4_ADDR: &str = "127.0.0.1:25568";
 
@@ -370,15 +377,15 @@ pub fn ensure_paper() -> Result<SocketAddr> {
     ensure_paper_at(&[], PAPER_ADDR, crate::paper::REFERENCE_CONTAINER)
 }
 
-/// Starts (or reuses) a separate Paper 26.4 reference container, pinned to build 67.
+/// Starts (or reuses) a separate Paper 26.4.1 reference container, pinned to build 88.
 ///
 /// It uses its own compose project, container, volume and port, so a 26.3 reference can keep
 /// running beside it.
 pub fn ensure_paper_26_4() -> Result<SocketAddr> {
     ensure_paper_at(
         &[
-            ("PAPER_VERSION", "26.4"),
-            ("PAPER_BUILD", "67"),
+            ("PAPER_VERSION", PAPER_26_4_RELEASE),
+            ("PAPER_BUILD", PAPER_26_4_BUILD),
             ("PAPER_HOST_PORT", "25568"),
             ("PAPER_CONTAINER_NAME", PAPER_26_4_CONTAINER),
             ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4"),
@@ -396,8 +403,8 @@ pub fn ensure_paper_26_4() -> Result<SocketAddr> {
 pub fn ensure_paper_26_4_online() -> Result<SocketAddr> {
     ensure_paper_at(
         &[
-            ("PAPER_VERSION", "26.4"),
-            ("PAPER_BUILD", "67"),
+            ("PAPER_VERSION", PAPER_26_4_RELEASE),
+            ("PAPER_BUILD", PAPER_26_4_BUILD),
             ("PAPER_HOST_PORT", "25569"),
             ("PAPER_CONTAINER_NAME", PAPER_26_4_ONLINE_CONTAINER),
             ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4-online"),

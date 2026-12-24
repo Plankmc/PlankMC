@@ -322,7 +322,7 @@ fn recipes_keep_the_ids_content_and_order_of_the_former_tables() {
             "6053348ff89bac8b8cec9eb441bffd9f8334aa45a6fd4acdbe8bc9ac37181949",
         ),
     ] {
-        let release = plank_mojang::game_version(version.name()).expect("a listed release");
+        let release = plank_mojang::game_version(version.release_name()).expect("a listed release");
         let texts: std::collections::HashMap<String, String> =
             plank_mojang::testing::assets_for(release)
                 .expect("official server jar")

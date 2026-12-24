@@ -791,8 +791,8 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     // are not read: nobody decodes them in this mode.
     if running == plank_data::GameVersion::V26_3 {
         let canonical = plank_data::translation::canonical_version();
-        let release = plank_mojang::game_version(canonical.name())
-            .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
+        let release = plank_mojang::game_version(canonical.release_name())
+            .ok_or_else(|| anyhow!("{} is a listed release", canonical.release_name()))?;
         install_registries(&jar(release)?, canonical, false)?;
     }
     // The running release's recipes are validated now, after they and the tags
@@ -800,17 +800,25 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     // decoded), so a bad one stops the start here, before the world opens,
     // instead of failing at the first crafting lookup. An idle server carries
     // only the compact block; the manager is built at the first use.
-    plank_game::recipe::validate_recipes(running)
-        .map_err(|error| anyhow!("validating the recipes of {}: {error}", running.name()))?;
+    plank_game::recipe::validate_recipes(running).map_err(|error| {
+        anyhow!(
+            "validating the recipes of {}: {error}",
+            running.release_name()
+        )
+    })?;
     // The same for the running release's advancements: each decodes on its own, every
     // parent exists and no parent chain loops, and nothing stays decoded until a
     // player loads and the advancement manager is built from the compact block.
-    plank_game::advancement::AdvancementManager::validate_installed(running)
-        .map_err(|error| anyhow!("validating the advancements of {}: {error}", running.name()))?;
+    plank_game::advancement::AdvancementManager::validate_installed(running).map_err(|error| {
+        anyhow!(
+            "validating the advancements of {}: {error}",
+            running.release_name()
+        )
+    })?;
     // The same for every loot table and trial spawner config: each decodes on its own
     // and is dropped again; the maps are built at the first use.
     plank_game::loot::validate_installed(running)
-        .map_err(|error| anyhow!("validating the loot of {}: {error}", running.name()))?;
+        .map_err(|error| anyhow!("validating the loot of {}: {error}", running.release_name()))?;
     Ok(assets)
 }
 
@@ -1049,7 +1057,7 @@ pub fn launch_cancellable(
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
-        config.settings.game_version.name()
+        config.settings.game_version.release_name()
     );
     info!(
         "Default game type: {}",

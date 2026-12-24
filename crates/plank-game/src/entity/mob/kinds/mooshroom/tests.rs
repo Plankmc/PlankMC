@@ -926,3 +926,23 @@ fn a_cancelled_shear_leaves_the_mooshroom() {
     assert!(matches!(mob(&mut h).species, Species::Mooshroom(_)));
     assert_eq!(h.world.context_ref().entities.iter().count(), 1);
 }
+
+/// The shearing's explosion particle is at `getY(0.5)`, half the mooshroom's height.
+#[test]
+fn shear_particle_is_at_half_height() {
+    let mut h = harness();
+    give(&mut h, "minecraft:shears");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let y: Vec<f64> = h
+        .world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::Particles { pos, .. } => Some(pos[1]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(y, vec![64.0 + f64::from(1.4_f32) * 0.5]);
+}

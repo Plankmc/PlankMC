@@ -39,7 +39,7 @@ struct Control {
 impl StatusProvider for Control {
     fn status(&self) -> ServerStatus {
         ServerStatus {
-            version_name: GameVersion::V26_3.name().to_owned(),
+            version_name: GameVersion::V26_3.release_name().to_owned(),
             protocol: GameVersion::V26_3.protocol(),
             max_players: 1,
             online_players: 0,
@@ -91,6 +91,7 @@ impl ConfigurationSource for Control {
         Arc::new(ConfigurationPlan {
             initial: vec![self.known_packs.clone().into()],
             known_packs: Vec::new(),
+            alternate_offers: Vec::new(),
             registries: Vec::new(),
             registries_with_data: Vec::new(),
             resource_pack_push: None,

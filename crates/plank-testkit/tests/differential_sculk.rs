@@ -7,6 +7,8 @@
 //! * [`sensor_vibrations`]: scripted `block_place` / `block_destroy` vibrations beside a sculk
 //!   sensor: the phase and power block updates, the tendrils game event and click sound, the
 //!   cooldown and the return to inactive.
+//! * [`sensor_resting_item`]: an item dropped without motion on top of a sculk sensor: the
+//!   activation when it lands and the next one after the cooldown, tick by tick.
 //! * [`shrieker_warden`]: Alpha places blocks beside a sculk sensor next to a `can_summon`
 //!   shrieker four times (the warning cooldown between them): the shrieking state, the
 //!   warning reply sounds and, at warning 4, the warden that digs out.
@@ -31,6 +33,7 @@
 use anyhow::Result;
 use plank_protocol::packets::play::{self, move_flags};
 use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
+use plank_testkit::tick_cases::Kind;
 use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, preamble};
@@ -93,7 +96,11 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
     lab.steps("registered", 3).await?;
     let from = lab.s.records().len();
-    // A placed and a destroyed block, one block beside the sensor.
+    // A destroyed block one block beside the sensor is the one vibration: `setblock` emits no
+    // game event. Without drops: the destroyed block's item is thrown at random, and one
+    // that comes to rest on the sensor steps on it again after the cooldown
+    // (`SculkSensorBlock.stepOn`), a second activation that only some runs have.
+    lab.cmd("gamerule block_drops false").await?;
     lab.cmd("setblock 4 -60 2 minecraft:stone").await?;
     lab.s.run_ticks("place", 12).await?;
     lab.cmd("setblock 4 -60 2 minecraft:air destroy").await?;
@@ -103,6 +110,47 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
         from,
         Style::QUIET,
         &sculk_line,
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sensor_resting_item() {
+    differential("sculk_sensor_resting_item", |lab| {
+        Box::pin(resting_item_body(lab))
+    });
+}
+
+/// An item summoned without motion just above an inactive sensor. It lands and steps on the
+/// sensor, and while it lies there it steps on it again once the cooldown is over
+/// (`Entity.applyEffectsFromBlocks`, `SculkSensorBlock.stepOn`): two activations in the window.
+/// Each tick is compared on its own, so the ticks of the activations count.
+async fn resting_item_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
+    lab.steps("registered", 3).await?;
+    let from = lab.s.records().len();
+    lab.summon(
+        "item",
+        "item",
+        [3.5, -59.4, 2.5],
+        "{Item:{id:\"minecraft:stone\",count:1},Motion:[0.0d,0.0d,0.0d],PickupDelay:32767}",
+    )
+    .await?;
+    for tick in 1..=80 {
+        let before = lab.s.records().len();
+        lab.s.run_ticks(&format!("t{tick}"), 1).await?;
+        lab.window(&format!("tick {tick}"), before, Style::QUIET, &sculk_line);
+    }
+    let activations = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.starts_with("block_update ") && l.contains("sculk_sensor_phase=active"))
+        .count();
+    println!("{:?}: {activations} activations", lab.s.kind());
+    anyhow::ensure!(
+        lab.s.kind() != Kind::Paper || activations >= 2,
+        "Paper's sensor activated {activations} times under a resting item"
     );
     Ok(())
 }

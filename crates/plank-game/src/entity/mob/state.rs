@@ -129,6 +129,17 @@ pub struct MobBody {
     pub no_action_time: i32,
     /// `ambientSoundTime`.
     pub ambient_sound_time: i32,
+    /// 26.4's `overrideLookControl`: a command turned the mob, so the look control and the
+    /// move control's turning rest until the end of its next tick. Not saved.
+    pub override_look_control: bool,
+}
+
+impl MobBody {
+    /// `Mob.disableLookControlThisTick`, which only 26.4 has.
+    pub fn disable_look_control_this_tick(&mut self) {
+        self.override_look_control =
+            plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    }
 }
 
 /// `AgeableMob` and `Animal` fields.

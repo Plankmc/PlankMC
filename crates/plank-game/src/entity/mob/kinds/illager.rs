@@ -190,8 +190,8 @@ pub fn patrolling_stays(species: &super::super::species::Species, dist_sqr: f64)
 }
 
 /// `PatrollingMonster.checkPatrollingMonsterSpawnRules` (the pillager's registered rule): a
-/// block light above 8 refuses, else `checkAnyLightMonsterSpawnRules` (a spawner, or a valid
-/// floor below). No draws.
+/// block light above 8 refuses, else `checkAnyLightMonsterSpawnRules` (a spawner or a valid
+/// floor below). No draws; peaceful is refused where the pillager is created.
 pub fn patrolling_spawn_rule(
     world: &dyn crate::world::BlockWorld,
     reason: crate::hooks::SpawnReason,

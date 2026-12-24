@@ -776,6 +776,25 @@ fn horse_fall_flags_only_the_rear_bit_is_ignored() {
     );
 }
 
+/// What the horse fall prints when the drop did no damage: the game time and the horse's
+/// position, ground flag and fall distance as the server holds them now.
+async fn horse_state(lab: &mut Lab<'_>) -> Result<String> {
+    let mut state = format!("game time {}", lab.s.game_time()?);
+    for path in ["Pos", "OnGround", "fall_distance"] {
+        let answer = lab
+            .cmd(&format!(
+                "execute at @a[name=Alpha] run data get entity \
+                 @e[type=minecraft:horse,tag=m,distance=..15,limit=1] {path}"
+            ))
+            .await?;
+        let value = answer
+            .split_once("entity data: ")
+            .map_or(answer.as_str(), |(_, value)| value);
+        state = format!("{state}, {path} {value}");
+    }
+    Ok(state)
+}
+
 async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
     lab.cmds(&[
@@ -824,10 +843,13 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     let health_after = answer_number(&after)
         .with_context(|| format!("the horse health after the fall: {after:?}"))?;
-    anyhow::ensure!(
-        health_after < health_before,
-        "the horse took no fall damage: {health_before} -> {health_after}"
-    );
+    if health_after >= health_before {
+        // Asked only now: a green run has no command between the drop and the landing.
+        let state = horse_state(lab).await?;
+        anyhow::bail!(
+            "the horse took no fall damage: {health_before} -> {health_after}; afterwards: {state}"
+        );
+    }
     lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
     lab.require_lines(from, "the horse's fall damage", |l| {
         l.starts_with(&format!("damage_event {horse} "))

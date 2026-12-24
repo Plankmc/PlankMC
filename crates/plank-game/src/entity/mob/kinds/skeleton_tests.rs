@@ -270,3 +270,36 @@ fn living_flags_follow_the_bow_draw() {
     let data = &world.context_ref().entities.get(id).unwrap().base.data;
     assert_eq!(data.get(slot), Some(&DataValue::Byte(2)));
 }
+
+/// `Skeleton.tick` runs the freezing tracker before `super.tick`, so it reads the powder snow
+/// flag of the tick before: the stray appears on tick 443 (1 tick unflagged, 141 freezing,
+/// 301 converting).
+#[test]
+fn a_skeleton_freezes_into_a_stray_on_tick_443() {
+    let mut world = MemoryWorld::new();
+    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            world.put(BlockPos::new(x, 62, z), stone);
+            world.put(BlockPos::new(x, 63, z), snow);
+            world.put(BlockPos::new(x, 64, z), snow);
+        }
+    }
+    world.add_mob("minecraft:skeleton", AT);
+    // A player keeps the skeleton in its activation range, out of its sight range.
+    world.add_player(crate::world::PlayerFacts::standing(
+        9,
+        Vec3::new(24.5, 65.0, 0.5),
+    ));
+    let stray = crate::entity::types::type_id("minecraft:stray").unwrap();
+    let converted = (1..=600).find(|_| {
+        world.step(1);
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .any(|e| e.base.type_id == stray)
+    });
+    assert_eq!(converted, Some(443));
+}

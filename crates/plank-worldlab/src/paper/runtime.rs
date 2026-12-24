@@ -178,7 +178,7 @@ fn runtime_cache(version: &str) -> Result<RuntimeCache> {
 
 /// The reference container a version's runtime comes from, when it is not the default one.
 fn reference_container(version: &str) -> Option<&'static str> {
-    (version == "26.4").then_some(plank_testkit::harness::PAPER_26_4_CONTAINER)
+    crate::settings::is_26_4(version).then_some(plank_testkit::harness::PAPER_26_4_CONTAINER)
 }
 
 /// The build number of a cache's jar (`paper-26.3-256.jar` -> `256`).
@@ -299,8 +299,8 @@ mod tests {
         };
         // The right version and build: the runtime is used.
         assert!(matches!(
-            chosen(&PaperOptions::for_version("26.4"), Ok(cache("paper-26.4-67.jar"))),
-            Source::Cache { cache, chunky: None } if cache.jar == "paper-26.4-67.jar"
+            chosen(&PaperOptions::for_version("26.4"), Ok(cache("paper-26.4.1-88.jar"))),
+            Source::Cache { cache, chunky: None } if cache.jar == "paper-26.4.1-88.jar"
         ));
         // Another version's runtime: a download, never the wrong runtime.
         assert!(matches!(
@@ -313,17 +313,17 @@ mod tests {
         assert!(matches!(
             chosen(
                 &PaperOptions::for_version("26.3"),
-                Ok(cache("paper-26.4-67.jar"))
+                Ok(cache("paper-26.4.1-88.jar"))
             ),
             Source::Download
         ));
         // Another build of the same version: a download too.
         let other_build = PaperOptions {
-            paper_build: Some("66".to_owned()),
+            paper_build: Some("87".to_owned()),
             ..PaperOptions::for_version("26.4")
         };
         assert!(matches!(
-            chosen(&other_build, Ok(cache("paper-26.4-67.jar"))),
+            chosen(&other_build, Ok(cache("paper-26.4.1-88.jar"))),
             Source::Download
         ));
         // No runtime at all: a download.
@@ -337,13 +337,13 @@ mod tests {
     fn chunky_decides_between_cache_and_download() {
         let options = PaperOptions::for_version("26.4");
         assert!(matches!(
-            Source::choose_with(&options, true, Ok(cache("paper-26.4-67.jar")), || Ok(
+            Source::choose_with(&options, true, Ok(cache("paper-26.4.1-88.jar")), || Ok(
                 PathBuf::from("chunky.jar")
             )),
             Source::Cache { chunky: Some(jar), .. } if jar.as_path() == Path::new("chunky.jar")
         ));
         assert!(matches!(
-            Source::choose_with(&options, true, Ok(cache("paper-26.4-67.jar")), || Err(
+            Source::choose_with(&options, true, Ok(cache("paper-26.4.1-88.jar")), || Err(
                 anyhow!("no chunky")
             )),
             Source::Download

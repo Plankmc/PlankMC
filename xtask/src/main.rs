@@ -214,13 +214,15 @@ fn main() -> anyhow::Result<()> {
             if !probe_only {
                 extract::run(&version, force)?;
             }
-            let dir = util::cache_dir(&format!("mojang-{version}"))?;
+            let dir = util::cache_dir(&format!("mojang-{}", util::release_of(&version)))?;
             anyhow::ensure!(
                 dir.join("server.jar").exists(),
                 "no cached server.jar in {}: run `cargo xtask extract-data` first",
                 dir.display()
             );
-            let out = util::workspace_root().join("data").join(&version);
+            let out = util::workspace_root()
+                .join("data")
+                .join(util::family_of(&version));
             probe::run(&dir, &version, &out, force)
         }
         Command::WorldgenProbe {

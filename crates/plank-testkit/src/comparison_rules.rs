@@ -167,6 +167,9 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "item.bundle.drop_contents",
     "item.bundle.insert",
     "item.bundle.remove_one",
+    // `CrossbowItem.onUseTick` draws it from the level random for the loading end, at
+    // every quick-charge level; the start and the middle are played at 1.
+    "item.crossbow.loading_end",
     "item.firecharge.use",
     "item.flintandsteel.use",
     "item.honey_bottle.drink",
@@ -632,6 +635,19 @@ mod tests {
         }
         assert!(!random_pitch("item.crossbow.shoot", false, 1.0, 1.0));
         assert!(random_pitch("item.crossbow.shoot", false, 1.0, 1.2));
+        assert!(random_pitch("item.crossbow.loading_end", false, 1.0, 1.021));
+        assert!(!random_pitch(
+            "item.crossbow.loading_start",
+            false,
+            0.5,
+            1.0
+        ));
+        assert!(!random_pitch(
+            "item.crossbow.loading_middle",
+            false,
+            0.5,
+            1.0
+        ));
         assert_eq!(
             without_random_pitch("sound block.lever.click block volume 0.3 pitch 0.600"),
             "sound block.lever.click block volume 0.3 pitch 0.600"

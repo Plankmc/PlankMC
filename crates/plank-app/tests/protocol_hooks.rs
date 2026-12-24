@@ -11,7 +11,7 @@ use plank_protocol::version::VersionAdapter;
 use plank_protocol::version_ids;
 
 fn id(version: GameVersion, packet: &str) -> u8 {
-    let id = version_ids::table(version.name(), "play", "clientbound")
+    let id = version_ids::table(version.family(), "play", "clientbound")
         .and_then(|table| table.id_of(packet))
         .unwrap();
     u8::try_from(id).unwrap()

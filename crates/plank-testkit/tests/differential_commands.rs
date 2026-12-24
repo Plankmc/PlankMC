@@ -1245,6 +1245,10 @@ enum Filter {
     /// As [`Filter::Unordered`], but Plank's order is its own, not random: its line must
     /// still hold this run of lines.
     PlankOrder(&'static str),
+    /// The order of the row's `/say` lines that say this text is random: there must be
+    /// `count` of them on each side, and they are compared as a sorted multiset in the places
+    /// they hold. The other lines keep their order.
+    SayOrder { text: &'static str, count: usize },
     /// The row's waypoint lines depend on when the test client's own movement packets arrive.
     NoWaypoints,
     /// One line per side is a known difference: the line of each side that contains all of
@@ -1255,6 +1259,18 @@ enum Filter {
     },
     /// The arguments of the message with this translation key are a random draw.
     ArgsOf(&'static str),
+    /// An open difference: lines only Paper sends, each named by its texts (exactly one line
+    /// must hold all of them). The rest is compared, as a multiset when `unordered`.
+    PaperOnly {
+        lines: &'static [&'static [&'static str]],
+        unordered: bool,
+    },
+    /// An open difference inside a line: each side holds its text exactly once, and Plank's
+    /// is read as Paper's. Everything around it is compared.
+    Fragment {
+        paper: &'static str,
+        plank: &'static str,
+    },
 }
 
 /// A narrow exception for one row: the rest of it is compared exactly.
@@ -1297,6 +1313,23 @@ fn take_line(lines: &mut Vec<String>, parts: &[&str]) -> Result<String, String> 
     }
 }
 
+/// Sorts, in the places they hold, the `count` `/say` lines that say `text`.
+fn sort_says(lines: &mut [String], text: &str, count: usize) -> Result<(), String> {
+    let said = format!("content: Text({text:?})");
+    let at: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].starts_with("disguised_chat ") && lines[i].contains(&said))
+        .collect();
+    if at.len() != count {
+        return Err(format!("{} lines say {text:?}, not {count}", at.len()));
+    }
+    let mut says: Vec<String> = at.iter().map(|&i| lines[i].clone()).collect();
+    says.sort();
+    for (i, say) in at.into_iter().zip(says) {
+        lines[i] = say;
+    }
+    Ok(())
+}
+
 /// Applies `filter` to the two sides of a row.
 fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), String> {
     let mut paper = split_lines(paper);
@@ -1313,6 +1346,10 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             paper.sort();
             plank.sort();
         }
+        Filter::SayOrder { text, count } => {
+            sort_says(&mut paper, text, count).map_err(|e| format!("Paper: {e}"))?;
+            sort_says(&mut plank, text, count).map_err(|e| format!("Plank: {e}"))?;
+        }
         Filter::NoWaypoints => {
             paper.retain(|line| !line.starts_with("waypoint "));
             plank.retain(|line| !line.starts_with("waypoint "));
@@ -1326,6 +1363,33 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             if a == b {
                 return Err(format!("pin no longer needed: both show {a}"));
             }
+        }
+        Filter::PaperOnly { lines, unordered } => {
+            for parts in lines {
+                take_line(&mut paper, parts)
+                    .map_err(|e| format!("pin no longer needed or changed, Paper: {e}"))?;
+            }
+            if unordered {
+                paper.sort();
+                plank.sort();
+            }
+        }
+        Filter::Fragment {
+            paper: in_paper,
+            plank: in_plank,
+        } => {
+            let joined = join_lines(&plank);
+            let (a, b) = (
+                join_lines(&paper).matches(in_paper).count(),
+                joined.matches(in_plank).count(),
+            );
+            if (a, b) != (1, 1) {
+                return Err(format!(
+                    "pin no longer needed or changed: Paper holds {in_paper:?} {a} times, \
+                     Plank {in_plank:?} {b} times"
+                ));
+            }
+            plank = split_lines(&joined.replacen(in_plank, in_paper, 1));
         }
         Filter::ArgsOf(key) => {
             for line in paper.iter_mut().chain(plank.iter_mut()) {
@@ -3032,6 +3096,23 @@ async fn commands_1_script(server: &Server) -> Report {
     s.finish().await
 }
 
+/// The second packet Paper sends for a team it has just created, with the values of the
+/// first (known-differences: `Team created by command`).
+const RED_SENT_AGAIN: &str = "set_player_team Change red params display \"red\" ff true see true \
+    tag always coll always color None prefix \"\" suffix \"\" players None";
+const BLUE_SENT_AGAIN: &str = "set_player_team Change blue params display \"blue\" ff true see \
+    true tag always coll always color None prefix \"\" suffix \"\" players None";
+/// The row of a `team add` for each player.
+const TEAM_ADDED: Filter = Filter::PaperOnly {
+    lines: &[&[RED_SENT_AGAIN]],
+    unordered: false,
+};
+/// The rows that create the teams red and blue.
+const TEAMS_ADDED: Filter = Filter::PaperOnly {
+    lines: &[&[RED_SENT_AGAIN], &[BLUE_SENT_AGAIN]],
+    unordered: false,
+};
+const TEAM_WHY: &str = "known-differences: `Team created by command`";
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
@@ -3057,6 +3138,16 @@ const KNOWN_1: &[Known] = &[
 
 /// Narrow exceptions of [`commands_1_differential`].
 const RULES_1: &[Rule] = &[
+    Rule {
+        label: "Alpha: /team add red @Alpha",
+        filter: TEAM_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
+        label: "Alpha: /team add red @Bravo",
+        filter: TEAM_ADDED,
+        why: TEAM_WHY,
+    },
     Rule {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
         filter: Filter::Unordered,
@@ -3916,6 +4007,14 @@ async fn commands_3_script(server: &Server) -> Report {
 /// Narrow exceptions of [`commands_3_differential`].
 const RULES_3: &[Rule] = &[
     Rule {
+        label: "Alpha: /loot give @s loot {pools:\"x\"} @Alpha",
+        filter: Filter::Fragment {
+            paper: "with: [\"Not a list: \\\"x\\\"\"]",
+            plank: "with: [\"pools: expected a list\"]",
+        },
+        why: "known-differences: `Error text of an inline loot table`",
+    },
+    Rule {
         label: "rcon: op Alpha @Alpha",
         filter: OP_ROW,
         why: OP_ORDER,
@@ -4538,16 +4637,62 @@ fn locator_bar_apart(all: Vec<Row>) -> Vec<Row> {
 /// Narrow exceptions of [`scoreboard_differential`].
 const RULES_SB: &[Rule] = &[
     Rule {
+        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Alpha",
+        filter: NOTROOTED,
+        why: NOTROOTED_WHY,
+    },
+    Rule {
+        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Bravo",
+        filter: NOTROOTED,
+        why: NOTROOTED_WHY,
+    },
+    Rule {
+        label: "rcon: execute as @a[team=red] run say team-red @Alpha",
+        filter: TEAMS_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
+        label: "rcon: execute as @a[team=red] run say team-red @Bravo",
+        filter: TEAMS_ADDED,
+        why: TEAM_WHY,
+    },
+    Rule {
         label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Alpha",
-        filter: Filter::Unordered,
-        why: "one line per grounded entity, in the entity lookup's order",
+        filter: GROUNDED,
+        why: GROUNDED_WHY,
     },
     Rule {
         label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Bravo",
-        filter: Filter::Unordered,
-        why: "as above, on Bravo",
+        filter: GROUNDED,
+        why: GROUNDED_WHY,
+    },
+    Rule {
+        label: "rcon: execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone @Bravo",
+        filter: Filter::PaperOnly {
+            lines: &[&["waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2)"]],
+            unordered: false,
+        },
+        why: "known-differences: `Locator bar after a teleport onto a slab`",
     },
 ];
+
+/// The `/say` of the two grounded players and of the armor stand: the players' messages are
+/// decorated and posted as `notrooted`'s are ([`NOTROOTED`]), so their order is free.
+const GROUNDED: Filter = Filter::SayOrder {
+    text: "grounded",
+    count: 3,
+};
+const GROUNDED_WHY: &str = "Paper posts each decorated `/say` when it is ready: any order";
+
+/// The two players `execute as @a` runs `/say` as. Paper decorates each message on its chat
+/// threads (`ImprovedChatDecorator.decorate`, `supplyAsync` on `MinecraftServer.chatExecutor`)
+/// and each player's message chain posts it when it is ready
+/// (`MessageArgument.resolveDisguisedMessage`), so either line may come first.
+const NOTROOTED: Filter = Filter::SayOrder {
+    text: "notrooted",
+    count: 2,
+};
+const NOTROOTED_WHY: &str = "Paper posts each decorated `/say` when it is ready: either order";
 
 /// Paper and Plank differences of [`scoreboard_differential`].
 const KNOWN_SB: &[Known] = &[
@@ -5150,6 +5295,32 @@ fn with_rule(filter: Filter, paper: &str, plank: &str) -> Vec<String> {
 }
 
 #[test]
+fn only_the_order_of_the_said_lines_is_free() {
+    let say = |name: &str| format!("disguised_chat content: Text(\"hi\") name {name}");
+    let (a, b) = (say("a"), say("b"));
+    let rule = Filter::SayOrder {
+        text: "hi",
+        count: 2,
+    };
+    let row = |lines: &[&str]| lines.join(" | ");
+    let paper = row(&["x", &b, &a, "y"]);
+    assert!(with_rule(rule, &paper, &row(&["x", &a, &b, "y"])).is_empty());
+    // The other lines keep their order, the said lines their content and their number.
+    for plank in [
+        row(&["y", &a, &b, "x"]),
+        row(&["x", &a, &say("c"), "y"]),
+        row(&["x", &a, "y"]),
+        row(&["x", &a, &b, &b, "y"]),
+    ] {
+        assert!(!with_rule(rule, &paper, &plank).is_empty(), "{plank}");
+    }
+    assert!(
+        !with_rule(rule, &a, &a).is_empty(),
+        "one line on both sides"
+    );
+}
+
+#[test]
 fn a_pin_whose_sides_agree_is_reported() {
     let known = [Known {
         label: "r",
@@ -5163,6 +5334,27 @@ fn a_pin_whose_sides_agree_is_reported() {
     );
     let stale = problems(&row("x", "x"), &known, &[]);
     assert!(stale[0].starts_with("pin no longer needed r"), "{stale:?}");
+}
+
+#[test]
+fn the_open_rules_keep_everything_else_of_a_row() {
+    let extra = Filter::PaperOnly {
+        lines: &[&["x", "y"]],
+        unordered: false,
+    };
+    assert!(with_rule(extra, "a | x y | b", "a | b").is_empty());
+    // Gone, sent by Plank too, or another line differing.
+    assert!(!with_rule(extra, "a | b", "a | b").is_empty());
+    assert!(!with_rule(extra, "a | x y | b", "a | x y | b").is_empty());
+    assert!(!with_rule(extra, "a | x y | b", "b | a").is_empty());
+    let text = Filter::Fragment {
+        paper: "90",
+        plank: "40",
+    };
+    assert!(with_rule(text, "rot 90 | a", "rot 40 | a").is_empty());
+    assert!(!with_rule(text, "rot 90 | a", "rot 40 | b").is_empty());
+    assert!(!with_rule(text, "rot 90 | a", "rot 90 | a").is_empty());
+    assert!(!with_rule(text, "rot 90", "rot 41").is_empty());
 }
 
 #[test]

@@ -17,6 +17,7 @@ use crate::util;
 
 /// Writes the templates of `version` into the target cache.
 pub fn dump(version: &str) -> Result<()> {
+    let version = util::release_of(version);
     let game = plank_mojang::game_version(version)
         .with_context(|| format!("Minecraft {version} is not supported by plank-mojang"))?;
     let assets = plank_mojang::Assets::ensure(game, &util::cache_dir("mojang")?)?;

@@ -55,7 +55,7 @@ pub(crate) fn not_installed(version: GameVersion) -> String {
     format!(
         "the loot of {} was read before it was installed: server start-up loads it from the \
          official server jar; tests call plank_mojang::testing::install_registries()",
-        version.name()
+        version.family()
     )
 }
 
