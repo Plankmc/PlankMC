@@ -192,6 +192,12 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_mace",
         label: "wind burst smash on armor_stand*",
+        fix: Fix::Unordered("motion armor_stand (0.3772202893242995,"),
+        why: PUSH_ORDER,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
         fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.2")),
         why: STAND_SLOT,
     },
@@ -294,6 +300,7 @@ const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper send
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const STAND_STEPS: &str = "plank bug, known differences: a pushed armor stand makes a step sound on Paper, Plank's stand makes none";
 const STAND_SLOT: &str = "varies between runs: the stand's velocity goes out every third tick after the push (x 0.377, compared), and which of those ticks depends on when the live server started to track it; both servers' values lie on one path";
+const PUSH_ORDER: &str = "order only: the pushed stand's first velocity goes out before the attacker's own motion on Plank, after it on Paper (the two entities' tracker order)";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
 
 // =============================================================================================
