@@ -603,17 +603,13 @@ impl NbtPath {
         let start = reader.cursor();
         let mut nodes = Vec::new();
         let mut positions = Vec::new();
-        let mut first = true;
+        // A space ends the path.
         while reader.can_read() && reader.peek() != u16::from(b' ') {
-            let node = parse_node(reader, first)?;
-            nodes.push(node);
+            nodes.push(parse_node(reader, nodes.is_empty())?);
             positions.push(reader.cursor() - start);
-            first = false;
-            if reader.can_read() {
-                let next = reader.peek();
-                if !matches!(next, 0x20 | 0x5B | 0x7B) {
-                    reader.expect(u16::from(b'.'))?;
-                }
+            // Only a space, `[` or `{` may follow a node without a dot.
+            if reader.can_read() && !matches!(reader.peek(), 0x20 | 0x5B | 0x7B) {
+                reader.expect(u16::from(b'.'))?;
             }
         }
         Ok(Self {
