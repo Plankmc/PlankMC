@@ -654,17 +654,35 @@ async fn read_login_packet(conn: &mut Conn) -> Result<Vec<u8>> {
     }
 }
 
-/// Logs an ignored login packet by id and body length only: `Key` and `CustomQueryAnswer`
-/// carry ciphertext or proxy payloads that must never reach a log.
-fn log_ignored_login(packet: &[u8], state: &str) {
-    if let Ok((id, body)) = split_packet_id(packet) {
-        trace!(
-            "ignoring login packet {id:#04x} ({} bytes) while {state}",
-            body.len()
-        );
-    } else {
-        trace!("ignoring a malformed login packet while {state}");
-    }
+/// Ends the login for a packet the current step does not expect, as the official login
+/// listener does: a query or cookie answer nobody asked for, or a packet out of turn.
+/// `readable` is false for a packet that did not decode. Only the packet's name is used:
+/// `Key` and `CustomQueryAnswer` carry ciphertext or proxy payloads.
+async fn refuse_login_packet<T>(conn: &mut Conn, packet: &[u8], readable: bool) -> Result<T> {
+    let name = split_packet_id(packet).ok().and_then(|(id, _)| {
+        version_ids::table("26.4", "login", "serverbound").and_then(|table| table.name_of(id))
+    });
+    let reason = match name {
+        // No cookie is ever asked for, so its answer is never decoded.
+        Some("minecraft:cookie_response") => login_flow::unexpected_query_response(),
+        Some("minecraft:custom_query_answer") if readable => {
+            login_flow::unexpected_query_response()
+        }
+        Some("minecraft:hello") if readable => {
+            login_flow::internal_exception("Unexpected hello packet")
+        }
+        Some("minecraft:key") if readable => {
+            login_flow::internal_exception("Unexpected key packet")
+        }
+        Some("minecraft:login_acknowledged") if readable => {
+            login_flow::internal_exception("Unexpected login acknowledgement packet")
+        }
+        Some("minecraft:options_applied") if readable => {
+            login_flow::internal_exception("Unexpected options applied packet")
+        }
+        _ => login_flow::internal_exception("malformed packet"),
+    };
+    login_disconnect(conn, reason).await
 }
 
 /// Sends a clientbound login packet: through the adapter when canonical and session share the
@@ -699,15 +717,12 @@ async fn login_phase(
     host: &str,
     deadline: TokioInstant,
 ) -> Result<(GameProfile, SocketAddr)> {
-    let hello = loop {
+    let hello = {
         let packet = read_login_packet(conn).await?;
         match login::Serverbound::decode_packet(&packet) {
-            Ok(login::Serverbound::Hello(hello)) => break hello,
-            Ok(_) => log_ignored_login(&packet, "waiting for hello"),
-            Err(_) => {
-                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
-                    .await;
-            }
+            Ok(login::Serverbound::Hello(hello)) => hello,
+            Ok(_) => return refuse_login_packet(conn, &packet, true).await,
+            Err(_) => return refuse_login_packet(conn, &packet, false).await,
         }
     };
     let hello_name = hello.name.0;
@@ -785,15 +800,12 @@ async fn login_phase(
     )
     .await?;
 
-    loop {
+    {
         let packet = read_login_packet(conn).await?;
         match login::Serverbound::decode_packet(&packet) {
-            Ok(login::Serverbound::LoginAcknowledged(_)) => return Ok((profile, address)),
-            Ok(_) => log_ignored_login(&packet, "waiting for login_acknowledged"),
-            Err(_) => {
-                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
-                    .await;
-            }
+            Ok(login::Serverbound::LoginAcknowledged(_)) => Ok((profile, address)),
+            Ok(_) => refuse_login_packet(conn, &packet, true).await,
+            Err(_) => refuse_login_packet(conn, &packet, false).await,
         }
     }
 }
@@ -899,18 +911,12 @@ async fn login_phase_26_4(
             },
         )
         .await?;
-        loop {
+        {
             let packet = read_login_packet(conn).await?;
             match decode_login_26_4(&packet) {
-                Ok(Login26_4::OptionsApplied) => break,
-                Ok(_) => log_ignored_login(&packet, "waiting for options_applied"),
-                Err(_) => {
-                    return login_disconnect(
-                        conn,
-                        login_flow::internal_exception("malformed packet"),
-                    )
-                    .await;
-                }
+                Ok(Login26_4::OptionsApplied) => {}
+                Ok(_) => return refuse_login_packet(conn, &packet, true).await,
+                Err(_) => return refuse_login_packet(conn, &packet, false).await,
             }
         }
         conn.enable_session_cipher(keys);
@@ -962,20 +968,17 @@ async fn login_phase_26_4(
     )
     .await?;
 
-    loop {
+    {
         let packet = read_login_packet(conn).await?;
         match decode_login_26_4(&packet) {
             Ok(Login26_4::LoginAcknowledged) => {
                 if let Some(threshold) = threshold {
                     conn.set_compression(Some(threshold));
                 }
-                return Ok((profile, address));
+                Ok((profile, address))
             }
-            Ok(_) => log_ignored_login(&packet, "waiting for login_acknowledged"),
-            Err(_) => {
-                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
-                    .await;
-            }
+            Ok(_) => refuse_login_packet(conn, &packet, true).await,
+            Err(_) => refuse_login_packet(conn, &packet, false).await,
         }
     }
 }
@@ -1007,15 +1010,12 @@ async fn authenticate_26_4(
     )
     .await?;
 
-    let response = loop {
+    let response = {
         let packet = read_login_packet(conn).await?;
         match decode_login_26_4(&packet) {
-            Ok(Login26_4::Key(response)) => break response,
-            Ok(_) => log_ignored_login(&packet, "waiting for key"),
-            Err(_) => {
-                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
-                    .await;
-            }
+            Ok(Login26_4::Key(response)) => response,
+            Ok(_) => return refuse_login_packet(conn, &packet, true).await,
+            Err(_) => return refuse_login_packet(conn, &packet, false).await,
         }
     };
     let Ok(client) = PublicPeerInfo::from_der(name, &response.client_key.0) else {
@@ -1104,15 +1104,12 @@ async fn authenticate(
     )
     .await?;
 
-    let key = loop {
+    let key = {
         let packet = read_login_packet(conn).await?;
         match login::Serverbound::decode_packet(&packet) {
-            Ok(login::Serverbound::Key(key)) => break key,
-            Ok(_) => log_ignored_login(&packet, "waiting for key"),
-            Err(_) => {
-                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
-                    .await;
-            }
+            Ok(login::Serverbound::Key(key)) => key,
+            Ok(_) => return refuse_login_packet(conn, &packet, true).await,
+            Err(_) => return refuse_login_packet(conn, &packet, false).await,
         }
     };
 
@@ -1243,20 +1240,17 @@ async fn velocity_query(conn: &mut Conn, protocol: u8) -> Result<Option<Vec<u8>>
     })
     .await?;
 
-    loop {
+    {
         let packet = read_login_packet(conn).await?;
         match login::Serverbound::decode_packet(&packet) {
             Ok(login::Serverbound::CustomQueryAnswer(answer)) => {
                 if answer.transaction_id.0 != transaction_id {
                     return login_disconnect(conn, login_flow::unexpected_query_response()).await;
                 }
-                return Ok(answer.payload.map(|payload| payload.0));
+                Ok(answer.payload.map(|payload| payload.0))
             }
-            Ok(_) => log_ignored_login(&packet, "waiting for custom_query_answer"),
-            Err(_) => {
-                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
-                    .await;
-            }
+            Ok(_) => refuse_login_packet(conn, &packet, true).await,
+            Err(_) => refuse_login_packet(conn, &packet, false).await,
         }
     }
 }
@@ -1399,6 +1393,8 @@ async fn configuration_loop(
     // registries the pack is pushed, and the spawn preparation waits for a terminal answer.
     let mut registries_sent = false;
     let mut pack_sent = false;
+    // Set once `finish_configuration` went out: only then may the client answer it.
+    let mut finish_sent = false;
     let mut pack_done = plan.resource_pack_push.is_none();
 
     loop {
@@ -1428,6 +1424,12 @@ async fn configuration_loop(
                     if handle_pack_answer(conn, &plan, spawn, &response).await? {
                         pack_done = true;
                     }
+                }
+                cfg::Serverbound::FinishConfiguration(_) if !finish_sent => {
+                    // `finishCurrentTask` throws for a task that is not the current one.
+                    let reason =
+                        login_flow::internal_exception("Unexpected request for task finish");
+                    return config_disconnect(conn, reason).await;
                 }
                 cfg::Serverbound::FinishConfiguration(_) => {
                     return Ok(ConfiguredClient {
@@ -1485,7 +1487,10 @@ async fn configuration_loop(
             }, if waiting.is_some() => {
                 gate = None;
                 match outcome {
-                    Ok(SpawnGate::Ready) => conn.send_raw(&plan.finish).await?,
+                    Ok(SpawnGate::Ready) => {
+                        conn.send_raw(&plan.finish).await?;
+                        finish_sent = true;
+                    }
                     Ok(SpawnGate::Refused(reason)) => return config_disconnect(conn, reason).await,
                     Err(_) => {
                         // The game stopped before the spawn was ready.

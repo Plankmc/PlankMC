@@ -943,3 +943,31 @@ fn a_riders_data_position_is_the_vehicles_x_and_z() {
     let data = crate::game::commands::builtin::data::player_data(&mut ridden.state, 1);
     assert_eq!(data.numbers("Pos").unwrap(), [vehicle.x, own.y, vehicle.z]);
 }
+
+/// Paper's `handleMoveVehicle` returns for an immobile player.
+#[test]
+fn a_dead_or_sleeping_rider_does_not_move_its_vehicle() {
+    for asleep in [false, true] {
+        let (kind, item) = STEERED[0];
+        let (mut scene, id) = scene(kind, &saddled(), item, 0.0, false);
+        run(&mut scene.state, 2);
+        confirm_teleports(&mut scene.state, &scene.recorder);
+        let from = base(&scene.state, id).pos;
+        let player = scene.state.players.get_mut(&1).unwrap();
+        if asleep {
+            let pos = plank_types::BlockPos::new(0, -60, 0);
+            player.set_sleeping(Some(plank_game::entity::players::SleepInfo {
+                pos,
+                timer: 0,
+            }));
+        } else {
+            player.living_mut().health = 0.0;
+        }
+        vehicle_move(
+            &mut scene.state,
+            Vec3::new(from.x + 0.25, from.y, from.z),
+            true,
+        );
+        assert_eq!(base(&scene.state, id).pos, from, "asleep {asleep}");
+    }
+}

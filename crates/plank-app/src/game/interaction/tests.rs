@@ -822,3 +822,205 @@ fn digging_reads_the_live_mining_attributes() {
     assert_eq!(digger.conditions.attributes.block_break_speed, 2.0);
     assert_eq!(digger.conditions.attributes.submerged_mining_speed, 0.5);
 }
+
+/// Kills or puts to bed the digger.
+fn immobilise(state: &mut ServerState, asleep: bool) {
+    let player = state.players.get_mut(&1).unwrap();
+    if asleep {
+        let pos = BlockPos::new(0, -60, 0);
+        player.set_sleeping(Some(plank_game::entity::players::SleepInfo {
+            pos,
+            timer: 0,
+        }));
+    } else {
+        player.living_mut().health = 0.0;
+    }
+}
+
+fn send(state: &mut ServerState, packet: play::Serverbound) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet,
+        },
+        Instant::now(),
+    );
+}
+
+/// Paper's `isImmobile`: a dead or sleeping player's dig does nothing and is not
+/// acknowledged; the hotbar slot and the position stay.
+#[test]
+fn a_dead_or_sleeping_player_cannot_act() {
+    for asleep in [false, true] {
+        let (mut state, _storage, _channel, recorder, target) = setup(|_| {});
+        set_mode(&mut state, 1, GameMode::Creative);
+        recorder.0.lock().unwrap().clear();
+        immobilise(&mut state, asleep);
+        let before = state.players[&1].pos();
+        dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
+        send(
+            &mut state,
+            play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+        );
+        send(
+            &mut state,
+            play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+                x: before.x + 0.5,
+                y: before.y,
+                z: before.z,
+                flags: 1,
+            }),
+        );
+        use_item(&mut state, 2);
+        state.tick(Instant::now());
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        assert_eq!(state.level_blocks().state(target), stone, "asleep {asleep}");
+        assert!(
+            !ids_of(&recorder).contains(&ids::BLOCK_CHANGED_ACK),
+            "asleep {asleep}"
+        );
+        assert_eq!(
+            state.players[&1].inventory().items.selected(),
+            0,
+            "{asleep}"
+        );
+        assert_eq!(state.players[&1].pos(), before, "asleep {asleep}");
+    }
+}
+
+/// `Block.playerWillDestroy` sees the digger: a creative break of unstable TNT does not
+/// prime it.
+#[test]
+fn the_dig_view_knows_the_digger() {
+    let (mut state, _storage, _channel, _recorder, target) = setup(|_| {});
+    set_mode(&mut state, 1, GameMode::Creative);
+    let tnt = plank_data::blocks::default_state("minecraft:tnt").unwrap();
+    let unstable = plank_game::blocks::families::state::with_bool(tnt, "unstable", true);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, unstable, UpdateFlags::ALL)
+    );
+    dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
+    assert_eq!(state.level_blocks().state(target), 0, "broken");
+    assert!(
+        state.block_changes.context.entities.is_empty(),
+        "nothing primed"
+    );
+}
+
+/// Every packet kind the immobile gate drops: a dead or sleeping player's packet does not
+/// even count as an action (`resetLastActionTime`), and the menu a close would end stays.
+#[test]
+fn every_gated_packet_of_an_immobile_player_is_dropped() {
+    use play::Serverbound as S;
+    let hand = play::InteractionHand::MainHand;
+    let pos = BlockPos::new(0, -60, 0);
+    let packets = || {
+        [
+            S::PlayerAction(PlayerAction {
+                action: PlayerActionKind::DropItem,
+                pos,
+                face: 1,
+                sequence: VarInt(1),
+            }),
+            S::UseItemOn(play::UseItemOn {
+                hand,
+                hit: plank_protocol::types::BlockHitResult {
+                    pos,
+                    face: 1,
+                    cursor: [0.5; 3],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(2),
+            }),
+            S::UseItem(play::UseItem {
+                hand,
+                sequence: VarInt(3),
+                yaw: 0.0,
+                pitch: 0.0,
+            }),
+            S::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+            S::Punch(play::Punch),
+            S::Attack(play::Attack {
+                entity_id: VarInt(999),
+            }),
+            S::Interact(play::Interact {
+                entity_id: VarInt(999),
+                hand,
+                location: plank_protocol::types::LpVec3::ZERO,
+                using_secondary_action: false,
+            }),
+            S::ContainerClick(play::ContainerClick {
+                container_id: VarInt(0),
+                state_id: VarInt(0),
+                slot: 0,
+                button: 0,
+                input: play::ClickType::Pickup,
+                changed_slots: Vec::new(),
+                carried: plank_protocol::types::HashedStack::EMPTY,
+            }),
+            S::ContainerButtonClick(play::ContainerButtonClick {
+                container_id: VarInt(0),
+                button_id: VarInt(0),
+            }),
+            S::SignUpdate(play::SignUpdate {
+                pos,
+                lines: Default::default(),
+                side: play::SignSide::Front,
+            }),
+            S::ContainerClose(play::ServerboundContainerClose {
+                container_id: VarInt(0),
+            }),
+        ]
+    };
+    for (asleep, credits) in [(false, false), (true, false), (false, true)] {
+        let (mut state, _storage, _channel, recorder, _target) = setup(|_| {});
+        if credits {
+            state.players.get_mut(&1).unwrap().start_credits();
+        } else {
+            immobilise(&mut state, asleep);
+        }
+        recorder.0.lock().unwrap().clear();
+        for packet in packets() {
+            let text = format!("{packet:?}");
+            assert!(super::super::ignored_when_immobile(&packet), "{text}");
+            state.players.get_mut(&1).unwrap().set_last_action_ms(1);
+            send(&mut state, packet);
+            assert_eq!(state.players[&1].last_action_ms(), 1, "{asleep} {text}");
+        }
+        assert!(ids_of(&recorder).is_empty(), "asleep {asleep}");
+        assert_eq!(state.players[&1].inventory().items.selected(), 0);
+    }
+    // The control: the same packet of a mobile player counts.
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    state.players.get_mut(&1).unwrap().set_last_action_ms(1);
+    send(
+        &mut state,
+        S::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+    );
+    assert_ne!(state.players[&1].last_action_ms(), 1);
+    assert_eq!(state.players[&1].inventory().items.selected(), 3);
+}
+
+/// The digging tick builds a world view only while a dig is on: the one with the players when
+/// a block can break, the bare one for the cracks, none for a player who is not digging.
+#[test]
+fn an_idle_digger_builds_no_view() {
+    let (mut state, _storage, _channel, _recorder, target) = setup(|_| {});
+    let tick = |state: &mut ServerState| {
+        for _ in 0..3 {
+            state.tick(Instant::now());
+        }
+    };
+    dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
+    let (full, bare) = state.interaction.dig_views;
+    tick(&mut state);
+    assert_eq!(state.interaction.dig_views, (full, bare + 3), "cracks");
+    dig(&mut state, PlayerActionKind::AbortDestroyBlock, target, 2);
+    let views = state.interaction.dig_views;
+    tick(&mut state);
+    assert_eq!(state.interaction.dig_views, views, "idle");
+    assert!(state.interaction.digs.contains_key(&1), "the state is kept");
+}

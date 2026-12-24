@@ -60,6 +60,21 @@ impl super::d1::Hooks for Hooks {
         fin.mob_part();
     }
 
+    /// `Camel.checkCamelSpawnRules`: the block below is in `#minecraft:camels_spawnable_on`
+    /// and the position is bright enough, for every spawn reason.
+    fn check_spawn_rules(
+        &self,
+        world: &dyn crate::world::BlockWorld,
+        _type_id: i32,
+        _reason: crate::hooks::SpawnReason,
+        pos: plank_types::BlockPos,
+        _l: &mut dyn crate::loot::random::RandomSource,
+    ) -> bool {
+        let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
+        crate::blocks::families::state::in_tag(world.state(below), "minecraft:camels_spawnable_on")
+            && crate::world::light::raw_brightness(world, pos, 0) > 8
+    }
+
     fn custom_server_ai_step(
         &self,
         cx: &mut crate::entity::ai::AiCx<'_, '_>,

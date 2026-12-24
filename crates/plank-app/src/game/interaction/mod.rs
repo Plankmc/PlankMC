@@ -23,6 +23,7 @@ mod tests;
 mod use_item;
 mod use_item_on;
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use plank_game::entity::mob::held::{HeldGift, HeldUse};
@@ -59,6 +60,9 @@ pub(crate) struct InteractionState {
     place_limits: FxHashMap<ConnectionId, limits::PlaceLimiter>,
     /// Who may edit which sign (M7 W4-L).
     signs: plank_game::blocks::sign::SignEditors,
+    /// The digging views built, `(with players, bare)`: the tests of the idle tick read it.
+    #[cfg(test)]
+    dig_views: (u32, u32),
 }
 
 impl InteractionState {
@@ -71,6 +75,8 @@ impl InteractionState {
             random: DropRandom::new(level_seed),
             place_limits: FxHashMap::default(),
             signs: plank_game::blocks::sign::SignEditors::new(),
+            #[cfg(test)]
+            dig_views: (0, 0),
         }
     }
 
@@ -89,6 +95,44 @@ fn blocks<'a>(
     game_time: i64,
 ) -> LevelBlocks<'a> {
     LevelBlocks::new(chunks, changes, game_time, Vec::new())
+}
+
+/// The view a player's digging works on: [`blocks`] with the level's players (who broke the
+/// block: `playerWillDestroy` angers piglins, awards experience, asks the game mode) and the
+/// structure search and map store (a loot chest broken unopened rolls its maps). The level
+/// random comes beside it.
+fn dig_blocks(state: &mut ServerState) -> (LevelBlocks<'_>, &mut DropRandom) {
+    #[cfg(test)]
+    {
+        state.interaction.dig_views.0 += 1;
+    }
+    let players = state.player_facts();
+    let game_time = state.game_time();
+    let generator = Arc::clone(&state.world.generator);
+    let dimension = super::map::dimension_name(state.world.level);
+    let maps = super::map::MapSeam::new(
+        Arc::clone(&generator),
+        &mut state.maps,
+        &mut state.map_index,
+        dimension,
+    );
+    let view = blocks(&mut state.world.chunks, &mut state.block_changes, game_time)
+        .with_players(players)
+        .with_maps(maps)
+        .with_generator(generator);
+    (view, &mut state.interaction.random)
+}
+
+/// The view of a digging tick that only shows the cracks: [`blocks`] alone, since it reads the
+/// dug block and writes events (no players, maps or generator).
+fn crack_blocks(state: &mut ServerState) -> (LevelBlocks<'_>, &mut DropRandom) {
+    #[cfg(test)]
+    {
+        state.interaction.dig_views.1 += 1;
+    }
+    let game_time = state.game_time();
+    let view = blocks(&mut state.world.chunks, &mut state.block_changes, game_time);
+    (view, &mut state.interaction.random)
 }
 
 /// `before` as `hurtAndBreak` leaves a stack that broke: one item at its maximum damage.

@@ -63,6 +63,18 @@ impl TraderLlamaData {
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {
+    /// `Animal.checkAnimalSpawnRules`, as the llama.
+    fn check_spawn_rules(
+        &self,
+        world: &dyn crate::world::BlockWorld,
+        _type_id: i32,
+        reason: crate::hooks::SpawnReason,
+        pos: plank_types::BlockPos,
+        _l: &mut dyn crate::loot::random::RandomSource,
+    ) -> bool {
+        llama::check_spawn_rules(world, reason, pos)
+    }
+
     fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
         llama::register_goals(ai, type_id);
         // `TraderLlama.registerGoals`: a panic at 1, the trader defence at target 1, then

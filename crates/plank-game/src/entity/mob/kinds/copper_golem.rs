@@ -279,16 +279,16 @@ impl super::d1::Hooks for Hooks {
         fin.generic(group);
     }
 
+    /// `SpawnPlacements` registers no rule for this type: it passes.
     fn check_spawn_rules(
         &self,
-        world: &dyn BlockWorld,
+        _world: &dyn BlockWorld,
         _type_id: i32,
-        reason: crate::hooks::SpawnReason,
-        pos: BlockPos,
+        _reason: crate::hooks::SpawnReason,
+        _pos: BlockPos,
         _l: &mut dyn crate::loot::random::RandomSource,
     ) -> bool {
-        // `Mob.checkMobSpawnRules`: a spawner, or a valid spawn floor below.
-        super::blaze::mob_spawn_floor(world, reason, pos)
+        true
     }
 
     fn custom_server_ai_step(&self, cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {

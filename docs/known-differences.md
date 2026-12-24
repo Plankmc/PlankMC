@@ -9,7 +9,9 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | Status `version.name` | `Paper 26.3` | `26.3` | Intentional (server branding) |
 | MOTD styling | `setMotd` parses the legacy section codes into a component (`LegacyComponentSerializer.legacySection()`), so the status description carries colours, decorations and resets as styles | The same parse of `motd` from `server.properties` into Plank's component styles (lowercase codes; an unknown code stays literal) | Equivalent |
 | Releases in one server (26.4 and 26.4.1) | A server accepts the clients of its own release only (a 26.4.1 server refuses protocol 778 as an outdated client) | The 26.4 mode is one engine with the canonical release 26.4.1 and accepts clients of protocol 778 (26.4) and 779 (26.4.1) on the same server. `26.4` and `26.4.1` are two names of the one mode in the configuration. The session keeps each client's own protocol: the key derivation, the core pack offered at configuration (so both skip the registry contents), the status answer (an accepted client gets its own protocol number back, anyone else 779) and the wire form of the set game rule packet follow it. The 26.4 client's 26.4-only behaviour, if any is found, is not modelled | Intentional |
-| Set game rule packet limits (26.4.1) | 26.4.1 reads the rule as a registry id with a value of at most 64 characters and at most 256 entries | The same limits for a 26.4.1 client; a 26.4 client sends the rule as an identifier with no such limits, as its release does. The packet is translated to one internal form | Intentional |
+| Set game rule packet limits | 26.4.1 reads the rule as a registry id with a value of at most 64 characters and at most 256 entries; 26.4 reads the rule as an identifier with no such limits | The same limits for both forms, so a 26.4 client is bound like a 26.4.1 one. The packet is translated to one internal form | Intentional |
+| Component lists of a creative stack | The added and removed components are one map keyed by type: a type that comes twice keeps its last entry, and the two counts are not bounded on their own | The same map; a packet whose added or removed count exceeds the number of component types is refused before its entries are read. No ordinary client sends one | Intentional |
+| Configuration answers nobody asked for | A second `select_known_packs` answer, a terminal resource pack answer with no pack pushed, a code of conduct acceptance with none shown and a cookie answer disconnect | A second known packs answer and the other three are ignored (a declined required pack still disconnects). An early `finish_configuration` disconnects, as officially | Later |
 | Mod list payload and client debug info quota (26.4.1) | Bounds the mod and property identifiers (256 and 64 characters) and counts the client debug information against a total quota of 8 MiB | Plank reads neither: the mod list payload is not decoded and the client debug information is not stored, so there is nothing to bound | Not needed |
 | Status `contact` | 26.4 reads `status-contact-details` from `server.properties` and sends `contact` only when it is not empty | The same in 26.4: the key is read when present and the field is left out when empty; 26.3 has no `contact` field. Fresh files carry the key (26.4's set) even for a 26.3 server | Equivalent |
 | `allowed-connection-ids` | 26.4 reads it from `server.properties` (default empty: everybody) and refuses a handshake whose `_id` query entry is not listed; the query is parsed lazily, so an empty list accepts even a malformed one; a refusal sends nothing and only closes the connection | The same check in 26.4 (a log line, then close), parsing the query only when the list is non-empty; 26.3 ignores the key like Paper 26.3. Fresh files carry the key with the 26.4 set | Equivalent |
@@ -61,25 +63,11 @@ Each one is either intentional or scheduled; nothing here is unknown.
 
 Every serverbound play packet Plank does not model decodes as unknown and is dropped
 (a trace log line). One row per packet: what the official server (Paper where it
-differs, here only in logs) does with it and what is lost. The packets modelled by the
-play-gaps package (`paddle_boat`, `seen_advancements`, `teleport_to_entity`,
-`change_game_mode`, `change_difficulty`, `lock_difficulty`, `ping_request`) are
-handled and not listed here.
+differs, here only in logs) does with it and what is lost.
 
 | Area | Paper | Plank | Status |
 |---|---|---|---|
-| `block_entity_tag_query` | A gamemaster's query is answered with that block entity's saved data (`tag_query`) | Ignored; no answer is ever sent | Later |
-| `configuration_acknowledged` | Valid only after the server asked for the switch to the configuration state (which then continues there); an unrequested acknowledgement throws and disconnects the client | Plank never asks for the switch from play and ignores the acknowledgement; a bogus one does not disconnect | Later |
-| `cookie_response` | Disconnects the client with the unexpected-query message (no cookie was asked for in play) | Ignored; the client stays connected | Later |
-| `entity_tag_query` | A gamemaster's query is answered with that entity's data without its id (`tag_query`) | Ignored; no answer is ever sent | Later |
-| `jigsaw_generate` | A gamemaster asks a jigsaw block to generate its structure (levels and keep-jigsaws) | Ignored; nothing generates | Later |
 | `pong` | Discarded (the handler is empty) | Discarded too; nothing is lost | Equivalent |
-| `resource_pack` | Declining a required pack disconnects the client | Ignored in play (the configuration-phase pack answer is handled there); a play-state refusal has no effect | Later |
-| `set_command_block` | A gamemaster edits a command block's command, mode and output tracking from its screen; others get the not-allowed message | Ignored; client edits (and the refusal message) do nothing | Later |
-| `set_command_minecart` | The same editor for a command minecart's block | Ignored; client edits do nothing | Later |
-| `set_game_rule` | A gamemaster sets game rules in bulk from the packet, with the changes announced to operators | Ignored; packet edits do nothing (`/gamerule` still works) | Later |
-| `set_jigsaw_block` | A gamemaster edits a jigsaw block's name, target, pool, final state, joint and priorities | Ignored; client edits do nothing | Later |
-| `set_structure_block` | A gamemaster edits a structure block's mode, name, offset, size, mirror, rotation, data and integrity, and can save or load an area at once | Ignored; client edits and save/load actions do nothing | Later |
 | `set_test_block` | A gamemaster sets a test block's mode and message | Ignored; client edits do nothing | Later |
 | `test_instance_block_action` | A gamemaster initialises, resets, saves, exports, runs or queries a test instance block | Ignored; no test instance action runs | Later |
 

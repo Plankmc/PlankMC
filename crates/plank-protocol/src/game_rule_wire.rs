@@ -224,4 +224,20 @@ mod tests {
         );
         assert!(uses_registry_ids(779) && !uses_registry_ids(778));
     }
+
+    /// The identifier form (26.4) has the same entry and value limits.
+    #[test]
+    fn the_identifier_form_has_the_same_limits() {
+        let value = "x".repeat(MAX_VALUE_CHARS);
+        let largest = vec![entry("minecraft:keep_inventory", &value); MAX_ENTRIES];
+        let body = name_body(&largest);
+        assert!(crate::decode_exact::<SetGameRule>(&body).is_ok());
+        let more = vec![entry("minecraft:keep_inventory", "x"); MAX_ENTRIES + 1];
+        assert!(crate::decode_exact::<SetGameRule>(&name_body(&more)).is_err());
+        let long = [entry(
+            "minecraft:keep_inventory",
+            &"x".repeat(MAX_VALUE_CHARS + 1),
+        )];
+        assert!(crate::decode_exact::<SetGameRule>(&name_body(&long)).is_err());
+    }
 }

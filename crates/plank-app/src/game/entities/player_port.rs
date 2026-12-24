@@ -34,6 +34,8 @@
 //! Sound seeds come from the port's own sequence (the level's is lent to the world; seeds are
 //! stripped by every comparison).
 
+use std::sync::Arc;
+
 use crate::game::levels::holding_player;
 use plank_game::blocks::sculk::warden::WardenTracker;
 use plank_game::combat::shield;
@@ -1658,6 +1660,16 @@ impl ServerState {
             .rules()
             .get_int("players_sleeping_percentage")
             .unwrap_or(100);
+        // The mobs' view searches structures and draws maps (a dolphin's treasure, a map
+        // trade, an exploded loot chest): a search runs only when such a rule asks.
+        let generator = Arc::clone(&self.world.generator);
+        let dimension = crate::game::map::dimension_name(self.world.level);
+        let maps = crate::game::map::MapSeam::new(
+            Arc::clone(&generator),
+            &mut self.maps,
+            &mut self.map_index,
+            dimension,
+        );
         let world = LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,
@@ -1667,7 +1679,9 @@ impl ServerState {
         .with_building_entities()
         .with_viewers(inputs.viewers)
         .with_players(inputs.players)
-        .with_raids(&mut self.world.raids);
+        .with_raids(&mut self.world.raids)
+        .with_maps(maps)
+        .with_generator(generator);
         let players = GamePlayers {
             players: &mut self.players,
             tracking: &mut self.tracking,
