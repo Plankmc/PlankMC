@@ -638,10 +638,26 @@ impl<'a> Lab<'a> {
         style: Style,
         map: &dyn Fn(&str) -> Option<String>,
     ) {
+        self.window_by_record(name, title, from, style, &|_, l| map(l));
+    }
+
+    /// [`Self::window_of`] with a `map` that also gets the index of the line's record.
+    pub(crate) fn window_by_record(
+        &mut self,
+        name: &str,
+        title: &str,
+        from: usize,
+        style: Style,
+        map: &dyn Fn(usize, &str) -> Option<String>,
+    ) {
         let mut lines: Vec<String> = (from..self.s.records().len())
-            .flat_map(|index| self.record_lines_of(name, index, style))
-            .filter(|l| l != "~tick~" && l != "bundle")
-            .filter_map(|l| map(&l))
+            .flat_map(|index| {
+                self.record_lines_of(name, index, style)
+                    .into_iter()
+                    .map(move |l| (index, l))
+            })
+            .filter(|(_, l)| l != "~tick~" && l != "bundle")
+            .filter_map(|(index, l)| map(index, &l))
             .collect();
         lines.sort();
         lines.dedup();

@@ -303,8 +303,15 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&["gamerule spawn_monsters false", "gamerule spawn_mobs false"])
         .await?;
     lab.s.run_ticks("settle", 30).await?;
-    // Whether and when the creaking walks is drawn: the scene runs on until this side heard a
-    // step, so that both have one to compare.
+    // The window covers the fixed ticks only. Whether and when the creaking walks is drawn, so
+    // the step is left out of it and required by itself: the scene runs on until this side
+    // heard one.
+    lab.window("heart awake and spawning", from, Style::QUIET, &|l| {
+        creaking_line(l).filter(|l| !l.starts_with("sound entity.creaking.step"))
+    });
+    lab.require_lines(from, "the heart spawning a creaking", |l| {
+        l.starts_with("add_entity") && l.contains("creaking")
+    })?;
     let heard = |lab: &Lab<'_>| {
         lab.require_lines(from, "the creaking walking", |l| {
             l.starts_with("sound entity.creaking.step")
@@ -320,23 +327,15 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.kind()
     );
     heard(lab)?;
-    lab.window(
-        "heart awake and spawning",
-        from,
-        Style::QUIET,
-        &creaking_line,
-    );
-    lab.require_lines(from, "the heart spawning a creaking", |l| {
-        l.starts_with("add_entity") && l.contains("creaking")
-    })?;
 
     let from = lab.s.records().len();
     lab.cmd("setblock 4 -59 2 minecraft:air").await?;
     lab.s.run_ticks("torn down", 60).await?;
-    // Without steps: whether the creaking still takes one while it tears down is drawn, and the
-    // step itself is compared in the window above.
-    lab.window("heart removed", from, Style::QUIET, &|l| {
-        creaking_line(l).filter(|l| !l.starts_with("sound entity.creaking.step"))
+    // Removing the heart removes its creaking at once, so no step belongs to the ticks after
+    // the command. The command's own record can still hold a step of the ticks before it,
+    // and only there the step is left out.
+    lab.window_by_record(ALPHA, "heart removed", from, Style::QUIET, &|index, l| {
+        creaking_line(l).filter(|l| index != from || !l.starts_with("sound entity.creaking.step"))
     });
     lab.require_lines(from, "the creaking torn down with its heart", |l| {
         l.starts_with("remove ")
