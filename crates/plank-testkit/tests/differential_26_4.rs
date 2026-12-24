@@ -4350,11 +4350,11 @@ fn block_state_digest(world: &Path) -> u64 {
 /// The oracle opens `world` (a copy), the same player joins so its file is upgraded too and
 /// stays until the server has sent its whole view, and the saved result is copied to `dest`.
 ///
-/// The wait matters. The server computes the four final heightmaps of a converted chunk only
-/// when it loads the chunk in full; a chunk it has reached for a neighbour's sake only can be
-/// stored without them. Saved right after the first chunk, the two sides stopped at different
-/// places, and chunks the source held in full had the maps on one side only. Once the view is
-/// loaded, all of them are full and hold the maps.
+/// The wait matters. Measured with the reference alone, on the untouched 26.3 world: saved right
+/// after the first chunk, it had written 49 records of full chunks without the four final
+/// heightmaps, and the two sides of a comparison had the maps of chunks the source held in
+/// full on one side only. Why it wrote them so is not known. Saved after the whole view was
+/// sent, the records hold the maps.
 fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let copy = TempWorld::copy_from(world).unwrap();
     let (props, _services) = reference_26_4_props();
