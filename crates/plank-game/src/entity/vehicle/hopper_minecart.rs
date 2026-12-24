@@ -253,12 +253,10 @@ fn write_cart_contents(world: &mut dyn BlockWorld, id: i32, contents: &Container
     super::minecart_container::store_contents(world, id, contents);
 }
 
-/// `AbstractMinecartContainer.dropContents`: every saved slot scattered at the cart's
-/// position (a pending loot table is rolled first, with no player).
+/// `Containers.dropContents` of a container cart: every slot, empty ones included, scattered
+/// at the cart's position with the level random (three draws a slot). A pending loot table is
+/// rolled first, with no player. No game rule is asked.
 pub fn drop_contents(world: &mut dyn BlockWorld, id: i32) {
-    if !world.context_ref().rules.entity_drops {
-        return;
-    }
     crate::loot::container::unpack_vehicle(world, id, None);
     let Some((_, contents)) = cart_contents(world, id) else {
         return;
@@ -273,12 +271,8 @@ pub fn drop_contents(world: &mut dyn BlockWorld, id: i32) {
         crate::entity::vehicle::rail::floor(pos.y),
         crate::entity::vehicle::rail::floor(pos.z),
     );
-    let stacks: Vec<ItemStack> = contents
-        .slots()
-        .iter()
-        .filter_map(|slot| slot.stack().cloned())
-        .collect();
-    for stack in stacks {
+    for slot in contents.slots() {
+        let stack = slot.stack().cloned().unwrap_or(ItemStack::EMPTY);
         let mut events = Vec::new();
         crate::loot::drops::scatter(&mut world.context().random, &mut events, block_pos, stack);
         for event in events {

@@ -54,13 +54,19 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     }
 }
 
-/// The kind's hook when its record is removed: BT/MC drop their contents. Nothing in SK-V.
+/// The kind's hook when its record is destroyed: chest boats and chest and hopper carts
+/// scatter their contents (`AbstractChestBoat.remove`, `AbstractMinecartContainer.remove`:
+/// every reason that destroys, whatever `entity_drops` says). An unload or a change of
+/// level never comes here. [`remove_entity`] is the one caller, so it happens once. A stack
+/// Plank cannot decode is not scattered: a hit is refused for such a vehicle
+/// ([`holds_locked_stack`]), and what still discards it (`/kill`, the void) loses it.
 pub fn remove_kind(world: &mut dyn BlockWorld, id: i32) {
-    if matches!(
-        vehicle(world, id).map(|v| v.kind),
-        Some(VehicleKind::Boat { .. })
-    ) {
-        super::boat::on_remove(world, id);
+    match vehicle(world, id).map(|v| v.kind) {
+        Some(VehicleKind::Boat { .. }) => super::boat::on_remove(world, id),
+        Some(VehicleKind::Minecart(MinecartKind::Chest | MinecartKind::Hopper)) => {
+            super::hopper_minecart::drop_contents(world, id);
+        }
+        _ => {}
     }
 }
 
@@ -77,9 +83,15 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         let Some(entity) = world.context().entities.get_mut(id) else {
             return;
         };
+        let burning = entity.base.remaining_fire_ticks > 0 || shows_fire(&entity.base);
         let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
             return;
         };
+        // What the last tick left has gone out with the tracker pass since: nothing of this
+        // vehicle changes on its own any more.
+        if vehicle.hurt_time <= 0 && vehicle.damage <= 0.0 && !burning {
+            vehicle.wobbled = false;
+        }
         if vehicle.hurt_time > 0 {
             vehicle.hurt_time -= 1;
         }
@@ -225,9 +237,6 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
     let pos = [entity.base.pos.x, entity.base.pos.y, entity.base.pos.z];
     let item_name = vehicle.kind.drop_item();
     let custom_name = entity.base.custom_name.clone();
-    // M11d MH: a container minecart scatters its contents before it goes
-    // (`AbstractMinecartContainer.dropContents`).
-    super::hopper_minecart::drop_contents(world, id);
     // `Entity.kill`: removed, then `entity_die` at the vehicle, before its item drops.
     crate::entity::static_entity::kill_entity(world, id, None);
     if !world.context_ref().rules.entity_drops {
@@ -249,6 +258,15 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
     crate::entity::mob::death::spawn_at_location(world, pos, stack);
 }
 
+/// Whether the on-fire shared flag (bit 0 of data 0) is set, as `Entity.baseTick` left it.
+pub fn shows_fire(base: &crate::entity::EntityBase) -> bool {
+    crate::entity::data::index(base.type_id, "DATA_SHARED_FLAGS_ID")
+        .and_then(|index| base.data.get(index))
+        .is_some_and(
+            |value| matches!(value, crate::entity::data::DataValue::Byte(flags) if flags & 1 != 0),
+        )
+}
+
 /// The vehicle's stored record, for the hooks.
 pub fn vehicle(world: &dyn BlockWorld, id: i32) -> Option<&Vehicle> {
     match &world.context_ref().entities.get(id)?.kind {
@@ -256,3 +274,7 @@ pub fn vehicle(world: &dyn BlockWorld, id: i32) -> Option<&Vehicle> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "removal_tests.rs"]
+mod removal_tests;

@@ -504,8 +504,9 @@ pub struct Vehicle {
     /// `DATA_ID_HURTDIR` (the hurt wobble direction), synched and not saved; 1 by
     /// default.
     pub hurt_dir: i32,
-    /// Hit since the load: the wobble and the damage now change on their own (they decay),
-    /// which the tracker has to look for. Not saved.
+    /// Synched values are changing on their own (the wobble and damage of a hit decay, a
+    /// boat burns), which the tracker has to look for; false again once the last change has
+    /// gone out. Not saved.
     pub wobbled: bool,
     /// The family data.
     pub data: VehicleData,
