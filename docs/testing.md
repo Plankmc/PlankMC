@@ -25,7 +25,7 @@ the default everywhere:
 
 | Reference | How to select | Pin |
 |---|---|---|
-| Paper 26.4.1 | `PAPER_VERSION=26.4.1 PAPER_BUILD=88 docker compose -f docker/paper/compose.yml up -d` | build 88 (`paper-26.4.1-88.jar`, SHA-256 `063a920abf3c9ee50c1e17dae69cf6b15716790c3bd7c033f799d0e52052c06c`), BETA |
+| Paper 26.4.1 | `PAPER_VERSION=26.4.1 PAPER_BUILD=88 PAPER_HOST_PORT=25570 PAPER_CONTAINER_NAME=plank-paper-26-4-1 PAPER_COMPOSE_PROJECT=plank-reference-26-4-1 PAPER_DATA_VOLUME=plank-reference-26-4-1_paper-data docker compose -f docker/paper/compose.yml up -d` | build 88 (`paper-26.4.1-88.jar`, SHA-256 `063a920abf3c9ee50c1e17dae69cf6b15716790c3bd7c033f799d0e52052c06c`), BETA |
 | Vanilla 26.4.1 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` (or `26.4.1`) downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench and chunkgen scripts take it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
 | World lab | `--version 26.4` on the Paper side (`worldlab run --server paper --version 26.4`); the vanilla side uses `PLANK_VANILLA_JAR` | as above |
 
