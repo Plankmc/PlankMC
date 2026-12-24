@@ -271,20 +271,23 @@ impl SpreadPosition {
     /// ensuring block read (see `spread`).
     #[allow(clippy::cast_possible_truncation, reason = "a block position")]
     fn spawn_y(&self, read: &mut dyn FnMut(BlockPos) -> u16, max_height: i32, min_y: i32) -> i32 {
-        let mut pos = BlockPos::new(self.x.floor() as i32, max_height + 1, self.z.floor() as i32);
-        let mut air2 = is_air(read(pos));
-        pos.y -= 1;
-        let mut air1 = is_air(read(pos));
-        while pos.y > min_y {
-            pos.y -= 1;
-            let current = is_air(read(pos));
-            if !current && air1 && air2 {
-                return pos.y + 1;
+        let (x, z) = (self.x.floor() as i32, self.z.floor() as i32);
+        let above_limit = max_height + 1;
+        // Read downwards: the two cells at the top, then one per step to the minimum.
+        let heights = [above_limit, max_height]
+            .into_iter()
+            .chain((min_y..max_height).rev());
+        let mut air_above: u32 = 0;
+        for y in heights {
+            if is_air(read(BlockPos::new(x, y, z))) {
+                air_above += 1;
+            } else if air_above >= 2 {
+                return y + 1;
+            } else {
+                air_above = 0;
             }
-            air2 = air1;
-            air1 = current;
         }
-        max_height + 1
+        above_limit
     }
 
     /// `Position.isSafe`: the spawn block can be teleported onto (and is not liquid).
