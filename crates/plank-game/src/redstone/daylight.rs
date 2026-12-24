@@ -4,7 +4,7 @@
 //! * A player who may build toggles `inverted` by hand: the new state is written with flags 2
 //!   (shape updates, no neighbour update), then the power is recomputed at once and written
 //!   with flags 3 only when it changes (trace: shapes · multi · shapes). Vanilla's
-//!   `block_change` game event has no listener in Plank yet (sculk sensors are M11).
+//!   `block_change` game event follows a change by use.
 //! * The block entity's ticker runs where the dimension has sky light ([`has_ticker`]) and
 //!   recomputes the power at game times that are multiples of 20 ([`UPDATE_INTERVAL`]).
 //! * The power ([`target_power`]): the effective sky brightness

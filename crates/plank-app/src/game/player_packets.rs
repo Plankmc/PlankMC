@@ -5,14 +5,12 @@
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
     ChangeGameMode, LockDifficulty, PingRequest, PongResponse, ServerboundChangeDifficulty,
-    SetCamera, TeleportToEntity,
+    TeleportToEntity,
 };
-use plank_protocol::types::VarInt;
 use plank_types::{GameMode, TextComponent};
 use tracing::warn;
 
 use super::ServerState;
-use super::chat;
 use super::commands::feedback::{Delivery, admin_broadcast};
 use super::player::{LevelTransition, Player};
 
@@ -60,15 +58,7 @@ impl ServerState {
             let Some((pos, yaw, pitch)) = found else {
                 continue;
             };
-            if let Some(player) = self.players.get_mut(&connection)
-                && player.camera().is_some()
-            {
-                player.set_camera_entity(None);
-                let own = player.entity_id();
-                player.send(&SetCamera {
-                    camera_id: VarInt(own),
-                });
-            }
+            self.reset_camera(connection);
             self.change_level(connection, LevelTransition::new(level, pos, yaw, pitch));
             return;
         }
@@ -88,7 +78,11 @@ impl ServerState {
         let (uuid, name, display) = (
             player.uuid(),
             player.name().to_owned(),
-            chat::display_name(player.name(), player.uuid()),
+            super::scoreboard::player_display_name(
+                &self.scoreboard.board,
+                player.name(),
+                player.uuid(),
+            ),
         );
         // The by-id table's zero default: anything but 0..=3 is survival.
         let mode = u8::try_from(packet.mode.0)

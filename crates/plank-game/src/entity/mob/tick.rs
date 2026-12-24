@@ -45,7 +45,7 @@
 //!
 //! # Gaps
 //!
-//! The arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
+//! The combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
 //! adjustments), and the impulse of a non-player entity.
 
 use plank_items::ItemStack;
@@ -327,6 +327,33 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     reattach(world, players, id, ai);
 }
 
+/// The stuck arrows and stingers of the stored mob `id` fall out one by one, their synched
+/// counts following.
+fn decay_stuck(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if !crate::living::arrows::tick(&mut mob.living) {
+        return;
+    }
+    let counts = [
+        ("DATA_ARROW_COUNT_ID", mob.living.arrow_count),
+        ("DATA_STINGER_COUNT_ID", mob.living.stinger_count),
+    ];
+    let type_id = entity.base.type_id;
+    for (name, count) in counts {
+        if let Some(slot) = crate::entity::data::index(type_id, name) {
+            entity
+                .base
+                .data
+                .set_typed(type_id, slot, DataValue::Int(count));
+        }
+    }
+}
+
 /// The tick with the AI out of the record.
 fn run(
     world: &mut dyn BlockWorld,
@@ -346,6 +373,7 @@ fn run(
     });
     // `KineticWeapon.damageEntities`, the use tick of a charging mob.
     super::stab::kinetic_charge(world, players, id);
+    decay_stuck(world, id);
     // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
     // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
     let (refreshed, changed) = world.context().entities.get_mut(id).map_or(
@@ -359,6 +387,7 @@ fn run(
     // effects at once (the old stacks were stopped inside the detect step).
     if !changed.is_empty() {
         activate_equipment_location(world, id, &changed);
+        record_worn_equipment(world, id, &changed);
     }
     // `LivingEntity.onAttributeUpdated` for `SCALE` refreshes the dimensions: a stale
     // box (a scale changed by an effect, an equipment modifier or a command since the
@@ -554,6 +583,25 @@ fn enchant_tick_effects(world: &mut dyn BlockWorld, id: i32) {
     });
     world.context().entity_random = entity_random;
     apply_enchant_outcomes(world, id, outcomes);
+}
+
+/// `handleEquipmentChanges` records the very stacks the location effects just ran on, so
+/// what they wore off (Soul Speed's boots) is no further change. A stack that broke already
+/// lost its modifiers and set what the viewers are sent ([`damage_mob_equipment`]).
+fn record_worn_equipment(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    changed: &[(EquipmentSlot, ItemStack)],
+) {
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    for (slot, _) in changed {
+        let worn = mob.mob.equipment.get(*slot).clone();
+        if !worn.is_empty() {
+            mob.mob.applied_equipment.set(*slot, worn);
+        }
+    }
 }
 
 /// `EnchantmentHelper.runLocationChangedEffects(level, current, this, slot)` for each
@@ -786,10 +834,28 @@ fn damage_mob_equipment(world: &mut dyn BlockWorld, id: i32, slot: EquipmentSlot
         return;
     }
     let broke = outcome == crate::inventory::durability::Durability::Broke;
+    if broke {
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::EntityEvent {
+                id,
+                event: crate::living::damage::break_event(slot),
+            });
+    }
     if let Some((_, mob)) = mob_mut(world, id) {
         mob.mob.equipment.set(slot, stack);
         if broke {
-            // `onEquippedItemBroken`: the broken stack's location effects stop now.
+            // `onEquippedItemBroken`: the broken stack's modifiers and location effects
+            // leave now, and the next `set_equipment` sends the emptied slot.
+            crate::attribute::equipment::apply_change(
+                &mut mob.living.attributes,
+                slot,
+                &before,
+                &ItemStack::EMPTY,
+            );
+            mob.mob.last_sent_equipment.set(slot, before.clone());
             let stopped = crate::enchant::location::stop_location_based_effects(
                 slot,
                 &before,
@@ -930,6 +996,9 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
                 event: DROWN_EVENT,
             });
         hurt_self(world, id, "minecraft:drown", 2.0);
+    }
+    if under_water {
+        crate::entity::mount::dismount_submerged(world, id);
     }
 }
 

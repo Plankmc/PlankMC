@@ -25,6 +25,9 @@
 //! keeps the default); Plank's own earlier `name[key=value]` strings still read; any other tag
 //! (Paper ignores a `{Name: …}` compound) reads as the kind's default block.
 //!
+//! A display, an interaction and a marker are records too ([`super::display`],
+//! [`super::interaction`]; a marker has only the common keys).
+//!
 //! M10b (design B14): the 13 projectile types decode and encode through
 //! [`super::projectile::nbt`] and `minecraft:area_effect_cloud` through [`super::cloud`]; their
 //! codecs read the common keys with `decode_common`.
@@ -34,7 +37,9 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
+use super::display::Display;
 use super::falling_block::FallingBlockEntity;
+use super::interaction::{self, Interaction};
 use super::item::{ItemEntity, uuid_tag};
 use super::orb::ExperienceOrb;
 use super::tnt::{DEFAULT_EXPLOSION_POWER, DEFAULT_FUSE, PrimedTnt};
@@ -196,21 +201,72 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
     {
         super::mob::kinds::ender_dragon::record::set_phase(world, id, new);
     }
-    let Entity {
-        base: loaded_base,
-        kind: loaded_kind,
-    } = *decoded;
     let Some(entity) = world.context().entities.get_mut(id) else {
         return AppliedLoad::Invalid;
     };
     let cube_size = super::mob::kinds::slime::size_in(entity);
+    load_record(entity, *decoded, &document);
+    let resized = super::mob::kinds::slime::size_in(entity) != cube_size;
+    // After the first tick `readAdditionalSaveData` checks the bed itself.
+    if matches!(entity.kind, EntityKind::Mob(_)) && entity.base.tick_count > 0 {
+        let mut players = super::players::NoPlayers;
+        let mut cx = super::mob::MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        if cx.is_sleeping() && !cx.set_pos_to_bed() {
+            cx.stop_sleeping();
+        }
+    }
+    world.context().entities.moved(id);
+    if resized {
+        super::physics::fluid::splash_after_resize(world, id);
+    }
+    AppliedLoad::Kept
+}
+
+/// `TypedEntityData.loadInto(Entity)` (the `entity_data` of a spawn egg): `data` merged over
+/// the entity's saved form and loaded back onto it, its type and UUID kept. Data holding
+/// nothing but an `id` changes nothing.
+pub fn apply_entity_data(entity: &mut Entity, data: &Compound) -> AppliedLoad {
+    if data.iter().all(|(key, _)| key == "id") {
+        return AppliedLoad::Kept;
+    }
+    let (Some(mut document), Some(name)) = (encode(entity), types::type_name(entity.base.type_id))
+    else {
+        return AppliedLoad::Invalid;
+    };
+    crate::block_entity::spawner::merge(&mut document, data);
+    document.insert("id", name);
+    if prepare_load_document(&mut document).is_err() {
+        return AppliedLoad::Invalid;
+    }
+    let decoded = match decode_record_mode(&document, &mut JavaRandom::new(0), true) {
+        DecodedRecord::Record(record) => record,
+        DecodedRecord::Discarded => return AppliedLoad::Discarded,
+        DecodedRecord::Failed => return AppliedLoad::Invalid,
+    };
+    let uuid = entity.base.uuid;
+    load_record(entity, *decoded, &document);
+    entity.base.uuid = uuid;
+    AppliedLoad::Kept
+}
+
+/// Reads the decoded form of `document` onto the live `entity` (see [`load_into`]).
+fn load_record(entity: &mut Entity, decoded: Entity, document: &Compound) {
+    let Entity {
+        base: loaded_base,
+        kind: loaded_kind,
+    } = decoded;
+    let type_id = entity.base.type_id;
     entity.base.apply_load(&loaded_base);
     match &mut entity.kind {
         EntityKind::Mob(mob) => {
             super::mob::nbt::load_live(
                 &mut entity.base,
                 mob,
-                &document,
+                document,
                 type_id,
                 &mut JavaRandom::new(0),
             );
@@ -221,9 +277,17 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
                 super::mob::sync_sleep_data(type_id, &mut entity.base.data, mob.mob.sleeping_pos);
             }
         }
+        // A text the document lacks keeps its value, so a display is read in place.
+        EntityKind::Display(display) => {
+            display.read(document);
+            display.sync_loaded(&mut entity.base);
+        }
+        EntityKind::Interaction(interaction) => {
+            interaction.read(document);
+            interaction.sync(&mut entity.base);
+        }
         kind => *kind = loaded_kind,
     }
-    let resized = super::mob::kinds::slime::size_in(entity) != cube_size;
     if matches!(&entity.kind, EntityKind::Mob(_)) {
         // The dimensions follow the loaded species state (`getDimensions`).
         let EntityKind::Mob(mob) = &entity.kind else {
@@ -233,24 +297,7 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         entity.base.width = width;
         entity.base.height = height;
         entity.base.needs_sync = true;
-        // After the first tick `readAdditionalSaveData` checks the bed itself.
-        if entity.base.tick_count > 0 {
-            let mut players = super::players::NoPlayers;
-            let mut cx = super::mob::MobCtx {
-                world: &mut *world,
-                players: &mut players,
-                id,
-            };
-            if cx.is_sleeping() && !cx.set_pos_to_bed() {
-                cx.stop_sleeping();
-            }
-        }
     }
-    world.context().entities.moved(id);
-    if resized {
-        super::physics::fluid::splash_after_resize(world, id);
-    }
-    AppliedLoad::Kept
 }
 
 /// The ender dragon's current phase, `None` for another entity.
@@ -459,6 +506,29 @@ fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Opt
         "minecraft:ominous_item_spawner" => {
             return super::ominous_item_spawner::decode(stored, type_id).map(DecodedRecord::Record);
         }
+        "minecraft:block_display" | "minecraft:item_display" | "minecraft:text_display" => {
+            let mut display = Display::of_type(name)?;
+            let mut base = decode_common(stored, type_id, display.keys())?;
+            display.read(stored);
+            display.sync_loaded(&mut base);
+            let kind = EntityKind::Display(Box::new(display));
+            return Some(DecodedRecord::Record(Box::new(Entity { base, kind })));
+        }
+        "minecraft:interaction" => {
+            let mut interaction = Interaction::default();
+            let mut base = decode_common(stored, type_id, interaction::KEYS)?;
+            interaction.read(stored);
+            interaction.sync(&mut base);
+            let kind = EntityKind::Interaction(interaction);
+            return Some(DecodedRecord::Record(Box::new(Entity { base, kind })));
+        }
+        "minecraft:marker" => {
+            let mut base = decode_common(stored, type_id, &[])?;
+            // Nothing can ride a marker: the passengers it lists are dropped.
+            base.passengers.clear();
+            let kind = EntityKind::Marker;
+            return Some(DecodedRecord::Record(Box::new(Entity { base, kind })));
+        }
         _ => {
             let entity = static_entity::decode(stored)?;
             let mut base = decode_base(stored, type_id, &[])?;
@@ -531,6 +601,14 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         for (key, value) in live.iter() {
             out.insert(key, value.clone());
         }
+        // A cushion's riders come and go, so its stored list is never trusted: the riders
+        // Plank cannot read are written back, and `encode_root` adds the live ones.
+        if stored.kind() == Some(static_entity::StaticKind::Cushion) {
+            out.remove("Passengers");
+            if let Some(passengers) = passengers_tag(&[], &entity.base.passengers, &|_| None) {
+                out.insert("Passengers", passengers);
+            }
+        }
         return Some(out);
     }
     // M11d SK-V: a vehicle keeps its stored compound as the baseline of the common keys
@@ -561,7 +639,12 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
         EntityKind::Fangs(fangs) => fangs.save(&mut out),
         EntityKind::OminousItemSpawner(spawner) => spawner.save(&mut out),
-        EntityKind::Static(_) | EntityKind::Vehicle(_) | EntityKind::Lightning(_) => {}
+        EntityKind::Display(display) => display.write(&mut out),
+        EntityKind::Interaction(interaction) => interaction.write(&mut out),
+        EntityKind::Static(_)
+        | EntityKind::Vehicle(_)
+        | EntityKind::Lightning(_)
+        | EntityKind::Marker => {}
     }
     if !base.passengers.is_empty() {
         out.insert(
@@ -1107,6 +1190,106 @@ fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
 mod tests {
     use super::*;
 
+    /// Stored displays, interactions and markers load as records: keys Plank does not own
+    /// are kept, only an interaction takes its box from `width`, a marker drops listed
+    /// passengers, and a compound without a position stays opaque.
+    #[test]
+    fn displays_interactions_and_markers_load_as_records() {
+        for name in [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+            "minecraft:interaction",
+            "minecraft:marker",
+        ] {
+            let unplaced = Compound::new().with("id", name);
+            assert_eq!(decode(&unplaced), Decoded::Opaque(unplaced.clone()));
+            let rider = Compound::new().with("id", "minecraft:item_display");
+            let stored = unplaced
+                .with(
+                    "Pos",
+                    Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+                )
+                .with("width", 2.5_f32)
+                .with("data", Compound::new().with("x", 1_i32))
+                .with("Paper.Origin", 1_i32)
+                .with("Passengers", Tag::List(vec![Tag::Compound(rider)]));
+            let Decoded::Record(record) = decode(&stored) else {
+                panic!("{name} is a record");
+            };
+            let riders = usize::from(name != "minecraft:marker");
+            assert_eq!(record.base.passengers.len(), riders, "{name}");
+            let width = if name == "minecraft:interaction" {
+                2.5
+            } else {
+                0.0
+            };
+            assert!((record.base.width - width).abs() < f32::EPSILON, "{name}");
+            let out = encode(&record).unwrap();
+            assert_eq!(out.int("Paper.Origin"), Some(1), "{name}");
+            assert_eq!(out.float("width"), Some(2.5), "{name}");
+            assert!(out.compound("data").is_some(), "{name}");
+        }
+    }
+
+    /// A load forces the interpolation start into the first update; a display with every
+    /// default sends nothing else.
+    #[test]
+    fn a_default_display_sends_only_the_interpolation_start() {
+        use super::super::data::DataValue;
+
+        for name in [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+        ] {
+            let stored = Compound::new().with("id", name).with(
+                "Pos",
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            );
+            let Decoded::Record(mut record) = decode(&stored) else {
+                panic!("{name} is a record");
+            };
+            let type_id = record.base.type_id;
+            assert!(record.base.data.values().is_empty(), "{name}");
+            assert_eq!(
+                record.base.data.pack_dirty_typed(type_id),
+                [(8, DataValue::Int(0))],
+                "{name}"
+            );
+        }
+    }
+
+    /// The typed records of those types save the common keys and their own.
+    #[test]
+    fn display_interaction_and_marker_records_save_their_keys() {
+        let record = |name: &str, kind: EntityKind| {
+            let type_id = types::type_id(name).unwrap();
+            let pos = Vec3::new(0.5, 64.0, 0.5);
+            let base = EntityBase::new(1, 0, type_id, pos, 0.0, 0.0);
+            encode(&Entity { base, kind }).unwrap()
+        };
+        let interaction = Interaction {
+            width: 2.5,
+            ..Interaction::default()
+        };
+        let out = record(
+            "minecraft:interaction",
+            EntityKind::Interaction(interaction),
+        );
+        assert_eq!(out.float("width"), Some(2.5));
+        assert_eq!(out.boolean("response"), Some(false));
+        let display = Display::of_type("minecraft:block_display").unwrap();
+        let out = record(
+            "minecraft:block_display",
+            EntityKind::Display(Box::new(display)),
+        );
+        assert!(out.contains_key("block_state"), "{out:?}");
+        let out = record("minecraft:marker", EntityKind::Marker);
+        assert_eq!(out.string("id"), Some("minecraft:marker"));
+        assert!(out.contains_key("Pos"));
+    }
+
     /// An entity type only 26.4 has is unknown to a 26.3 session: its stored compound stays
     /// opaque and unchanged instead of becoming a live record, and 26.4 decodes it.
     #[test]
@@ -1356,6 +1539,43 @@ mod tests {
             assert!(back.base.passengers.is_empty(), "{id}");
             assert!(back.base.passenger_ids.is_empty(), "{id}");
         }
+    }
+
+    /// `TypedEntityData.loadInto`: the data's keys land on the live record, the rest of it
+    /// and the UUID stay.
+    #[test]
+    fn entity_data_merges_into_a_live_record_and_keeps_its_uuid() {
+        let pos = Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]);
+        let stored = Compound::new()
+            .with("id", "minecraft:pig")
+            .with("Pos", pos)
+            .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+            .with("Silent", Tag::Byte(1));
+        let Decoded::Record(mut record) = decode(&stored) else {
+            panic!("expected a record");
+        };
+        let uuid = record.base.uuid;
+        let before = encode(&record);
+
+        let id_only = Compound::new().with("id", "minecraft:cow");
+        assert!(matches!(
+            apply_entity_data(&mut record, &id_only),
+            AppliedLoad::Kept
+        ));
+        assert_eq!(encode(&record), before, "an id alone changes nothing");
+
+        let data = Compound::new()
+            .with("id", "minecraft:cow")
+            .with("NoGravity", Tag::Byte(1))
+            .with("UUID", Tag::IntArray(vec![5, 6, 7, 8]));
+        assert!(matches!(
+            apply_entity_data(&mut record, &data),
+            AppliedLoad::Kept
+        ));
+        assert!(record.base.no_gravity);
+        assert!(record.base.silent, "a key the data lacks stays");
+        assert_eq!(record.base.uuid, uuid);
+        assert_eq!(types::type_name(record.base.type_id), Some("minecraft:pig"));
     }
 
     /// A loaded position forgets the known one (`Entity.load` ends in `reapplyPosition`): the

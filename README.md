@@ -102,7 +102,11 @@ cargo xtask packet-oracle --reencode
 
 `online-mode` in `server.properties` works as in vanilla (Mojang session authentication, skins,
 signed chat with `enforce-secure-profile`). Proxy forwarding and the services host live in
-`plank.toml` next to `server.properties`, with Paper's key names:
+`plank.toml` next to `server.properties`, with Paper's key names. A server moved from Paper needs
+no `plank.toml` for this: the proxy keys it leaves out are read from `config/paper-global.yml`,
+`spigot.yml` and `paper.yml`, and the start stops if one of them cannot be understood. See
+[moving a Paper server to Plank](docs/moving-from-paper.md), which also covers the settings of
+those files that are not applied.
 
 ```toml
 [proxies]
@@ -282,7 +286,8 @@ permissions-level = 2   # gamemaster; 0..4 like the operator levels
 ```
 
 As on Paper, `allow-nether` in `server.properties` and `allow-end` in `plank.toml` decide whether
-the nether and the end are loaded at all (both on by default; Plank has no `bukkit.yml`):
+the nether and the end are loaded at all (both on by default; Plank does not apply
+`bukkit.yml`):
 
 ```toml
 [levels]

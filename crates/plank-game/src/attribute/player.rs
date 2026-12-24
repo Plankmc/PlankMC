@@ -64,6 +64,9 @@ pub fn update_game_mode_modifiers(map: &mut AttributeMap, creative: bool) {
 pub fn player_tick(map: &mut AttributeMap, creative: bool) {
     map.touch(names::MOVEMENT_SPEED);
     update_game_mode_modifiers(map, creative);
+    // `updatePlayerAttributes` looks the waypoint range up (for its crouch modifier), so
+    // every ticked player has the instance.
+    map.touch(names::WAYPOINT_TRANSMIT_RANGE);
 }
 
 #[cfg(test)]

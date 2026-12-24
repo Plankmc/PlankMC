@@ -1558,6 +1558,10 @@ impl TestClient {
 /// chunk batches and `player_loaded`. Shared by [`TestClient::join`] and [`Session`] so both
 /// behave identically towards the server.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the client"
+)]
 struct Responder {
     confirmed_teleport: bool,
     load_start_seen: bool,
@@ -1568,6 +1572,9 @@ struct Responder {
     /// relative rotation flags applied (moves sent by a test bypass this, as before).
     yaw: f32,
     pitch: f32,
+    /// Stay on the death screen instead of asking to respawn at once
+    /// ([`Session::stay_dead`]).
+    stay_dead: bool,
 }
 
 impl Responder {
@@ -1627,7 +1634,7 @@ impl Responder {
                     .get(0..4)
                     .and_then(|b| b.try_into().ok())
                     .is_some_and(|b| f32::from_be_bytes(b) <= 0.0);
-                if dead {
+                if dead && !self.stay_dead {
                     client.send_named("minecraft:client_command", &[0]).await?;
                 }
             }
@@ -1969,6 +1976,12 @@ impl Session {
     /// carrying a [`Kicked`].
     pub async fn join(addr: SocketAddr, name: &str) -> Result<Self> {
         Self::join_with(addr, name, KnownPacks::Echo).await
+    }
+
+    /// From now on a death leaves the client on the death screen: the test sends
+    /// `client_command` `PERFORM_RESPAWN` itself.
+    pub fn stay_dead(&mut self) {
+        self.responder.stay_dead = true;
     }
 
     /// Like [`Session::join`], choosing how to answer the known-packs request.

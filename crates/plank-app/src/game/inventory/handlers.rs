@@ -4,13 +4,19 @@
 //! of `player_action`.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use plank_game::entity::pick_result::pick_result;
+use plank_game::entity::store::Visibility;
+use plank_game::interaction::rules::can_use_game_master_blocks;
 use plank_game::menu::{Click, ClickInput, MenuOutput};
 use plank_game::world::BlockWorld;
+use plank_items::components::records::BlockStateProperties;
 use plank_items::creative::{is_item_enabled, is_valid_data, validate_creative_stack};
 use plank_items::hash::HashedStackRef;
 use plank_items::wire::DelimitedStackRef;
-use plank_items::{ItemId, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::PlayerActionKind;
 use plank_protocol::packets::play::inventory::ClickType;
@@ -22,14 +28,17 @@ use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
 use super::{deliver_now, player_state};
+use crate::game::village::merchant::TradeAnswer;
 use crate::game::{ServerState, containers, recipes};
 
 /// Standing eye height.
-const EYE_HEIGHT: f64 = 1.62;
+const EYE_HEIGHT: f64 = 1.62_f32 as f64;
 /// `block_interaction_range` base value.
 const BLOCK_INTERACTION_RANGE: f64 = 4.5;
 /// The creative mode modifier of `block_interaction_range`.
 const CREATIVE_RANGE_BONUS: f64 = 0.5;
+/// Half the width of a player's bounding box.
+const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// `handlePickItemFromBlock`'s extra reach.
 const PICK_BLOCK_BUFFER: f64 = 1.0;
 
@@ -50,8 +59,9 @@ pub(crate) fn handle_packet(
         S::PlayerAction(p) if p.action == PlayerActionKind::SwapItemWithOffhand => {
             swap_hands(state, connection);
         }
-        // `pick_item_from_entity`: players are the only entities so far, and picking one gives
-        // nothing.
+        S::PickItemFromEntity(p) => {
+            pick_item_from_entity(state, connection, p.entity_id.0, p.include_data);
+        }
         _ => {}
     }
 }
@@ -212,6 +222,7 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     let name = player.name().to_owned();
     let mut out = MenuOutput::default();
     let mark = state.outbox_len();
+    let before = crate::game::village::merchant::before_take(state, connection);
     // A container menu lends its storage and validity (M7 W4-M).
     containers::with_menus_random(
         state,
@@ -234,15 +245,32 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
     }
+    // M11e ME: the trade event of a take from a merchant's result slot, inside the click
+    // like Paper's.
+    let mut answer = crate::game::village::merchant::ask_pending_trade(state, connection);
+    if matches!(answer, Some(TradeAnswer::Refused)) {
+        answer = None;
+        crate::game::village::merchant::refuse_trade(state, connection, before.as_ref());
+        // Nothing of the refused take is sent or thrown.
+        out = MenuOutput::default();
+    }
+    // A thrown trade result leaves after its trade.
+    let thrown =
+        if matches!(answer, Some(TradeAnswer::Allowed(_))) && click.input == ClickInput::Throw {
+            out.drop_marks.clear();
+            std::mem::take(&mut out.drops)
+        } else {
+            Vec::new()
+        };
+    let announce = state
+        .world
+        .level_state
+        .rules()
+        .get_bool("show_advancement_messages");
     let awards = if let Some(player) = state.players.get_mut(&connection) {
         // The craft's award, then the inventory trigger of the broadcast (both before the
         // click's slot updates, like vanilla).
-        let awards = recipes::flush_crafted(player);
-        let announce = state
-            .world
-            .level_state
-            .rules()
-            .get_bool("show_advancement_messages");
+        let awards = recipes::flush_crafted(player, announce);
         recipes::inventory_changed(player, announce);
         awards
     } else {
@@ -255,9 +283,22 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     containers::announce_mount_equipment(state, click.input);
     deliver_now(state, connection, out);
     state.detect_equipment_updates(connection);
-    // M11e ME: a take from a merchant's result slot waits for the trade event and the
-    // merchant's own bookkeeping.
-    crate::game::village::merchant::process_pending_trade(state, connection);
+    // The merchant's own bookkeeping of the trade.
+    let trade = crate::game::village::merchant::finish_pending_trade(
+        state,
+        connection,
+        answer,
+        before.as_ref(),
+    );
+    if let Some(trade) = trade {
+        // The first throw of a Ctrl+Q goes on, also when the drop is refused.
+        for drop in thrown {
+            crate::game::village::merchant::drop_result(state, connection, drop.stack);
+        }
+        if click.input == ClickInput::Throw && click.button == 1 {
+            crate::game::village::merchant::repeat_throw(state, connection, &trade);
+        }
+    }
 }
 
 /// `handleBundleItemSelectedPacket`: the entry of a bundle the player scrolled to, toggled on
@@ -419,6 +460,14 @@ fn pick_item_from_block(
             );
         }
     }
+    // `LightBlock.getCloneItemStack`: the block's level, with or without data.
+    if let Some(level) = light_level(block_state) {
+        let properties = BTreeMap::from([("level".to_owned(), level.to_owned())]);
+        stack.set(
+            ComponentType::BLOCK_STATE,
+            ComponentValue::BlockState(Arc::new(BlockStateProperties { properties })),
+        );
+    }
     // `includeData = hasInfiniteMaterials() && packet.includeData()`.
     if creative && packet.include_data {
         add_block_data_to_item(state, packet.pos, &mut stack);
@@ -426,15 +475,76 @@ fn pick_item_from_block(
     try_pick_item(state, connection, stack);
 }
 
+/// The `level` of a light block.
+fn light_level(block_state: u16) -> Option<&'static str> {
+    (plank_data::blocks::block_of_state(block_state)?.name == "minecraft:light")
+        .then(|| plank_data::blocks::property_of(block_state, "level"))
+        .flatten()
+}
+
+/// `handlePickItemFromEntity`: within reach, the entity's pick result goes through
+/// `tryPickItem` (a dragon part picks as its dragon; a player gives nothing). A game master
+/// asking for data on a player or mannequin also gets its profile.
+fn pick_item_from_entity(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    id: i32,
+    include_data: bool,
+) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    let wants_profile = include_data
+        && can_use_game_master_blocks(player.game_mode(), state.op_level(player.uuid()));
+    let target = state
+        .players
+        .iter()
+        .find(|(_, other)| other.entity_id() == id && !other.body_removed());
+    if let Some((&other, target)) = target {
+        let pos = target.pos();
+        let bounding_box = [
+            pos.x - PLAYER_HALF_WIDTH,
+            pos.y,
+            pos.z - PLAYER_HALF_WIDTH,
+            pos.x + PLAYER_HALF_WIDTH,
+            pos.y + 2.0 * target.half_height(),
+            pos.z + PLAYER_HALF_WIDTH,
+        ];
+        if wants_profile && state.within_interaction_range(connection, player, &bounding_box) {
+            state.print_player_profile(connection, other);
+        }
+        return;
+    }
+    let store = &state.block_changes.context.entities;
+    let Some(record) = store.resolve(id) else {
+        return;
+    };
+    if !store.visibility(record).is_some_and(Visibility::is_loaded) {
+        return;
+    }
+    let Some(entity) = store.get(record) else {
+        return;
+    };
+    let bounding_box = store
+        .part(id)
+        .map_or_else(|| entity.bounding_box(), |part| part.bounds);
+    if !state.within_interaction_range(connection, player, &bounding_box) {
+        return;
+    }
+    if let Some(stack) = pick_result(entity) {
+        try_pick_item(state, connection, stack);
+    }
+    if wants_profile {
+        state.print_mannequin_profile(connection, record);
+    }
+}
+
 /// `addBlockDataToItem`: the block entity's custom saved data as `block_entity_data` (its
 /// metadata and `components`, which `saveCustomOnly` does not write, left out) and the
 /// components it collects (`BlockEntity.collectComponents`).
 fn add_block_data_to_item(state: &mut ServerState, pos: BlockPos, stack: &mut ItemStack) {
-    use std::sync::Arc;
-
     use plank_items::components::nbt::TypedData;
     use plank_items::registry::{BlockEntityTypes, Ref};
-    use plank_items::{ComponentType, ComponentValue};
     use plank_world::LocalPos;
 
     let Some(entity) = state.world.chunks.get(pos.chunk()).and_then(|chunk| {

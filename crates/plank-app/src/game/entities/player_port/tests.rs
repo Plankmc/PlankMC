@@ -255,7 +255,7 @@ fn port_hurt_with_projectile_knockback() {
     assert!(players.living(alex + 100).is_none());
     let living = players.living(alex).unwrap();
     assert!(living.alive && !living.creative && !living.spectator);
-    assert_eq!(living.eyes.y, living.feet.y + 1.62);
+    assert_eq!(living.eyes.y, living.feet.y + f64::from(1.62_f32));
     // M11b: the health after the two hits and no effects (a witch reads both).
     assert!(
         living.health > 0.0 && living.health < 20.0,
@@ -417,6 +417,7 @@ fn port_teleport_and_effects() {
             },
         );
         players.apply(&mut world, alex, PlayerChange::AddArrow);
+        players.apply(&mut world, alex, PlayerChange::AddStinger);
         players.apply(&mut world, alex, PlayerChange::Ignite { seconds: 5.0 });
         players.apply(
             &mut world,
@@ -432,6 +433,7 @@ fn port_teleport_and_effects() {
     let living = player.living();
     assert_eq!(living.fall_distance, 0.0);
     assert_eq!(living.arrow_count, 1);
+    assert_eq!(living.stinger_count, 1);
     assert!(living.fire_ticks >= 100);
     assert_eq!(living.impulse.impact, Some(Vec3::new(1.0, 2.0, 3.0)));
     assert!(living.effects.get(strength).is_some());

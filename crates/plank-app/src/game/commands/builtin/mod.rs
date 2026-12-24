@@ -51,7 +51,7 @@ mod recipe;
 mod ride;
 mod rotate;
 mod save_all;
-pub(crate) use save_all::save_everything;
+pub(crate) use save_all::{save_as_autosave, save_everything};
 mod save_off;
 mod save_on;
 mod say;

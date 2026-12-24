@@ -769,8 +769,8 @@ fn static_record_byte_for_byte() {
         )
         .with("block_pos", Tag::IntArray(vec![1, 65, 0]))
         .with("Paper.SpawnReason", "DEFAULT");
-    let marker = Compound::new()
-        .with("id", "minecraft:marker")
+    let mannequin = Compound::new()
+        .with("id", "minecraft:mannequin")
         .with("data", Compound::new().with("x", 1_i32))
         .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]));
     let unknown = Compound::new().with("id", "plank:nothing").with("a", 1_i8);
@@ -778,7 +778,7 @@ fn static_record_byte_for_byte() {
         .with("id", "minecraft:item")
         .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]))
         .with("Item", Compound::new().with("id", "minecraft:nothing"));
-    for stored in [painting, marker, unknown, broken_item] {
+    for stored in [painting, mannequin, unknown, broken_item] {
         let bytes = plank_nbt::to_network_bytes(&Tag::Compound(stored.clone())).unwrap();
         let back = match decode(&stored) {
             Decoded::Opaque(raw) => raw,
@@ -1083,6 +1083,32 @@ fn pack_dirty_typed_resends_pose_and_long_defaults() {
     );
 }
 
+/// Every slot of every entity type: a value cleared back to its default goes out once with
+/// that default, and a default the client already has does not go out again.
+#[test]
+fn every_reset_slot_sends_its_default_once() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for type_id in 0..plank_data::entities::ENTITY_TYPES.len() {
+        let type_id = i32::try_from(type_id).unwrap();
+        for slot in data::layout(type_id).unwrap() {
+            let what = format!("type {type_id} {} ({:?})", slot.name, slot.default);
+            let mut synched = data::SynchedData::default();
+            synched.set(slot.index, data::DataValue::Encoded(vec![0x7f, 0x7f]));
+            synched.pack_dirty_typed(type_id);
+            synched.reset(slot.index);
+            let packed = synched.pack_dirty_typed(type_id);
+            assert_eq!(packed.len(), 1, "{what}");
+            let default = packed[0].1.clone();
+            synched.set_typed(type_id, slot.index, default.clone());
+            synched.reset(slot.index);
+            assert!(synched.pack_dirty_typed(type_id).is_empty(), "{what}");
+            let mut fresh = data::SynchedData::default();
+            fresh.set_typed(type_id, slot.index, default);
+            assert!(!fresh.is_dirty(), "{what}");
+        }
+    }
+}
+
 /// `computeSpeed`: the position change between two base ticks, zero after a teleport
 /// (`reapplyPosition`) and after a change of the box or the pose (`refreshDimensions`).
 #[test]
@@ -1116,4 +1142,148 @@ fn the_known_speed_is_the_position_change_between_base_ticks() {
     base.pos.z += 0.5;
     base.compute_speed();
     assert_eq!(base.last_known_speed(), Vec3::new(0.0, 0.0, 0.5));
+}
+
+// =============================================================================================
+// Displays, interactions and markers
+// =============================================================================================
+
+const STANDING: [&str; 5] = [
+    "minecraft:block_display",
+    "minecraft:item_display",
+    "minecraft:text_display",
+    "minecraft:interaction",
+    "minecraft:marker",
+];
+
+/// The record a stored `name` at `pos` with the keys of `extra` decodes into, added to
+/// `world`.
+fn add_stored(world: &mut MemoryWorld, name: &str, pos: Vec3, extra: &Compound) -> i32 {
+    let mut stored = Compound::new().with("id", name).with(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(pos.x),
+            Tag::Double(pos.y),
+            Tag::Double(pos.z),
+        ]),
+    );
+    for (key, value) in extra.iter() {
+        stored.insert(key, value.clone());
+    }
+    let Decoded::Record(mut record) = decode(&stored) else {
+        panic!("{name} decodes into a record");
+    };
+    record.base.id = world.context().entity_ids.next();
+    add_fresh_entity(world, *record)
+}
+
+/// None of them falls, moves, burns out or is moved by a piston; a tick only counts.
+#[test]
+fn displays_interactions_and_markers_only_stand_there() {
+    let mut world = MemoryWorld::new();
+    let stone = default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(0, 60, 0), stone);
+    let burning = Compound::new().with("Fire", 40_i16).with(
+        "Motion",
+        Tag::List(vec![Tag::Double(0.5), Tag::Double(0.0), Tag::Double(0.0)]),
+    );
+    let start = at(0.5, 66.0, 0.5);
+    let ids: Vec<i32> = STANDING
+        .iter()
+        .map(|name| add_stored(&mut world, name, start, &burning))
+        .collect();
+    let falling = add_fresh_entity(&mut world, item(900, start));
+    world.step(3);
+    let entities = &world.context_ref().entities;
+    assert!(entities.get(falling).unwrap().base.pos.y < start.y);
+    assert!(!crate::piston::entities::ignores_push(
+        &world,
+        IndexEntry::Entity(falling)
+    ));
+    for (&id, name) in ids.iter().zip(STANDING) {
+        let base = &entities.get(id).unwrap().base;
+        assert_eq!(base.pos, start, "{name}");
+        assert_eq!(base.remaining_fire_ticks, 40, "{name}");
+        assert_eq!(base.tick_count, 3, "{name}");
+        assert!(
+            crate::piston::entities::ignores_push(&world, IndexEntry::Entity(id)),
+            "{name}"
+        );
+    }
+}
+
+/// Only an interaction is picked by a ray, and no projectile hits any of them; its eyes are
+/// at 0.85 of its height.
+#[test]
+fn only_an_interaction_is_picked_and_no_projectile_hits_it() {
+    use super::players::NoPlayers;
+    use super::projectile::{can_be_hit_by_projectile, is_pickable};
+
+    let mut world = MemoryWorld::new();
+    let tall = Compound::new().with("height", 2.0_f32);
+    for name in STANDING {
+        let id = add_stored(&mut world, name, at(0.5, 64.0, 0.5), &tall);
+        let target = super::EntityRef::Stored(id);
+        let interaction = name == "minecraft:interaction";
+        assert_eq!(
+            is_pickable(&world, &NoPlayers, target),
+            interaction,
+            "{name}"
+        );
+        assert!(
+            !can_be_hit_by_projectile(&world, &NoPlayers, target),
+            "{name}"
+        );
+        let record = world.context_ref().entities.get(id).unwrap();
+        let eyes = if interaction { 1.7_f32 } else { 0.0 };
+        assert!(
+            (super::mob::eye_height_of(record) - eyes).abs() < 1e-6,
+            "{name}"
+        );
+    }
+    let primed = add_fresh_entity(&mut world, tnt(900, at(0.5, 64.0, 0.5)));
+    assert!(can_be_hit_by_projectile(
+        &world,
+        &NoPlayers,
+        super::EntityRef::Stored(primed)
+    ));
+}
+
+/// An explosion takes no harm to them but pushes them: the motion grows, they stay.
+#[test]
+fn explosions_push_them_without_harm() {
+    use crate::world::explosion::{
+        BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals, explode,
+    };
+
+    let mut world = MemoryWorld::new();
+    let none = Compound::new();
+    let ids: Vec<i32> = STANDING
+        .iter()
+        .map(|name| add_stored(&mut world, name, at(11.5, 64.0, 8.5), &none))
+        .collect();
+    explode(
+        &mut world,
+        ExplosionParams {
+            center: at(8.5, 64.5, 8.5),
+            radius: 4.0,
+            fire: false,
+            interaction: BlockInteraction::Keep,
+            source: None,
+            damage_source: None,
+            damage: ExplosionDamage::DEFAULT,
+            particles: ExplosionVisuals::DEFAULT,
+            sets_impulse: false,
+            indirect_source: None,
+        },
+    );
+    for (&id, name) in ids.iter().zip(STANDING) {
+        let record = world.context_ref().entities.get(id).expect(name);
+        assert!(
+            record.base.motion.x > 0.0,
+            "{name}: {:?}",
+            record.base.motion
+        );
+        assert!(record.base.needs_sync, "{name}");
+    }
 }

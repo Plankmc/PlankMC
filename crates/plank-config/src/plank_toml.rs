@@ -6,15 +6,20 @@
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
-//! `PAPER_VELOCITY_SECRET` is injected by the composition root and overrides the file secret
-//! only while Velocity forwarding is enabled.
+//!
+//! The proxy settings also come from the files of a Paper server (`config/paper-global.yml`,
+//! `spigot.yml`, the old `paper.yml`): a key written in `plank.toml` wins, then those files,
+//! then the default. `PAPER_VELOCITY_SECRET` is injected by the composition root and
+//! overrides every file secret, only while Velocity forwarding is enabled.
 
 use std::num::NonZeroU32;
 use std::path::Path;
 
 use plank_data::game_version::GameVersion;
 use serde::Deserialize;
+use tracing::{info, warn};
 
+use crate::paper::{self, PaperProxies, Stated};
 use crate::{ConfigError, TomlErrorKind};
 
 /// The environment variable Paper's start scripts use for the Velocity secret.
@@ -414,7 +419,9 @@ pub struct AuthConfig {
 }
 
 impl PlankConfig {
-    /// Loads `<dir>/plank.toml`, using defaults when it does not exist (and never creating it).
+    /// Loads the configuration of the server folder `dir`: `plank.toml`, and for the proxy
+    /// settings it leaves out, the Paper files. Missing files mean the defaults; no file is
+    /// ever created or changed.
     ///
     /// `env` is the environment lookup, so tests can inject `PAPER_VELOCITY_SECRET` without
     /// touching the process environment.
@@ -422,11 +429,34 @@ impl PlankConfig {
         dir: &Path,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
+        Self::load_for(dir, None, env)
+    }
+
+    /// [`PlankConfig::load_with_env`] for a start that names its release on the command
+    /// line, which wins over `[world] game-version`. The release decides where Paper keeps
+    /// the `BungeeCord` switch.
+    pub fn load_for(
+        dir: &Path,
+        game_version: Option<GameVersion>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let (mut config, written) = Self::read_plank_toml(dir)?;
+        if let Some(version) = game_version {
+            config.world.game_version = version;
+        }
+        let files = paper::read(dir, config.world.game_version)?;
+        config.settle_proxies(&written, files, env);
+        Ok(config)
+    }
+
+    /// `<dir>/plank.toml`, or the defaults when it does not exist, with the proxy keys it
+    /// writes.
+    fn read_plank_toml(dir: &Path) -> Result<(Self, WrittenKeys), ConfigError> {
         let path = dir.join("plank.toml");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+                return Ok((Self::default(), WrittenKeys::default()));
             }
             Err(source) => {
                 return Err(ConfigError::Io {
@@ -435,24 +465,101 @@ impl PlankConfig {
                 });
             }
         };
-        let mut config: Self = toml::from_str(&text).map_err(|source| ConfigError::Toml {
+        let refused = |source: toml::de::Error| ConfigError::Toml {
             path: path.display().to_string(),
             location: toml_error_location(&text, &source),
             kind: TomlErrorKind::classify(source.message()),
-        })?;
+        };
+        let mut config: Self = toml::from_str(&text).map_err(refused)?;
+        let table: toml::Table = toml::from_str(&text).map_err(refused)?;
         // An empty value means production discovery, exactly like an absent key.
         if config.auth.discovery_url.as_deref() == Some("") {
             config.auth.discovery_url = None;
         }
-        if config.proxies.velocity.enabled {
-            // Precedence: a non-empty environment secret > file > default.
-            if let Some(secret) = env(VELOCITY_SECRET_ENV)
-                && !secret.is_empty()
-            {
-                config.proxies.velocity.secret = secret;
-            }
+        let written = WrittenKeys::of(&table, &config);
+        Ok((config, written))
+    }
+
+    /// Fills the proxy keys `plank.toml` does not write from the Paper files, then applies
+    /// the environment secret, and logs where the settings came from.
+    fn settle_proxies(
+        &mut self,
+        written: &WrittenKeys,
+        files: PaperProxies,
+        env: impl Fn(&str) -> Option<String>,
+    ) {
+        let mut settled = Settled::default();
+        let proxies = &mut self.proxies;
+        settled.key(
+            "proxies.velocity.enabled",
+            &mut proxies.velocity.enabled,
+            written.velocity_enabled,
+            files.velocity_enabled,
+        );
+        settled.key(
+            "proxies.velocity.online-mode",
+            &mut proxies.velocity.online_mode,
+            written.velocity_online_mode,
+            files.velocity_online_mode,
+        );
+        // Paper looks at the environment only when Velocity is switched on.
+        let env_secret = proxies
+            .velocity
+            .enabled
+            .then(|| env(VELOCITY_SECRET_ENV))
+            .flatten()
+            .filter(|secret| !secret.is_empty());
+        settled.key(
+            "proxies.velocity.secret",
+            &mut proxies.velocity.secret,
+            written.velocity_secret,
+            // The environment replaces both secrets, so they cannot disagree.
+            files
+                .velocity_secret
+                .filter(|_| env_secret.is_none() || !written.velocity_secret),
+        );
+        if let Some(secret) = env_secret {
+            proxies.velocity.secret = secret;
         }
-        Ok(config)
+        settled.key(
+            "proxies.bungee-cord.enabled",
+            &mut proxies.bungee_cord.enabled,
+            written.bungee_enabled,
+            files.bungee_enabled,
+        );
+        settled.key(
+            "proxies.bungee-cord.online-mode",
+            &mut proxies.bungee_cord.online_mode,
+            written.bungee_online_mode,
+            files.bungee_online_mode,
+        );
+        settled.key(
+            "proxies.proxy-protocol",
+            &mut proxies.proxy_protocol,
+            written.proxy_protocol,
+            files.proxy_protocol,
+        );
+
+        for note in &files.notes {
+            warn!("{note}");
+        }
+        if !settled.sources.is_empty() {
+            let on = |on: bool| if on { "on" } else { "off" };
+            info!(
+                "Proxy forwarding settings read from {}: Velocity {}, BungeeCord {}, PROXY \
+                 protocol {}",
+                settled.sources.join(" and "),
+                on(self.effective_velocity_enabled()),
+                on(self.effective_bungee_enabled()),
+                on(self.proxies.proxy_protocol),
+            );
+        }
+        if !settled.disagreements.is_empty() {
+            warn!(
+                "plank.toml and the Paper files disagree; plank.toml is used for {}",
+                settled.disagreements.join(", ")
+            );
+        }
     }
 
     /// Whether Velocity forwarding is effectively enabled: enabled in the file **and** a
@@ -461,9 +568,18 @@ impl PlankConfig {
         self.proxies.velocity.enabled && !self.proxies.velocity.secret.is_empty()
     }
 
-    /// Whether `BungeeCord` forwarding is effectively enabled (its own switch only).
+    /// Whether `BungeeCord` forwarding is effectively enabled: its own switch, unless it
+    /// gives way to Velocity.
     pub fn effective_bungee_enabled(&self) -> bool {
+        self.proxies.bungee_cord.enabled && !self.bungee_yields_to_velocity()
+    }
+
+    /// Whether `BungeeCord` forwarding is switched on but not used: from 26.4 Paper runs
+    /// only one of the two, and Velocity wins.
+    pub fn bungee_yields_to_velocity(&self) -> bool {
         self.proxies.bungee_cord.enabled
+            && self.world.game_version == GameVersion::V26_4
+            && self.effective_velocity_enabled()
     }
 
     /// The online mode the login pipeline uses: vanilla `online-mode` or an effectively
@@ -472,6 +588,80 @@ impl PlankConfig {
         online_mode
             || (self.effective_bungee_enabled() && self.proxies.bungee_cord.online_mode)
             || (self.effective_velocity_enabled() && self.proxies.velocity.online_mode)
+    }
+}
+
+/// The proxy keys `plank.toml` writes itself.
+#[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one independent flag for each key"
+)]
+struct WrittenKeys {
+    proxy_protocol: bool,
+    velocity_enabled: bool,
+    velocity_online_mode: bool,
+    velocity_secret: bool,
+    bungee_enabled: bool,
+    bungee_online_mode: bool,
+}
+
+impl WrittenKeys {
+    fn of(table: &toml::Table, config: &PlankConfig) -> Self {
+        let proxies = table.get("proxies").and_then(toml::Value::as_table);
+        let has = |section: &str, key: &str| {
+            proxies
+                .and_then(|proxies| proxies.get(section))
+                .and_then(toml::Value::as_table)
+                .is_some_and(|section| section.contains_key(key))
+        };
+        Self {
+            proxy_protocol: proxies.is_some_and(|proxies| proxies.contains_key("proxy-protocol")),
+            velocity_enabled: has("velocity", "enabled"),
+            velocity_online_mode: has("velocity", "online-mode"),
+            // An empty secret can never work, so it does not hide one from the Paper files.
+            velocity_secret: !config.proxies.velocity.secret.is_empty(),
+            bungee_enabled: has("bungee-cord", "enabled"),
+            bungee_online_mode: has("bungee-cord", "online-mode"),
+        }
+    }
+}
+
+/// Which files the proxy settings came from, and where `plank.toml` and a Paper file differ.
+#[derive(Default)]
+struct Settled {
+    sources: Vec<&'static str>,
+    disagreements: Vec<String>,
+}
+
+impl Settled {
+    fn source(&mut self, file: &'static str) {
+        if !self.sources.contains(&file) {
+            self.sources.push(file);
+        }
+    }
+
+    /// One key: a value written in `plank.toml` wins, then the Paper file's, then the
+    /// default already in `slot`. Only the key is ever named, never a value.
+    fn key<T: PartialEq>(
+        &mut self,
+        name: &str,
+        slot: &mut T,
+        written: bool,
+        stated: Option<Stated<T>>,
+    ) {
+        if written {
+            self.source("plank.toml");
+            if let Some(stated) = stated
+                && stated.value != *slot
+            {
+                self.disagreements
+                    .push(format!("{name} (not as in {})", stated.file));
+            }
+        } else if let Some(stated) = stated {
+            self.source(stated.file);
+            *slot = stated.value;
+        }
     }
 }
 

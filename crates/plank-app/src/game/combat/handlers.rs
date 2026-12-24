@@ -55,26 +55,27 @@
 //! # `spectator_action` (CB §1.9)
 //!
 //! A spectator asks to watch a pickable entity within reach (squared distance below
-//! `(entity_interaction_range + 3)²`, inside the border): `set_camera` with its id; no target
-//! returns the view to the player. The camera does not follow the target afterwards and the
-//! player is not moved (a known gap, see the hand-off of M10 W4 CI).
+//! `(entity_interaction_range + 3)²`, inside the border): it is teleported there and sent
+//! `set_camera` with the id; a request without a target, or for the entity already watched,
+//! does nothing. The camera then follows the target (`player/camera.rs`).
 
 use plank_data::entities::entity_type_id;
 use plank_data::shapes::Aabb;
 use plank_game::attribute::definitions::names;
 use plank_game::blocks::families::state as block_state;
-use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
+use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot, sounds};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
 use plank_game::entity::mob::held::{HeldUse, Refused};
-use plank_game::entity::mob::{MobCtx, kinds};
-use plank_game::entity::static_entity::{self, StaticKind};
+use plank_game::entity::mob::{MobCtx, kinds, tame};
+use plank_game::entity::static_entity::{self, StaticKind, cushion};
 use plank_game::entity::store::Visibility;
 use plank_game::entity::vehicle::Use;
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InteractEntity, PlayerRef};
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{distance_to_box_squared, within_world_border};
-use plank_game::interaction::use_on::{InteractionResult, SwingSource};
+use plank_game::interaction::shoot::SPIN_ATTACK_DAMAGE;
+use plank_game::interaction::use_on::{InteractionResult, SwingSource, may_interact};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
 use plank_game::world::game_event::GameEvent;
@@ -83,7 +84,7 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::entity::{hand as entity_hand, swing_type};
-use plank_protocol::packets::play::{self, SetCamera, SwingAnimation};
+use plank_protocol::packets::play::{self, SwingAnimation};
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
@@ -193,10 +194,16 @@ enum TargetKind {
     /// v1.0: an item frame, glow item frame or painting: the attack hurts it with no damage
     /// (`skipAttackInteraction`).
     Hanging,
+    /// A cushion: an attack hurts it as a frame is hurt, a use sits on it.
+    Cushion,
     /// A falling block (`isAttackable` is false: an attack does nothing, not even `onAttack`).
     FallingBlock,
     /// Any other static entity or primed TNT: attackable, nothing happens (D38).
     Inert,
+    /// A display or a marker: nothing picks it, and an attack sent for it is harmless.
+    Unpickable,
+    /// An interaction: a click is recorded, and only its response makes an attack go on.
+    Interaction,
     /// M11a: a mob, a living target like a player.
     Mob,
     /// M11d SK-V: a boat or minecart (attackable: the vehicle damage rules).
@@ -211,9 +218,9 @@ enum TargetKind {
 }
 
 impl TargetKind {
-    /// `isPickable` for the spectator camera: items and orbs are not.
+    /// `isPickable` for the spectator camera: items, orbs, displays and markers are not.
     const fn pickable(self) -> bool {
-        !matches!(self, Self::Invalid)
+        !matches!(self, Self::Invalid | Self::Unpickable)
     }
 }
 
@@ -262,6 +269,11 @@ impl ServerState {
                     super::super::stats::send_dirty(player);
                 }
             }
+            S::ClientCommand(packet)
+                if packet.action == play::ClientCommandAction::RequestGameruleValues =>
+            {
+                self.send_game_rule_values(connection);
+            }
             S::PlayerAction(action) if action.action == play::PlayerActionKind::ReleaseUseItem => {
                 self.release_using_item(connection);
                 // Paper's `RELEASE_USE_ITEM` case detects the equipment changes at once (a
@@ -290,6 +302,25 @@ impl ServerState {
         }
         self.attack_target(connection, target);
         self.detect_equipment_updates(connection);
+    }
+
+    /// `Player.doAutoAttackOnTouch`: `attack` on what the Riptide spin ran into, without the
+    /// attack packet's reach and charge checks.
+    pub(in crate::game) fn spin_attack_touch(
+        &mut self,
+        connection: ConnectionId,
+        victim: EntityRef,
+    ) {
+        let Some(target) = self.combat_target(victim.id()) else {
+            return;
+        };
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let creative = player.game_mode() == GameMode::Creative;
+        let attack_speed = player.living().attributes.value(names::ATTACK_SPEED);
+        let ticker = self.tracking.attack_strength(connection);
+        self.perform_attack(connection, &target, ticker, attack_speed, creative);
     }
 
     /// The checks of `attack` after the self kick, then the attack itself.
@@ -334,6 +365,10 @@ impl ServerState {
     }
 
     /// `Player.attack(target)` after the handler's checks.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per target kind, each in the attack's order"
+    )]
     fn perform_attack(
         &mut self,
         connection: ConnectionId,
@@ -386,10 +421,16 @@ impl ServerState {
                     self.apply_attack(connection, vec![AttackEffect::Sound { sound }]);
                 }
             }
-            // v1.0: `skipAttackInteraction`: the hit hurts the frame or painting (no attack
-            // cooldown is spent).
-            TargetKind::Hanging => {
-                self.hurt_static(connection, target.entity.id());
+            // v1.0: `skipAttackInteraction`: where the player may interact, the hit hurts
+            // the frame, painting or cushion and the attack ends (no cooldown is spent); one
+            // that refuses the hurt lets the attack go on against it.
+            TargetKind::Hanging | TargetKind::Cushion => {
+                let id = target.entity.id();
+                if self.may_interact_with_static(connection, id)
+                    && !self.hurt_static(connection, id)
+                {
+                    self.attack_harmless(connection, target, strength);
+                }
             }
             // M11d SK-V: the vehicle damage rules (`VehicleEntity.hurtServer`); the item
             // drop and the removal are the game's.
@@ -419,6 +460,9 @@ impl ServerState {
             TargetKind::Inert => {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
+            }
+            TargetKind::Unpickable | TargetKind::Interaction => {
+                self.attack_harmless(connection, target, strength);
             }
             // M11c2 DF: `EndCrystal.hurtServer`: the crystal explodes; an invulnerable one
             // refuses and nothing happens.
@@ -451,6 +495,131 @@ impl ServerState {
             }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
+    }
+
+    /// `ServerLevel.mayInteract` of the block the static entity `id` belongs to; `false` for a
+    /// record that names no block, which no rule can hurt.
+    fn may_interact_with_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let Some(block) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .and_then(|entity| match &entity.kind {
+                EntityKind::Static(stored) => stored.block_pos(),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let protection = self.spawn_protection_of(connection);
+        let world = self.level_blocks();
+        may_interact(protection.as_ref(), &world.world_border(), block)
+    }
+
+    /// `Player.attack` of an entity whose hurt fails: the cooldown restarts, then the
+    /// sprint knockback sound of a charged sprinter and the sound of a harmless hit. An
+    /// interaction without a response stops the attack before any of it
+    /// (`skipAttackInteraction`).
+    fn attack_harmless(&mut self, connection: ConnectionId, target: &Target, strength: f32) {
+        if target.kind == TargetKind::Interaction
+            && !self.record_interaction_attack(connection, target.entity.id())
+        {
+            return;
+        }
+        let Some(attacker) = self.attacker_snapshot(connection, strength) else {
+            return;
+        };
+        self.tracking
+            .strength_event(connection, StrengthEvent::Attack);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's (float) attack damage"
+        )]
+        let base = attacker.attack_damage as f32;
+        let enchanted = plank_game::enchant::modify_damage(
+            &attacker.weapon,
+            Some(target.entity),
+            &attack::damage_source(&attacker),
+            base,
+            &mut self.block_changes.context.entity_random,
+        );
+        let scaled = base * (0.2 + strength * strength * 0.8);
+        if scaled <= 0.0 && (enchanted - base) * strength <= 0.0 {
+            return;
+        }
+        let knockback =
+            (attacker.sprinting && strength > STRONG_ATTACK).then_some(sounds::KNOCKBACK);
+        for name in knockback.into_iter().chain([sounds::NODAMAGE]) {
+            if let Some(sound) = sound_id(name) {
+                self.attack_sound(connection, sound);
+            }
+        }
+    }
+
+    /// `Interaction.skipAttackInteraction`: records the attack and fires
+    /// `player_hurt_entity`; whether the interaction answers it.
+    pub(super) fn record_interaction_attack(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        let uuid = player.uuid().as_u128();
+        let now = self.game_time();
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return false;
+        };
+        let EntityKind::Interaction(interaction) = &mut entity.kind else {
+            return false;
+        };
+        interaction.record_attack(uuid, now);
+        let response = interaction.response;
+        let victim = tame::fact_of(entity);
+        self.refresh_store_records();
+        // One point of generic damage with no entity behind it.
+        let damage = plank_game::award::DamageFact {
+            damage_type: "minecraft:generic".to_owned(),
+            direct: None,
+            source: None,
+            is_direct: true,
+            dealt: 1.0,
+            taken: 1.0,
+            blocked: false,
+        };
+        self.trigger_now(
+            connection,
+            super::super::advancements::TriggerEvent::Facts {
+                trigger: plank_game::award::trigger::PLAYER_HURT_ENTITY,
+                facts: Box::new(plank_game::award::TriggerFacts {
+                    entity: Some(victim),
+                    damage: Some(damage),
+                    ..plank_game::award::TriggerFacts::default()
+                }),
+            },
+        );
+        response
+    }
+
+    /// `Interaction.interact`: records the use and fires `player_interacted_with_entity` with
+    /// the used stack. The server swings nothing and changes no item.
+    fn use_interaction(&mut self, connection: ConnectionId, id: i32, hand: i32, stack: ItemStack) {
+        if self.entity_use_cancelled(connection, id, hand) {
+            return;
+        }
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let uuid = player.uuid().as_u128();
+        let now = self.game_time();
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Interaction(interaction) = &mut entity.kind else {
+            return;
+        };
+        interaction.record_interaction(uuid, now);
+        let fact = tame::fact_of(entity);
+        self.refresh_store_records();
+        self.trigger_interacted_with(connection, stack, Some(fact));
     }
 
     /// Hurts the static entity `id` with `player_attack` caused by the player of `connection`
@@ -509,12 +678,21 @@ impl ServerState {
         );
         let living = player.living();
         let attributes = &living.attributes;
+        // `Player.attack` during a Riptide spin: its damage and its trident.
+        let attack_damage = if player.is_auto_spin_attack() {
+            f64::from(SPIN_ATTACK_DAMAGE)
+        } else {
+            attributes.value(names::ATTACK_DAMAGE)
+        };
+        let weapon = player.weapon_stack();
+        let main_hand = Some(player.main_hand_stack()).filter(|held| *held != weapon);
         Some(AttackerSnapshot {
             id: player.entity_id(),
             pos: player.pos(),
             yaw: player.yaw(),
-            weapon: player.main_hand_stack(),
-            attack_damage: attributes.value(names::ATTACK_DAMAGE),
+            weapon,
+            main_hand,
+            attack_damage,
             attack_knockback: attributes.value(names::ATTACK_KNOCKBACK),
             strength,
             fall_distance: living.fall_distance,
@@ -584,11 +762,6 @@ impl ServerState {
             return;
         }
         self.tracking.set_shift_key(connection, sneaking);
-        // The same shared flag, on the rider input the dismount check reads
-        // (`Player.rideTick`'s sneak is `isShiftKeyDown`).
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.set_ride_sneak(sneaking);
-        }
         self.interact_target(connection, target, hand, location, sneaking);
         self.detect_equipment_updates(connection);
     }
@@ -651,6 +824,14 @@ impl ServerState {
             self.interact_vehicle(connection, target.entity.id(), hand, sneaking, &stack);
             return;
         }
+        if target.kind == TargetKind::Cushion {
+            self.interact_cushion(connection, target.entity.id(), hand, sneaking);
+            return;
+        }
+        if target.kind == TargetKind::Interaction {
+            self.use_interaction(connection, target.entity.id(), hand, stack);
+            return;
+        }
         // v1.0: an item frame turns or takes the item, an armor stand swaps the clicked slot.
         if matches!(
             target.kind,
@@ -700,6 +881,50 @@ impl ServerState {
         tracing::trace!("connection {connection}: interact_on passes");
     }
 
+    /// The plugin event of a use of the entity `id`; whether a plugin cancelled it (or the
+    /// player is gone).
+    fn entity_use_cancelled(&mut self, connection: ConnectionId, id: i32, hand: i32) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return true;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let scope = self.hook_scope();
+        self.block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                let event = InteractEntity {
+                    player: who,
+                    entity: EntityRef::Stored(id),
+                    main_hand: hand == 0,
+                };
+                hooks.interact_entity(scope, &event)
+            })
+            .is_cancelled()
+    }
+
+    /// `interactOn` of a cushion ([`cushion::interact`]).
+    fn interact_cushion(&mut self, connection: ConnectionId, id: i32, hand: i32, sneaking: bool) {
+        let Some(player_id) = self.players.get(&connection).map(Player::entity_id) else {
+            return;
+        };
+        if self.entity_use_cancelled(connection, id, hand) {
+            return;
+        }
+        let result = {
+            let (mut world, mut players) = self.entity_phase_parts();
+            cushion::interact(&mut world, &mut players, id, player_id, sneaking)
+        };
+        self.drain_entity_events();
+        self.refresh_store_records();
+        if result == InteractionResult::Success(SwingSource::Server) {
+            self.swing_for_server_and_self(connection, hand);
+        }
+    }
+
     /// v1.0: `interactOn` of an item frame (`ItemFrame.interact`) or an armor stand
     /// (`ArmorStand.interactAt`): Paper's interact event first, then the rules; an accepted
     /// use swings the arm.
@@ -715,27 +940,9 @@ impl ServerState {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
-        let who = PlayerRef {
-            entity_id: player.entity_id(),
-            uuid: player.uuid().as_u128(),
-        };
         let player_id = player.entity_id();
         let creative = player.game_mode() == GameMode::Creative;
-        let scope = self.hook_scope();
-        let cancelled = self
-            .block_changes
-            .context
-            .hooks
-            .ask(|hooks| {
-                let event = InteractEntity {
-                    player: who,
-                    entity: EntityRef::Stored(id),
-                    main_hand: hand == 0,
-                };
-                hooks.interact_entity(scope, &event)
-            })
-            .is_cancelled();
-        if cancelled {
+        if self.entity_use_cancelled(connection, id, hand) {
             return;
         }
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
@@ -854,29 +1061,10 @@ impl ServerState {
         sneaking: bool,
         stack: &ItemStack,
     ) {
-        let Some(player) = self.players.get(&connection) else {
+        let Some(player_id) = self.players.get(&connection).map(Player::entity_id) else {
             return;
         };
-        let who = PlayerRef {
-            entity_id: player.entity_id(),
-            uuid: player.uuid().as_u128(),
-        };
-        let player_id = player.entity_id();
-        let scope = self.hook_scope();
-        let cancelled = self
-            .block_changes
-            .context
-            .hooks
-            .ask(|hooks| {
-                let event = InteractEntity {
-                    player: who,
-                    entity: EntityRef::Stored(id),
-                    main_hand: hand == 0,
-                };
-                hooks.interact_entity(scope, &event)
-            })
-            .is_cancelled();
-        if cancelled {
+        if self.entity_use_cancelled(connection, id, hand) {
             return;
         }
         // M11d BT: a chest boat opens its menu when the player is sneaking or cannot take a
@@ -1363,7 +1551,7 @@ impl ServerState {
     }
 
     /// Serverbound `spectator_action` (id 63): a spectator asks to watch the entity `target`
-    /// (`None`: its own view).
+    /// (without one, nothing happens).
     pub(in crate::game) fn handle_spectator_action(
         &mut self,
         connection: ConnectionId,
@@ -1372,41 +1560,35 @@ impl ServerState {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
-        if !player.is_spectator() {
+        let Some(id) = target.filter(|_| player.is_spectator()) else {
+            return;
+        };
+        let own = player.entity_id();
+        let Some(target) = self.combat_target(id).filter(|t| {
+            within_world_border(&self.world.border(), t.block_pos) && t.kind.pickable()
+        }) else {
+            return;
+        };
+        if !self.within_interaction_range(connection, player, &target.bounding_box)
+            || player.camera().unwrap_or(own) == id
+        {
             return;
         }
-        let own = player.entity_id();
-        let rotation = (player.yaw(), player.pitch());
-        let mut camera_pos = None;
-        let camera = match target {
-            None => own,
-            Some(id) => {
-                let Some(target) = self.combat_target(id).filter(|t| {
-                    within_world_border(&self.world.border(), t.block_pos) && t.kind.pickable()
-                }) else {
-                    return;
-                };
-                if !self.within_interaction_range(connection, player, &target.bounding_box) {
-                    return;
-                }
-                let bb = target.bounding_box;
-                camera_pos = Some(Vec3::new(
-                    f64::midpoint(bb[0], bb[3]),
-                    bb[1],
-                    f64::midpoint(bb[2], bb[5]),
-                ));
-                id
-            }
-        };
-        if let Some(player) = self.players.get_mut(&connection) {
-            // `ServerPlayer.setCamera` teleports the spectator to the camera first.
-            if let Some(pos) = camera_pos {
-                player.command_teleport(pos, rotation.0, rotation.1, 0);
-            }
-            player.set_camera_entity(target);
-            player.send(&SetCamera {
-                camera_id: VarInt(camera),
+        if id == own {
+            self.reset_camera(connection);
+            return;
+        }
+        let pos = self
+            .players
+            .values()
+            .find(|other| other.entity_id() == id)
+            .map(Player::pos)
+            .or_else(|| {
+                let store = &self.block_changes.context.entities;
+                store.get(id).map(|entity| entity.base.pos)
             });
+        if let Some(pos) = pos {
+            self.watch_entity(connection, id, pos);
         }
     }
 
@@ -1420,6 +1602,9 @@ impl ServerState {
     /// (D36, S17; the same item with other components does not), then the equipment changes
     /// go to the trackers and swap the attribute modifiers (`inventory::equipment`).
     pub(in crate::game) fn detect_equipment_updates(&mut self, connection: ConnectionId) {
+        // The location effects first: what they wear off a stack is in what is recorded and
+        // sent below.
+        self.run_equipment_location(connection);
         let Some(player) = self.players.get(&connection) else {
             return;
         };
@@ -1473,6 +1658,9 @@ impl ServerState {
         let kind = match &entity.kind {
             EntityKind::Item(_) | EntityKind::ExperienceOrb(_) => TargetKind::Invalid,
             EntityKind::FallingBlock(_) => TargetKind::FallingBlock,
+            EntityKind::Static(stored) if stored.kind() == Some(StaticKind::Cushion) => {
+                TargetKind::Cushion
+            }
             EntityKind::Static(stored)
                 if matches!(
                     stored.kind(),
@@ -1518,6 +1706,8 @@ impl ServerState {
             | EntityKind::Lightning(_)
             | EntityKind::Fangs(_)
             | EntityKind::OminousItemSpawner(_) => TargetKind::Inert,
+            EntityKind::Display(_) | EntityKind::Marker => TargetKind::Unpickable,
+            EntityKind::Interaction(_) => TargetKind::Interaction,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
             // M11d SK-V: a boat or minecart takes the vehicle damage rules.
@@ -1544,7 +1734,7 @@ impl ServerState {
 
     /// `isWithinEntityInteractionRange(box, 3.0)`: the squared eye-to-box distance strictly
     /// below `(entity_interaction_range + 3)²`.
-    fn within_interaction_range(
+    pub(crate) fn within_interaction_range(
         &self,
         connection: ConnectionId,
         player: &Player,

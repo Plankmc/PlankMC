@@ -137,16 +137,7 @@ fn is_animal(species: &Species) -> bool {
 /// The raider state of a raider species (`Raider`'s fields from its saved data), for the
 /// raid-aware despawn rules.
 fn raider_state(species: &Species) -> Option<crate::village::raid_raider::RaiderState> {
-    species
-        .raider()
-        .map(|data| crate::village::raid_raider::RaiderState {
-            raid: data.raid,
-            wave: data.wave,
-            can_join_raid: data.can_join_raid,
-            patrol_leader: data.patrol_leader,
-            ticks_outside_raid: 0,
-            celebrating: false,
-        })
+    species.raider().map(super::species::RaiderData::state)
 }
 
 /// `Mob.requiresCustomPersistence` of a stored mob: a passenger or a leashed mob

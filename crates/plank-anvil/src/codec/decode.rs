@@ -174,7 +174,8 @@ pub(super) fn decode(
             _ => Vec::new(),
         }
     };
-    match decode_full(root, slot, inhabited_time, ctx) {
+    let unfinished = parse_identifier(&status).as_deref() != Some(FULL_STATUS);
+    match decode_full(root, slot, inhabited_time, unfinished, ctx) {
         Ok(mut chunk) => {
             chunk.set_generated_entities(generated);
             chunk.set_creature_pass_pending(creature_pass);
@@ -350,11 +351,13 @@ fn read_post_processing(root: &Compound, sections: usize) -> Option<PostProcessi
     (!post_processing.is_empty()).then_some(post_processing)
 }
 
-/// Builds the domain chunk of a FULL chunk root that passed the gate.
+/// Builds the domain chunk of a FULL chunk root that passed the gate. `unfinished` is a root
+/// stored before the chunk was full.
 fn decode_full(
     mut root: Compound,
     pos: ChunkPos,
     inhabited_time: i64,
+    unfinished: bool,
     ctx: &CodecContext<'_>,
 ) -> Result<Chunk, sections::SectionError> {
     let dimension = ctx.dimension;
@@ -362,7 +365,7 @@ fn decode_full(
     let decoded = sections::read(root.remove(SECTIONS), pos, ctx, trusted)?;
     let height = dimension.section_count() * 16;
     let (heightmaps, to_prime) = heightmaps::read(root.remove(HEIGHTMAPS), height, pos, ctx);
-    let block_entities = block_entities::read(root.remove(BLOCK_ENTITIES), pos, ctx);
+    let block_entities = block_entities::read(root.remove(BLOCK_ENTITIES), pos, unfinished, ctx);
     // Positions generation marked and nothing processed yet belong to the chunk; an empty or
     // unreadable list stays carried as it is (R18).
     let post_processing = read_post_processing(&root, dimension.section_count());

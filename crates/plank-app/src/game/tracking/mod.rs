@@ -514,13 +514,17 @@ impl Tracking {
         let loaded = player.client_loaded();
         let after = player.pos();
         match input {
-            // `handlePlayerInput`: the last client input is always kept (the ridden mob
-            // reads it); `setShiftKeyDown` runs once the client has loaded.
+            // Paper's `handlePlayerInput`: the last client input is always kept (the ridden
+            // mob and the input predicates read it); `setShiftKeyDown` runs once the client
+            // has loaded, and only when the input's shift key differs from the last one, so
+            // a flag an interact or a dismount set stays until the key moves.
             PacketInput::Input { shift, flags } => {
+                let mut changed = false;
                 if let Some(player) = players.get_mut(&connection) {
+                    changed = player.ride_input().sneak != shift;
                     super::riding::on_player_input(player, flags);
                 }
-                if loaded {
+                if loaded && changed {
                     tracked.data.set_flag(FLAG_SHIFT_KEY_DOWN, shift);
                 }
             }

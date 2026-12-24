@@ -60,6 +60,8 @@ impl ServerState {
         context.fluid_ticks.set_cap(self.settings.max_fluid_ticks);
         let mut prepared = false;
         loop {
+            // A command view stays open only from one command block's tick to the next.
+            let view = self.command_view;
             let done =
                 {
                     let mut world = self.level_blocks();
@@ -80,7 +82,8 @@ impl ServerState {
                                 )
                             },
                         );
-                        if queued {
+                        if queued || (view && !level::next_block_tick_is_command_block(&mut world))
+                        {
                             done = false;
                             break;
                         }
@@ -95,6 +98,12 @@ impl ServerState {
                 break;
             }
             self.drain_command_block_runs();
+            if self.command_view {
+                let next = level::next_block_tick_is_command_block(&mut self.level_blocks());
+                if !next {
+                    self.close_command_view();
+                }
+            }
         }
         #[cfg(test)]
         self.phase_ran(Phase::Scheduled);
@@ -187,9 +196,11 @@ impl ServerState {
     /// A chunk became `Ready` (Plank's FULL): its tick containers join the runners and the
     /// block entities it was loaded with that tick get their tickers.
     fn chunk_ready(&mut self, pos: ChunkPos) {
-        let Some(chunk) = self.world.chunks.get(pos) else {
+        let Some(chunk) = self.world.chunks.get_mut(pos) else {
             return;
         };
+        // Before the tickers: Paper's packed block entities tick like the others.
+        plank_game::block_entity::promote_pending(chunk);
         let context = &mut self.block_changes.context;
         let ticks = chunk.scheduled_ticks();
         context.block_ticks.register_chunk(pos, &ticks.blocks);
@@ -336,6 +347,7 @@ impl ServerState {
                 }
                 packet => {
                     self.block_changes.context.events.push(packet);
+                    // One event at a time, so no late sounds to defer.
                     let items = broadcast::dispatch_events(
                         &mut self.block_changes,
                         &mut self.players,
@@ -1018,6 +1030,40 @@ mod tests {
         );
         let still = game.state.item_mut(outside).unwrap().0.pos.y;
         assert!((still - -50.0).abs() < f64::EPSILON, "does not move");
+    }
+
+    /// A scattered item's constructor draws its motion from the entity random before the
+    /// container's motion replaces it (`Containers.dropItemStack`).
+    #[test]
+    fn a_replaced_item_motion_is_still_drawn() {
+        let mut game = Game::new(1, |_| {}, |_| {});
+        let spawn = SpawnSpec {
+            pos: [16.5, -50.0, 0.5],
+            motion: [0.0, 0.1, 0.0],
+            pickup_delay: 0,
+            thrower: None,
+        };
+        let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+        let mut expected = game.state.block_changes.context.entity_random.clone();
+        // Both kinds of source, as they come out of the outbox.
+        for motion_drawn in [false, true] {
+            game.state
+                .spawn_from_events(vec![plank_game::world::events::WorldEvent::SpawnItem {
+                    pos: spawn.pos,
+                    stack: stack.clone(),
+                    motion: Some(spawn.motion),
+                    pickup_delay: 0,
+                    thrower: None,
+                    owner: None,
+                    motion_drawn,
+                }]);
+            let _ = plank_game::util::uuid::insecure_uuid(&mut expected);
+            let _ = plank_game::entity::item::constructor_yaw(&mut expected);
+            if !motion_drawn {
+                let _ = plank_game::entity::item::default_motion(&mut expected);
+            }
+            assert_eq!(game.state.block_changes.context.entity_random, expected);
+        }
     }
 
     /// D4: the runners' caps come from the settings (`plank.toml [ticks]`), at least 1.

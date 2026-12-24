@@ -38,6 +38,7 @@
 //! No block is resent; the changed blocks go out with the next chunk broadcast, then the
 //! acknowledgement.
 
+use plank_game::entity::mob::egg_config::{self, Egg};
 use plank_game::hooks::InteractAction;
 use plank_game::interaction::clip::{self, ClipFluid};
 use plank_game::interaction::ender_eye;
@@ -440,19 +441,51 @@ impl ServerState {
         if protected || !placer.may_build() {
             return InteractionResult::Fail;
         }
+        let stack = self.hand_stack(connection, hand);
+        let egg = Egg {
+            stack: &stack,
+            may_place_nbt: self.may_place_nbt(connection),
+        };
         if self
-            .spawn_from_egg(type_id, hit.pos, false, false)
+            .spawn_from_egg_with_stack(type_id, hit.pos, false, false, egg)
             .is_none()
         {
             return InteractionResult::Fail;
         }
+        self.strip_egg_data(connection, hand, type_id);
         // `SpawnEggItem.use`: the spawned mob counts the egg's use.
-        let egg = self.hand_stack(connection, hand).item().name();
+        let egg = stack.item().name();
         self.award_stat(connection, StatKey::new(StatKind::Used, egg), 1);
         self.consume_hand_item(connection, hand);
         let center = block_center(hit.pos);
         self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
+    }
+
+    /// Paper filters the protected keys out of the egg's own `entity_data` when its user
+    /// lacks `minecraft.nbt.place`, so the eggs left in the stack lose them too.
+    pub(super) fn strip_egg_data(&mut self, connection: ConnectionId, hand: Hand, type_id: i32) {
+        if self.may_place_nbt(connection) {
+            return;
+        }
+        let mut stack = self.hand_stack(connection, hand);
+        let applied = matches!(
+            stack.get(ComponentType::ENTITY_DATA),
+            Some(ComponentValue::EntityData(data))
+                if i32::try_from(data.kind.id()) == Ok(type_id)
+        );
+        if applied {
+            egg_config::strip_protected_data(&mut stack);
+            self.store_hand_stack(connection, hand, stack);
+        }
+    }
+
+    /// Whether the player holds `minecraft.nbt.place` (an operator by default), with which a
+    /// spawn egg applies its operator-only entity data.
+    pub(super) fn may_place_nbt(&self, connection: ConnectionId) -> bool {
+        self.players
+            .get(&connection)
+            .is_some_and(|player| self.is_op(player.uuid()))
     }
 
     /// What a throw reads about the player (M10b B11, B30): the known movement, on the
@@ -479,7 +512,10 @@ impl ServerState {
     }
 
     /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).
-    fn spawn_protection_of(&self, connection: ConnectionId) -> Option<SpawnProtection> {
+    pub(in crate::game) fn spawn_protection_of(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<SpawnProtection> {
         let player = self.players.get(&connection)?;
         let uuid = player.uuid();
         let spawn = self.world.level_state.spawn();

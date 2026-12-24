@@ -106,6 +106,20 @@ fn entry(ordinal: usize, stack: &ItemStack) -> EquipmentEntry {
     }
 }
 
+/// Takes away what the equipment last seen gave the player's attributes and forgets it, so
+/// that the next detection treats whatever is worn then as new. For a respawn that drops the
+/// inventory: the player keeps its attributes, and the trackers pair it anew.
+pub(crate) fn forget_worn(player: &mut Player) {
+    let worn = std::mem::replace(
+        &mut player.inventory_mut().last_equipment,
+        std::array::from_fn(|_| ItemStack::EMPTY),
+    );
+    let attributes = &mut player.living_mut().attributes;
+    for (slot, stack) in SLOTS.iter().zip(&worn) {
+        plank_game::attribute::equipment::apply_change(attributes, *slot, stack, &ItemStack::EMPTY);
+    }
+}
+
 /// `detectEquipmentUpdates` for one player: compares the equipment with what the trackers
 /// were last told and sends the differences.
 pub(crate) fn detect_changes(

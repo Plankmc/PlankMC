@@ -43,6 +43,15 @@ pub struct VisibilityChange {
     pub to: Visibility,
 }
 
+/// A record that moved, or was added, where no chunk is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stray {
+    /// The chunk the record is in now.
+    pub to: ChunkPos,
+    /// The chunk it moved out of (`None` for a new record).
+    pub from: Option<ChunkPos>,
+}
+
 /// One child hitbox filed in the store (`ServerLevel.dragonParts`), by part id (M11c2 MP).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PartRef {
@@ -60,9 +69,20 @@ pub struct PartRef {
     pub head_like: bool,
 }
 
+/// What a raider of a raid left the store with: the raid still counts it until its cleanup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepartedRaider {
+    /// Its health.
+    pub health: f32,
+    /// Whether it led a patrol.
+    pub patrol_leader: bool,
+}
+
 /// The store; see the module documentation.
 #[derive(Debug, Default)]
 pub struct EntityStore {
+    /// The removed raiders of a raid, by UUID, until the raid's cleanup takes them.
+    departed_raiders: FxHashMap<u128, DepartedRaider>,
     /// The records by id, boxed so a lookup touches a small table (M11a performance).
     entities: FxHashMap<i32, Slot>,
     /// The ids of the records, ascending (the iteration order of [`EntityStore::iter`]).
@@ -81,8 +101,13 @@ pub struct EntityStore {
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
+    /// Every entity id a player of this store had. Ids are never used twice, so a passenger
+    /// id in this set is a player even while it has no proxy.
+    players_seen: FxHashSet<i32>,
     /// Visibility changes not taken yet.
     changes: Vec<VisibilityChange>,
+    /// The strays not taken yet.
+    strayed: Vec<Stray>,
     /// Spigot's `max-tnt-per-tick` counter (D18): primed TNT ticked this tick, reset by the
     /// application after step 6b′.
     pub tnt_ticked: u32,
@@ -146,6 +171,9 @@ impl EntityStore {
             entity.base.pos,
             (entity.base.type_id, false),
         );
+        if let Some(chunk) = self.index.chunk_of(IndexEntry::Entity(id)) {
+            self.note_stray(chunk, None, self.index.chunk_level(chunk));
+        }
         if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking)
             && self.ticking.insert(id)
         {
@@ -230,10 +258,30 @@ impl EntityStore {
             self.remove_navigating(id);
         }
         entity.base.removal = Some(reason);
+        if let super::EntityKind::Mob(mob) = &entity.kind
+            && let Some(raider) = mob.species.raider()
+            && raider.raid.is_some()
+        {
+            let departed = DepartedRaider {
+                health: mob.living.health,
+                patrol_leader: raider.patrol_leader,
+            };
+            self.departed_raiders.insert(entity.base.uuid, departed);
+        }
         self.index.remove(IndexEntry::Entity(id));
         self.leave_tick_list(id);
         self.activation.forget(id);
         Some(entity)
+    }
+
+    /// What the raider `uuid` left with, while its raid has not cleaned it up.
+    pub fn departed_raider(&self, uuid: u128) -> Option<DepartedRaider> {
+        self.departed_raiders.get(&uuid).copied()
+    }
+
+    /// [`Self::departed_raider`], forgotten from now on.
+    pub fn forget_departed_raider(&mut self, uuid: u128) -> Option<DepartedRaider> {
+        self.departed_raiders.remove(&uuid)
     }
 
     /// `ActivationRange.activateEntities` for this tick: every player's box against every
@@ -273,11 +321,31 @@ impl EntityStore {
         let Some(entity) = self.get(id) else {
             return;
         };
-        if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos)
-            && moved.from != moved.to
-        {
-            self.transition(id, moved.from, moved.to);
+        if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos) {
+            if moved.from_chunk != moved.to_chunk {
+                self.note_stray(moved.to_chunk, Some(moved.from_chunk), moved.to);
+            }
+            if moved.from != moved.to {
+                self.transition(id, moved.from, moved.to);
+            }
         }
+    }
+
+    /// Keeps `to` when the chunk, at `level`, is not known to be loaded.
+    fn note_stray(&mut self, to: ChunkPos, from: Option<ChunkPos>, level: Visibility) {
+        if !(self.index.levels_pushed() && level.is_loaded()) {
+            self.strayed.push(Stray { to, from });
+        }
+    }
+
+    /// Whether [`EntityStore::drain_strayed`] has anything to give.
+    pub fn has_strayed(&self) -> bool {
+        !self.strayed.is_empty()
+    }
+
+    /// The strays since the last call, in order.
+    pub fn drain_strayed(&mut self) -> impl Iterator<Item = Stray> + '_ {
+        self.strayed.drain(..)
     }
 
     /// M11c2 MP: files (or re-files) the child hitboxes of multipart parent `parent` after
@@ -562,12 +630,45 @@ impl EntityStore {
 
     /// A player joined (or respawned) with `bounding_box`: their proxy is filed (D6).
     pub fn add_player(&mut self, id: i32, bounding_box: Aabb) {
+        self.note_player(id);
         self.index.insert_kind(
             IndexEntry::Player(id),
             feet(&bounding_box),
             (player_type_id(), true),
         );
         self.player_boxes.insert(id, bounding_box);
+    }
+
+    /// Records that `id` is a player's entity id (before it is made a passenger).
+    pub fn note_player(&mut self, id: i32) {
+        self.players_seen.insert(id);
+    }
+
+    /// `countPlayerPassengers`: the players riding `entity`, directly or through a rider.
+    pub fn player_passengers(&self, entity: &Entity) -> usize {
+        entity
+            .base
+            .passenger_ids
+            .iter()
+            .map(|id| {
+                if self.players_seen.contains(id) {
+                    1
+                } else {
+                    self.get(*id)
+                        .map_or(0, |rider| self.player_passengers(rider))
+                }
+            })
+            .sum()
+    }
+
+    /// Whether `entity` belongs to a stack that carries exactly one player: that player's
+    /// data holds the stack and the chunk's record leaves it out (`Entity.shouldBeSaved`).
+    pub fn travels_with_player(&self, entity: &Entity) -> bool {
+        let mut root = entity;
+        while let Some(up) = root.base.vehicle.and_then(|id| self.get(id)) {
+            root = up;
+        }
+        !root.base.passenger_ids.is_empty() && self.player_passengers(root) == 1
     }
 
     /// A player's accepted move changed their box: their proxy follows (D6).
@@ -680,7 +781,14 @@ impl EntityStore {
     /// are returned in the chunk's insertion order for the application to save (D9). The
     /// chunk's level is the caller's to push.
     pub fn unload_chunk(&mut self, chunk: ChunkPos) -> Vec<Entity> {
-        self.entities_in_chunk(chunk)
+        let mut leaving = self.entities_in_chunk(chunk);
+        // A stack that travels with its player stays (`ChunkEntitySlices.unload` removes
+        // only what it saves).
+        leaving.retain(|id| {
+            self.get(*id)
+                .is_none_or(|entity| !self.travels_with_player(entity))
+        });
+        leaving
             .into_iter()
             .filter_map(|id| self.remove(id, RemovalReason::UnloadedToChunk))
             .collect()

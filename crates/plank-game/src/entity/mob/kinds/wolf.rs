@@ -39,7 +39,9 @@ use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::{BreedGoal, PanicGoal};
 use crate::entity::ai::goal::combat::{LeapAtTargetGoal, MeleeAttackGoal, MeleeKind};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
-use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
+use crate::entity::ai::goal::movement::{
+    AvoidEntityGoal, AvoidPredicate, FloatGoal, RandomStrollGoal,
+};
 use crate::entity::ai::goal::tame::{
     BegGoal, FollowOwnerGoal, NonTameRandomTargetGoal, OwnerHurtByTargetGoal, OwnerHurtTargetGoal,
     SitWhenOrderedToGoal,
@@ -560,15 +562,20 @@ fn apply_taming_side_effects(cx: &mut MobCtx<'_>) {
     cx.mob_mut().living.health = 40.0;
 }
 
-/// `registerGoals` in insertion order; the goals the goal library has. Missing: the wolf's
-/// avoid-llama goal and the two owner-hurt target goals (the player port carries no owner
-/// hurt memory), and the pack's non-tame prey goals.
+/// `registerGoals` in insertion order.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(1, GoalKind::Float(float));
     goals.add(1, GoalKind::Panic(PanicGoal::new(1.5)));
     goals.add(2, GoalKind::SitWhenOrderedTo(SitWhenOrderedToGoal::new()));
+    goals.add(
+        3,
+        GoalKind::AvoidEntity(
+            AvoidEntityGoal::new(EntityClass::Llama, 24.0, 1.5, 1.5)
+                .with_predicate(AvoidPredicate::WolfLlama),
+        ),
+    );
     goals.add(4, GoalKind::LeapAtTarget(LeapAtTargetGoal::new(0.4)));
     goals.add(
         5,

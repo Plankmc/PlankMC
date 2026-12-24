@@ -700,3 +700,40 @@ fn a_kinetic_charge_dismounts_its_target() {
     arena.state.kinetic_charge(ATTACKER);
     assert_eq!(arena.state.players[&VICTIM].vehicle(), None);
 }
+
+/// `PiercingWeapon.canHitEntity` takes any live interaction: the stab records the attack,
+/// and one with a response also takes the knockback.
+#[test]
+fn a_stab_registers_on_an_interaction() {
+    use plank_game::entity::EntityKind;
+
+    for response in [false, true] {
+        let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 8.5);
+        arena.state.handle(
+            Inbound::Console {
+                line: format!(
+                    "summon minecraft:interaction 3.5 -60 0.5 {{width:1.0f,height:2.0f,response:{}}}",
+                    u8::from(response)
+                ),
+            },
+            Instant::now(),
+        );
+        arena.stab();
+        let (interaction, motion) = arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .find_map(|entity| match &entity.kind {
+                EntityKind::Interaction(interaction) => {
+                    Some((interaction.clone(), entity.base.motion))
+                }
+                _ => None,
+            })
+            .expect("the interaction");
+        let attack = interaction.attack.expect("the stab is recorded");
+        assert_eq!(attack.player, GameProfile::offline("Attacker").id.as_u128());
+        assert_eq!(motion.x > 0.0, response, "{motion:?}");
+    }
+}

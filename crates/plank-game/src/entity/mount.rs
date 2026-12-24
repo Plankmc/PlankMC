@@ -17,12 +17,15 @@
 //!   `addPassenger` order (a player goes first unless the first passenger is one). The
 //!   `canRide` gate, events and packets are later slices. [`dismount_player`] clears both
 //!   sides and never moves the player (the safe-position search is later).
+//!   A player's mounts and dismounts post `entity_mount` and `entity_dismount` at the
+//!   vehicle, and a cushion that stays in the level plays its get-up sound as its passenger
+//!   leaves it.
 //! * [`dismount`] is `stopRiding` of a living passenger (`LivingEntity.dismountVehicle`): a
 //!   removed passenger stays put; next to a vehicle still in the level it moves to the
 //!   vehicle's dismount location (beside a boat, on top of its box otherwise); otherwise
 //!   (the vehicle was removed) it stays at
 //!   its x and z at the higher of the two feet. Vanilla's free-position search in that last case
-//!   is not modelled, nor the `entity_dismount` game event or Paper's `EntityDismountEvent`.
+//!   is not modelled.
 //! * [`tick_passengers`] is `tickPassenger` (with Paper's activation range): a passenger that
 //!   left or was removed stops riding; one in the tick list gets `commonTick`, then when the
 //!   vehicle's tick was active `rideTick` (no motion, its tick, the fall distance reset, then
@@ -44,9 +47,11 @@ use plank_types::{BlockPos, Vec3};
 
 use super::events::EntityEvent;
 use super::players::{PlayerChange, PlayerLiving, PlayerPort};
+use super::static_entity::{StaticKind, play_sound};
 use super::{Entity, EntityKind, EntityRef};
 use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
+use crate::world::events::SoundSource;
 use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `Entity.BOARDING_COOLDOWN`: the ticks a rider waits after leaving a
@@ -162,7 +167,7 @@ pub fn mount_player(
     player: i32,
     vehicle: i32,
 ) -> bool {
-    mount_player_impl(world, players, player, vehicle, false)
+    mount_player_impl(world, players, player, vehicle, false, true)
 }
 
 /// [`mount_player`] with `startRiding`'s force (`/ride`): no capacity question.
@@ -172,15 +177,28 @@ pub fn mount_player_force(
     player: i32,
     vehicle: i32,
 ) -> bool {
-    mount_player_impl(world, players, player, vehicle, true)
+    mount_player_impl(world, players, player, vehicle, true, true)
 }
 
+/// `startRiding(vehicle, force = true, events = false)`: a joining player takes its saved
+/// seat again, with no `entity_mount` event and no trigger.
+pub fn mount_player_on_join(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) -> bool {
+    mount_player_impl(world, players, player, vehicle, true, false)
+}
+
+#[allow(clippy::too_many_lines, reason = "startRiding in vanilla's order")]
 fn mount_player_impl(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     player: i32,
     vehicle: i32,
     force: bool,
+    events: bool,
 ) -> bool {
     if player == vehicle {
         return false;
@@ -202,7 +220,7 @@ fn mount_player_impl(
     }
     // `canRide`: a sneaking player, or one still on its boarding cooldown
     // after leaving a vehicle, does not board without force.
-    if !force && (players.ride_input(player).sneak || players.boarding_cooldown(player) > 0) {
+    if !force && (players.shift_key_down(player) || players.boarding_cooldown(player) > 0) {
         return false;
     }
     if !could_accept_passenger(ridden) || !type_serializable(ridden) {
@@ -233,6 +251,7 @@ fn mount_player_impl(
         .first()
         .is_some_and(|id| players.living(*id).is_some());
     let previous = players.vehicle(player);
+    world.context().entities.note_player(player);
     let Some(ridden) = world.context().entities.get_mut(vehicle) else {
         return false;
     };
@@ -257,12 +276,25 @@ fn mount_player_impl(
         drop_passenger(world, previous, player);
         if let Some(old) = world.context_ref().entities.get(previous) {
             let (after, effects) = (old.base.passenger_ids.clone(), vehicle_effects(old));
+            let at = old.base.pos;
+            got_up(world, previous);
+            post_player_ride_event(world, GameEvent::ENTITY_DISMOUNT, player, at);
             players.left_vehicle(world, player, previous, &after, &effects);
         }
         // `startRiding` leaves the old vehicle through `removePassenger` too
         // (60, then Paper's player reset to 0, as in `unlink_player`).
         players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
         players.set_boarding_cooldown(player, 0);
+    }
+    // `level.gameEvent(this, ENTITY_MOUNT, this.vehicle.position)` of the player.
+    if events
+        && let Some(at) = world
+            .context_ref()
+            .entities
+            .get(vehicle)
+            .map(|e| e.base.pos)
+    {
+        post_player_ride_event(world, GameEvent::ENTITY_MOUNT, player, at);
     }
     // `ServerPlayer.startRiding`: the rider is placed at the vehicle's attachment point and
     // its client is teleported there (rotation relative), then the vehicle's passenger list
@@ -280,16 +312,92 @@ fn mount_player_impl(
         .get(vehicle)
         .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
     players.send_passengers(player, vehicle, &passengers);
-    world
-        .context()
-        .award
-        .trigger(player, crate::award::trigger::STARTED_RIDING);
+    if events {
+        world
+            .context()
+            .award
+            .trigger(player, crate::award::trigger::STARTED_RIDING);
+    }
     true
+}
+
+/// A player's `entity_mount` or `entity_dismount` at `at`, the vehicle's position.
+fn post_player_ride_event(world: &mut dyn BlockWorld, event: GameEvent, player: i32, at: Vec3) {
+    world.post_game_event(event, at, &GameEventContext::of(EntityRef::Player(player)));
+}
+
+/// `Cushion.removePassenger`: a cushion that stays in the level sounds as its passenger gets
+/// up. Nothing for another vehicle.
+fn got_up(world: &mut dyn BlockWorld, vehicle: i32) {
+    let Some(at) = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .and_then(|entity| {
+            let cushion = matches!(&entity.kind, EntityKind::Static(stored)
+            if stored.kind() == Some(StaticKind::Cushion));
+            (cushion && entity.base.is_alive() && !entity.base.silent).then_some(entity.base.pos)
+        })
+    else {
+        return;
+    };
+    play_sound(
+        world,
+        at,
+        "minecraft:entity.cushion.get_up",
+        SoundSource::Neutral,
+        1.0,
+        1.0,
+    );
+}
+
+/// The riding part of a logout: the player `player` leaves `vehicle`, whose link the
+/// application drops itself. A lone rider and one sharing its vehicle both end in
+/// `stopRiding` (`PlayerList.remove`'s `unRide`), which tells the game.
+pub fn leave_at_logout(world: &mut dyn BlockWorld, player: i32, vehicle: i32) {
+    got_up(world, vehicle);
+    if let Some(at) = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|e| e.base.pos)
+    {
+        post_player_ride_event(world, GameEvent::ENTITY_DISMOUNT, player, at);
+    }
 }
 
 /// `stopRiding` of the stored `passenger` (see the module documentation). Whether it rode.
 pub fn dismount(world: &mut dyn BlockWorld, passenger: i32) -> bool {
     dismount_with(world, passenger, false)
+}
+
+/// Whether `vehicle` throws off a passenger whose eyes are under water
+/// (`#dismounts_underwater`).
+#[must_use]
+pub fn dismounts_underwater(world: &dyn BlockWorld, vehicle: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .is_some_and(|entity| {
+            crate::entity::mob::tick::type_tagged(
+                entity.base.type_id,
+                "minecraft:dismounts_underwater",
+            )
+        })
+}
+
+/// `LivingEntity.baseTick` of the stored living entity `rider`, its eyes under water outside
+/// a bubble column: a vehicle that [`dismounts_underwater`] throws it off.
+pub(crate) fn dismount_submerged(world: &mut dyn BlockWorld, rider: i32) {
+    let vehicle = world
+        .context_ref()
+        .entities
+        .get(rider)
+        .and_then(|entity| entity.base.vehicle);
+    if vehicle.is_some_and(|vehicle| dismounts_underwater(world.as_dyn(), vehicle)) {
+        dismount(world, rider);
+    }
 }
 
 /// Stops the player `player` riding (M11d SK-R): fires Paper's exit events, clears both
@@ -344,6 +452,16 @@ fn dismount_player_with(
         },
         |entity| (entity.base.passenger_ids.clone(), vehicle_effects(entity)),
     );
+    got_up(world, vehicle);
+    let at = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|entity| entity.base.pos)
+        .or_else(|| release.map(|release| release.origin));
+    if let Some(at) = at {
+        post_player_ride_event(world, GameEvent::ENTITY_DISMOUNT, player, at);
+    }
     // `ServerPlayer.removeVehicle`'s packets come before the dismount's teleport.
     players.left_vehicle(world, player, vehicle, &after, &effects);
     place_after_dismount(world, players, player, vehicle, release);
@@ -747,11 +865,13 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     if !dismount_allowed(world.as_dyn(), passenger, vehicle, !vehicle_removed) {
         return false;
     }
-    let store = &mut world.context().entities;
-    if let Some(ridden) = store.get_mut(vehicle) {
+    if let Some(ridden) = world.context().entities.get_mut(vehicle) {
         ridden.base.passenger_ids.retain(|id| *id != passenger);
     }
-    let Some(rider) = store.get_mut(passenger) else {
+    if !vehicle_removed {
+        got_up(world, vehicle);
+    }
+    let Some(rider) = world.context().entities.get_mut(passenger) else {
         return true;
     };
     rider.base.vehicle = None;
@@ -872,9 +992,12 @@ fn tick_passenger(
     if players.living(rider).is_some() {
         if players.vehicle(rider) != Some(vehicle) {
             drop_passenger(world, vehicle, rider);
-        } else if players.ride_input(rider).sneak {
-            // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
-            dismount_player(world, players, rider);
+        } else if players.shift_key_down(rider) {
+            // `Player.rideTick`: a sneaking rider stops riding (the dismount places it) and,
+            // once off, lets go of the shift key (Paper), so it stands up.
+            if dismount_player(world, players, rider) {
+                players.release_sneak(rider);
+            }
         } else if carries(world.as_dyn(), vehicle, rider) {
             // `rideTick`: the reset, then `positionRider` (no packet: the client predicts it).
             players.ride_tick(rider);
@@ -1061,9 +1184,7 @@ fn is_baby(entity: &Entity) -> bool {
 
 /// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR), a boat two (a chest
 /// boat one) while its eye is not in water (M11d BT). `couldAcceptPassenger`
-/// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
-/// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
-/// that becomes one needs that check here.
+/// is not folded in: [`could_accept_passenger`] answers it.
 /// `Entity.couldAcceptPassenger`: markers and ominous item spawners refuse every
 /// passenger.
 fn could_accept_passenger(vehicle: &Entity) -> bool {
@@ -1198,6 +1319,8 @@ pub struct RiderRelease {
     pub remaining: Vec<i32>,
     /// The vehicle's active effects (taken from the rider's client with it).
     pub effects: Vec<u32>,
+    /// The vehicle's position, where `entity_dismount` is posted once it is gone.
+    pub origin: Vec3,
     /// Where the rider goes when the vehicle is no longer stored.
     pub place: ReleasePlace,
     /// The exit events already let the passenger go (a minecart's ejection).
@@ -1232,11 +1355,13 @@ pub(crate) fn queue_release(
     place: ReleasePlace,
     allowed: bool,
 ) {
-    let effects = world
+    let (origin, effects) = world
         .context_ref()
         .entities
         .get(vehicle)
-        .map_or_else(Vec::new, vehicle_effects);
+        .map_or_else(Default::default, |entity| {
+            (entity.base.pos, vehicle_effects(entity))
+        });
     world
         .context()
         .events
@@ -1246,6 +1371,7 @@ pub(crate) fn queue_release(
             vehicle,
             remaining: after,
             effects,
+            origin,
             place,
             allowed,
         })));
@@ -1329,6 +1455,7 @@ pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
         if let Some(e) = world.context().entities.get_mut(id) {
             e.base.vehicle = None;
         }
+        got_up(world, vehicle);
     }
     for (index, rider) in riders.iter().enumerate() {
         if world.context_ref().entities.get(*rider).is_none() {

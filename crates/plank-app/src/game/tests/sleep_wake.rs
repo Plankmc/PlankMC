@@ -127,15 +127,24 @@ fn a_refused_hit_wakes_no_player() {
     assert!(asleep(&state, 1));
 }
 
-/// Paper does not filter a zero-damage hit before the wake, and still refuses it after.
+/// Paper does not filter a zero-damage hit before the wake, and still refuses it after
+/// (measured on the Paper 26.3 and 26.4 servers).
 #[test]
 fn a_zero_damage_hit_wakes_and_hurts_nobody() {
-    let (mut state, _storage, _rx, _) = night(&["Alex"]);
-    sleep(&mut state, 1, 0);
-    let id = state.players[&1].entity_id();
-    state.hurt_player(id, &DamageSource::of("minecraft:thrown"), 0.0);
-    assert!(!asleep(&state, 1));
-    assert_eq!(state.players[&1].living().health, 20.0);
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, _storage, _rx, _) = night(&["Alex"]);
+            sleep(&mut state, 1, 0);
+            assert!(asleep(&state, 1), "{version:?}");
+            let id = state.players[&1].entity_id();
+            state.hurt_player(id, &DamageSource::of("minecraft:thrown"), 0.0);
+            assert!(!asleep(&state, 1), "{version:?}");
+            assert_eq!(state.players[&1].living().health, 20.0, "{version:?}");
+        });
+    }
 }
 
 /// The wake's packets come before the hurt's: animation, position, damage event.

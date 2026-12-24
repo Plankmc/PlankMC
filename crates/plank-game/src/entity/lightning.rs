@@ -35,7 +35,8 @@
 //! weathering block among up to 10 random blocks of the 3×3×3 cube around the walker (three
 //! `L.nextInt(3)` each, drawn lazily) back one stage, with the electric spark level event.
 //!
-//! **Thunder hits** ([`thunder_hit`]): a mob's species may handle it
+//! **Thunder hits** ([`thunder_hit`]): a cushion breaks; frames, paintings, leash knots and
+//! armor stands ignore the bolt; a mob's species may handle it
 //! ([`crate::entity::mob::kinds::thunder_hit`]: the creeper's charge, the pig's conversion);
 //! otherwise the base `Entity.thunderHit` ([`base_hit`]): the fire ticks + 1, and when that
 //! makes them 0, Paper's combust event (`entity.combust` by the bolt; a cancel takes the tick
@@ -46,6 +47,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::index::IndexEntry;
 use super::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
+use super::static_entity::{StaticKind, cushion};
 use super::{Entity, EntityBase, EntityKind, EntityRef, RemovalReason};
 use crate::blocks::families::state::is_air;
 use crate::blocks::{lightning_rod, weathering};
@@ -566,13 +568,30 @@ fn clean_step(world: &mut dyn BlockWorld, pos: BlockPos, bolt: i32) -> Option<Bl
     None
 }
 
-/// `target.thunderHit(level, bolt)`: a mob's species first, else [`base_hit`].
+/// `target.thunderHit(level, bolt)`: a mob's species first, else [`base_hit`]. A cushion
+/// breaks by its own rule; frames, paintings, leash knots and armor stands ignore the bolt.
 pub fn thunder_hit(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     target: EntityRef,
     bolt: i32,
 ) {
+    if let EntityRef::Stored(id) = target
+        && let Some(EntityKind::Static(stored)) =
+            world.context_ref().entities.get(id).map(|e| &e.kind)
+    {
+        match stored.kind() {
+            Some(StaticKind::Cushion) => return cushion::thunder_hit(world, id, bolt),
+            Some(
+                StaticKind::ItemFrame
+                | StaticKind::GlowItemFrame
+                | StaticKind::Painting
+                | StaticKind::LeashKnot
+                | StaticKind::ArmorStand,
+            ) => return,
+            _ => {}
+        }
+    }
     if let EntityRef::Stored(id) = target
         && matches!(
             world.context_ref().entities.get(id).map(|e| &e.kind),

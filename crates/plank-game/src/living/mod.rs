@@ -26,6 +26,7 @@ pub mod food;
 pub mod impulse;
 pub mod knockback;
 pub mod respawn;
+pub mod restore;
 pub mod state;
 pub mod tick;
 pub mod travel;
@@ -58,6 +59,13 @@ pub struct Abilities {
     pub instabuild: bool,
 }
 
+/// Whether the flag mutes a sound an entity plays with `Entity.playSound(sound)`. 26.4 calls
+/// it where 26.3 calls `playSound(sound, volume, pitch)`, which a player overrides without
+/// reading the flag.
+pub fn mutes_own_sound(silent: bool) -> bool {
+    silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+}
+
 /// What the living rules read and use around the entity (D22): the port the application
 /// implements for a player (and M11 for mobs).
 pub trait LivingCtx {
@@ -67,6 +75,12 @@ pub trait LivingCtx {
     /// a context without sleeping; a player's leaves the bed here and raises
     /// [`LivingEvent::StoppedSleeping`] for the rest.
     fn stop_sleeping(&mut self) {}
+    /// What a kind does first in its `hurtServer`, before the living one judges the hit and
+    /// also for one it refuses (`Raider.hurtServer`: the raid's bar), `health` being the
+    /// body's health before the hit.
+    fn hurt_server(&mut self, health: f32) {
+        let _ = health;
+    }
     /// The level: its rules, environment (difficulty), entity random, block reads and the
     /// entity outbox.
     fn world(&mut self) -> &mut dyn BlockWorld;
@@ -102,9 +116,13 @@ pub trait LivingCtx {
     fn is_sleeping(&self) -> bool {
         false
     }
-    /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
-    /// food consume sounds are skipped for a silent entity.
+    /// Whether the living entity is silent (`Entity.isSilent`). Not every sound reads it: a
+    /// player's `playSound(sound, volume, pitch)` does not ([`mutes_own_sound`]).
     fn is_silent(&self) -> bool {
+        false
+    }
+    /// Whether a player carries an entity on a shoulder. False by default.
+    fn has_shoulder_entities(&self) -> bool {
         false
     }
     /// Whether the living entity is sneaking (`Entity.isSteppingCarefully`, the shift
@@ -187,7 +205,11 @@ pub trait LivingCtx {
     /// The eye position (a player's eyes: feet + 1.62, crouching 1.27).
     fn eye_position(&self) -> Vec3 {
         let feet = self.position();
-        Vec3::new(feet.x, feet.y + 1.62, feet.z)
+        Vec3::new(
+            feet.x,
+            feet.y + crate::interaction::rules::STANDING_EYE_HEIGHT,
+            feet.z,
+        )
     }
     /// The known movement (`getKnownMovement`: a player's last accepted move delta; B11, B46).
     fn known_movement(&self) -> Vec3 {
@@ -320,6 +342,9 @@ pub enum LivingEvent {
     },
     /// `entity_event` for the entity (2 hurt, 3 death, 35 totem, 67 drowning, ...).
     EntityEvent(i8),
+    /// `removeEntitiesOnShoulder`: a player with shoulder entities was hurt or launched
+    /// itself with Riptide; they come off unless they only just landed.
+    ReleaseShoulders,
     /// A sound at the entity (hurt, death, eating, burp, level-up, ...).
     Sound {
         /// `minecraft:sound_event` registry id.

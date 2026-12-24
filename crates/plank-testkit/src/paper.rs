@@ -414,8 +414,9 @@ impl PaperProps {
         Ok(env)
     }
 
-    /// `paper-global.yml` for this throwaway: the cached file with the Nether disabled and,
-    /// when configured, the proxy sections patched. Each replaced block must occur exactly
+    /// `paper-global.yml` for this throwaway: the cached file with the Nether disabled, the
+    /// login throttle off where the file has one ([`without_connection_throttle`]) and, when
+    /// configured, the proxy sections patched. Each replaced block must occur exactly
     /// once, so a changed cached layout fails loudly instead of booting an unpatched server.
     fn paper_global(&self, cached: &str) -> Result<String> {
         if !cached.contains("enable-nether: true") && !cached.contains("enable-nether: false") {
@@ -426,6 +427,9 @@ impl PaperProps {
         } else {
             cached.replace("enable-nether: true", "enable-nether: false")
         };
+        if let Some(unthrottled) = without_connection_throttle(&global) {
+            global = unthrottled;
+        }
         if let Some(velocity) = &self.velocity {
             if velocity.secret.is_empty() || velocity.secret.contains(['\'', '\n', '\r']) {
                 bail!("the Velocity test secret must be non-empty and fit a quoted YAML scalar");
@@ -464,6 +468,29 @@ impl PaperProps {
     fn spigot_yml(&self) -> Option<&'static str> {
         self.bungee.map(|_| SPIGOT_BUNGEE_YML)
     }
+}
+
+/// `paper-global.yml` with `misc.connection-throttle` set to -1 and every other byte kept, or
+/// `None` when the file has no such key (26.3, which reads `bukkit.yml`). Paper 26.4 reads the
+/// throttle only here; it takes over `bukkit.yml` only when it first writes or upgrades this
+/// file.
+pub(crate) fn without_connection_throttle(global: &str) -> Option<String> {
+    let mut in_misc = false;
+    let mut found = false;
+    let patched = global
+        .split_inclusive('\n')
+        .map(|line| {
+            let content = line.trim_end_matches(['\r', '\n']);
+            if !content.starts_with([' ', '#']) && !content.is_empty() {
+                in_misc = content == "misc:";
+            } else if in_misc && content.starts_with("  connection-throttle:") {
+                found = true;
+                return format!("  connection-throttle: -1{}", &line[content.len()..]);
+            }
+            line.to_owned()
+        })
+        .collect();
+    found.then_some(patched)
 }
 
 /// The default `proxies.velocity` block of Paper 26.3's `paper-global.yml`.
@@ -2534,6 +2561,48 @@ mod tests {
         let twice = format!("{cached}{VELOCITY_DEFAULT_YML}");
         assert!(velocity.paper_global(&twice).is_err());
         assert!(PaperProps::flat(4).paper_global("no nether").is_err());
+    }
+
+    /// Paper 26.4 reads the login throttle from `misc.connection-throttle` of
+    /// `paper-global.yml`, so a throwaway switches it off there too.
+    #[test]
+    fn a_throwaway_paper_global_has_the_connection_throttle_off() {
+        let cached = "messages:\n  kick:\n    connection-throttle: Wait.\nmisc:\n  \
+                      chat-threads:\n    connection-throttle: 7\n  connection-throttle: 4000\n  \
+                      enable-nether: true\nother:\n  connection-throttle: 4000\n";
+        let expected = cached
+            .replace(
+                "\n  connection-throttle: 4000\n  enable",
+                "\n  connection-throttle: -1\n  enable",
+            )
+            .replace("enable-nether: true", "enable-nether: false");
+        let props = PaperProps::flat(4);
+        assert_eq!(props.paper_global(cached).unwrap(), expected);
+        assert_eq!(
+            props.paper_global(&cached.replace('\n', "\r\n")).unwrap(),
+            expected.replace('\n', "\r\n")
+        );
+        // A file without the key under `misc` (26.3) keeps every other line.
+        let without = "misc:\n  enable-nether: true\nother:\n  connection-throttle: 4000\n";
+        assert_eq!(
+            props.paper_global(without).unwrap(),
+            without.replace("enable-nether: true", "enable-nether: false")
+        );
+        // An extra file comes after the patched one, so it wins.
+        let runtime = tempfile::tempdir().unwrap();
+        fs::write(runtime.path().join("vanilla.jar"), b"jar").unwrap();
+        let cache = RuntimeCache::vanilla(runtime.path(), "vanilla.jar").unwrap();
+        let extras = ThrowawayExtras::default().file("config/paper-global.yml", cached);
+        let world = tempfile::tempdir().unwrap();
+        let plan = provision_plan(&cache, world.path(), &expected, None, &extras).unwrap();
+        let written = plan
+            .effective()
+            .find(|entry| entry.name == "config/paper-global.yml")
+            .map(|entry| match &entry.body {
+                TarBody::Bytes(bytes) => bytes.as_slice(),
+                _ => panic!("the file is written from memory"),
+            });
+        assert_eq!(written, Some(cached.as_bytes()));
     }
 
     #[test]

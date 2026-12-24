@@ -9,14 +9,14 @@
 //! Comparison rules (M10 design D8 amended after its S1, M10b design §4): Paper's entity
 //! trackers run on the wall clock while the game is frozen, so movement is never compared
 //! packet by packet. Each step is compared by its **event lines**
-//! ([`projectile_event_lines`]: spawn bundles with their data and `projectile_power`,
+//! ([`EventFilter::projectile_event_lines`]: spawn bundles with their data and `projectile_power`,
 //! removals, pickups, explosions, entity events, sounds, level events, block changes, the hit
 //! packets `damage_event`, `hurt_animation`, `set_health`, `game_event`, effects), positions
 //! and motion by **saved snapshots** (`save-all flush`, then the entity chunks read back on
 //! both servers; Plank's `tellraw` resolves no `nbt` component). Projectiles are summoned with
 //! exact `Motion`, `crit:0b`, an explicit `pickup`, `Owner` absent or a scripted player's
 //! UUID, `LifeTime` for fireworks and `acceleration_power` for hurting projectiles, so nothing
-//! draws a random that matters; sound pitches and seeds are hidden. Scripted players stand
+//! draws a random that matters; random sound pitches and seeds are hidden. Scripted players stand
 //! still (players are never frozen: pickups, the arrow count decay and invulnerability run on
 //! the wall clock). Values a tracker sends on its own slot that a case needs (a player's
 //! knockback, the stuck-arrow count, the burning flag) are collected over the case into rows
@@ -115,8 +115,8 @@ use plank_testkit::inventory_cases::{
     Expect, Known, Report, Row, clip, compare, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
-    EntityRender, Kind, OPERATOR_LEVEL, RenderOptions, TickScript, TickServer, TickSetup,
-    entity_tags, entity_text, owner_snbt, projectile_event_lines, render_full, saved_block_entity,
+    EntityRender, EventFilter, Kind, OPERATOR_LEVEL, RenderOptions, TickScript, TickServer,
+    TickSetup, entity_tags, entity_text, owner_snbt, render_full, saved_block_entity,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -138,7 +138,7 @@ const KNOWN_PROJECTILES: &[(&str, Known)] = &[(
 
 /// What the rejoin shows Alpha on both servers, in this order: the owner's equipment (before
 /// its add), the owner with its own data and equipment, then its pearl.
-const RELOG_SHAPE: &str = "| bundle | add_entity E2 player at (1.1107531751182584, -60, 0.5) data 0 | entity_data E2 [9=20f, 16=b127] | equipment E2 0=1 ender_pearl | bundle | bundle | add_entity E3 ender_pearl at (";
+const RELOG_SHAPE: &str = "| bundle | add_entity E2 player at (1.1107531751182584, -60, 0.5) data 0 rot -90 0 head -90 | entity_data E2 [9=20f, 16=b127] | equipment E2 0=1 ender_pearl | bundle | bundle | add_entity E3 ender_pearl at (";
 
 /// The pearl's spawn position (the throw's random spread, which the `check:` row of the same
 /// script holds to the saved pearl) and the raw ids of entities Alpha has not seen yet differ
@@ -149,6 +149,419 @@ const RELOG_NOISE: &str = "random: the pearl's position and raw entity ids diffe
 /// exact text that differs; everything else in those rows stays compared. See
 /// [`KNOWN_PROJECTILES`].
 const FIXES_PROJECTILES: &[KnownCombat] = &[];
+
+/// The rows in which a hit player gets its health (known-differences: `Health before entity
+/// data of a hit player`): Paper sends `set_health` before the synched health of the hit
+/// players, Plank after it.
+const HEALTH_AFTER_DATA: &[(&str, &[&str])] = &[
+    ("projectiles_throws", &["pearl flight 3/5 @Alpha"]),
+    ("projectiles_tridents", &["trident flight 3/4 @Bravo"]),
+    (
+        "projectiles_players",
+        &["hits t=3 @Charlie", "hits t=3 @Delta"],
+    ),
+    (
+        "projectiles_wind_and_fireworks",
+        &[
+            "rocket 1 3/4 @Bravo",
+            "rocket 1 3/4 @Charlie",
+            "rocket 1 3/4 @Delta",
+            "rocket 2 3/4 @Bravo",
+            "rocket 2 3/4 @Charlie",
+            "rocket 2 3/4 @Delta",
+        ],
+    ),
+];
+
+/// Moves Plank's `set_health` line of a row back to where Paper has the same line, when only
+/// synched values with a health (index 9) stand between, the row's own player's among them.
+/// `false`: the two are not exchanged this way, and the pin is stale or something else changed.
+fn exchange_health(label: &str, paper: &str, plank: &mut String) -> bool {
+    let Some((_, player)) = label.rsplit_once(" @") else {
+        return false;
+    };
+    let paper: Vec<&str> = paper.split(" | ").collect();
+    let mut lines: Vec<&str> = plank.split(" | ").collect();
+    let health = |l: &&str| l.starts_with("set_health ");
+    let (Some(to), Some(from)) = (paper.iter().position(health), lines.iter().position(health))
+    else {
+        return false;
+    };
+    let own = format!("entity_data @{player} [9=");
+    let between = lines.get(to..from).unwrap_or_default();
+    if paper[to] != lines[from]
+        || !between.iter().any(|l| l.starts_with(&own))
+        || !between
+            .iter()
+            .all(|l| l.starts_with("entity_data @") && l.contains("[9="))
+    {
+        return false;
+    }
+    let line = lines.remove(from);
+    lines.insert(to, line);
+    *plank = lines.join(" | ");
+    true
+}
+
+/// The rows of the experience bottle's flight.
+const BOTTLE_FLIGHT: &str = "experience bottle flight ";
+
+/// Takes the thrower's score lines (`entity_data @Alpha [18=…]`) out of the flight's rows and
+/// adds, per player, whether each server sent one during the flight. Which step it arrives in
+/// and its value are drawn: `ThrownExperienceBottle.onHit` draws the experience (3 to 11),
+/// and the orbs it is split into move at random (`ExperienceOrb`'s constructor).
+fn score_during_flight(rows: &mut Vec<Row>) {
+    let mut sent: BTreeMap<String, [bool; 2]> = BTreeMap::new();
+    for row in rows
+        .iter_mut()
+        .filter(|r| r.label.starts_with(BOTTLE_FLIGHT))
+    {
+        let player = row.label.rsplit_once(' ').map_or("", |(_, p)| p).to_owned();
+        let seen = sent.entry(player).or_default();
+        for (side, value) in [&mut row.paper, &mut row.plank].into_iter().enumerate() {
+            let lines: Vec<&str> = value.split(" | ").collect();
+            let kept: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|l| {
+                    !(l.starts_with("entity_data @Alpha [18=")
+                        && l.ends_with(']')
+                        && !l.contains(", "))
+                })
+                .collect();
+            seen[side] |= kept.len() != lines.len();
+            *value = if kept.is_empty() {
+                "-".to_owned()
+            } else {
+                kept.join(" | ")
+            };
+        }
+    }
+    for (player, [paper, plank]) in sent {
+        rows.push(Row::new(
+            format!("{CHECK}score synced during the bottle's flight {player}"),
+            paper.to_string(),
+            plank.to_string(),
+        ));
+    }
+}
+
+/// The six players of [`players_script`].
+const PLAYERS_SEEN: [&str; 6] = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"];
+
+/// The players whose stuck-arrow count ends after the hits.
+const STUCK: [&str; 2] = ["Charlie", "Delta"];
+
+/// The rows holding every value of a stuck-arrow count one viewer received, in order.
+const STUCK_ROWS: &str = "stuck arrows of ";
+
+/// Takes the end of a stuck-arrow count (`entity_data @Charlie [12=0]`) out of the steps'
+/// rows: its step is the wall clock's, and it can fall between two recorded steps.
+/// `LivingEntity.tick` counts `removeArrowTime` down in the player's own ticks, and players
+/// tick while the game is frozen (`TickRateManager.isEntityFrozen`). What stays compared, per
+/// viewer and player, is the [`STUCK_ROWS`] row of everything received: it must read one
+/// arrow, then none, on both servers. Returns what does not.
+fn arrow_count_end_at_any_step(rows: &mut [Row]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut whole = 0;
+    for row in rows.iter_mut() {
+        if row.label.starts_with(STUCK_ROWS) {
+            whole += 1;
+            for (side, value) in [("Paper", &row.paper), ("Plank", &row.plank)] {
+                if value != "1, 0" {
+                    problems.push(format!("{side} {}: {value}, not 1, 0", row.label));
+                }
+            }
+            continue;
+        }
+        for value in [&mut row.paper, &mut row.plank] {
+            let kept: Vec<&str> = value
+                .split(" | ")
+                .filter(|line| {
+                    !STUCK
+                        .iter()
+                        .any(|p| *line == format!("entity_data @{p} [12=0]"))
+                })
+                .collect();
+            *value = if kept.is_empty() {
+                "-".to_owned()
+            } else {
+                kept.join(" | ")
+            };
+        }
+    }
+    let wanted = STUCK.len() * PLAYERS_SEEN.len();
+    if whole != wanted {
+        problems.push(format!("{whole} rows of stuck arrows, not {wanted}"));
+    }
+    problems
+}
+
+/// The two rows of a Riptide spin in water, one pair per viewer.
+const SPIN_ROWS: [&str; 2] = ["riptide in water ", "after the spin "];
+
+/// The row of docs/known-differences.md of [`PAPER_RELEASE_AIR`].
+#[cfg(test)]
+const RELEASE_AIR_ROW: &str = "Air on the first tick of a Riptide spin";
+
+/// An open difference: the living tick after the release still has the standing eyes on
+/// Paper, lifted out of the water, so the air rises once in the packet of the spin pose.
+/// Plank has the spin's eyes by then, under water.
+const PAPER_RELEASE_AIR: &str = "entity_data @Alpha [1=+4, 6=pose 4]";
+
+/// `line` with its air (index 1) replaced by the step from `last`, and that step. `None`: not
+/// a line of Alpha's synched data with an air value.
+fn air_step(line: &str, last: &mut Option<i32>) -> Option<(String, String)> {
+    let items = line
+        .strip_prefix("entity_data @Alpha [")?
+        .strip_suffix(']')?;
+    let mut step = None;
+    let items: Vec<String> = items
+        .split(", ")
+        .map(|item| {
+            let Some(air) = item.strip_prefix("1=").and_then(|v| v.parse::<i32>().ok()) else {
+                return item.to_owned();
+            };
+            let text = match last.replace(air) {
+                None => "start".to_owned(),
+                // Up to the maximum of 300.
+                Some(before) if air == 300 && (1..4).contains(&(air - before)) => "+4".to_owned(),
+                Some(before) => format!("{:+}", air - before),
+            };
+            step = Some(text.clone());
+            format!("1={text}")
+        })
+        .collect();
+    step.map(|step| (format!("entity_data @Alpha [{}]", items.join(", ")), step))
+}
+
+/// Compares Alpha's air in the rows of the spin in water by its rule, not its value: players
+/// tick while the game is frozen, so the value it has when the rows begin, and how far it
+/// gets by their end, are the wall clock's. Each update is written as its step (-1 under
+/// water, +4 above), and an update of the air alone that goes on as the one before is
+/// dropped: a change of direction stays where it is among the other lines, as does any other
+/// step. The updates from the spin pose to the standing pose are the player's own ticks, so
+/// their number is a row of its own. Returns the pins that no longer hold.
+fn air_by_its_rule(rows: &mut Vec<Row>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let viewers: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.label.strip_prefix(SPIN_ROWS[0]).map(str::to_owned))
+        .collect();
+    for viewer in viewers {
+        let mut ticks = [String::new(), String::new()];
+        for (side, ticks) in ticks.iter_mut().enumerate() {
+            let mut last = None;
+            let mut direction = None;
+            let mut spinning = false;
+            let mut updates = 0;
+            for name in SPIN_ROWS {
+                let label = format!("{name}{viewer}");
+                let Some(row) = rows.iter_mut().find(|r| r.label == label) else {
+                    problems.push(format!("no row {label}"));
+                    continue;
+                };
+                let value = if side == 0 {
+                    &mut row.paper
+                } else {
+                    &mut row.plank
+                };
+                let mut released = false;
+                let mut kept = Vec::new();
+                for line in value.split(" | ") {
+                    let Some((mut line, mut step)) = air_step(line, &mut last) else {
+                        kept.push(line.to_owned());
+                        continue;
+                    };
+                    updates += usize::from(spinning);
+                    if line.contains("6=pose 4") {
+                        spinning = true;
+                    } else if line.contains("6=pose 0") {
+                        spinning = false;
+                        *ticks = updates.to_string();
+                    }
+                    if side == 0 && name == SPIN_ROWS[0] && line == PAPER_RELEASE_AIR {
+                        released = true;
+                        line = line.replace("1=+4", "1=-1");
+                        "-1".clone_into(&mut step);
+                    }
+                    let alone = line == format!("entity_data @Alpha [1={step}]");
+                    let goes_on = direction.as_ref() == Some(&step);
+                    if !(alone && goes_on && (step == "-1" || step == "+4")) {
+                        kept.push(line);
+                    }
+                    direction = Some(step);
+                }
+                *value = kept.join(" | ");
+                if side == 0 && name == SPIN_ROWS[0] && !released {
+                    problems.push(format!(
+                        "pin no longer needed or changed: Paper has no `{PAPER_RELEASE_AIR}` in \
+                         {label}"
+                    ));
+                }
+            }
+        }
+        let [paper, plank] = ticks;
+        rows.push(Row::new(
+            format!("air updates of the spin {viewer}"),
+            paper,
+            plank,
+        ));
+    }
+    problems
+}
+
+#[test]
+fn the_air_of_a_spin_is_compared_by_its_rule() {
+    let air = |values: &[i32]| -> Vec<String> {
+        values
+            .iter()
+            .map(|v| format!("entity_data @Alpha [1={v}]"))
+            .collect()
+    };
+    // The rows of one server: the air at `start`, the release's line, and `tail` updates of
+    // the air at the end of the second row.
+    let rows_of = |start: i32, release: i32, tail: usize| -> [String; 2] {
+        let mut water = vec![format!("entity_data @Alpha [1={start}, 8=b1]")];
+        water.extend(air(&[start - 1]));
+        water.push("sound x".to_owned());
+        let spin = start - 1 + release;
+        water.push(format!("entity_data @Alpha [1={spin}, 6=pose 4]"));
+        water.extend(air(&[spin - 1, spin - 2]));
+        let mut after = air(&[spin - 3]);
+        after.push(format!(
+            "entity_data @Alpha [1={}, 6=pose 0, 8=b0]",
+            spin - 4
+        ));
+        for k in 0..tail {
+            after.extend(air(&[spin - 4 + 4 * (i32::try_from(k).unwrap() + 1)]));
+        }
+        [water.join(" | "), after.join(" | ")]
+    };
+    let run = |paper: [String; 2], plank: [String; 2]| {
+        let mut rows: Vec<Row> = SPIN_ROWS
+            .iter()
+            .zip(paper.into_iter().zip(plank))
+            .map(|(name, (paper, plank))| Row::new(format!("{name}@Bravo"), paper, plank))
+            .collect();
+        let stale = air_by_its_rule(&mut rows);
+        let differ: Vec<String> = rows
+            .into_iter()
+            .filter(|r| r.paper != r.plank)
+            .map(|r| r.label)
+            .collect();
+        (stale, differ)
+    };
+    let paper = || rows_of(268, 4, 3);
+    let plank = || rows_of(272, -1, 5);
+    assert_eq!(run(paper(), plank()), (Vec::new(), Vec::new()));
+    // A wrong step, a missing pose, one update less in the spin.
+    for (from, to) in [
+        ("[1=268]", "[1=267]"),
+        (", 6=pose 0", ""),
+        (" | entity_data @Alpha [1=269]", ""),
+    ] {
+        let broken = plank().map(|row| row.replace(from, to));
+        assert_ne!(broken, plank(), "{from}");
+        assert!(!run(paper(), broken).1.is_empty(), "{from}");
+    }
+    // Paper without the rise at the release: the pin is stale.
+    assert!(!run(rows_of(268, -1, 3), plank()).0.is_empty());
+    let docs = include_str!("../../../docs/known-differences.md");
+    let start = format!("| {RELEASE_AIR_ROW} |");
+    assert!(
+        docs.lines()
+            .any(|l| l.starts_with(&start) && l.ends_with("| Open |"))
+    );
+}
+
+#[test]
+fn the_end_of_a_stuck_arrow_count_may_be_at_any_step() {
+    let end = |p: &str| format!("entity_data @{p} [12=0]");
+    let row = |label: &str, paper: &str, plank: &str| {
+        Row::new(label.to_owned(), paper.to_owned(), plank.to_owned())
+    };
+    // The twelve rows of everything received, the first one with `plank` on Plank's side.
+    let rows = |plank: &str| -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..12)
+            .map(|i| row(&format!("{STUCK_ROWS}{i}"), "1, 0", "1, 0"))
+            .collect();
+        rows[0].plank = plank.to_owned();
+        rows
+    };
+    let mut all = rows("1, 0");
+    let other = format!("sound x | {}", end("Delta"));
+    all.push(row("pickup t=9 @Alpha", &end("Charlie"), "-"));
+    all.push(row(
+        "loyalty t=3 @Alpha",
+        &other,
+        "entity_data @Delta [12=1]",
+    ));
+    assert!(arrow_count_end_at_any_step(&mut all).is_empty());
+    let steps: Vec<(&str, &str)> = all[12..]
+        .iter()
+        .map(|r| (r.paper.as_str(), r.plank.as_str()))
+        .collect();
+    assert_eq!(
+        steps,
+        [("-", "-"), ("sound x", "entity_data @Delta [12=1]")]
+    );
+    // Never ended, ended twice, a row missing.
+    for plank in ["1", "1, 0, 0", "-"] {
+        assert!(
+            !arrow_count_end_at_any_step(&mut rows(plank)).is_empty(),
+            "{plank}"
+        );
+    }
+    assert!(!arrow_count_end_at_any_step(&mut rows("1, 0")[1..]).is_empty());
+}
+
+#[test]
+fn only_the_exchanged_health_line_is_moved() {
+    let health = "set_health 15 food 20 saturation 5";
+    let data = "entity_data @Alpha [9=15f]";
+    let paper = format!("a | {health} | {data} | b");
+    let mut plank = format!("a | {data} | {health} | b");
+    assert!(exchange_health("x 1/2 @Alpha", &paper, &mut plank));
+    assert_eq!(plank, paper);
+    // Already in order, another value, or another line between.
+    assert!(!exchange_health("x @Alpha", &paper, &mut paper.clone()));
+    let mut other = format!("{data} | set_health 14 food 20 saturation 5");
+    assert!(!exchange_health(
+        "x @Alpha",
+        &format!("{health} | {data}"),
+        &mut other
+    ));
+    let mut between = format!("{data} | b | {health}");
+    assert!(!exchange_health(
+        "x @Alpha",
+        &format!("{health} | {data}"),
+        &mut between
+    ));
+}
+
+#[test]
+fn the_score_of_the_bottle_flight_is_compared_by_presence() {
+    let score = "entity_data @Alpha [18=1]";
+    let mut rows = vec![
+        Row::new(
+            format!("{BOTTLE_FLIGHT}6/7 @Bravo"),
+            "-".to_owned(),
+            score.to_owned(),
+        ),
+        Row::new(
+            format!("{BOTTLE_FLIGHT}7/7 @Bravo"),
+            score.to_owned(),
+            "a".to_owned(),
+        ),
+    ];
+    score_during_flight(&mut rows);
+    let values: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r.paper.as_str(), r.plank.as_str()))
+        .collect();
+    assert_eq!(values, [("-", "-"), ("-", "a"), ("true", "true")]);
+}
 
 // =============================================================================================
 // Running and comparing
@@ -222,7 +635,32 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
         || run(Kind::Plank, setup, script, None),
     );
-    let rows = rows(&paper, &plank);
+    let mut rows = rows(&paper, &plank);
+    let mut stale = Vec::new();
+    for label in HEALTH_AFTER_DATA
+        .iter()
+        .filter(|(t, _)| *t == test)
+        .flat_map(|(_, labels)| *labels)
+    {
+        let exchanged = rows
+            .iter_mut()
+            .find(|r| r.label == *label)
+            .is_some_and(|r| exchange_health(label, &r.paper, &mut r.plank));
+        if !exchanged {
+            stale.push(format!(
+                "pin no longer needed or changed: the health line of {label}"
+            ));
+        }
+    }
+    if test == "projectiles_bottle" {
+        score_during_flight(&mut rows);
+    }
+    if test == "projectiles_players" {
+        stale.extend(arrow_count_end_at_any_step(&mut rows));
+    }
+    if test == "projectiles_tridents" {
+        stale.extend(air_by_its_rule(&mut rows));
+    }
     for row in &rows {
         let mark = if row.paper == row.plank { " " } else { "!" };
         println!(
@@ -256,6 +694,7 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         .chain(compare_combat(test, &other_rows, &fixes).iter())
         .map(|failure| clip(failure, 2500))
         .collect();
+    failures.append(&mut stale);
     for row in &rows {
         if row.label.starts_with(CHECK) && !pinned(&row.label) {
             for (side, value) in [("Paper", &row.paper), ("Plank", &row.plank)] {
@@ -370,7 +809,7 @@ async fn act(s: &mut TickScript<'_>, label: &str, command: &str) -> Result<()> {
 /// A scripted player: name, game mode and `tp` arguments (`x y z yaw pitch`).
 type Player = (&'static str, &'static str, &'static str);
 
-/// Joins `players` (frozen), renders entity packets with `render` (sound pitches hidden),
+/// Joins `players` (frozen), renders entity packets with `render` (random sound pitches hidden),
 /// keeps tracker movement from holding the settles and sets the shared rules: noon frozen,
 /// normal difficulty, no natural regeneration, no block drops (a broken chorus flower, pot or
 /// dripstone would drop an item with a random motion); each player in its mode at its place.
@@ -589,16 +1028,19 @@ async fn steps(
 type LineMap = dyn Fn(&str) -> Option<String>;
 
 /// The script's report: each line through `map`, then the event lines
-/// ([`projectile_event_lines`]), wind bursts' block counts blurred and block changes put in
+/// ([`EventFilter::projectile_event_lines`]), wind bursts' block counts blurred and block changes put in
 /// chunk order ([`chunk_ordered`]); every player quits.
 async fn finish(s: TickScript<'_>, map: &LineMap) -> Result<Report> {
-    let report = s.report_with(|lines| {
+    // One filter per player: what each client holds is followed from record to record.
+    let mut filters: BTreeMap<String, EventFilter> = BTreeMap::new();
+    let report = s.report_by_player(|player, lines| {
         let mapped: Vec<String> = lines
             .iter()
             .filter_map(|l| map(l))
             .map(|l| blur_wind_blocks(&l))
             .collect();
-        chunk_ordered(projectile_event_lines(&mapped))
+        let filter = filters.entry(player.to_owned()).or_default();
+        chunk_ordered(filter.projectile_event_lines(&mapped))
     });
     s.finish().await?;
     Ok(report)
@@ -1074,14 +1516,16 @@ async fn players_script(server: &TickServer) -> Result<Report> {
     let marks = s.begin();
     s.wait(Duration::from_secs(33)).await?;
     s.end("arrow count decay", &marks).await?;
-    for victim in ["Charlie", "Delta"] {
-        put_data_values(
-            &mut s,
-            &format!("stuck arrows of {victim} seen by Alpha"),
-            "Alpha",
-            &format!("@{victim}"),
-            12,
-        );
+    for victim in STUCK {
+        for viewer in PLAYERS_SEEN {
+            put_data_values(
+                &mut s,
+                &format!("{STUCK_ROWS}{victim} seen by {viewer}"),
+                viewer,
+                &format!("@{victim}"),
+                12,
+            );
+        }
     }
     finish(s, &every_line).await
 }

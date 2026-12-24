@@ -11,7 +11,8 @@
 //! capture and replay.
 //!
 //! What the player sees, in order: the sign editor (`block_update` of the sign and
-//! `open_sign_editor`) when a sign was placed or clicked; Paper's held-slot resync of a
+//! `open_sign_editor`) when a sign was placed or clicked; a clicked sign's commands and
+//! dialogs; Paper's held-slot resync of a
 //! spectator's click on a block without a menu; the world events of the use right away (the
 //! place sound for the others, ...); the menu the block opened (its open sound,
 //! `open_screen`, the full content and Paper's off-hand slot, spike S4); then, twice
@@ -45,6 +46,7 @@
 
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
+use plank_game::entity::mob::egg_config::Egg;
 use plank_game::hooks::InteractAction;
 use plank_game::interaction::consume;
 use plank_game::interaction::place::block_of_item;
@@ -65,14 +67,18 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::entity::{hand, swing_type};
 use plank_protocol::packets::play::{
-    BlockEntityData, BlockUpdate, OpenSignEditor, SignSide, SwingAnimation, SystemChat, UseItemOn,
+    BlockEntityData, BlockUpdate, DialogHolder, OpenSignEditor, ShowDialog, SignSide,
+    SwingAnimation, SystemChat, UseItemOn,
 };
+use plank_protocol::text::nbt_value_to_tag;
 use plank_protocol::types::{Nbt, VarInt};
-use plank_types::text::{NamedColor, TextColor, TranslationArg};
+use plank_types::text::{DialogRef, NamedColor, TextColor, TranslationArg};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
+use super::super::commands::arguments::{is_readable_dialog, registry_entries};
+use super::super::commands::{PermissionSet, Sender};
 use super::super::containers::{self, Containers};
 use super::super::entities::spawn_egg_type;
 use super::super::player::Player;
@@ -86,6 +92,8 @@ use plank_game::block_entity::spawner::EggOnSpawner;
 const MAX_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 /// Duration of the default arm swing.
 const SWING_DURATION: i32 = 6;
+/// The permission level of a sign's click command (`GAMEMASTER`).
+const SIGN_COMMAND_LEVEL: u8 = 2;
 
 /// A menu a block use opens once the rules have returned (see the module documentation).
 #[derive(Debug, Clone, PartialEq)]
@@ -481,8 +489,25 @@ impl ServerState {
 
     /// Sends the direct replies of a use (the sign editor, a tool's break event).
     pub(super) fn send_use_replies(&mut self, connection: ConnectionId, outcome: &UseOutcome) {
+        // One command view for the whole list: a click command may move the player to another
+        // level, where the replies after it still have to reach them.
+        let opened = outcome
+            .replies
+            .iter()
+            .any(|reply| matches!(reply, UseReply::SignCommand { .. }))
+            && self.open_command_view();
         for reply in &outcome.replies {
             match reply {
+                UseReply::SignCommand { pos, command } => {
+                    self.run_sign_command(connection, *pos, command);
+                }
+                UseReply::ShowDialog(dialog) => self.show_sign_dialog(connection, dialog),
+                UseReply::SignActionsDisabled => {
+                    let content =
+                        TextComponent::translatable("sign.click_actions_disabled", vec![])
+                            .color(TextColor::Named(NamedColor::Red));
+                    self.send_overlay(connection, content);
+                }
                 UseReply::ItemBroke { hand } => {
                     let event = match hand {
                         Hand::Main => super::MAINHAND_BREAK_EVENT,
@@ -542,6 +567,55 @@ impl ServerState {
                     );
                 }
             }
+        }
+        if opened {
+            self.close_command_view();
+        }
+    }
+
+    /// A sign's `run_command` line: run as the player from the sign block's centre with the
+    /// gamemaster level and no output.
+    fn run_sign_command(&mut self, connection: ConnectionId, pos: BlockPos, command: &str) {
+        let Some(mut source) = self.player_source(connection) else {
+            return;
+        };
+        tracing::info!("{} issued server command: /{command}", source.text_name);
+        source.sender = Sender::Null;
+        // The sign's level, wherever a command before this one moved the player.
+        source.level = self.world.level;
+        source.pos = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        source.rot = (0.0, 0.0);
+        source.permissions = PermissionSet::level_based(SIGN_COMMAND_LEVEL);
+        self.dispatch_command(source, command, None);
+    }
+
+    /// A sign's `show_dialog` line; a dialog the running version does not have, or an
+    /// inline one the dialog codec refuses, shows nothing.
+    fn show_sign_dialog(&mut self, connection: ConnectionId, dialog: &DialogRef) {
+        let holder = match dialog {
+            DialogRef::Reference(id) => {
+                let id = id.to_string();
+                let entries = registry_entries("minecraft:dialog").unwrap_or_default();
+                let index = entries.iter().position(|entry| *entry == id);
+                let Some(index) = index.and_then(|index| u32::try_from(index).ok()) else {
+                    return;
+                };
+                DialogHolder::Reference(index)
+            }
+            DialogRef::Inline(value) => {
+                let tag = nbt_value_to_tag(value);
+                if !is_readable_dialog(&tag) {
+                    return;
+                }
+                DialogHolder::Direct(tag)
+            }
+        };
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.send(&ShowDialog { dialog: holder });
         }
     }
 
@@ -867,7 +941,7 @@ impl ServerState {
     /// M11a: `SpawnEggItem.useOn` of an egg of `type_id` clicked on `pos`'s `face`: a type
     /// that may not spawn here (a monster on peaceful) fails; the mob spawns in the clicked
     /// block when its collision shape is empty, else in the block next to the clicked face
-    /// (moved down onto its support, [`ServerState::spawn_from_egg`]), and the egg is
+    /// (moved down onto its support, [`ServerState::spawn_from_egg_with_stack`]), and the egg is
     /// consumed. On a normal or trial spawner (M11b) the egg sets the spawner's entity
     /// instead ([`plank_game::block_entity::spawner::configure_entity`]) and is consumed;
     /// with `spawner_blocks_work` off it fails with `advMode.notEnabled.spawner`.
@@ -932,13 +1006,19 @@ impl ServerState {
             BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
         };
         let moved_up = spawn_pos != pos && face == Face::Up;
+        let stack = self.hand_stack(connection, hand);
+        let egg = Egg {
+            stack: &stack,
+            may_place_nbt: self.may_place_nbt(connection),
+        };
         if self
-            .spawn_from_egg(type_id, spawn_pos, true, moved_up)
+            .spawn_from_egg_with_stack(type_id, spawn_pos, true, moved_up, egg)
             .is_none()
         {
             return InteractionResult::Fail;
         }
         self.egg_used(connection, hand, pos);
+        self.strip_egg_data(connection, hand, type_id);
         self.consume_hand_item(connection, hand);
         let center = block_center(spawn_pos);
         self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);

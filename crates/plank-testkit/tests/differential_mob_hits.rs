@@ -27,7 +27,8 @@ use anyhow::Result;
 use plank_protocol::packets::play::{ClientTickEnd, MovePlayerPos};
 use plank_types::ChunkPos;
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup};
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, without_pickup};
+use plank_testkit::comparison_rules::sound_shape;
 
 async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
@@ -49,7 +50,8 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
 /// stacks their drawn count, orbs vanish, an anvil's chipped and damaged stages read as the
 /// anvil (the chip draw is unseeded on both servers) and movement is dropped.
 fn line(l: &str) -> Option<String> {
-    if is_pickup(l) || l.contains("experience_orb") {
+    let l = &without_pickup(l)?;
+    if l.contains("experience_orb") {
         return None;
     }
     if l.starts_with("add_entity") && l.contains(" item ") {
@@ -66,12 +68,8 @@ fn line(l: &str) -> Option<String> {
     {
         return None;
     }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("motion ") || l.starts_with("sync ") || l.starts_with("move ") {
         return None;

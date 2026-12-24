@@ -1387,7 +1387,8 @@ async fn s6_fire_body(notes: &mut Notes) -> Result<()> {
             rcon.command("kill @e[type=minecraft:tnt]")?;
             script.settle().await?;
         }
-        let held = rcon.command("data get entity Alpha Inventory[{Slot:0b}]")?;
+        // Only printed, so a cut answer is fine.
+        let held = rcon.command_cut_ok("data get entity Alpha Inventory[{Slot:0b}]")?;
         notes.line(format!("    held after: {}", held.trim()));
     }
 

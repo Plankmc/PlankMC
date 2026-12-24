@@ -553,6 +553,12 @@ impl RaidBossBar {
         self.players.contains(&player)
     }
 
+    /// Stops tracking a player that left the server, with no packet: the source's bar keeps
+    /// the departed player object, and the one that joins again is new to it.
+    pub fn forget_player(&mut self, player: u128) {
+        self.players.retain(|tracked| *tracked != player);
+    }
+
     /// `setName`: an `UPDATE_NAME` packet when the name differs and the bar is visible.
     pub fn set_name(&mut self, name: BossBarName, out: &mut Vec<BossBarPacket>) {
         if name != self.name {
@@ -704,6 +710,15 @@ impl RaidRuntime {
         self.wave_spawn_pos
     }
 
+    /// `Raid.updateBossbar`: the bar's progress is the living raiders' share of the total
+    /// health (NaN stays NaN, as `Mth.clamp` leaves it); returns the packets it sends.
+    pub(crate) fn update_bar(&mut self, health: f32, total_health: f32) -> Vec<BossBarPacket> {
+        let mut packets = Vec::new();
+        self.boss_bar
+            .set_progress(mth_clamp(health / total_health, 0.0, 1.0), &mut packets);
+        packets
+    }
+
     /// The raid's private random stream (`Raid.random`): the boss bar's draws and RA's spawn
     /// draws share it.
     pub fn random_mut(&mut self) -> &mut LegacyRandom {
@@ -757,6 +772,13 @@ impl RaidRuntimes {
     /// Inserts `runtime` for raid `id`, returning the previous one.
     pub fn insert(&mut self, id: i32, runtime: RaidRuntime) -> Option<RaidRuntime> {
         self.raids.insert(id, runtime)
+    }
+
+    /// [`RaidBossBar::forget_player`] on every raid's bar.
+    pub fn forget_player(&mut self, player: u128) {
+        for runtime in self.raids.values_mut() {
+            runtime.boss_bar.forget_player(player);
+        }
     }
 
     /// Removes the runtime of raid `id`.
@@ -944,6 +966,8 @@ pub struct RaiderLoss {
     pub entity: i32,
     /// Its health (subtracted from the raid's total).
     pub health: f32,
+    /// `isPatrolLeader`: its wave loses its leader with it.
+    pub patrol_leader: bool,
 }
 
 /// What the raid tick asks of the packages that own the rest (`Raid`'s call sites outside RS):
@@ -1128,8 +1152,8 @@ impl Raid<'_> {
         let health = tick
             .host
             .living_health(self.data.id, self.runtime.membership());
-        let progress = mth_clamp(health / self.data.total_health, 0.0, 1.0);
-        self.set_progress(tick, progress);
+        let packets = self.runtime.update_bar(health, self.data.total_health);
+        self.send(tick, packets);
     }
 
     /// `updatePlayers`: tracks every alive player whose nearest active raid is this one and
@@ -1176,7 +1200,11 @@ impl Raid<'_> {
             tick.host
                 .update_raiders(self.data.id, self.data.center, self.runtime.membership());
         for loss in losses {
+            let wave = self.runtime.membership.wave_of(loss.uuid);
             if self.runtime.membership.leave(loss.uuid) {
+                if let Some(wave) = wave.filter(|_| loss.patrol_leader) {
+                    let _ = self.runtime.membership.remove_leader(wave);
+                }
                 self.data.total_health -= loss.health;
                 tick.host.left(self.data.id, loss.entity);
                 self.update_bossbar(tick);
@@ -1203,7 +1231,9 @@ impl Raid<'_> {
         let mut leader = None;
         let mut raider_ids = Vec::new();
         for raider in &spawned.raiders {
-            self.runtime.membership.join(raider.uuid, raider.leader);
+            self.runtime
+                .membership
+                .join_in_wave(raider.uuid, wave, raider.leader);
             self.data.total_health += raider.health;
             tick.host.joined(self.data.id, raider.entity);
             if raider.leader {

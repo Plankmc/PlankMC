@@ -20,7 +20,7 @@ use crate::inventory::cooldowns::ItemCooldowns;
 use crate::inventory::use_state::UseState;
 
 /// The keys of the living state itself (the components own the others).
-pub const OWN_KEYS: [&str; 10] = [
+pub const OWN_KEYS: [&str; 13] = [
     "Health",
     "HurtTime",
     "DeathTime",
@@ -31,7 +31,23 @@ pub const OWN_KEYS: [&str; 10] = [
     "fall_distance",
     "invulnerable_time",
     "locator_bar_icon",
+    "entered_nether_pos",
+    "last_explosion_impact_pos",
+    RAID_OMEN_POSITION_KEY,
 ];
+
+/// Every key the living state owns in a player's file, those [`LivingState::write_nbt`] can
+/// emit and [`LivingState::from_nbt`] reads: a save takes each from the state, and removes the
+/// ones the state has no value for.
+pub fn saved_keys() -> impl Iterator<Item = &'static str> {
+    OWN_KEYS
+        .into_iter()
+        .chain([crate::attribute::map::KEY, super::effects::KEY])
+        .chain(super::food::KEYS)
+        .chain(super::experience::KEYS)
+        .chain(super::respawn::KEYS)
+        .chain([super::impulse::IMPACT_KEY, super::impulse::GRACE_KEY])
+}
 
 /// `LivingEntity`'s state (and `Player`'s parts of it); see the module documentation.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +69,8 @@ pub struct LivingState {
     pub fire_ticks: i32,
     /// The air supply (`Air`, 300 at most for players).
     pub air: i32,
+    /// `getMaxAirSupply`: 300, or Paper's `Bukkit.MaxAirSupply` of the file.
+    pub max_air: i32,
     /// `ticksFrozen` (`TicksFrozen`).
     pub ticks_frozen: i32,
     /// `fallDistance` (`fall_distance`).
@@ -118,12 +136,19 @@ pub struct LivingState {
     pub respawn: RespawnData,
     /// Arrows stuck in the entity (synched index 12; M10b B16).
     pub arrow_count: i32,
+    /// The stingers stuck in the body (living data index 13; not saved).
+    pub stinger_count: i32,
+    /// `removeStingerTime`: the stingers' decay timer.
+    pub remove_stinger_time: i32,
     /// `removeArrowTime`: the stuck arrows' decay timer (M10b B16, [`super::arrows`]).
     pub remove_arrow_time: i32,
     /// The impulse context (M10b B29; saved, [`super::impulse`]).
     pub impulse: ImpulseContext,
     /// `autoSpinAttackTicks`: the Riptide spin left (M10b B36; living flag bit 4, pose 4).
     pub spin_attack_ticks: i32,
+    /// `autoSpinAttackItemStack`: the trident of the spin, the player's weapon until it ends
+    /// (empty without a spin; not saved).
+    pub spin_attack_item: plank_items::ItemStack,
     /// The weapons' memory: Wind Burst's queued bursts, the kinetic charge's contacts (M10b
     /// B44, B46; not saved).
     pub weapons: crate::combat::attack::WeaponMemory,
@@ -172,6 +197,7 @@ impl LivingState {
             invulnerable_time: 0,
             fire_ticks: -PLAYER_FIRE_IMMUNE_TICKS,
             air: MAX_AIR,
+            max_air: MAX_AIR,
             ticks_frozen: 0,
             fall_distance: 0.0,
             starting_to_fall_position: None,
@@ -200,9 +226,12 @@ impl LivingState {
             experience: Experience::default(),
             respawn: RespawnData::default(),
             arrow_count: 0,
+            stinger_count: 0,
+            remove_stinger_time: 0,
             remove_arrow_time: 0,
             impulse: ImpulseContext::default(),
             spin_attack_ticks: 0,
+            spin_attack_item: plank_items::ItemStack::EMPTY,
             weapons: crate::combat::attack::WeaponMemory::default(),
             fall_flying: false,
             fall_fly_ticks: 0,
@@ -246,6 +275,7 @@ impl LivingState {
             fall_distance: nbt.double("fall_distance").unwrap_or(0.0),
             fire_ticks: nbt.short("Fire").map_or(0, i32::from),
             air: nbt.short("Air").map_or(fresh.air, i32::from),
+            max_air: nbt.int("Bukkit.MaxAirSupply").unwrap_or(MAX_AIR),
             ticks_frozen: nbt.int("TicksFrozen").unwrap_or(0),
             invulnerable_time: nbt.int("invulnerable_time").unwrap_or(0),
             absorption: nbt.float("AbsorptionAmount").unwrap_or(0.0).max(0.0),
@@ -437,6 +467,130 @@ mod tests {
         high.insert("Health", Tag::Float(40.0));
         assert_eq!(LivingState::from_nbt(&high).health, 20.0);
         assert_eq!(LivingState::from_nbt(&Compound::new()).health, 20.0);
+    }
+
+    /// A state with every optional value set. Spelled out without `..` on purpose: a new
+    /// field does not compile until it is given a value here, so that a key it writes is
+    /// compared with [`saved_keys`].
+    fn state_with_everything_set() -> LivingState {
+        let position = Vec3::new(1.0, 2.0, 3.0);
+        let block = BlockPos::new(4, 5, 6);
+        let entity = crate::entity::EntityRef::Player(7);
+        let source = DamageSource::of("minecraft:generic");
+        let attributes = Compound::new().with(
+            "attributes",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:max_health")
+                    .with("base", 30.0),
+            )]),
+        );
+        let effects = Compound::new().with(
+            "active_effects",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:speed")
+                    .with("duration", 100),
+            )]),
+        );
+        let place = Compound::new()
+            .with("dimension", "minecraft:overworld")
+            .with("pos", Tag::IntArray(vec![4, 5, 6]));
+        let respawn = Compound::new()
+            .with("respawn", Tag::Compound(place.clone()))
+            .with("LastDeathLocation", Tag::Compound(place));
+        let numbers = Compound::new()
+            .with("foodLevel", 3)
+            .with("foodTickTimer", 3)
+            .with("foodSaturationLevel", 0.5f32)
+            .with("foodExhaustionLevel", 0.5f32)
+            .with("XpP", 0.5f32)
+            .with("XpLevel", 5)
+            .with("XpTotal", 5)
+            .with("XpSeed", 5)
+            .with("Score", 5);
+        let mut impulse = ImpulseContext::default();
+        impulse.set(position, 5);
+        LivingState {
+            health: 13.0,
+            absorption: 0.5,
+            damage_cooldown: 3,
+            invulnerable_time: 3,
+            fire_ticks: 7,
+            air: 7,
+            max_air: MAX_AIR,
+            ticks_frozen: 3,
+            fall_distance: 1.5,
+            starting_to_fall_position: Some(position),
+            entered_nether_position: Some(position),
+            current_explosion_impact_pos: Some(position),
+            current_explosion_cause: Some(crate::award::EntityFact::of("minecraft:creeper")),
+            levitation_start: Some((position, 1)),
+            entered_lava_on_vehicle_position: Some(position),
+            touched_water: true,
+            last_climbable_pos: Some(block),
+            last_hurt: 1.0,
+            hurt_time: 7,
+            death_time: 7,
+            dead: true,
+            last_damage: Some((source, 1)),
+            last_hurt_mob: Some((entity, 1)),
+            last_hurt_by_mob: Some((entity, 1)),
+            discard_friction: true,
+            kill_credit: Some((7, 1)),
+            combat: CombatTracker::default(),
+            attributes: AttributeMap::from_nbt(&attributes),
+            effects: Effects::from_nbt(&effects),
+            food: FoodData::from_nbt(&numbers),
+            use_state: UseState::default(),
+            cooldowns: ItemCooldowns::default(),
+            experience: Experience::from_nbt(&numbers),
+            respawn: RespawnData::from_nbt(&respawn),
+            arrow_count: 1,
+            remove_arrow_time: 1,
+            stinger_count: 1,
+            remove_stinger_time: 1,
+            impulse,
+            spin_attack_ticks: 1,
+            spin_attack_item: plank_items::ItemStack::EMPTY,
+            weapons: crate::combat::attack::WeaponMemory::default(),
+            fall_flying: true,
+            fall_fly_ticks: 1,
+            raid_omen_position: Some(block),
+            skip_drop_experience: true,
+            waypoint_icon: crate::living::waypoint_icon::WaypointIcon::from_compound(Some(
+                &Compound::new()
+                    .with("style", "minecraft:default")
+                    .with("color", 255),
+            )),
+        }
+    }
+
+    /// A state with every optional value set writes exactly [`saved_keys`], and each of those
+    /// keys is read back: without it the state written again differs.
+    #[test]
+    fn saved_keys_are_the_keys_written_and_read() {
+        let written = |state: &LivingState| {
+            let mut out = Compound::new();
+            state.write_nbt(&mut out);
+            out
+        };
+        let full = written(&state_with_everything_set());
+        let mut emitted: Vec<&str> = full.iter().map(|(key, _)| key).collect();
+        let mut listed: Vec<&str> = saved_keys().collect();
+        emitted.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(emitted, listed);
+        assert_eq!(written(&LivingState::from_nbt(&full)), full);
+        for key in saved_keys() {
+            let mut without = full.clone();
+            without.remove(key);
+            assert_ne!(
+                written(&LivingState::from_nbt(&without)),
+                full,
+                "{key} is not read"
+            );
+        }
     }
 
     /// D22: the kill credit lasts 100 ticks.

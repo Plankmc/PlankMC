@@ -18,19 +18,21 @@
 //!    entity, [`super::kinds::killed_entity`]); when it says no, nothing is queued and no
 //!    game event is posted. Otherwise `entity_die`, then `unequip` for each dropped slot;
 //! 7. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
-//!    item entity at the mob's feet with its constructor draws and the default pickup delay);
+//!    item entity at the mob's feet with its constructor draws and the default pickup delay),
+//!    then, for a mob whose kill credit is a wither and whose killer agreed, its wither rose
+//!    ([`create_wither_rose`]);
 //! 8. entity event 3 and pose `DYING`.
 //!
 //! [`tick_death`] (`tickDeath`, from the base tick while dying) counts `deathTime` up; at 20 the
 //! mob broadcasts entity event 60 and is removed as killed ([`super::remove_mob`]).
 //!
-//! Left to other owners: the kill score and a player killer's `killedEntity` (M11e), the
-//! wither rose (no wither), Paper's
+//! Left to other owners: the kill score and a player killer's `killedEntity` (M11e), Paper's
 //! "silent death" of a kill that was not a full-damage hit (the pipeline's outbox does not
 //! reach here; the sound always plays).
 
-use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
+use plank_types::BlockPos;
 
 use super::spawn::SoundKind;
 use super::{MobCtx, remove_mob};
@@ -40,11 +42,12 @@ use crate::entity::events::EntityEvent;
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
 use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, RemovalReason};
-use crate::hooks::{Decision, EntityDeath, ItemRef, Observed};
+use crate::hooks::{Decision, EntityDeath, EntityDropItem, ItemRef, Observed};
 use crate::living::damage::{DamageSource, secondary_hurt_sound};
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
+use crate::world::flags::UpdateFlags;
 use crate::world::game_event::post_equip_event;
 
 /// Entity event 3 (`EntityEvent.DEATH`).
@@ -81,10 +84,66 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
+    // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero,
+    // before `LivingEntity.die` asks the death event: a cancelled death has left too.
+    raider_leaves_raid(world, id, source);
+    tell_owner(world, id);
     super::kinds::villager::tell_witnesses(world, id, source);
     super::kinds::villager::release_all_pois(world, id);
     die_as_living(world, id, source, &facts);
     super::kinds::villager::stop_trading_at_death(world, id);
+}
+
+/// `TamableAnimal.die` before `LivingEntity.die`: with `show_death_messages` on, a tamed
+/// animal's owner is told, ahead of the death's sound and drops.
+fn tell_owner(world: &mut dyn BlockWorld, id: i32) {
+    let now = world.game_time();
+    let context = world.context();
+    if !context.rules.show_death_messages {
+        return;
+    }
+    let Some(entity) = context.entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let Some(owner) = mob.tamable_owner() else {
+        return;
+    };
+    let living = &mob.living;
+    let credit = match living.kill_credit_at(now) {
+        Some(player) => Some(crate::entity::EntityRef::Player(player)),
+        None => living
+            .last_hurt_by_mob
+            .filter(|(_, stamp)| now - stamp <= crate::living::state::KILL_CREDIT_TICKS)
+            .map(|(attacker, _)| attacker),
+    };
+    let mut referred: Vec<i32> = living
+        .combat
+        .entries
+        .iter()
+        .flat_map(|entry| [entry.source.causing, entry.source.direct])
+        .chain([credit])
+        .filter_map(|who| match who {
+            Some(crate::entity::EntityRef::Stored(attacker)) => Some(attacker),
+            _ => None,
+        })
+        .collect();
+    referred.sort_unstable();
+    referred.dedup();
+    let attackers = referred
+        .into_iter()
+        .filter_map(|attacker| context.entities.get(attacker).cloned())
+        .collect();
+    let event = EntityEvent::PetDied {
+        id,
+        owner,
+        credit,
+        combat: Box::new(living.combat.clone()),
+        attackers,
+    };
+    context.events.entities.push(event);
 }
 
 /// `LivingEntity.die` (design D7); see the module documentation.
@@ -102,6 +161,8 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     let skulls = killer.map_or_else(Vec::new, |k| {
         super::kinds::creeper::charged_skulls(world, k, id, source)
     });
+    // `getKillCredit`, read as vanilla does before the death changes anything.
+    let withered = credited_to_a_wither(world.as_dyn(), id);
     let weapon = killer_weapon(world.as_dyn(), source);
     let captured = super::drops::capture(world, id, source, weapon.as_ref());
     let emptied = worn(world.as_dyn(), id, &captured.cleared);
@@ -156,8 +217,6 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         }
         Decision::Allow => {}
     }
-    // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero.
-    raider_leaves_raid(world, id, source);
     // (5) The sound, the killing blow, the post-event.
     let mut players = NoPlayers;
     let mut cx = MobCtx {
@@ -276,6 +335,9 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
                 spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
             }
         }
+        if withered {
+            create_wither_rose(world, id, pos);
+        }
     }
     // (8) Entity event 3 and the dying pose.
     world
@@ -291,6 +353,76 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     {
         entity.base.data.set(slot, DataValue::Int(POSE_DYING));
     }
+}
+
+/// Whether the kill credit of the mob `id` is a wither: the last player that hurt it wins
+/// while remembered, else the last mob.
+fn credited_to_a_wither(world: &dyn BlockWorld, id: i32) -> bool {
+    let store = &world.context_ref().entities;
+    let Some(EntityKind::Mob(mob)) = store.get(id).map(|e| &e.kind) else {
+        return false;
+    };
+    mob.mob.last_hurt_by_player.is_none()
+        && matches!(
+            mob.mob.last_hurt_by_mob,
+            Some((crate::entity::EntityRef::Stored(by), _))
+                if store.get(by).is_some_and(|by| {
+                    crate::entity::types::type_name(by.base.type_id) == Some("minecraft:wither")
+                })
+        )
+}
+
+/// `LivingEntity.createWitherRose` for the victim `victim` at `pos`, killed to the wither's
+/// credit: with `mob_griefing` a rose grows in its block when that is air and can hold one;
+/// otherwise the rose drops at its feet, to be picked up at once.
+pub fn create_wither_rose(world: &mut dyn BlockWorld, victim: i32, pos: plank_types::Vec3) {
+    if world.context_ref().rules.mob_griefing
+        && let Some(rose) = plank_data::blocks::default_state("minecraft:wither_rose")
+    {
+        #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+        let block = BlockPos::new(
+            pos.x.floor() as i32,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        );
+        if plank_data::blocks::is_air(world.state(block))
+            && crate::blocks::families::can_survive(world.as_dyn(), rose, block)
+        {
+            world.set_block_default(block, rose, UpdateFlags::ALL);
+            return;
+        }
+    }
+    let Some(rose) = ItemId::from_name("minecraft:wither_rose") else {
+        return;
+    };
+    let stack = ItemStack::of(rose, 1);
+    let context = world.context();
+    let item_id = context.entity_ids.next();
+    let random = &mut context.entity_random;
+    let uuid = insecure_uuid(random);
+    let yaw = crate::entity::item::constructor_yaw(random);
+    let motion = item::default_motion(random);
+    let spec = SpawnSpec {
+        pos: [pos.x, pos.y, pos.z],
+        motion,
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let event = EntityDropItem {
+        entity: victim,
+        item_entity: item_id,
+        item: ItemRef::of(&stack),
+    };
+    let scope = context.hook_scope();
+    if matches!(
+        context
+            .hooks
+            .ask(|hooks| hooks.entity_drop_item(scope, &event)),
+        Decision::Cancel
+    ) {
+        return;
+    }
+    crate::entity::add_fresh_entity(world, item::new_entity(item_id, uuid, stack, &spec, yaw));
 }
 
 /// The stacks the mob `id` wears in `slots`.

@@ -204,12 +204,24 @@ pub fn crossbow_use_tick(
     crossbow::use_tick(state, ctx, stack, remaining);
 }
 
-/// The Riptide spin in the player living tick (B36, `LivingEntity.checkAutoSpinAttack` in
-/// `aiStep`): while [`LivingState::spin_attack_ticks`] runs, the first player whose box the
-/// spinning player's box touches is hurt (`player_attack`, 8) and the spin ends; the
-/// countdown, and at its end living flag bit 4 cleared (the tracker's pose 4 follows it).
-pub fn spin_attack_tick(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
-    trident::spin_attack_tick(state, ctx);
+/// The Riptide spin after a player's travel (B36, `LivingEntity.checkAutoSpinAttack` in
+/// `aiStep`): while [`LivingState::spin_attack_ticks`] runs, one tick is counted off and the
+/// first living entity in `swept` (the box before and after the travel) is returned, which
+/// ends the spin. The caller attacks it with the spin's trident still the weapon, then calls
+/// [`finish_spin`]. A horizontal collision with nothing at all in the box ends the spin too,
+/// and a spin that ends without a hit clears living flag bit 4 here.
+pub fn spin_attack_tick(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    swept: &plank_data::shapes::Aabb,
+    horizontal_collision: bool,
+) -> Option<crate::entity::EntityRef> {
+    trident::spin_attack_tick(state, ctx, swept, horizontal_collision)
+}
+
+/// Clears a spin that has no ticks left (see [`spin_attack_tick`]).
+pub fn finish_spin(state: &mut LivingState) {
+    trident::finish_spin(state);
 }
 
 /// `TridentItem.releaseUsing` (B36): after at least 10 use ticks, the throw (or Riptide in

@@ -312,8 +312,13 @@ fn list_waypoints(context: &Context, exec: &mut Exec<'_>) -> crate::game::comman
                     .value("minecraft:waypoint_transmit_range")
                     > 0.0
             {
+                let board = &state.scoreboard.board;
                 entries.push(list_entry(
-                    crate::game::chat::display_name(player.name(), player.uuid()),
+                    crate::game::scoreboard::player_display_name(
+                        board,
+                        player.name(),
+                        player.uuid(),
+                    ),
                     player.pos(),
                     player.living().waypoint_icon.color,
                     &dimension,

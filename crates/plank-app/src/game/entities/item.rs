@@ -8,8 +8,8 @@
 //!   once (`add_entity` and `set_entity_data` in one bundle); its stack goes out again with its
 //!   first tracker update (D8, S1).
 //! * [`ServerState::touch_items`] is `Player.aiStep`'s touch of items, in the player living tick
-//!   (step 6b″, D8): the items touching the player's box inflated by (1, 0.5, 1), in the store's
-//!   query order. A pickup sends `take_item_entity` to the item's viewers at once and takes an
+//!   (step 6b″, D8): the items in the player's pickup area (with its vehicle's box for a
+//!   rider), in the store's query order. A pickup sends `take_item_entity` to the item's viewers at once and takes an
 //!   emptied item out of the store; its `remove_entities` follows the receiving slot's
 //!   `container_set_slot` (the next menu step), and the collector's new equipment is shown to
 //!   others one equipment check later, after the removal (M7 spike S5's order, pinned by the
@@ -30,15 +30,9 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::super::ServerState;
+use super::super::riding;
 use super::super::tracking::{EntityView, Pairing};
 use super::{encode, pickup_target, wire_values};
-
-/// Half the width of a player's box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's box.
-const PLAYER_HEIGHT: f64 = 1.8;
-/// Height of a crouching player's box.
-const CROUCHING_HEIGHT: f64 = 1.5;
 
 /// `minecraft:entity_type` id of `minecraft:item` (tests).
 #[cfg(test)]
@@ -118,6 +112,25 @@ impl ServerState {
     /// `addFreshEntity` for an item: see the module documentation. Returns the entity id, or
     /// `None` when the stack is empty or the position's chunk is not loaded.
     pub(crate) fn spawn_item(&mut self, stack: ItemStack, spawn: &SpawnSpec) -> Option<i32> {
+        self.spawn_item_drawing(stack, spawn, false)
+    }
+
+    /// [`Self::spawn_item`] for an item whose constructor motion `spawn.motion` replaces:
+    /// the constructor's two draws still come from the entity random.
+    pub(crate) fn spawn_item_replacing_motion(
+        &mut self,
+        stack: ItemStack,
+        spawn: &SpawnSpec,
+    ) -> Option<i32> {
+        self.spawn_item_drawing(stack, spawn, true)
+    }
+
+    fn spawn_item_drawing(
+        &mut self,
+        stack: ItemStack,
+        spawn: &SpawnSpec,
+        replaced: bool,
+    ) -> Option<i32> {
         if stack.is_empty() {
             return None;
         }
@@ -143,6 +156,8 @@ impl ServerState {
         let mut spawn = spawn.clone();
         if spawn.motion[0].is_nan() {
             spawn.motion = plank_game::entity::item::default_motion(random);
+        } else if replaced {
+            let _ = plank_game::entity::item::default_motion(random);
         }
         let entity = new_entity(0, uuid, stack, &spawn, yaw);
         Some(self.add_store_entity(entity))
@@ -158,7 +173,6 @@ impl ServerState {
     /// module documentation.
     #[allow(clippy::too_many_lines)] // the hook gate, the pickup, the packets and the stats
     pub(crate) fn touch_items(&mut self, connection: ConnectionId) {
-        let crouching = self.tracking.is_crouching(connection);
         let scope = self.hook_scope();
         let online_players: Vec<(u128, plank_types::Vec3)> = self
             .players
@@ -171,20 +185,7 @@ impl ServerState {
         if player.is_spectator() || player.is_disconnected() || !player.client_loaded() {
             return;
         }
-        let pos = player.pos();
-        let height = if crouching {
-            CROUCHING_HEIGHT
-        } else {
-            PLAYER_HEIGHT
-        };
-        let area = [
-            pos.x - PLAYER_HALF_WIDTH - 1.0,
-            pos.y - 0.5,
-            pos.z - PLAYER_HALF_WIDTH - 1.0,
-            pos.x + PLAYER_HALF_WIDTH + 1.0,
-            pos.y + height + 0.5,
-            pos.z + PLAYER_HALF_WIDTH + 1.0,
-        ];
+        let area = riding::pickup_area(player, &self.block_changes.context.entities);
         let context = &mut self.block_changes.context;
         let hooks = &*context.hooks;
         let store = &mut context.entities;

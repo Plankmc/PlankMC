@@ -819,12 +819,122 @@ fn m11e_rv_celebration_goal_follows_a_lost_raid() {
         panic!("celebration")
     };
     assert!(state.is_celebrating());
+    assert!(celebrating_flag(&mut harness), "IS_CELEBRATING is synched");
     harness.run(|cx| goal.tick(cx));
     harness.run(|cx| goal.stop(cx));
+    assert!(!celebrating_flag(&mut harness));
     let RaiderGoal::RaiderCelebration(state) = &goal else {
         panic!("celebration")
     };
     assert!(!state.is_celebrating());
+}
+
+/// The synched `IS_CELEBRATING` of the harness's mob.
+fn celebrating_flag(harness: &mut Harness) -> bool {
+    harness.mob(|mob| {
+        let slot = crate::entity::data::index(mob.type_id(), "IS_CELEBRATING").unwrap();
+        matches!(
+            mob.base().data.get(slot),
+            Some(crate::entity::data::DataValue::Boolean(true))
+        )
+    })
+}
+
+/// `Raider.canJoinPatrol`: a raider in an active raid is no patrol companion, so a patroller
+/// with only such a neighbour stops patrolling.
+#[test]
+fn a_raider_in_an_active_raid_is_no_patrol_companion() {
+    use crate::entity::ai::goal::patrol::PatrolGoal;
+
+    for (in_raid, patrolling) in [(true, false), (false, true)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        let other = harness
+            .world
+            .add_mob("minecraft:vindicator", Vec3::new(3.0, 64.0, 0.5));
+        if in_raid {
+            let uuid = harness
+                .world
+                .context()
+                .entities
+                .get(other)
+                .unwrap()
+                .base
+                .uuid;
+            assert!(join_raid(&mut harness.world, 2, 1, uuid, false));
+        }
+        harness.mob(|mob| {
+            let data = mob.mob_mut().species.raider_mut().unwrap();
+            data.patrolling = true;
+            data.patrol_target = Some(BlockPos::new(200, 64, 0));
+        });
+        let mut goal = PatrolGoal::default();
+        harness.run(|cx| goal.tick(cx));
+        let now = harness.mob(|mob| mob.mob().species.raider().unwrap().patrolling);
+        assert_eq!(now, patrolling, "companion in a raid: {in_raid}");
+    }
+}
+
+/// `Raider.pickUpItem`: a raider of an active raid that walks over the ominous banner leads
+/// its wave when the wave has no leader, and only picks it up as any mob would when it has.
+#[test]
+fn a_raider_that_picks_up_the_banner_leads_a_leaderless_wave() {
+    use crate::entity::add_fresh_entity;
+    use crate::entity::item::{SpawnSpec, new_entity};
+    use crate::village::raid_raider::{set_wave_leader, wave_leader};
+
+    for leader_before in [None, Some(99_u128)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        if let Some(leader) = leader_before {
+            let _ = set_wave_leader(&mut harness.world, 2, 1, leader);
+        }
+        let id = harness.world.context().entity_ids.next();
+        let spawn = SpawnSpec {
+            pos: [0.5, 64.0, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 0,
+            thrower: None,
+        };
+        let banner = crate::entity::mob::kinds::illager::ominous_banner();
+        let item = add_fresh_entity(&mut harness.world, new_entity(id, 7, banner, &spawn, 0.0));
+        harness.mob(|mob| crate::entity::mob::pickup::pick_up_item(mob, item));
+        let uuid = harness.mob(|mob| mob.base().uuid);
+        let leads = leader_before.is_none();
+        assert_eq!(
+            wave_leader(&mut harness.world, 2, 1),
+            Some(leader_before.unwrap_or(uuid))
+        );
+        let (flag, patrolling) = harness.mob(|mob| {
+            let raider = mob.mob().species.raider().unwrap();
+            (raider.patrol_leader, raider.patrolling)
+        });
+        assert_eq!(flag, leads, "leader before: {leader_before:?}");
+        assert_eq!(patrolling, leads, "`setPatrolLeader` sets patrolling");
+    }
+}
+
+/// `HoldGroundAttackGoal.canUse` asks for no current raid: a patrol member that joined a
+/// raid shoots and advances like any raider.
+#[test]
+fn a_patrolling_raider_holds_its_ground_only_without_a_raid() {
+    use crate::entity::ai::goal::raider::RaiderGoal;
+
+    for (raid, holds) in [(Some(2), false), (None, true)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        harness
+            .world
+            .add_player(crate::world::PlayerFacts::standing(
+                1,
+                Vec3::new(8.5, 64.0, 0.5),
+            ));
+        harness.mob(|mob| {
+            mob.mob_mut().mob.target = Some(crate::entity::EntityRef::Player(1));
+            let data = mob.mob_mut().species.raider_mut().unwrap();
+            data.patrolling = true;
+            data.raid = raid;
+        });
+        let mut goal = RaiderGoal::HoldGroundAttack;
+        assert_eq!(harness.run(|cx| goal.can_use(cx)), holds, "raid {raid:?}");
+    }
 }
 
 #[test]

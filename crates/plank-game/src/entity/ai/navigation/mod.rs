@@ -1280,6 +1280,10 @@ impl Navigator for PathNavigation {
         self.evaluator.flags_mut().can_open_doors = value;
     }
 
+    fn set_can_path_below_surface(&mut self, value: bool) {
+        PathNavigation::set_can_path_below_surface(self, value);
+    }
+
     fn set_avoid_sun(&mut self, value: bool) {
         if let NavKind::Ground { avoid_sun, .. } = &mut self.kind {
             self.explicit |= set::SUN;

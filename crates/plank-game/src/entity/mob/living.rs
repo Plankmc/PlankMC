@@ -77,6 +77,10 @@ impl LivingCtx for StoredMobLiving<'_> {
         self.id
     }
 
+    fn hurt_server(&mut self, health: f32) {
+        crate::village::raid_live::raider_hurt(self.world, self.id, health);
+    }
+
     fn world(&mut self) -> &mut dyn BlockWorld {
         &mut *self.world
     }
@@ -276,6 +280,16 @@ pub fn give_effect(
         crate::living::effects::add_effect(state, ctx, effect)
     })
     .unwrap_or(false)
+}
+
+/// `LivingEntity.isInvulnerableTo(source)` of the stored mob `id`: the base gate, the equipped
+/// immunities and a digging or emerging warden.
+pub fn is_invulnerable_to(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    super::kinds::warden::before_hurt(world, id, source, 0.0).is_some()
+        || with_living(world, id, |state, ctx| {
+            crate::living::damage::is_invulnerable_to(state, ctx, source, None)
+        })
+        .unwrap_or(false)
 }
 
 /// `LivingEntity.removeEffect(effect)` on the stored mob `id` (`/effect clear <effect>`):

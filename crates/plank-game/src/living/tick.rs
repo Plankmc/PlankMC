@@ -34,6 +34,7 @@ use crate::enchant::location::{
     run_location_changed_slot, run_tick_effects, stop_location_based_effects, with_level_random,
 };
 use crate::entity::EntityRef;
+use crate::entity::mount;
 use crate::entity::physics::fluid;
 use crate::entity::physics::inside::{self, ContactBody, ContactHost};
 use crate::entity::physics::movement::{FallDamage, Movement};
@@ -150,11 +151,17 @@ pub fn is_on_fire(state: &LivingState) -> bool {
     state.fire_ticks > 0
 }
 
-/// `igniteForTicks`: the fire ticks become at least `ticks`.
-pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32) {
+/// `igniteForTicks`: the fire ticks become at least `ticks`, stored as
+/// [`set_fire_ticks`] does.
+pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32, invulnerable: bool) {
     if state.fire_ticks < ticks {
-        state.fire_ticks = ticks;
+        set_fire_ticks(state, ticks, invulnerable);
     }
+}
+
+/// `setRemainingFireTicks`: a player with the `invulnerable` ability keeps at most 1.
+pub fn set_fire_ticks(state: &mut LivingState, ticks: i32, invulnerable: bool) {
+    state.fire_ticks = if invulnerable { ticks.min(1) } else { ticks };
 }
 
 /// `isFullyFrozen`.
@@ -308,12 +315,19 @@ pub struct TickReport {
     pub hurts: Vec<TickHurt>,
     /// The other players pushed: entity id and the motion added (`Entity.push`).
     pub pushes: Vec<(i32, Vec3)>,
-    /// Item damage asked by enchantment effects (Soul Speed): slot and amount.
+    /// Item damage asked by enchantment effects (Soul Speed): slot and amount. Not that of
+    /// the tick's equipment detection, which is in `detection_damage`.
     pub item_damage: Vec<(EquipmentSlot, i32)>,
+    /// The item damage of the effects the tick's equipment detection started: the worn
+    /// stack is the one that detection records.
+    pub detection_damage: Vec<(EquipmentSlot, i32)>,
     /// The item cooldown groups that expired (`cooldown <group> 0`).
     pub expired_cooldowns: Vec<String>,
     /// The death time reached 20: the body is due for removal (D31).
     pub body_removal_due: bool,
+    /// The eyes are under water and the ridden vehicle throws its rider off
+    /// ([`mount::dismounts_underwater`]).
+    pub leaves_vehicle: bool,
     /// The portal blocks the contact pass found the player inside (M12 Q2), in call order:
     /// the application marks the player's portal process with them.
     pub portals: Vec<(
@@ -347,7 +361,9 @@ pub fn player_tick(
     report.steps.push(TickStep::UseItem);
     crate::inventory::use_state::updating_using_item(state, ctx);
     report.steps.push(TickStep::EquipmentChanges);
+    let worn_before_detection = report.item_damage.len();
     detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
+    report.detection_damage = report.item_damage.split_off(worn_before_detection);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
 
@@ -658,6 +674,10 @@ impl ContactHost for TickHost<'_> {
         }
         outcome.hurt
     }
+
+    fn is_invulnerable_to(&mut self, _: &ContactBody, source: &DamageSource) -> bool {
+        damage::is_invulnerable_to(self.state, self.ctx, source, None)
+    }
 }
 
 /// The player as CF's contact and fluid passes see it: the level's facts (box, eyes, ground,
@@ -696,6 +716,7 @@ fn contact_body(
     contact.fall_distance = state.fall_distance;
     contact.touched_water = state.touched_water;
     contact.remaining_fire_ticks = state.fire_ticks;
+    contact.fire_capped = ctx.abilities().invulnerable;
     contact.ticks_frozen = state.ticks_frozen;
     contact.in_powder_snow = body.is_in_powder_snow;
     contact.stuck_speed_multiplier = body.stuck_speed;
@@ -793,19 +814,29 @@ fn tick_air(
                 ctx.events().push(LivingEvent::EntityEvent(67));
                 hurt(state, ctx, report, "minecraft:drown", 2.0);
             }
-        } else if state.air < MAX_AIR
+        } else if state.air < state.max_air
             && super::effects::behaviour::should_refill_air_supply(&state.effects)
         {
-            state.air = (state.air + 4).min(MAX_AIR);
+            state.air = (state.air + 4).min(state.max_air);
         }
-    } else if state.air < MAX_AIR {
-        state.air = (state.air + 4).min(MAX_AIR);
+        let id = ctx.entity_id();
+        let world = ctx.world();
+        report.leaves_vehicle = world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .and_then(|player| player.vehicle)
+            .is_some_and(|vehicle| mount::dismounts_underwater(world.as_dyn(), vehicle));
+    } else if state.air < state.max_air {
+        state.air = (state.air + 4).min(state.max_air);
     }
 }
 
 /// `decreaseAirSupply`: `oxygen_bonus` (Respiration) skips the decrement when
 /// `nextInt(bonus + 1) > 0` on the entity random.
-fn decrease_air_supply(state: &LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+fn decrease_air_supply(state: &mut LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+    // `getAttribute` creates the instance, which the player then keeps.
+    state.attributes.touch("minecraft:oxygen_bonus");
     #[allow(
         clippy::cast_possible_truncation,
         reason = "vanilla's `(int)` of the attribute value"
@@ -884,7 +915,7 @@ pub fn powder_snow_modifier(ticks_frozen: i32) -> AttributeModifier {
         ticks_frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
     AttributeModifier::new(
         POWDER_SNOW_MODIFIER_ID,
-        -0.05 * f64::from(percent),
+        f64::from(-0.05_f32 * percent),
         Operation::AddValue,
     )
 }
@@ -1087,8 +1118,9 @@ fn apply_outcomes(
                 state.attributes.remove_modifier(&attribute, &modifier.id);
             }
             EnchantOutcome::Ignite { seconds } => {
+                let invulnerable = ctx.abilities().invulnerable;
                 #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
-                ignite_for_ticks(state, (seconds * 20.0) as i32);
+                ignite_for_ticks(state, (seconds * 20.0) as i32, invulnerable);
             }
             EnchantOutcome::Damage { kind, amount } => {
                 hurt(state, ctx, report, &kind, amount);
@@ -1204,6 +1236,23 @@ fn detect_equipment_changes(
         }
         body.applied_equipment[index] = equipment[index].clone();
     }
+}
+
+/// The location part of a `detectEquipmentUpdates` that runs outside the living tick (after
+/// a player's action, or once another part of the server changed a slot). Returns the item
+/// damage the new stacks' effects asked for. The caller wears the equipment and records the
+/// worn stacks in [`PlayerBody::applied_equipment`]: the official server runs the effects
+/// on the stack it records afterwards, so that wear is no further change.
+pub fn equipment_location_effects(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, i32)> {
+    let mut report = TickReport::default();
+    detect_equipment_changes(state, body, ctx, input, equipment, &mut report);
+    report.item_damage
 }
 
 /// `LivingEntity.checkFallDamage`'s `onChangedBlock` for a player landing: the
@@ -1434,7 +1483,9 @@ pub fn cause_player_fall(
     }
     state.impulse.reset();
     let pos = ctx.position();
-    if let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage)) {
+    if !super::mutes_own_sound(ctx.is_silent())
+        && let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage))
+    {
         ctx.events().push(LivingEvent::OthersSound {
             sound,
             source: SoundSource::Players,
@@ -1447,6 +1498,7 @@ pub fn cause_player_fall(
     let below = block_containing(Vec3::new(pos.x, pos.y - f64::from(0.2_f32), pos.z));
     let block = ctx.world().state(below);
     if !plank_data::blocks::is_air(block)
+        && !ctx.is_silent()
         && let Some(physics) = plank_data::physics::state(block)
     {
         let sound_type = physics.sound_type();

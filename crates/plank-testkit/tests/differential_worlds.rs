@@ -120,6 +120,52 @@ const PLAYER_KEYS_ADDED: &[&str] = &[
     "PortalCooldown",
     "seenCredits",
 ];
+/// The values a player save adds to a file that lacks them: what the official server and
+/// Paper write for a spectator that never used any of it. Accepted as additions only, with
+/// exactly these values ([`added_as_expected`]).
+fn player_values_added() -> Compound {
+    let mut brain = Compound::new();
+    brain.insert("memories", Compound::new());
+    Compound::new()
+        .with("Invulnerable", Tag::Byte(0))
+        .with("FallFlying", Tag::Byte(0))
+        .with("Brain", brain)
+        .with("SleepTimer", Tag::Short(0))
+        .with("spawn_extra_particles_on_fall", Tag::Byte(0))
+        .with("post_effects", Tag::List(Vec::new()))
+}
+
+/// `changed` without the keys of `expected` that `before` lacked and `after` holds with the
+/// expected value.
+fn added_as_expected(
+    mut changed: BTreeSet<String>,
+    before: &Compound,
+    after: &Compound,
+    expected: &Compound,
+) -> BTreeSet<String> {
+    changed.retain(|k| {
+        !(before.get(k).is_none() && expected.get(k).is_some() && after.get(k) == expected.get(k))
+    });
+    changed
+}
+
+#[test]
+fn only_an_addition_with_the_expected_value_is_accepted() {
+    let expected = player_values_added();
+    let changed: BTreeSet<String> = ["SleepTimer".to_owned()].into();
+    let empty = Compound::new();
+    let zero = Compound::new().with("SleepTimer", Tag::Short(0));
+    let other = Compound::new().with("SleepTimer", Tag::Short(3));
+    let kept = |before: &Compound, after: &Compound| {
+        added_as_expected(changed.clone(), before, after, &expected)
+    };
+    assert!(kept(&empty, &zero).is_empty());
+    // Another value, a changed value and a removed key stay reported.
+    assert_eq!(kept(&empty, &other), changed);
+    assert_eq!(kept(&other, &zero), changed);
+    assert_eq!(kept(&zero, &empty), changed);
+}
+
 /// Paper log lines that mean a chunk Plank rewrote was not taken as is (A2).
 const A2_FORBIDDEN: &[&str] = &[
     "Failed to",
@@ -555,11 +601,21 @@ fn terrain_world_parity() {
         "level.dat",
     );
     let player_after = read_nbt(&world.path().join("players/data").join(&player_name));
+    let values = player_values_added();
+    // The hand-written file holds none of them, and the save must write every one.
+    for (key, value) in values.iter() {
+        assert_eq!(player_after.get(key), Some(value), "player file {key}");
+    }
     assert_only(
-        &without_added(
-            changed_keys(&player_before, &player_after),
+        &added_as_expected(
+            without_added(
+                changed_keys(&player_before, &player_after),
+                &player_before,
+                PLAYER_KEYS_ADDED,
+            ),
             &player_before,
-            PLAYER_KEYS_ADDED,
+            &player_after,
+            &values,
         ),
         PLAYER_KEYS,
         "player file",
@@ -591,4 +647,63 @@ fn terrain_world_parity() {
     let count = assert_same_chunks(&paper_trace, &rewritten_trace, &in_both);
     println!("terrain A2: compared {count} chunks");
     assert!(count >= 150, "only {count} chunks compared");
+}
+
+/// The overworld's `initialized` flag and spawn as a stored world's
+/// `paper/level_overrides` holds them.
+fn initialized_and_spawn(world: &Path) -> (Option<bool>, Option<Vec<i32>>) {
+    let path = world.join(OVERWORLD).join("data/paper/level_overrides.dat");
+    let root = read_gzip_nbt(&path).unwrap().unwrap();
+    let data = root.compound("data").unwrap();
+    let pos = data.compound("spawn").and_then(|s| s.int_array("pos"));
+    (data.boolean("initialized"), pos.map(<[i32]>::to_vec))
+}
+
+/// A world whose first Plank start died before its spawn search, opened by Paper: Paper
+/// searches, and stores what it finds for a fresh world of the seed.
+#[test]
+fn paper_searches_the_spawn_of_a_half_made_plank_world() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let scratch = tempfile::tempdir().unwrap();
+    let half_made = scratch.path().join("half-made");
+    let props = PaperProps::normal(2);
+    let options = plank_anvil::AnvilOptions::new(
+        half_made.clone(),
+        "world".to_owned(),
+        plank_anvil::NewWorldOptions {
+            seed: props.seed,
+            game_mode: plank_types::GameMode::Survival,
+            difficulty: plank_types::Difficulty::Easy,
+            hardcore: false,
+            preset: plank_anvil::WorldPreset::Normal,
+            generate_structures: true,
+            spawn_y: 64,
+        },
+    );
+    drop(plank_anvil::open_world(options).unwrap());
+    assert_eq!(
+        initialized_and_spawn(&half_made),
+        (Some(false), Some(vec![0, 64, 0]))
+    );
+
+    let resumed = scratch.path().join("resumed");
+    ThrowawayPaper::start(&half_made, &props)
+        .unwrap()
+        .stop_and_copy_world(&resumed)
+        .unwrap();
+    let fresh = scratch.path().join("fresh");
+    ThrowawayPaper::start(&scratch.path().join("none"), &props)
+        .unwrap()
+        .stop_and_copy_world(&fresh)
+        .unwrap();
+
+    // Paper's own height at (0, 0) differs from run to run for this seed (69 or 71, seen on
+    // fresh worlds), so the two runs are not compared block for block.
+    for world in [&resumed, &fresh] {
+        let (initialized, spawn) = initialized_and_spawn(world);
+        assert_eq!(initialized, Some(true));
+        let spawn = spawn.unwrap();
+        assert_eq!([spawn[0], spawn[2]], [0, 0], "{spawn:?}");
+        assert!([69, 71].contains(&spawn[1]), "{spawn:?}");
+    }
 }

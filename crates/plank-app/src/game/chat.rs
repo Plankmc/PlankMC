@@ -8,21 +8,26 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use plank_game::hooks::{self, GameHooks, Observed, PlayerRef, Scope};
+use plank_game::scoreboard::Scoreboard;
 use plank_ports::{ConnectionId, ProfileKeyAuthority};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{
-    self, ChatTypeBound, DisguisedChat, FilterMask, PackedSignature, PlayerChat, PlayerInfoEntry,
-    PlayerInfoRemove, PlayerInfoUpdate, SignedMessageBody, SystemChat, player_info_action,
+    self, ChatTypeBound, DisguisedChat, FilterMask, MessageSignature, PackedSignature, PlayerChat,
+    PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate, SignedMessageBody, SystemChat,
+    player_info_action,
 };
 use plank_protocol::types::VarInt;
-use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
+use plank_types::text::{ClickEvent, Content, HoverEvent, NamedColor, TextColor, TranslationArg};
 use plank_types::{Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use super::ServerState;
+use super::commands::signing::SignedArgument;
 use super::player::Player;
-use super::secure_chat::{Decoded, SessionFailure, SessionUpdate, TRACKED_CAP};
+use super::scoreboard::with_team_name;
+use super::secure_chat::{Decoded, SessionFailure, SessionUpdate, TRACKED_CAP, is_expired};
 
 /// Vanilla's `PlayerList.tick` sends latencies when its counter exceeds this value, then
 /// resets it to 0: one broadcast every 601 ticks.
@@ -133,6 +138,36 @@ pub(crate) fn display_name(name: &str, uuid: Uuid) -> TextComponent {
 
 fn player_type() -> Identifier {
     Identifier::minecraft("player").unwrap_or_else(|e| panic!("static identifier: {e}"))
+}
+
+/// `message` as the server's events hand it back: Paper gives the death, join, quit and
+/// advancement lines to its events as Adventure components, which hold no child that is
+/// empty altogether (empty text, no style, no children), at any depth. A styled empty child
+/// stays, and so does an empty translation argument. Lines the server sends without an
+/// event (commands, `/list`, `/team`) keep their empty children.
+pub(crate) fn event_form(mut message: TextComponent) -> TextComponent {
+    message.extra = std::mem::take(&mut message.extra)
+        .into_iter()
+        .map(event_form)
+        .filter(|child| *child != TextComponent::text(""))
+        .collect();
+    if let Content::Translatable { args, .. } = &mut message.content {
+        for arg in args {
+            if let TranslationArg::Component(component) = arg {
+                *component = event_form(std::mem::take(component));
+            }
+        }
+    }
+    if let Some(
+        HoverEvent::ShowText(text)
+        | HoverEvent::ShowEntity {
+            name: Some(text), ..
+        },
+    ) = &mut message.style.hover_event
+    {
+        **text = event_form(std::mem::take(&mut **text));
+    }
+    message
 }
 
 /// The yellow `multiplayer.player.joined` message.
@@ -266,13 +301,24 @@ fn encode<P: plank_protocol::Packet + plank_protocol::Encode>(packet: &P) -> Opt
     }
 }
 
-/// `PlayerList.broadcastSystemMessage(message, false)` for an advancement announcement.
-pub(crate) fn broadcast_advancement(
-    players: &mut FxHashMap<ConnectionId, Player>,
-    message: TextComponent,
-) {
-    let console = message.to_plain_string();
-    broadcast_system(players, message, &console);
+/// `PlayerList.broadcastSystemMessage(message, false)` for an advancement announcement,
+/// which Paper's event hands back ([`event_form`]).
+pub(crate) fn broadcast_advancement(state: &mut ServerState, message: TextComponent) {
+    broadcast_announcement(state, event_form(message));
+}
+
+/// `PlayerList.broadcastSystemMessage(message, false)` for an announcement sent with no
+/// event (`/random roll`), the message as it is, to every player of every level who accepts
+/// system messages.
+pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextComponent) {
+    info!("System chat: {}", message.to_plain_string());
+    state.send_to_everyone_if(
+        &SystemChat {
+            content: message,
+            overlay: false,
+        },
+        |player| player.chat().accepts_system_messages(),
+    );
 }
 
 /// `PlayerList.broadcastSystemMessage(message, false)`: logs `System chat: <text>` and sends
@@ -306,6 +352,7 @@ pub(crate) fn announce_join(
     players: &mut FxHashMap<ConnectionId, Player>,
     newcomer: ConnectionId,
     previous_name: Option<&str>,
+    board: &Scoreboard,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -326,6 +373,7 @@ pub(crate) fn announce_join(
         }
         _ => joined_message(&name, uuid),
     };
+    let message = event_form(with_team_name(board, message));
     let decision = hooks.ask(|hooks| {
         let event = hooks::Join {
             player: who,
@@ -337,6 +385,7 @@ pub(crate) fn announce_join(
     match decision.modification() {
         None => broadcast_system(players, message, &format!("{name} joined the game")),
         Some(Some(message)) => {
+            let message = event_form(message);
             let console = message.to_plain_string();
             broadcast_system(players, message, &console);
         }
@@ -375,6 +424,7 @@ pub(crate) fn announce_join(
 pub(crate) fn announce_quit(
     players: &mut FxHashMap<ConnectionId, Player>,
     leaver: &Player,
+    board: &Scoreboard,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -385,7 +435,20 @@ pub(crate) fn announce_quit(
             player.send_bytes(&removal);
         }
     }
-    let message = left_message(leaver.name(), leaver.uuid());
+    // A kicked player's leave line has the plain name (Paper's kick event); any other quit
+    // shows the display name.
+    let message = if leaver.was_kicked() {
+        TextComponent::translatable(
+            "multiplayer.player.left",
+            vec![TextComponent::text(leaver.name())],
+        )
+        .color(TextColor::Named(NamedColor::Yellow))
+    } else {
+        event_form(with_team_name(
+            board,
+            left_message(leaver.name(), leaver.uuid()),
+        ))
+    };
     let decision = hooks.ask(|hooks| {
         let event = hooks::Quit {
             player: PlayerRef {
@@ -404,6 +467,7 @@ pub(crate) fn announce_quit(
             &format!("{} left the game", leaver.name()),
         ),
         Some(Some(message)) => {
+            let message = event_form(message);
             let console = message.to_plain_string();
             broadcast_system(players, message, &console);
         }
@@ -615,34 +679,8 @@ pub(crate) fn handle_chat(
                 },
             };
             for receiver in players.values_mut() {
-                if !receiver.chat().accepts_chat_messages() {
-                    continue;
-                }
-                // Pack before pushing: the ids refer to the cache state before this message.
-                chat.body.last_seen = match &signature {
-                    Some(_) => last_seen
-                        .iter()
-                        .map(|packed| {
-                            receiver.signed_chat().cache().pack(packed).map_or_else(
-                                || PackedSignature::Full(packed.clone()),
-                                PackedSignature::Id,
-                            )
-                        })
-                        .collect(),
-                    None => Vec::new(),
-                };
-                chat.global_index = VarInt(receiver.chat_mut().take_index());
-                receiver.send(&chat);
-                if let Some(signature) = &signature {
-                    receiver
-                        .signed_chat_mut()
-                        .track_sent(&last_seen, signature.clone());
-                    if receiver.signed_chat().tracked_count() > MAX_PENDING_CHATS {
-                        receiver.kick(TextComponent::translatable(
-                            "multiplayer.disconnect.too_many_pending_chats",
-                            vec![],
-                        ));
-                    }
+                if receiver.chat().accepts_chat_messages() {
+                    send_player_chat(receiver, &mut chat, &last_seen);
                 }
             }
             hooks.tell(scope, || Observed::ChatSent {
@@ -660,6 +698,38 @@ pub(crate) fn handle_chat(
     let under = sender.chat_spam_mut().increment_and_under_threshold();
     if !under && !is_op {
         sender.kick(TextComponent::translatable("disconnect.spam", vec![]));
+    }
+}
+
+/// `ServerGamePacketListenerImpl.sendPlayerChatMessage`: `chat` with the receiver's global
+/// index and, for a signed message, `last_seen` packed from the receiver's cache; the
+/// signature is then tracked until the receiver acknowledges it.
+fn send_player_chat(receiver: &mut Player, chat: &mut PlayerChat, last_seen: &[MessageSignature]) {
+    // Pack before pushing: the ids refer to the cache state before this message.
+    chat.body.last_seen = match &chat.signature {
+        Some(_) => last_seen
+            .iter()
+            .map(|packed| {
+                receiver.signed_chat().cache().pack(packed).map_or_else(
+                    || PackedSignature::Full(packed.clone()),
+                    PackedSignature::Id,
+                )
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    chat.global_index = VarInt(receiver.chat_mut().take_index());
+    receiver.send(chat);
+    if let Some(signature) = &chat.signature {
+        receiver
+            .signed_chat_mut()
+            .track_sent(last_seen, signature.clone());
+        if receiver.signed_chat().tracked_count() > MAX_PENDING_CHATS {
+            receiver.kick(TextComponent::translatable(
+                "multiplayer.disconnect.too_many_pending_chats",
+                vec![],
+            ));
+        }
     }
 }
 
@@ -740,32 +810,20 @@ fn broadcast_chat_session(players: &mut FxHashMap<ConnectionId, Player>, sender:
     }
 }
 
-/// `chat_command_signed`, before the command runs: applies its last-seen update and consumes one
-/// chain index per argument signature, so a later signed chat keeps verifying (D8). `false`
-/// when the player was kicked (or is gone) and the command must not run.
-pub(crate) fn handle_command_signed(
+/// `chat_command_signed`, before anything else: applies its last-seen update and returns the
+/// messages it acknowledges, which its argument signatures cover. `None` when the player was
+/// kicked (or is gone) and the command must not run.
+pub(crate) fn command_last_seen(
     players: &mut FxHashMap<ConnectionId, Player>,
     sender: ConnectionId,
     packet: &play::ChatCommandSigned,
-) -> bool {
-    let Some(player) = players.get_mut(&sender) else {
-        return false;
-    };
-    if player
-        .signed_chat_mut()
-        .apply_last_seen(packet.last_seen)
-        .is_err()
-    {
+) -> Option<Vec<MessageSignature>> {
+    let player = players.get_mut(&sender)?;
+    let last_seen = player.signed_chat_mut().apply_last_seen(packet.last_seen);
+    if last_seen.is_err() {
         kick_chat_validation(players, sender);
-        return false;
     }
-    let arguments = packet.argument_signatures.0.len();
-    player.signed_chat_mut().advance_unverified(arguments);
-    debug!(
-        "{}: chat_command_signed with {arguments} argument signatures (not verified)",
-        player.name()
-    );
-    true
+    last_seen.ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -784,20 +842,18 @@ pub(crate) fn chat_type_id(name: &str) -> i32 {
 /// A `message` argument ready to relay (the `PlayerChatMessage` vanilla's
 /// `MessageArgument.resolveChatMessage` hands to `/msg`, `/say` and `/me`).
 ///
-/// A signed command's argument belongs to the sender's chain and is relayed as `player_chat`;
-/// Plank does not verify argument signatures yet, so it is relayed like an unsigned message
-/// (index 0, no signature, salt 0). Any other argument (unsigned `chat_command`, console,
-/// RCON) is a system message, relayed as `disguised_chat`.
+/// An argument a player sent with `chat_command_signed` is that player's and is relayed as
+/// `player_chat`, signed when the player has a chat session. Any other (unsigned
+/// `chat_command`, after `execute ... run`, console, RCON, command blocks) is a system
+/// message, relayed as `disguised_chat`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CommandMessage {
-    /// The player whose message this is (`Some` for a signed command).
-    pub sender: Option<Uuid>,
+    /// The player's signed-command argument, `None` for a system message.
+    pub signed: Option<(Uuid, SignedArgument)>,
     /// The raw argument text (the signed body content).
     pub text: String,
     /// The argument with its selectors resolved (`Message.resolveComponent`).
     pub content: TextComponent,
-    /// The body timestamp in epoch milliseconds (`SignedMessageBody.unsigned`: now).
-    pub timestamp: i64,
 }
 
 impl CommandMessage {
@@ -810,6 +866,13 @@ impl CommandMessage {
     pub fn decorated(&self) -> TextComponent {
         self.unsigned_content()
             .unwrap_or_else(|| TextComponent::text(self.text.clone()))
+    }
+
+    /// `PlayerList.verifyChatTrusted`: signed and not older than the server accepts.
+    fn is_trusted(&self) -> bool {
+        self.signed.as_ref().is_some_and(|(_, signed)| {
+            signed.signature.is_some() && !is_expired(signed.timestamp, super::now_ms())
+        })
     }
 }
 
@@ -824,35 +887,34 @@ pub(crate) fn send_command_chat(
     if !receiver.chat().accepts_chat_messages() {
         return;
     }
-    match message.sender {
-        Some(sender) => {
-            let packet = PlayerChat {
-                global_index: VarInt(receiver.chat_mut().take_index()),
-                sender,
-                index: VarInt(0),
-                signature: None,
-                body: SignedMessageBody {
-                    content: message.text.clone(),
-                    timestamp: message.timestamp,
-                    salt: 0,
-                    last_seen: Vec::new(),
-                },
-                unsigned_content: message.unsigned_content(),
-                filter_mask: FilterMask::PassThrough,
-                chat_type: chat_type.clone(),
-            };
-            receiver.send(&packet);
-        }
-        None => receiver.send(&DisguisedChat {
+    let Some((sender, signed)) = &message.signed else {
+        receiver.send(&DisguisedChat {
             message: message.decorated(),
             chat_type: chat_type.clone(),
-        }),
-    }
+        });
+        return;
+    };
+    let mut packet = PlayerChat {
+        global_index: VarInt(0),
+        sender: *sender,
+        index: VarInt(signed.index),
+        signature: signed.signature.clone(),
+        body: SignedMessageBody {
+            content: message.text.clone(),
+            timestamp: signed.timestamp,
+            salt: signed.salt,
+            last_seen: Vec::new(),
+        },
+        unsigned_content: message.unsigned_content(),
+        filter_mask: FilterMask::PassThrough,
+        chat_type: chat_type.clone(),
+    };
+    send_player_chat(receiver, &mut packet, &signed.last_seen);
 }
 
 /// `PlayerList.broadcastChatMessage(message, source, chat_type)` for `/say` and `/me`: logs
-/// the decorated text (`chat_key` with the sender name and the content) tagged `Not Secure`
-/// (the message has no signature), then sends it to every player in join order.
+/// the decorated text (`chat_key` with the sender name and the content), tagged `Not Secure`
+/// unless the message is signed and recent, then sends it to every player in join order.
 pub(crate) fn broadcast_command_chat(
     players: &mut FxHashMap<ConnectionId, Player>,
     message: &CommandMessage,
@@ -861,10 +923,12 @@ pub(crate) fn broadcast_command_chat(
 ) {
     let decorated =
         TextComponent::translatable(chat_key, vec![chat_type.name.clone(), message.decorated()]);
-    info!(
-        "[Not Secure] {}",
-        super::commands::render_english(&decorated)
-    );
+    let line = super::commands::render_english(&decorated);
+    if message.is_trusted() {
+        info!("{line}");
+    } else {
+        info!("[Not Secure] {line}");
+    }
     let mut order: Vec<(i32, ConnectionId)> = players
         .iter()
         .map(|(connection, player)| (player.entity_id(), *connection))

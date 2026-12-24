@@ -31,6 +31,7 @@
 
 pub mod eula;
 pub mod logging;
+mod ring_file;
 pub mod world_copy;
 
 use std::any::Any;
@@ -57,7 +58,9 @@ use plank_auth::{
     AuthClient, AuthSettings, BungeeSettings, ProxyForwarder, ProxySettings, ServicesKeys,
     UserCacheFile, VelocitySettings,
 };
-use plank_config::{PlankConfig, PropertiesWriter, ServerProperties};
+use plank_config::{
+    EffectiveSettings, PlankConfig, PropertiesWriter, ServerProperties, ignored_settings,
+};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{
     DEFAULT_LOGIN_TIMEOUT, NetPorts, NetServer, NetSettings, RconServer, RconSettings,
@@ -74,9 +77,12 @@ use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator, terrain_cache_for_radius};
 use plank_worldgen::spawn::{NOISE_SPAWN_HEIGHT, initial_spawn, noise_spawn_origin};
+use plank_worldgen::structure::ring_cache::RingStore;
 use plank_worldgen::structure::rings::{PrefetchedRings, prefetch_rings};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
+
+use crate::ring_file::RingFile;
 
 /// Everything needed to start a server.
 #[derive(Debug, Clone)]
@@ -296,7 +302,8 @@ impl LaunchConfig {
             enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
             nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
             disable_end_credits: plank.portals.disable_end_credits,
-            // Spigot and Paper settings are not read from any file yet (M4 design D2).
+            // Of the Spigot and Paper files only the proxy settings are read; see
+            // `PlankConfig` and `report_ignored_settings`.
             ..ServerSettings::default()
         };
         let net = net_settings(props, ip, &plank);
@@ -354,18 +361,28 @@ impl LaunchConfig {
         });
     }
 
-    /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
-    /// `plank.toml` (missing = defaults) from `dir`.
+    /// Loads `server.properties` (creating it with defaults), `server-icon.png`, `plank.toml`
+    /// (missing = defaults) and the proxy settings of the Paper files from `dir`.
     pub fn load(dir: &Path) -> Result<Self> {
-        Self::load_with_env(dir, |key| std::env::var(key).ok())
+        Self::load_for(dir, None)
+    }
+
+    /// [`LaunchConfig::load`] for a start that names its release, which wins over
+    /// `[world] game-version` of `plank.toml`.
+    pub fn load_for(dir: &Path, game_version: Option<plank_data::GameVersion>) -> Result<Self> {
+        Self::load_with_env(dir, game_version, |key| std::env::var(key).ok())
     }
 
     /// [`LaunchConfig::load`] with an injected environment lookup, so tests never depend on
     /// (or mutate) the process environment.
-    fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
+    fn load_with_env(
+        dir: &Path,
+        game_version: Option<plank_data::GameVersion>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
         let icon = load_status_icon(dir, &dir.join(&props.level_name));
-        let plank = PlankConfig::load_with_env(dir, env)?;
+        let plank = PlankConfig::load_for(dir, game_version, env)?;
         Self::from_parts(&props, icon.as_deref(), dir, plank)
     }
 }
@@ -725,6 +742,14 @@ fn user_cache_dir(config: &LaunchConfig) -> &Path {
         .unwrap_or_else(|| server_dir(config))
 }
 
+/// Plank's cache folder: the server jar copies and what is derived from them.
+fn cache_dir(config: &LaunchConfig) -> PathBuf {
+    config
+        .mojang_cache
+        .clone()
+        .unwrap_or_else(|| server_dir(config).join("cache"))
+}
+
 /// Reads the game assets Plank reads from the official server jar (English translations,
 /// structure templates, registry data and providers), in two phases
 /// ([`load_jar_and_registries`], then [`load_templates`]), downloading it into the cache
@@ -747,10 +772,7 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
 /// fresh-start ring prefetch overlaps: building its biome source reads the installed
 /// registries, so the prefetch starts only after this phase.
 fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plank_mojang::Assets> {
-    let cache = config
-        .mojang_cache
-        .clone()
-        .unwrap_or_else(|| server_dir(config).join("cache"));
+    let cache = cache_dir(config);
     let jar = |release: &'static plank_mojang::GameVersion| -> Result<plank_mojang::Assets> {
         let assets = if download {
             plank_mojang::Assets::ensure(release, &cache)
@@ -861,6 +883,33 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config
 }
 
+/// The login throttle of `[network] connection-throttle`. Behind a proxy every player comes
+/// from its address, so Paper turns the throttle off.
+fn connection_throttle(plank: &PlankConfig) -> Duration {
+    if plank.effective_velocity_enabled() || plank.effective_bungee_enabled() {
+        return Duration::ZERO;
+    }
+    Duration::from_millis(u64::try_from(plank.network.connection_throttle).unwrap_or(0))
+}
+
+/// Warns, once, about the settings of the server's Paper, Spigot and Bukkit files that are not
+/// applied.
+fn report_ignored_settings(config: &LaunchConfig) {
+    let ours = EffectiveSettings {
+        allow_nether: config.world.allow_nether,
+        allow_end: config.world.allow_end,
+        view_distance: u32::from(config.settings.view_distance),
+        simulation_distance: u32::from(config.settings.simulation_distance),
+    };
+    let report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    if !report.settings.is_empty() {
+        warn!("{report}");
+    }
+    for unread in &report.unread {
+        warn!("Could not check {unread}");
+    }
+}
+
 /// The network settings from `server.properties` and `plank.toml`: the compression
 /// threshold, the connection caps, and the login throttle in milliseconds (Paper's
 /// `bukkit.yml` semantics: zero or negative disables it).
@@ -872,9 +921,7 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
         accepts_transfers: props.accepts_transfers,
         proxy_protocol: plank.proxies.proxy_protocol,
         login_timeout: DEFAULT_LOGIN_TIMEOUT,
-        connection_throttle: Duration::from_millis(
-            u64::try_from(plank.network.connection_throttle).unwrap_or(0),
-        ),
+        connection_throttle: connection_throttle(plank),
         max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
         max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
         game_version: plank.world.game_version,
@@ -1020,6 +1067,14 @@ pub fn launch_cancellable(
              Disabling velocity..."
         );
     }
+    // Paper's message when 26.4 has both forwardings switched on.
+    if config.plank.bungee_yields_to_velocity() {
+        error!(
+            "Both BungeeCord and Velocity forwarding are enabled, but only one can be used. \
+             Disabling BungeeCord..."
+        );
+    }
+    report_ignored_settings(&config);
     // Paper's message when `proxies.proxy-protocol` is on.
     if config.plank.proxies.proxy_protocol {
         warn!("Using HAProxy, please ensure the server port is adequately firewalled.");
@@ -1299,6 +1354,12 @@ fn parse_level_type_for(
     parsed
 }
 
+/// Whether a prefetch made for `stored` belongs to the world that was just opened: a
+/// world this start created, with that stored generator.
+fn computed_for(stored: &StoredGenerator, created: bool, world: &StoredGenerator) -> bool {
+    created && stored == world
+}
+
 /// Opens the world, chooses its generator, starts storage and pregenerates a new world.
 fn open_and_pregenerate(
     config: &LaunchConfig,
@@ -1312,8 +1373,9 @@ fn open_and_pregenerate(
     let settings = &config.settings;
     let created = !world.dir.join("level.dat").exists();
     let parsed = parse_level_type_for(&world.level_type, &world.generator_settings, created);
-    // A placeholder for a new world: the surface at (0, 0). The spawn search below replaces it
-    // once the generator exists (generators that serve empty chunks keep it).
+    // A placeholder for a new world, written before its generator exists, with the world
+    // marked not initialised. The spawn search below replaces it (generators that serve
+    // empty chunks keep it, and the mark).
     let spawn_y = if created {
         new_world_spawn_y(&parsed.preset, settings.seed, overworld)
     } else {
@@ -1346,38 +1408,33 @@ fn open_and_pregenerate(
     // from; any other case (or none) computes them at first use, started in the
     // background by the choice below as before.
     let prefetched = match early_rings {
-        Some((stored, prefetched)) if info.created && stored == *info.generator() => {
+        Some((stored, prefetched)) if computed_for(&stored, info.created, info.generator()) => {
             Some(prefetched)
         }
         _ => None,
     };
+    let ring_file: Arc<dyn RingStore> = Arc::new(RingFile::in_cache(&cache_dir(config)));
     let generator = choose_generator_with_prefetched(
         info.generator(),
         overworld,
         info.seed,
         generation_radius(config, info.created),
         prefetched,
+        Some(ring_file),
     );
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
-    if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
-        info!("Selecting global world spawn...");
+    #[cfg(test)]
+    if STOP_BEFORE_SPAWN_SEARCH.take() {
+        stop_storage(storage.as_ref());
+        return Ok(None);
     }
-    if info.created
-        && let Some(pos) = initial_world_spawn(&info, generator.as_ref(), overworld)
-    {
-        info.spawn = SpawnPoint {
-            pos,
-            ..Default::default()
-        };
-        storage.save_level(LevelSave {
-            spawn: Some(info.spawn),
-            ..LevelSave::new(
-                info.game_time,
-                info.clocks.clone(),
-                new_world_game_mode(info.generator(), settings.game_mode),
-            )
-        });
-    }
+    search_world_spawn(
+        &mut info,
+        generator.as_ref(),
+        storage.as_ref(),
+        overworld,
+        settings.game_mode,
+    );
 
     // Vanilla then loads the chunks of persistent tickets (forced chunks): the game state
     // restores them when it opens each level, so they load and tick before `Done`.
@@ -1414,6 +1471,58 @@ fn open_and_pregenerate(
             }
         },
     }))
+}
+
+/// Whether this start searches the world spawn: a world it created, or one that is not
+/// initialised and still holds a spawn nobody has set or searched. That is `(0, y, 0)` in the
+/// overworld with `y` as a creation writes it: 0 (the official server and Paper) or Plank's
+/// placeholder for the generator. Any other spawn may be in use and is never moved, even
+/// where the official server would search again.
+fn needs_spawn_search(info: &WorldInfo, overworld: &'static DimensionType) -> bool {
+    if info.created {
+        return true;
+    }
+    let spawn = info.spawn;
+    !info.initialized
+        && spawn.level == LevelId::OVERWORLD
+        && (spawn.pos.x, spawn.pos.z) == (0, 0)
+        && (spawn.pos.y == 0
+            || spawn.pos.y == placeholder_spawn_y(Some(info.generator()), info.seed, overworld))
+}
+
+/// Searches the spawn of a world that needs it and stores it, with the world marked
+/// initialised in the same save. A generator that serves no real terrain has nothing to
+/// search: the stored spawn and mark stay, and a later start tries again.
+fn search_world_spawn(
+    info: &mut WorldInfo,
+    generator: &dyn ChunkGenerator,
+    storage: &dyn WorldStorage,
+    overworld: &'static DimensionType,
+    game_mode: GameMode,
+) {
+    if !needs_spawn_search(info, overworld) {
+        return;
+    }
+    if !matches!(info.generator(), StoredGenerator::Debug) {
+        info!("Selecting global world spawn...");
+    }
+    let Some(pos) = initial_world_spawn(info, generator, overworld) else {
+        return;
+    };
+    info.spawn = SpawnPoint {
+        pos,
+        ..Default::default()
+    };
+    info.initialized = true;
+    storage.save_level(LevelSave {
+        spawn: Some(info.spawn),
+        initialized: Some(true),
+        ..LevelSave::new(
+            info.game_time,
+            info.clocks.clone(),
+            new_world_game_mode(info.generator(), game_mode),
+        )
+    });
 }
 
 /// Pregenerates the overworld of a world created by this start around its spawn (D18, opt-in
@@ -1460,7 +1569,7 @@ fn pregenerate_new_world(
     }
 }
 
-/// The spawn of a world created by this start (vanilla `setInitialSpawn`, run synchronously
+/// The spawn of a world that is not initialised yet (vanilla `setInitialSpawn`, run synchronously
 /// as vanilla does): `(0, 80, 0)` in a debug world; otherwise the generator's origin chunk (the
 /// noise spawn finder for noise settings with spawn targets, else chunk (0, 0)) and spawn
 /// height, then the 11×11 chunk spiral over generated chunks. `None` keeps the stored spawn,
@@ -1540,7 +1649,7 @@ pub fn choose_generator(
     seed: i64,
     generation_radius: u32,
 ) -> Arc<dyn ChunkGenerator> {
-    choose_generator_with_prefetched(stored, dimension, seed, generation_radius, None)
+    choose_generator_with_prefetched(stored, dimension, seed, generation_radius, None, None)
 }
 
 /// [`choose_generator`] with ring positions prefetched in the background from the
@@ -1548,12 +1657,17 @@ pub fn choose_generator(
 /// here installs them and joins them on first use instead of starting its own
 /// background searches. `None` (every caller but the fresh-world start) keeps the
 /// usual background start at build time.
+///
+/// With `ring_store` a noise generator reads the ring positions an earlier start stored
+/// there, and stores the ones it gets otherwise; either on the thread that first asks for
+/// them, which is the background thread for every world that already exists.
 fn choose_generator_with_prefetched(
     stored: &StoredGenerator,
     dimension: &'static DimensionType,
     seed: i64,
     generation_radius: u32,
     prefetched: Option<PrefetchedRings>,
+    ring_store: Option<Arc<dyn RingStore>>,
 ) -> Arc<dyn ChunkGenerator> {
     match stored {
         StoredGenerator::Flat(settings) => {
@@ -1578,9 +1692,18 @@ fn choose_generator_with_prefetched(
             settings,
             biome_source,
             generate_structures,
-        } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
+        } => match noise_generator(
+            seed,
+            settings.as_deref(),
+            biome_source,
+            dimension,
+            prefetched.as_ref().map(PrefetchedRings::biome_source),
+        ) {
             Ok(generator) => {
-                let has_prefetched = prefetched.is_some();
+                // Prefetched positions are joined where they are first needed: for a new
+                // world the spawn search, on the setup thread, which also stores them. A
+                // thread of its own for that would change what the start allocates.
+                let join_now = prefetched.is_none();
                 let generator = generator
                     .with_structures(*generate_structures)
                     .with_terrain_cache(terrain_cache_for_radius(generation_radius))
@@ -1589,8 +1712,12 @@ fn choose_generator_with_prefetched(
                     Some(prefetched) => generator.with_prefetched_rings(prefetched),
                     None => generator,
                 };
+                let generator = match ring_store {
+                    Some(store) => generator.with_ring_store(store),
+                    None => generator,
+                };
                 let generator = Arc::new(generator);
-                if !has_prefetched {
+                if join_now {
                     generator.start_rings_in_background();
                 }
                 generator
@@ -1685,20 +1812,45 @@ fn stored_biome_source(biome_source: &StoredBiomeSource) -> Result<BiomeSource, 
 }
 
 /// Vanilla's noise generator for a stored noise stem: its settings id and biome source in
-/// the level of `dimension`.
+/// the level of `dimension`. `built` is the stem's biome source when the caller has it
+/// already; otherwise it is built here.
 fn noise_generator(
     seed: i64,
     settings: Option<&str>,
     biome_source: &StoredBiomeSource,
     dimension: &'static DimensionType,
+    built: Option<&BiomeSource>,
 ) -> Result<NoiseChunkGenerator, String> {
     let settings = settings.ok_or("the noise settings are inline")?;
     let spec = GeneratorSpec {
         settings: settings.to_owned(),
-        biome_source: stored_biome_source(biome_source)?,
+        biome_source: match built {
+            Some(source) => source.clone(),
+            None => stored_biome_source(biome_source)?,
+        },
         dimension,
     };
-    NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())
+    let generator = NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())?;
+    #[cfg(test)]
+    BUILT_BIOMES.with_borrow_mut(|built| built.push(generator.biome_source().clone()));
+    Ok(generator)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes the next [`open_and_pregenerate`] on this thread end where a killed first
+    /// start would: the world created and its spawn not searched.
+    static STOP_BEFORE_SPAWN_SEARCH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The biome sources of the generators [`noise_generator`] built on this thread, in
+    /// order: it counts them, and the chosen generator is a trait object that does not
+    /// give its source out.
+    static BUILT_BIOMES: std::cell::RefCell<Vec<BiomeSource>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The default game mode a new world saves: spectator in a debug world (vanilla's
@@ -1760,22 +1912,29 @@ fn early_ring_prefetch(config: &LaunchConfig) -> Option<(StoredGenerator, Prefet
     Some((stored, prefetched))
 }
 
-/// The Y of the spawn block of a new world of `preset`: the surface at (0, 0) of the
-/// overworld its stored generator makes, or the debug world's fixed spawn height.
+/// The Y a new world of `preset` is created with, until the spawn search replaces it: the
+/// [`placeholder_spawn_y`] of the overworld its stored generator makes.
 fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static DimensionType) -> i32 {
     let stored = stored_overworld_generator(preset, seed);
+    placeholder_spawn_y(stored.as_ref(), seed, overworld)
+}
+
+/// The unsearched spawn height of an overworld with the `stored` generator: a flat
+/// overworld's spawn height, the debug world's fixed one, and for noise the official noise
+/// spawn height. A noise surface is not looked up: that would take a second generator and a
+/// terrain chunk for a value the search overwrites.
+fn placeholder_spawn_y(
+    stored: Option<&StoredGenerator>,
+    seed: i64,
+    overworld: &'static DimensionType,
+) -> i32 {
     match stored {
-        Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld, seed)
+        Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(flat, overworld, seed)
             .map_or_else(
                 |_| FlatGenerator::classic().spawn_height(overworld),
                 |(generator, _)| generator.spawn_height(overworld),
             ),
-        Some(StoredGenerator::Noise {
-            settings,
-            biome_source,
-            ..
-        }) => noise_generator(seed, settings.as_deref(), &biome_source, overworld)
-            .map_or(64, |generator| generator.surface_spawn_height(overworld)),
+        Some(StoredGenerator::Noise { .. }) => NOISE_SPAWN_HEIGHT,
         Some(StoredGenerator::Debug) => DebugGenerator::new().spawn_height(overworld),
         _ => FlatGenerator::classic().spawn_height(overworld),
     }
@@ -1944,6 +2103,77 @@ mod tests {
         setup.info
     }
 
+    /// The setup of a new world hands the ring file of its cache folder to the generator,
+    /// and the spawn search joins the prefetched positions and stores them: the file is
+    /// there before any game tick or player.
+    #[test]
+    fn a_new_world_stores_its_ring_positions_during_setup() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.mojang_cache = Some(cache.path().to_path_buf());
+        config.world.level_type = "minecraft:single_biome_surface".to_owned();
+        let early_rings = early_ring_prefetch(&config);
+        assert!(early_rings.is_some());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let setup = open_and_pregenerate(&config, Arc::new(DropCompletions), &cancel, early_rings)
+            .unwrap()
+            .unwrap();
+        let stored = cache.path().join("ring_positions.bin").is_file();
+        stop_storage(setup.storage.as_ref());
+        assert!(stored, "no ring file after the world setup");
+    }
+
+    /// A generator given prefetched positions starts no ring thread of its own (the thread
+    /// would hold a second reference to it); without them it starts one, which stores what
+    /// it finds with nothing generated.
+    #[test]
+    fn only_a_generator_without_prefetched_rings_starts_the_ring_thread() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn RingStore> = Arc::new(RingFile::in_cache(dir.path()));
+        let noise = |biome_source| StoredGenerator::Noise {
+            settings: Some("minecraft:overworld".to_owned()),
+            biome_source,
+            generate_structures: true,
+        };
+
+        // The multi-noise search takes long in a test build: a thread joining it would
+        // still be alive when the references are counted.
+        let preset = StoredBiomeSource::MultiNoise {
+            preset: Some("minecraft:overworld".to_owned()),
+        };
+        let biomes = stored_biome_source(&preset).unwrap();
+        let prefetched = prefetch_rings(1, "minecraft:overworld", biomes).unwrap();
+        let generator = choose_generator_with_prefetched(
+            &noise(preset),
+            overworld,
+            1,
+            0,
+            Some(prefetched),
+            Some(Arc::clone(&store)),
+        );
+        assert_eq!(
+            Arc::strong_count(&generator),
+            1,
+            "a ring thread was started"
+        );
+
+        let plains = StoredBiomeSource::Fixed {
+            biome: "minecraft:plains".to_owned(),
+        };
+        let _generator =
+            choose_generator_with_prefetched(&noise(plains), overworld, 1, 0, None, Some(store));
+        let file = dir.path().join("ring_positions.bin");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !file.is_file() {
+            assert!(Instant::now() < deadline, "no ring thread stored the file");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn a_new_world_takes_the_searched_spawn_and_keeps_it() {
         plank_mojang::testing::install_templates().expect("official server jar");
@@ -1963,6 +2193,498 @@ mod tests {
         let flat = tempfile::tempdir().unwrap();
         let flat = open_world_info(&super::tests::config(flat.path()));
         assert_eq!(flat.spawn.pos, BlockPos::new(0, -60, 0));
+    }
+
+    /// The seeds of [`SPAWNS`].
+    const SPAWN_SEEDS: [i64; 3] = [0, 1_234_567_890, -777];
+
+    /// The stored spawn of every preset for [`SPAWN_SEEDS`], the same in both versions,
+    /// recorded from the server that built a throwaway generator for the placeholder.
+    const SPAWNS: [(&str, [[i32; 3]; 3]); 7] = [
+        ("minecraft:normal", [[-32, 69, 0], [0, 71, 0], [0, 81, 16]]),
+        (
+            "minecraft:large_biomes",
+            [[-112, 73, -1040], [0, 125, 0], [0, 73, 0]],
+        ),
+        (
+            "minecraft:amplified",
+            [[-32, 72, 0], [11, 70, 15], [0, 90, 16]],
+        ),
+        (
+            "minecraft:single_biome_surface",
+            [[-32, 65, 0], [0, 64, 0], [0, 72, 16]],
+        ),
+        ("minecraft:flat", [[0, -60, 0]; 3]),
+        ("minecraft:flat_all_dimensions", [[0, 4, 0]; 3]),
+        ("minecraft:debug_all_block_states", [[0, 80, 0]; 3]),
+    ];
+
+    fn overrides_path(config: &LaunchConfig) -> std::path::PathBuf {
+        config
+            .world
+            .dir
+            .join("dimensions/minecraft/overworld/data/paper/level_overrides.dat")
+    }
+
+    /// The `initialized` flag and spawn of `level.dat` (`backup`: `level.dat_old`).
+    fn level_mark(config: &LaunchConfig, backup: bool) -> (bool, Vec<i32>) {
+        let name = if backup { "level.dat_old" } else { "level.dat" };
+        let root = plank_anvil::nbt_file::read_gzip_nbt(&config.world.dir.join(name))
+            .unwrap()
+            .unwrap();
+        let data = root.compound("Data").unwrap();
+        let pos = data.compound("spawn").and_then(|s| s.int_array("pos"));
+        (data.boolean("initialized").unwrap(), pos.unwrap().to_vec())
+    }
+
+    /// The same of the overworld's `paper/level_overrides`.
+    fn overrides_mark(config: &LaunchConfig) -> (bool, Vec<i32>) {
+        let root = plank_anvil::nbt_file::read_gzip_nbt(&overrides_path(config))
+            .unwrap()
+            .unwrap();
+        let data = root.compound("data").unwrap();
+        let pos = data.compound("spawn").and_then(|s| s.int_array("pos"));
+        (data.boolean("initialized").unwrap(), pos.unwrap().to_vec())
+    }
+
+    /// Sets the flag and spawn of one stored file, as a hand edit would.
+    macro_rules! set_mark {
+        ($path:expr, $section:literal, $initialized:expr, $pos:expr) => {{
+            let path = $path;
+            let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+                .unwrap()
+                .unwrap();
+            let data = root.compound_entry($section);
+            data.insert("initialized", $initialized);
+            data.compound_entry("spawn").insert("pos", $pos.to_vec());
+            let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }};
+    }
+
+    fn spawn_config(
+        dir: &Path,
+        version: plank_data::GameVersion,
+        level_type: &str,
+        seed: i64,
+    ) -> LaunchConfig {
+        let mut config = config(dir);
+        config.settings.game_version = version;
+        config.settings.seed = seed;
+        config.world.level_type = level_type.to_owned();
+        config
+    }
+
+    /// A first start that ends where a killed one would: before the spawn search.
+    fn stop_before_search(config: &LaunchConfig) {
+        STOP_BEFORE_SPAWN_SEARCH.set(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel, None);
+        assert!(setup.unwrap().is_none());
+    }
+
+    /// The spawn a finished start of a new world stores: in the values the server starts
+    /// with, in both stored files with the world marked initialised, and as a second start
+    /// reads it back.
+    fn stored_spawn(version: plank_data::GameVersion, level_type: &str, seed: i64) -> [i32; 3] {
+        plank_data::game_data::with_version(version, || {
+            let dir = tempfile::tempdir().unwrap();
+            let config = spawn_config(dir.path(), version, level_type, seed);
+            let created = open_world_info(&config);
+            assert!(created.created && created.initialized);
+            let pos = created.spawn.pos;
+            let stored = (true, vec![pos.x, pos.y, pos.z]);
+            assert_eq!(level_mark(&config, false), stored, "{level_type} {seed}");
+            assert_eq!(overrides_mark(&config), stored, "{level_type} {seed}");
+            let reopened = open_world_info(&config);
+            assert!(!reopened.created && reopened.initialized);
+            assert_eq!(reopened.spawn.pos, pos, "{level_type} {seed}");
+            [pos.x, pos.y, pos.z]
+        })
+    }
+
+    fn assert_stored_spawns(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let actual = SPAWNS.map(|(level_type, _)| {
+            let spawns = SPAWN_SEEDS.map(|seed| stored_spawn(version, level_type, seed));
+            (level_type, spawns)
+        });
+        assert_eq!(actual, SPAWNS);
+    }
+
+    #[test]
+    fn new_worlds_store_the_same_spawn_in_26_3() {
+        assert_stored_spawns(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn new_worlds_store_the_same_spawn_in_26_4() {
+        assert_stored_spawns(plank_data::GameVersion::V26_4);
+    }
+
+    /// A start killed before its spawn search: the next start searches and stores what an
+    /// undisturbed first start stores.
+    fn assert_resumed_spawns(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // Preset, index into SPAWN_SEEDS, placeholder height.
+        for (level_type, seed, placeholder) in [
+            ("minecraft:normal", 0, 64),
+            ("minecraft:normal", 1, 64),
+            ("minecraft:large_biomes", 2, 64),
+            ("minecraft:amplified", 2, 64),
+            ("minecraft:flat", 1, -60),
+            ("minecraft:debug_all_block_states", 1, 80),
+        ] {
+            let expected = SPAWNS.iter().find(|(id, _)| *id == level_type).unwrap().1[seed];
+            let seed = SPAWN_SEEDS[seed];
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let config = spawn_config(dir.path(), version, level_type, seed);
+                stop_before_search(&config);
+                let half_made = (false, vec![0, placeholder, 0]);
+                assert_eq!(level_mark(&config, false), half_made, "{level_type} {seed}");
+                assert_eq!(overrides_mark(&config), half_made, "{level_type} {seed}");
+                // An existing world: no ring prefetch from the launch settings.
+                assert!(early_ring_prefetch(&config).is_none());
+
+                let resumed = open_world_info(&config);
+                assert!(!resumed.created && resumed.initialized);
+                let pos = resumed.spawn.pos;
+                assert_eq!([pos.x, pos.y, pos.z], expected, "{level_type} {seed}");
+                let found = (true, expected.to_vec());
+                assert_eq!(level_mark(&config, false), found);
+                assert_eq!(overrides_mark(&config), found);
+                assert_eq!(level_mark(&config, true), half_made);
+            });
+        }
+    }
+
+    #[test]
+    fn a_killed_first_start_finds_the_same_spawn_later_in_26_3() {
+        assert_resumed_spawns(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn a_killed_first_start_finds_the_same_spawn_later_in_26_4() {
+        assert_resumed_spawns(plank_data::GameVersion::V26_4);
+    }
+
+    /// The ring file of the cache folder `cache`, once it is there: a background thread
+    /// may still be writing it.
+    fn ring_file_of(cache: &Path) -> Vec<u8> {
+        let file = cache.join("ring_positions.bin");
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !file.is_file() {
+            assert!(Instant::now() < deadline, "no ring file in {cache:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::read(file).unwrap()
+    }
+
+    /// A first start killed before the spawn search is followed by the start of an existing
+    /// world: no prefetch, the ring thread searches or reads the stored file, and the spawn
+    /// search runs beside it. With and without a stored file, spawn and ring positions are
+    /// those of an undisturbed first start.
+    fn assert_resumed_rings(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let seed = SPAWN_SEEDS[1];
+        let expected = SPAWNS[0].1[1];
+        assert_eq!(SPAWNS[0].0, "minecraft:normal");
+        plank_data::game_data::with_version(version, || {
+            // Every start gets its own cache folder, so no thread of an earlier one writes
+            // into it.
+            let caches: [tempfile::TempDir; 4] =
+                std::array::from_fn(|_| tempfile::tempdir().unwrap());
+            let config_in = |dir: &Path, cache: &tempfile::TempDir| {
+                let mut config = spawn_config(dir, version, "minecraft:normal", seed);
+                config.mojang_cache = Some(cache.path().to_path_buf());
+                config
+            };
+
+            let undisturbed = tempfile::tempdir().unwrap();
+            let config = config_in(undisturbed.path(), &caches[0]);
+            let early_rings = early_ring_prefetch(&config);
+            assert!(early_rings.is_some());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let setup =
+                open_and_pregenerate(&config, Arc::new(DropCompletions), &cancel, early_rings)
+                    .unwrap()
+                    .unwrap();
+            stop_storage(setup.storage.as_ref());
+            let pos = setup.info.spawn.pos;
+            assert_eq!([pos.x, pos.y, pos.z], expected);
+            let rings = ring_file_of(caches[0].path());
+
+            for stored in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                stop_before_search(&config_in(dir.path(), &caches[1]));
+                let cache = &caches[if stored { 3 } else { 2 }];
+                if stored {
+                    std::fs::write(cache.path().join("ring_positions.bin"), &rings).unwrap();
+                }
+                let config = config_in(dir.path(), cache);
+                assert!(early_ring_prefetch(&config).is_none());
+                let resumed = open_world_info(&config);
+                assert!(!resumed.created && resumed.initialized);
+                let pos = resumed.spawn.pos;
+                assert_eq!([pos.x, pos.y, pos.z], expected, "stored file: {stored}");
+                assert_eq!(ring_file_of(cache.path()), rings, "stored file: {stored}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_killed_first_start_finds_the_same_rings_later_in_26_3() {
+        assert_resumed_rings(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn a_killed_first_start_finds_the_same_rings_later_in_26_4() {
+        assert_resumed_rings(plank_data::GameVersion::V26_4);
+    }
+
+    #[test]
+    fn only_an_uninitialized_world_with_an_unsearched_spawn_is_searched() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let config = spawn_config(dir.path(), version, "minecraft:flat", 1);
+                open_world_info(&config);
+                let start = |initialized: bool, pos: [i32; 3]| {
+                    set_mark!(config.world.dir.join("level.dat"), "Data", initialized, pos);
+                    set_mark!(overrides_path(&config), "data", initialized, pos);
+                    let spawn = open_world_info(&config).spawn.pos;
+                    ([spawn.x, spawn.y, spawn.z], overrides_mark(&config))
+                };
+                let kept = |initialized: bool, pos: [i32; 3]| (pos, (initialized, pos.to_vec()));
+                let searched = ([0, -60, 0], (true, vec![0, -60, 0]));
+
+                // Initialised: whatever the spawn.
+                assert_eq!(start(true, [5, 90, 5]), kept(true, [5, 90, 5]));
+                assert_eq!(start(true, [0, 0, 0]), kept(true, [0, 0, 0]));
+                // Not initialised, but a spawn that may be in use (the official server
+                // would search these again; Plank never moves them).
+                for by_hand in [[5, -60, 0], [0, -60, 5], [0, 90, 0]] {
+                    assert_eq!(start(false, by_hand), kept(false, by_hand));
+                }
+                // Not initialised and unsearched: as the official server and Paper write
+                // it, and as Plank does.
+                assert_eq!(start(false, [0, 0, 0]), searched);
+                assert_eq!(start(false, [0, -60, 0]), searched);
+            });
+        }
+    }
+
+    /// Turns a world this test created into a vanilla-layout one: the generator settings at
+    /// the root, no Paper data, and `level.dat` with the given spawn and flag.
+    fn make_vanilla(config: &LaunchConfig, dimension: &str, pos: [i32; 3], initialized: bool) {
+        let world = &config.world.dir;
+        let settings = "data/minecraft/world_gen_settings.dat";
+        std::fs::create_dir_all(world.join("data/minecraft")).unwrap();
+        std::fs::copy(
+            world.join("dimensions/minecraft/overworld").join(settings),
+            world.join(settings),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(world.join("dimensions")).unwrap();
+        let path = world.join("level.dat");
+        let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+            .unwrap()
+            .unwrap();
+        let data = root.compound_entry("Data");
+        // A vanilla world has no key of Paper's; a created Plank world does.
+        data.remove("paperSpawnDimension");
+        data.insert("initialized", initialized);
+        let spawn = data.compound_entry("spawn");
+        spawn.insert("dimension", dimension);
+        spawn.insert("pos", pos.to_vec());
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+
+    /// Runs `check` on a new flat world folder turned into a vanilla-layout one, in both
+    /// versions.
+    fn with_vanilla_world(
+        dimension: &str,
+        pos: [i32; 3],
+        initialized: bool,
+        check: impl Fn(&LaunchConfig),
+    ) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let config = spawn_config(dir.path(), version, "minecraft:flat", 1);
+                stop_before_search(&config);
+                make_vanilla(&config, dimension, pos, initialized);
+                check(&config);
+            });
+        }
+    }
+
+    /// Official server and Paper: the server spawn stays in the nether or the end (Paper
+    /// searches the other levels' own spawns, which leaves the server spawn alone). Plank
+    /// searches nothing.
+    ///
+    /// Only the coordinates and the flag are pinned: the level Plank reads for such a spawn
+    /// is a separate, known fault of the import.
+    #[test]
+    fn an_imported_world_with_a_spawn_outside_the_overworld_keeps_it() {
+        for dimension in ["minecraft:the_nether", "minecraft:the_end"] {
+            // The second position is also the value an unsearched flat world holds.
+            for pos in [[10, 70, 10], [0, -60, 0]] {
+                with_vanilla_world(dimension, pos, true, |config| {
+                    for _ in 0..2 {
+                        let spawn = open_world_info(config).spawn.pos;
+                        assert_eq!([spawn.x, spawn.y, spawn.z], pos, "{dimension}");
+                        assert!(!overrides_mark(config).0, "{dimension}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// Starts a server on `config`, runs one console command and stops it.
+    fn run_server_command(mut config: LaunchConfig, command: &str) {
+        let dir = config.admin_dir.clone().unwrap();
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        // `launch` takes the game version from `plank.toml`'s settings.
+        config.plank.world.game_version = config.settings.game_version;
+        config.rcon = Some(RconSettings {
+            bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            password: "pw".to_owned(),
+        });
+        let running = launch(config).expect("launch");
+        let addr = running.rcon_addr().expect("RCON runs");
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        rcon_request(&mut stream, 1, 3, "pw");
+        rcon_request(&mut stream, 2, 2, command);
+        running.shutdown();
+    }
+
+    /// An imported world whose administrator moves the spawn to the overworld before the
+    /// second start; the console's own level is the spawn's, so the command names the
+    /// overworld. The save marks the overworld initialised: Paper would otherwise search it
+    /// when it opens the world and replace the place just set.
+    /// One version per test: a launched server fixes the process's game version.
+    fn assert_setworldspawn_is_kept(version: plank_data::GameVersion) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for admin in [[100, 80, 100], [0, 80, 0]] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let fresh = || spawn_config(dir.path(), version, "minecraft:flat", 1);
+                let config = fresh();
+                stop_before_search(&config);
+                make_vanilla(&config, "minecraft:the_nether", [10, 70, 10], true);
+                let [x, y, z] = admin;
+                let command =
+                    format!("execute in minecraft:overworld run setworldspawn {x} {y} {z}");
+                run_server_command(fresh(), &command);
+                assert_eq!(overrides_mark(&config), (true, admin.to_vec()));
+
+                let spawn = open_world_info(&config).spawn.pos;
+                assert_eq!([spawn.x, spawn.y, spawn.z], admin);
+                assert_eq!(overrides_mark(&config), (true, admin.to_vec()));
+            });
+        }
+    }
+
+    #[test]
+    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start_in_26_3() {
+        assert_setworldspawn_is_kept(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start_in_26_4() {
+        assert_setworldspawn_is_kept(plank_data::GameVersion::V26_4);
+    }
+
+    /// A world that arrives not initialised but with a real spawn. The official server and
+    /// Paper search it again and replace the spawn; Plank keeps it.
+    #[test]
+    fn an_uninitialized_world_with_a_real_spawn_keeps_it() {
+        with_vanilla_world("minecraft:overworld", [200, 70, -30], false, |config| {
+            let spawn = open_world_info(config).spawn.pos;
+            assert_eq!(spawn, BlockPos::new(200, 70, -30));
+            assert_eq!(overrides_mark(config), (false, vec![200, 70, -30]));
+        });
+    }
+
+    /// A first start of the official server or Paper that never finished: `(0, 0, 0)` and
+    /// false. All three search.
+    #[test]
+    fn a_half_made_vanilla_or_paper_world_is_searched() {
+        with_vanilla_world("minecraft:overworld", [0, 0, 0], false, |config| {
+            let spawn = open_world_info(config).spawn.pos;
+            assert_eq!(spawn, BlockPos::new(0, -60, 0));
+            assert_eq!(overrides_mark(config), (true, vec![0, -60, 0]));
+        });
+    }
+
+    #[test]
+    fn a_world_that_cannot_be_searched_keeps_its_spawn_and_its_mark() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let config = spawn_config(
+            dir.path(),
+            plank_data::GameVersion::default(),
+            "minecraft:flat",
+            1,
+        );
+        stop_before_search(&config);
+        let settings = config
+            .world
+            .dir
+            .join("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat");
+        let mut root = plank_anvil::nbt_file::read_gzip_nbt(&settings)
+            .unwrap()
+            .unwrap();
+        root.compound_entry("data")
+            .compound_entry("dimensions")
+            .compound_entry("minecraft:overworld")
+            .compound_entry("generator")
+            .insert("type", "example:unknown");
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+        std::fs::write(&settings, bytes).unwrap();
+        let by_hand = [5, 90, 5];
+        set_mark!(config.world.dir.join("level.dat"), "Data", false, by_hand);
+        set_mark!(overrides_path(&config), "data", false, by_hand);
+
+        let info = open_world_info(&config);
+        assert!(!info.initialized);
+        assert_eq!(info.spawn.pos, BlockPos::new(5, 90, 5));
+        assert_eq!(overrides_mark(&config), (false, by_hand.to_vec()));
+        assert_eq!(level_mark(&config, false), (false, by_hand.to_vec()));
+    }
+
+    /// A new noise world builds one generator per dimension and none for the placeholder.
+    #[test]
+    fn a_new_noise_world_builds_no_second_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for level_type in [
+            "minecraft:normal",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:single_biome_surface",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = config(dir.path());
+            config.world.level_type = level_type.to_owned();
+            BUILT_BIOMES.take();
+            open_world_info(&config);
+            // The overworld, the nether and the end.
+            assert_eq!(BUILT_BIOMES.take().len(), 3, "{level_type}");
+        }
     }
 
     #[test]
@@ -2392,7 +3114,7 @@ mod tests {
             "[light]\nchunks-per-tick = 8\nwrite-trusted = false\n",
         )
         .unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert_eq!(
             config.settings.light,
             LightSettings {
@@ -2419,7 +3141,7 @@ permissions-level = 1
 ",
         )
         .unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert_eq!(config.settings.max_block_ticks, 9);
         assert_eq!(config.settings.max_fluid_ticks, 2);
         assert_eq!(config.settings.command_block_permissions_level, 1);
@@ -2499,7 +3221,7 @@ permissions-level = 1
              discovery-url = \"https://example.invalid/discovery\"\n",
         )
         .unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.plank.proxies.velocity.enabled);
         assert_eq!(config.plank.proxies.velocity.secret, "file-secret");
         assert_eq!(
@@ -2512,7 +3234,7 @@ permissions-level = 1
             "[proxies.velocity]\nsurprise = true\n",
         )
         .unwrap();
-        assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
+        assert!(LaunchConfig::load_with_env(dir.path(), None, |_| None).is_err());
     }
 
     /// A PNG header: the signature, an IHDR chunk whose length field is `length` (13 in a
@@ -2532,26 +3254,26 @@ permissions-level = 1
     fn only_a_64x64_icon_is_used_and_the_world_icon_is_the_fallback() {
         let dir = tempfile::tempdir().unwrap();
         // Neither file: no icon.
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
         // The world's icon.png is the fallback; a wrong size is refused.
         std::fs::create_dir_all(dir.path().join("world")).unwrap();
         std::fs::write(dir.path().join("world/icon.png"), png_header(13, 32, 32)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(
             config.settings.favicon.is_none(),
             "32x32 is not a server icon"
         );
         std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some(), "the world icon is used");
         // server-icon.png wins over the world icon.
         std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some());
         // A malformed server icon is refused, with no fallback to the world icon.
         std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
         // The dimension reader itself.
         assert_eq!(png_info(&png_header(13, 64, 64)), Ok((64, 64)));
@@ -2563,7 +3285,7 @@ permissions-level = 1
         let dir = tempfile::tempdir().unwrap();
         // 64x64, but the IHDR chunk declares 12 payload bytes instead of the required 13.
         std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(
             config.settings.favicon.is_none(),
             "the official parser refuses a 12-byte IHDR"
@@ -2574,13 +3296,13 @@ permissions-level = 1
     fn only_a_64x64_png_is_advertised() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some());
         std::fs::write(dir.path().join("server-icon.png"), png_header(13, 32, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none(), "32x64 is not an icon");
         std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
     }
 
@@ -2589,11 +3311,11 @@ permissions-level = 1
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("world")).unwrap();
         std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_some(), "the world icon is used");
         // A bad server-icon.png is refused; it does not fall back to the world icon.
         std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
-        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), None, |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
     }
 
@@ -3013,8 +3735,101 @@ permissions-level = 1
         }
     }
 
+    /// A prefetch for the world just created hands its biome source to the generator;
+    /// for any other world it is dropped and the generator builds its own. Positions and
+    /// biomes are the same both ways.
     #[test]
-    fn new_world_spawn_heights_follow_the_preset() {
+    fn the_prefetched_biome_source_is_used_only_for_the_world_it_was_computed_for() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        cfg.settings.seed = 42;
+        let (stored, prefetched) = early_ring_prefetch(&cfg).expect("fresh noise world");
+        let StoredGenerator::Noise {
+            settings,
+            biome_source,
+            generate_structures,
+        } = &stored
+        else {
+            panic!("not a noise generator: {stored:?}");
+        };
+        let other = StoredGenerator::Noise {
+            settings: Some("minecraft:large_biomes".to_owned()),
+            biome_source: biome_source.clone(),
+            generate_structures: *generate_structures,
+        };
+        assert!(!computed_for(&stored, false, &stored));
+        assert!(!computed_for(&stored, true, &other));
+        assert!(computed_for(&stored, true, &stored));
+
+        let build = |built: Option<&BiomeSource>| {
+            noise_generator(42, settings.as_deref(), biome_source, overworld(), built)
+                .expect("a noise generator")
+                .with_structures(true)
+        };
+        let shared =
+            build(Some(prefetched.biome_source())).with_prefetched_rings(prefetched.clone());
+        let own = build(None);
+        assert!(
+            shared
+                .biome_source()
+                .shares_tables_with(prefetched.biome_source())
+        );
+        assert!(
+            !own.biome_source()
+                .shares_tables_with(prefetched.biome_source())
+        );
+
+        let observed = |generator: &NoiseChunkGenerator| {
+            let env = generator.structure_env();
+            let rings: Vec<_> = env
+                .registry
+                .sets()
+                .iter()
+                .filter_map(|set| generator.structure_starts().rings().positions(&env, set))
+                .map(|rings| rings.positions().to_vec())
+                .collect();
+            let router = env.router.expect("a noise router");
+            let BiomeSource::MultiNoise(source) = env.biomes else {
+                panic!("not a multi-noise source");
+            };
+            let biomes: Vec<_> = (-8..8)
+                .flat_map(|x| (-8..8).map(move |z| (x * 97, z * 89)))
+                .map(|(x, z)| source.biome_at(router, x, 16, z))
+                .collect();
+            assert!(!rings.is_empty(), "no ring set");
+            (rings, biomes)
+        };
+        assert_eq!(observed(&shared), observed(&own));
+    }
+
+    /// The generator chosen for a fresh world holds the prefetch's biome tables, not a
+    /// second copy of them.
+    #[test]
+    fn the_chosen_generator_shares_the_prefetch_biome_tables() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        let (stored, prefetched) = early_ring_prefetch(&cfg).expect("fresh noise world");
+        let source = prefetched.biome_source().clone();
+        BUILT_BIOMES.take();
+        let store: Arc<dyn RingStore> = Arc::new(RingFile::in_cache(dir.path()));
+        choose_generator_with_prefetched(
+            &stored,
+            overworld(),
+            cfg.settings.seed,
+            0,
+            Some(prefetched),
+            Some(store),
+        );
+        let chosen = BUILT_BIOMES.take().pop().expect("a noise generator");
+        assert!(chosen.shares_tables_with(&source));
+    }
+
+    #[test]
+    fn new_world_placeholder_heights_follow_the_preset() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         assert_eq!(new_world_spawn_y(&WorldPreset::Debug, 0, overworld), 80);
@@ -3027,6 +3842,7 @@ permissions-level = 1
             new_world_spawn_y(&WorldPreset::FlatAllDimensions, 0, overworld),
             4
         );
+        // Noise presets no longer compute a surface height: the spawn search stores it.
         for preset in [
             WorldPreset::Normal,
             WorldPreset::Amplified,
@@ -3034,7 +3850,7 @@ permissions-level = 1
             WorldPreset::SingleBiomeSurface,
         ] {
             let y = new_world_spawn_y(&preset, 1_234_567_890, overworld);
-            assert!((-64..320).contains(&y), "{preset:?}: {y}");
+            assert_eq!(y, 64, "{preset:?}");
         }
     }
 

@@ -118,6 +118,16 @@ pub enum WorldEvent {
         /// Event parameter.
         b1: u8,
     },
+    /// The progress of a raid's boss bar, changed outside the raid tick (a raider joined, was
+    /// hurt or died), to the players that see the bar.
+    RaidBarProgress {
+        /// The bar's UUID.
+        bar: u128,
+        /// The players tracking it.
+        players: Vec<u128>,
+        /// The new progress.
+        progress: f32,
+    },
     /// `block_destruction` to every other player within 32 blocks (`destroyBlockProgress`).
     BlockDestruction {
         /// Entity id of the digging player (who does not receive it).
@@ -143,7 +153,7 @@ pub enum WorldEvent {
         breaker: Option<i32>,
     },
     /// An item entity to spawn, exactly at `pos` (the emitter applies its own offsets, e.g.
-    /// `entity::item::container_scatter` for container contents). Not subject to the
+    /// `loot::drops::scatter` for container contents). Not subject to the
     /// `block_drops` game rule.
     SpawnItem {
         /// Position (the bottom centre of the item's box).
@@ -160,6 +170,11 @@ pub enum WorldEvent {
         /// UUID of the only player who may pick it up (`Owner`, vanilla `setTarget`), e.g.
         /// the `/give` remainder.
         owner: Option<u128>,
+        /// The spawner draws the item constructor's random motion from the entity random,
+        /// also when `motion` replaces it: the constructor nearly every source uses draws
+        /// it. `true` only when the source took the motion into the constructor
+        /// (`Block.popResourceFromFace`) or drew it itself (a player's drop).
+        motion_drawn: bool,
     },
     /// Experience worth `amount` to award at `pos` once the item spawns queued before it are
     /// done (`Block.popExperience`, a broken furnace's `RecipesUsed`; M10 D16, S6): the

@@ -35,9 +35,9 @@ use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
-    ChangeDifficulty, GameEvent, InitializeBorder, PostEffects, RemoveEntities, Respawn,
-    SetChunkCacheCenter, SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance,
-    UpdateAttributes, game_event,
+    ChangeDifficulty, GameEvent, InitializeBorder, RemoveEntities, Respawn, SetChunkCacheCenter,
+    SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance, UpdateAttributes,
+    game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, Vec3};
@@ -205,6 +205,8 @@ pub(crate) enum QueuedLevelWork {
     Respawn(ConnectionId),
     /// A [`ServerState::award_player_kill`] for a killer in another level.
     PlayerKill(Box<super::death::PlayerKill>),
+    /// A [`ServerState::teleport_spectators`] of a level's watchers.
+    Spectators(LevelId, i32, LevelTransition),
 }
 
 impl ServerState {
@@ -335,6 +337,9 @@ impl ServerState {
             );
             self.nether_travel_triggers(connection, from, to);
         }
+        if let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) {
+            self.teleport_spectators(old_level, entity_id, transition);
+        }
         LevelChange::Moved
     }
 
@@ -439,17 +444,19 @@ impl ServerState {
                 player.send_abilities();
                 player.send_level_info(&s.settings, &s.world);
                 player.send_all_player_info_after_teleport(&s.world);
+                // The entity is the same in the new level: its shift flag goes with it.
+                let shift = s.tracking.is_holding_shift(connection);
                 s.tracking.add_player(player, &s.players);
+                if shift {
+                    s.tracking.set_shift_key(connection, true);
+                }
                 player.take_moved_chunk();
                 player.ticket_chunk()
             },
         );
         self.resend_player_effects(connection);
         if let Some(player) = self.players.get_mut(&connection) {
-            // `sendPostEffects`: none.
-            player.send(&PostEffects {
-                effects: Vec::new(),
-            });
+            player.send_post_effects();
             if transition.after.plays_sound() {
                 player.send(&portal_sound());
             }
@@ -549,6 +556,9 @@ impl ServerState {
                         self.change_level(connection, transition);
                     }
                     QueuedLevelWork::Respawn(connection) => self.respawn_player(connection),
+                    QueuedLevelWork::Spectators(old_level, target, transition) => {
+                        self.teleport_spectators(old_level, target, transition);
+                    }
                     QueuedLevelWork::PlayerKill(kill) => {
                         if let Some(level) = self.player_level(kill.killer) {
                             self.in_level(level, false, |state| state.award_player_kill(*kill));

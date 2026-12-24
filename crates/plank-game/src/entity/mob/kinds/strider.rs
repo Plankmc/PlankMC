@@ -28,7 +28,7 @@
 //! -24000); else the ageable group of chance 0.5.
 //!
 //! Out of scope (M11d): riding by a player, the saddle's equip interaction and the steering
-//! boost. Known difference: the step sound's cadence (`nextStep`) is the shared one.
+//! boost.
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;

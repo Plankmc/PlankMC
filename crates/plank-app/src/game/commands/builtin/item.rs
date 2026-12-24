@@ -803,6 +803,7 @@ fn entity_stack(entity: &mut Entity, id: i32) -> Option<ItemStack> {
             _ => None,
         },
         EntityKind::Mob(mob) => mob_stack(mob, id),
+        EntityKind::Display(display) => display.item().filter(|_| id == 0).cloned(),
         _ => None,
     }
 }
@@ -835,6 +836,7 @@ fn set_entity_stack(entity: &mut Entity, id: i32, stack: ItemStack) -> bool {
             _ => false,
         },
         EntityKind::Mob(mob) => set_mob_stack(mob, id, stack),
+        EntityKind::Display(display) => id == 0 && display.set_item(&mut entity.base, stack),
         _ => false,
     }
 }
@@ -985,7 +987,9 @@ fn write_slots(
                 .get_mut(&connection)
                 .map_or_default(crate::game::player::Player::take_advancement_messages);
             for message in messages {
-                crate::game::chat::broadcast_advancement(&mut state.players, message);
+                let board = &state.scoreboard.board;
+                let message = crate::game::scoreboard::with_team_name(board, message);
+                crate::game::chat::broadcast_advancement(state, message);
             }
             Ok(count)
         }
@@ -1050,7 +1054,9 @@ pub(super) fn broadcast_player_changes(
         .get_mut(&connection)
         .map_or_default(crate::game::player::Player::take_advancement_messages);
     for message in messages {
-        crate::game::chat::broadcast_advancement(&mut state.players, message);
+        let board = &state.scoreboard.board;
+        let message = crate::game::scoreboard::with_team_name(board, message);
+        crate::game::chat::broadcast_advancement(state, message);
     }
 }
 

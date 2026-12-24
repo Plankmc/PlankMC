@@ -409,8 +409,10 @@ use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer, TickSetup};
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, runtime, setup, shape_only,
+    ALPHA, Lab, Style, differential, differential_with, mask, runtime, setup, shape_only,
+    without_pickup,
 };
+use plank_testkit::comparison_rules::sound_shape;
 
 const BRAVO: &str = "Bravo";
 
@@ -453,20 +455,9 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
 
 /// A line of a vehicle trace: sounds lose their drawn pitch, spawns their drawn position.
 fn vehicle_line_raw(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
-    // Plank does not resend the furnace cart's default synched value Paper sends (the TK
-    // default-elision pin).
-    if l.starts_with("entity_data ") && l.ends_with(" [13=true]") {
-        return None;
-    }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    let l = &without_pickup(l)?;
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("add_entity ") {
         return Some(mask(l, " at (", ") data"));

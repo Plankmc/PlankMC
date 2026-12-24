@@ -556,24 +556,32 @@ fn pearl_damage_5_sound_order_s6() {
     assert!(matches!(events[1], EntityEvent::Removed { id: i, .. } if i == id));
 }
 
-/// Paper's `ServerPlayer.teleport` refuses a sleeping player: its pearl just goes.
+/// A sleeping owner is not teleported: its pearl just goes, on both versions (measured on
+/// the Paper 26.3 and 26.4 servers).
 #[test]
 fn pearl_of_a_sleeping_owner_does_nothing() {
-    let (mut world, id) = pearl_scene();
-    let mut port = recording(&world);
-    port.inner.set_sleeping(
-        5,
-        Some(crate::entity::players::SleepInfo {
-            pos: BlockPos::new(-3, 64, -3),
-            timer: 0,
-        }),
-    );
-    let (events, _) = run_until_gone(&mut world, &mut port, id, 40);
-    assert!(port.log.is_empty(), "{:?}", port.log);
-    assert!(
-        matches!(events.as_slice(), [EntityEvent::Removed { .. }]),
-        "{events:?}"
-    );
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut world, id) = pearl_scene();
+            let mut port = recording(&world);
+            port.inner.set_sleeping(
+                5,
+                Some(crate::entity::players::SleepInfo {
+                    pos: BlockPos::new(-3, 64, -3),
+                    timer: 0,
+                }),
+            );
+            let (events, _) = run_until_gone(&mut world, &mut port, id, 40);
+            assert!(port.log.is_empty(), "{version:?}: {:?}", port.log);
+            assert!(
+                matches!(events.as_slice(), [EntityEvent::Removed { .. }]),
+                "{version:?}: {events:?}"
+            );
+        });
+    }
 }
 
 /// B21: a pearl whose owner is a dead player vanishes with `ender_pearls_vanish_on_death`;

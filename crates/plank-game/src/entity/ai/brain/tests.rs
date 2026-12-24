@@ -760,7 +760,7 @@ fn brain_nbt_read_failures_leave_the_brain_unchanged() {
             )
             .with(
                 "minecraft:sniffer_explored_positions",
-                entry(Tag::Compound(Compound::new())),
+                entry(Tag::List(Vec::new())),
             ),
     );
     assert!(ok);
@@ -785,4 +785,54 @@ fn schedule_update_waits_more_than_twenty_ticks() {
     brain.update_activity_from_schedule(121, 0);
     assert_eq!(brain.last_schedule_update, 121);
     assert!(brain.is_active(Activity::Idle));
+}
+
+/// A sniffer's explored positions and a breeze's jump target come back from a chunk load
+/// as they were saved (`Codec.list(GlobalPos.CODEC)`, `BlockPos.CODEC`).
+#[test]
+fn position_memories_survive_a_save_and_load() {
+    use crate::entity::nbt::{self as entity_nbt, Decoded};
+    let global = |x: i32| {
+        Tag::Compound(
+            Compound::new()
+                .with("dimension", Tag::String("minecraft:overworld".to_owned()))
+                .with("pos", Tag::IntArray(vec![x, 64, -x])),
+        )
+    };
+    for (id, key, value) in [
+        (
+            "minecraft:sniffer",
+            "minecraft:sniffer_explored_positions",
+            Tag::List(vec![global(7), global(3)]),
+        ),
+        (
+            "minecraft:breeze",
+            "minecraft:breeze_jump_target",
+            Tag::IntArray(vec![4, 70, -9]),
+        ),
+    ] {
+        let memory = Compound::new().with("value", value.clone());
+        let stored = Compound::new()
+            .with("id", id)
+            .with(
+                "Pos",
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            )
+            .with(
+                "Brain",
+                Compound::new().with("memories", Compound::new().with(key, memory)),
+            );
+        let Decoded::Record(entity) = entity_nbt::decode(&stored) else {
+            panic!("{id} decodes into a record");
+        };
+        let saved = entity_nbt::encode(&entity).unwrap();
+        let memories = saved.compound("Brain").and_then(|b| b.compound("memories"));
+        assert_eq!(
+            memories
+                .and_then(|m| m.compound(key))
+                .and_then(|m| m.get("value")),
+            Some(&value),
+            "{id}: {saved:?}"
+        );
+    }
 }

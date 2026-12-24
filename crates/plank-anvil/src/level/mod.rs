@@ -51,7 +51,7 @@ use crate::nbt_file;
 
 use saved_data::{
     CHUNK_TICKETS, CUSTOM_BOSS_EVENTS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES,
-    LEVEL_OVERRIDES, MAPS_INDEX, METADATA, RAIDS, RANDOM_SEQUENCES, SCOREBOARD, STOPWATCHES,
+    LEVEL_OVERRIDES, MAPS, MAPS_INDEX, METADATA, RAIDS, RANDOM_SEQUENCES, SCOREBOARD, STOPWATCHES,
     SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
@@ -73,6 +73,9 @@ pub(crate) struct LevelDocuments {
     level_name: String,
     /// The whole `level.dat` root (`{Data: {...}}`).
     level_dat: Compound,
+    /// The world spawn as read, then as the last save carried it: tells a changed spawn
+    /// from one that only comes back with the autosave.
+    spawn: SpawnPoint,
     /// The overworld's `world_clocks` document and where it lives.
     world_clocks: Option<Compound>,
     world_clocks_path: PathBuf,
@@ -157,7 +160,7 @@ impl CommandStorageDocuments {
             if !path.exists() {
                 continue;
             }
-            let (document, _) = GlobalDocument::read_at(path, COMMAND_STORAGE);
+            let (document, _) = GlobalDocument::read_at(path, COMMAND_STORAGE)?;
             documents.insert(namespace, document);
         }
         Ok(Self { documents })
@@ -249,22 +252,19 @@ impl GlobalDocument {
     /// Reads the root saved data `id` into a document and returns the stored `data`.
     fn read(paths: &WorldPaths, id: &'static str) -> Result<(Self, Option<Compound>), OpenError> {
         let path = saved_data::data_file(paths, DataScope::Root, id)?;
-        Ok(Self::read_at(path, id))
+        Self::read_at(path, id)
     }
 
     /// Reads the saved data at `path`, gated and logged as `id`.
-    fn read_at(path: PathBuf, id: &'static str) -> (Self, Option<Compound>) {
-        let found = SavedDoc::read(&path, id);
-        found.warn_if_ignored(&path);
+    fn read_at(path: PathBuf, id: &'static str) -> Result<(Self, Option<Compound>), OpenError> {
+        let found = SavedDoc::load(&path, id)?;
         let stored = found.data().cloned();
-        (
-            Self {
-                document: writable(found),
-                path,
-                saved: false,
-            },
-            stored,
-        )
+        let document = Self {
+            document: writable(found),
+            path,
+            saved: false,
+        };
+        Ok((document, stored))
     }
 
     /// Merges a save's compound, when it carries one.
@@ -311,8 +311,7 @@ impl RaidsDocument {
                 dimension
             }
         };
-        let found = SavedDoc::read(&path, RAIDS);
-        found.warn_if_ignored(&path);
+        let found = SavedDoc::load(&path, RAIDS)?;
         let stored = found.data().cloned();
         let document = Self {
             document: writable(found),
@@ -530,21 +529,19 @@ impl MapsDocument {
         }
         stored.sort_by_key(|(id, _)| *id);
         let last_id_path = saved_data::data_file(paths, DataScope::Root, MAPS_INDEX)?;
-        let found = SavedDoc::read(&last_id_path, MAPS_INDEX);
+        let found = SavedDoc::load(&last_id_path, MAPS_INDEX)?;
         let (last_id, last_map_id) = if found == SavedDoc::Absent {
             // An older build kept the counter in the overworld's own folder.
             let legacy_path =
                 saved_data::data_file(paths, DataScope::Dimension(LevelId::OVERWORLD), MAPS_INDEX)?;
-            let legacy = SavedDoc::read(&legacy_path, MAPS_INDEX);
-            legacy.warn_if_ignored(&legacy_path);
+            let legacy = SavedDoc::load(&legacy_path, MAPS_INDEX)?;
             let last = legacy
                 .data()
                 .and_then(|data| data.int("map"))
                 .unwrap_or(highest);
             (writable(legacy), last)
         } else {
-            found.warn_if_ignored(&last_id_path);
-            // A refused counter falls back to the highest stored map id so a new map never
+            // An unusable counter falls back to the highest stored map id so a new map never
             // overwrites an existing file.
             let last = found
                 .data()
@@ -601,8 +598,7 @@ impl MapsDocument {
             if skip_existing && documents.contains_key(&id) {
                 continue;
             }
-            let found = SavedDoc::read(&path, "minecraft:maps");
-            found.warn_if_ignored(&path);
+            let found = SavedDoc::load(&path, MAPS)?;
             if let Some(data) = found.data() {
                 stored.push((id, data.clone()));
             }
@@ -674,8 +670,7 @@ impl TicketsDocument {
         level: LevelId,
     ) -> Result<(Self, Vec<StoredPortalTicket>, Vec<ChunkPos>), OpenError> {
         let path = saved_data::data_file(paths, DataScope::Dimension(level), CHUNK_TICKETS)?;
-        let found = SavedDoc::read(&path, CHUNK_TICKETS);
-        found.warn_if_ignored(&path);
+        let found = SavedDoc::load(&path, CHUNK_TICKETS)?;
         let (stored, forced) = found.data().map_or_else(
             || (Vec::new(), Vec::new()),
             |data| {
@@ -762,6 +757,33 @@ struct EndFightDocument {
 }
 
 impl LevelDocuments {
+    /// The world spawn of an overworld save in `level.dat`.
+    fn apply_spawn(&mut self, spawn: Option<SpawnPoint>) {
+        if let Some(spawn) = spawn {
+            let changed = spawn != self.spawn;
+            level_dat::apply_spawn(self.level_dat.compound_entry("Data"), spawn, changed);
+            self.spawn = spawn;
+            // Paper searches a new spawn in an overworld that is not initialised, and
+            // would lose one just set there. An unchanged spawn may be another level's.
+            if changed
+                && spawn.level == LevelId::OVERWORLD
+                && let Some(overrides) = &mut self.level_overrides
+            {
+                overrides.compound_entry("data").insert("initialized", true);
+            }
+        }
+    }
+
+    /// The overworld's `paper/level_overrides` with all the fields Paper requires.
+    fn complete_overworld_overrides(&mut self) {
+        let empty = Compound::new();
+        let level_data = self.level_dat.compound("Data").unwrap_or(&empty);
+        if let Some(overrides) = &mut self.level_overrides {
+            let data = overrides.compound_entry("data");
+            OtherLevelDocuments::complete_level_overrides(data, LevelId::OVERWORLD, level_data);
+        }
+    }
+
     /// The stopwatches and the loot random sequences: server-wide root documents a save carries whole.
     fn apply_global_saves(&mut self, save: &LevelSave) {
         self.stopwatches.apply_save(save.stopwatches.as_deref());
@@ -775,8 +797,8 @@ impl LevelDocuments {
     /// weather, the difficulty settings and the spawn. `now_ms` becomes `LastPlayed`.
     ///
     /// Like Paper for the overworld, the difficulty settings go to both `level_overrides` and
-    /// `level.dat` (hardcore stays as stored); the spawn goes to `level_overrides` and, while
-    /// `level.dat`'s spawn is in the overworld (or does not decode), to `level.dat` too.
+    /// `level.dat` (hardcore stays as stored); the spawn goes to `level_overrides` and to
+    /// `level.dat` with its dimension.
     ///
     /// A save of another level merges `game_time`, the difficulty settings and the spawn into
     /// that level's `paper/level_overrides` only; a save of a level the world does not have
@@ -784,13 +806,16 @@ impl LevelDocuments {
     ///
     /// The spawn of a save of the overworld may name another level (`/setworldspawn` there).
     /// As Paper keeps it, that level's own `level_overrides` hold the spawn, the overworld's
-    /// stay as stored, and `level.dat`'s `paperSpawnDimension` names the level.
+    /// stay as stored, and `level.dat`'s `spawn` and `paperSpawnDimension` name the level.
+    /// A save that did not change the spawn keeps a stored dimension this server does not
+    /// use.
     pub(crate) fn apply_save(&mut self, save: &LevelSave, now_ms: i64) {
         // The one-time POI repair record lives in the root `level.dat`, whatever level
         // noticed the repair ran; the write below flushes it with the next save.
         if save.poi_ticket_repair_done == Some(true) {
             level_dat::set_poi_repair_done(&mut self.level_dat);
         }
+        let spawn = save.spawn.filter(|_| save.level == LevelId::OVERWORLD);
         let elsewhere = save
             .spawn
             .filter(|spawn| spawn.level != LevelId::OVERWORLD)
@@ -809,7 +834,9 @@ impl LevelDocuments {
             && save.level == LevelId::OVERWORLD
             && let Some(other) = self.others.iter_mut().find(|o| o.level == spawn.level)
         {
-            other.set_spawn(spawn);
+            let empty = Compound::new();
+            let level_data = self.level_dat.compound("Data").unwrap_or(&empty);
+            other.set_spawn(spawn, level_data);
         }
         if save.level != LevelId::OVERWORLD {
             let level_data = self.level_dat.compound("Data").cloned().unwrap_or_default();
@@ -856,33 +883,14 @@ impl LevelDocuments {
                 .and_then(|o| o.compound("data")),
             self.level_dat.compound("Data").unwrap_or(&empty),
         );
-        if let Some(overrides) = &mut self.level_overrides {
-            overrides.insert("DataVersion", gate::current_data_version());
-            let data = overrides.compound_entry("data");
-            data.insert("game_time", save.game_time);
-            if let Some(setting) = save.difficulty {
-                let settings = DifficultySettings {
-                    difficulty: setting.difficulty,
-                    locked: setting.locked,
-                    ..stored_difficulty
-                };
-                data.insert("difficulty_settings", settings.to_compound());
-            }
-            if let Some(spawn) = save.spawn {
-                data.insert("spawn", saved_data::spawn_compound(spawn));
-            }
-        }
+        self.apply_overworld_overrides(save, stored_difficulty);
         level_dat::apply_world_values(
             self.level_dat.compound_entry("Data"),
             save,
             stored_difficulty,
         );
-        let respawn_level = elsewhere
-            .map(|spawn| spawn.level)
-            .or(save.spawn.map(|s| s.level));
-        if let Some(name) = respawn_level.and_then(LevelId::name) {
-            level_dat::set_spawn_dimension(self.level_dat.compound_entry("Data"), name);
-        }
+        self.apply_spawn(spawn);
+        self.complete_overworld_overrides();
         if let (Some(rules), Some(document)) = (&save.game_rules, &mut self.game_rules) {
             document.insert("DataVersion", gate::current_data_version());
             saved_data::write_game_rules(document.compound_entry("data"), rules);
@@ -892,6 +900,44 @@ impl LevelDocuments {
             document.insert("DataVersion", gate::current_data_version());
             saved_data::write_weather(document.compound_entry("data"), weather);
             self.weather_saved = true;
+        }
+    }
+
+    /// The overworld's part of a save in its `paper/level_overrides`, and the `initialized`
+    /// flag in `level.dat` too.
+    fn apply_overworld_overrides(&mut self, save: &LevelSave, stored: DifficultySettings) {
+        if let Some(initialized) = save.initialized {
+            self.level_dat
+                .compound_entry("Data")
+                .insert("initialized", initialized);
+        }
+        let Some(overrides) = &mut self.level_overrides else {
+            return;
+        };
+        overrides.insert("DataVersion", gate::current_data_version());
+        let data = overrides.compound_entry("data");
+        data.insert("game_time", save.game_time);
+        if let Some(setting) = save.difficulty {
+            let settings = DifficultySettings {
+                difficulty: setting.difficulty,
+                locked: setting.locked,
+                ..stored
+            };
+            data.insert("difficulty_settings", settings.to_compound());
+        }
+        if let Some(spawn) = save.spawn {
+            data.insert("spawn", saved_data::spawn_compound(spawn));
+        }
+        if let Some(initialized) = save.initialized {
+            data.insert("initialized", initialized);
+        }
+        // A process that died between the two files of the search's save left `level.dat`
+        // false: the next save repairs it, so no other level copies the stale value.
+        if data.boolean("initialized") == Some(true) {
+            let level = self.level_dat.compound_entry("Data");
+            if level.boolean("initialized") == Some(false) {
+                level.insert("initialized", true);
+            }
         }
     }
 
@@ -949,6 +995,11 @@ impl LevelDocuments {
         if let Some(overrides) = &self.level_overrides {
             record(write_saved_data(&self.level_overrides_path, overrides));
         }
+        // The level holding the world spawn goes before `level.dat` names it: a process
+        // that dies in between must not leave the key pointing at that level's old spawn.
+        if let Some(holder) = self.others.iter().find(|o| o.level == self.spawn.level) {
+            record(holder.write());
+        }
         if let Some(clocks) = &self.world_clocks {
             record(write_saved_data(&self.world_clocks_path, clocks));
         }
@@ -985,8 +1036,7 @@ impl OtherLevelDocuments {
     ) -> Result<(Self, LevelData), OpenError> {
         let scope = DataScope::Dimension(level);
         let metadata_path = saved_data::data_file(paths, scope, METADATA)?;
-        let metadata = SavedDoc::read(&metadata_path, METADATA);
-        metadata.warn_if_ignored(&metadata_path);
+        let metadata = SavedDoc::load(&metadata_path, METADATA)?;
         let stored_uuid = metadata.data().and_then(saved_data::metadata_uuid);
         let world_uuid = stored_uuid.unwrap_or_else(random_uuid);
         let new_metadata = (metadata == SavedDoc::Absent)
@@ -999,20 +1049,16 @@ impl OtherLevelDocuments {
             );
         }
         let border_path = saved_data::data_file(paths, scope, WORLD_BORDER)?;
-        let border = SavedDoc::read(&border_path, WORLD_BORDER);
-        border.warn_if_ignored(&border_path);
+        let border = SavedDoc::load(&border_path, WORLD_BORDER)?;
         let (border, stored_border) = BorderDocument::read(border_path, border);
         let weather_path = saved_data::data_file(paths, scope, WEATHER)?;
-        let weather_doc = SavedDoc::read(&weather_path, WEATHER);
-        weather_doc.warn_if_ignored(&weather_path);
+        let weather_doc = SavedDoc::load(&weather_path, WEATHER)?;
         let (weather, stored_weather) = WeatherDocument::read(weather_path, weather_doc);
         let clocks_path = saved_data::data_file(paths, scope, WORLD_CLOCKS)?;
-        let clocks_doc = SavedDoc::read(&clocks_path, WORLD_CLOCKS);
-        clocks_doc.warn_if_ignored(&clocks_path);
+        let clocks_doc = SavedDoc::load(&clocks_path, WORLD_CLOCKS)?;
         let (world_clocks, stored_clocks) = ClocksDocument::read(clocks_path, clocks_doc);
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
-        let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
-        overrides.warn_if_ignored(&level_overrides_path);
+        let overrides = SavedDoc::load(&level_overrides_path, LEVEL_OVERRIDES)?;
         // Paper's per-level difficulty: this level's overrides, else the overworld's.
         let settings = overrides
             .data()
@@ -1026,8 +1072,7 @@ impl OtherLevelDocuments {
             .unwrap_or(fallback_game_time);
         let (end_fight, stored_fight) = if level == LevelId::END {
             let path = saved_data::data_file(paths, scope, ENDER_DRAGON_FIGHT)?;
-            let found = SavedDoc::read(&path, ENDER_DRAGON_FIGHT);
-            found.warn_if_ignored(&path);
+            let found = SavedDoc::load(&path, ENDER_DRAGON_FIGHT)?;
             let stored = found.data().map(saved_data::read_end_fight);
             let document = EndFightDocument {
                 document: writable(found),
@@ -1073,15 +1118,18 @@ impl OtherLevelDocuments {
         ))
     }
 
-    /// Stores the world spawn in this level's `paper/level_overrides`.
-    fn set_spawn(&mut self, spawn: SpawnPoint) {
+    /// Stores the world spawn in this level's `paper/level_overrides`, initialised: Paper
+    /// would search a new spawn in a level that is not, and lose this one.
+    fn set_spawn(&mut self, spawn: SpawnPoint, level_data: &Compound) {
         self.saved = true;
-        if let Some(overrides) = &mut self.level_overrides {
-            overrides.insert("DataVersion", gate::current_data_version());
-            overrides
-                .compound_entry("data")
-                .insert("spawn", saved_data::spawn_compound(spawn));
-        }
+        let Some(overrides) = &mut self.level_overrides else {
+            return;
+        };
+        overrides.insert("DataVersion", gate::current_data_version());
+        let data = overrides.compound_entry("data");
+        data.insert("spawn", saved_data::spawn_compound(spawn));
+        data.insert("initialized", true);
+        Self::complete_level_overrides(data, self.level, level_data);
     }
 
     /// Merges a save into `paper/level_overrides`: `game_time`, and the difficulty settings
@@ -1107,10 +1155,7 @@ impl OtherLevelDocuments {
         let stored_difficulty = difficulty(overrides.compound("data"), level_data);
         overrides.insert("DataVersion", gate::current_data_version());
         let data = overrides.compound_entry("data");
-        // Paper 26.4 reads these fields as required; a document that lost them (for
-        // example one created by a merge into an absent file) is completed from level.dat.
-        // 26.3 mode keeps its old output byte for byte (see the helper).
-        Self::complete_level_overrides(data, level_data);
+        Self::complete_level_overrides(data, self.level, level_data);
         data.insert("game_time", save.game_time);
         if let Some(setting) = save.difficulty {
             let settings = DifficultySettings {
@@ -1125,23 +1170,26 @@ impl OtherLevelDocuments {
         }
     }
 
-    /// Fills the fields Paper 26.4 requires in `paper/level_overrides` when the document
-    /// does not have them yet, from `level.dat`.
-    fn complete_level_overrides(data: &mut Compound, level_data: &Compound) {
-        // 26.3 mode keeps its output byte for byte: Paper 26.3 does not require these.
-        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
-            return;
-        }
-        if !data.contains_key("game_type") {
-            data.insert("game_type", level_data.int("GameType").unwrap_or(0));
-        }
-        if !data.contains_key("initialized") {
-            data.insert("initialized", true);
-        }
-        if !data.contains_key("spawn")
-            && let Some(spawn) = level_data.compound("spawn")
-        {
-            data.insert("spawn", spawn.clone());
+    /// Fills the fields a level's `paper/level_overrides` lacks with what Paper's import of
+    /// this world puts there: Paper (26.3 and 26.4) rejects a document without all of them.
+    /// Only the level the world spawn is in is initialised, and only when `level.dat`'s spawn,
+    /// the filler for a missing one, is in it too; Paper searches a spawn in the others.
+    /// Fields already there stay.
+    fn complete_level_overrides(data: &mut Compound, level: LevelId, level_data: &Compound) {
+        let respawn = respawn_dimension(level_data);
+        let respawn = respawn.as_deref().or(LevelId::OVERWORLD.name());
+        let mut imported = import::level_overrides_from(level_data);
+        let initialized = level_data.boolean("initialized").unwrap_or(true);
+        let elsewhere = level_data
+            .compound("spawn")
+            .and_then(saved_data::spawn_dimension)
+            .is_some_and(|dimension| Some(dimension.as_str()) != level.name());
+        let initialized = initialized && level.name() == respawn && !elsewhere;
+        imported.insert("initialized", initialized);
+        for (key, value) in imported.iter() {
+            if !data.contains_key(key) {
+                data.insert(key, value.clone());
+            }
         }
     }
 
@@ -1218,9 +1266,9 @@ fn write_level_dat(paths: &WorldPaths, root: &Compound) -> Result<(), NbtFileErr
 /// `created: false`; the caller sets it after creating the world.
 ///
 /// Refuses to start when `level.dat` is unusable or refused, when no `world_gen_settings`
-/// exists (Paper would regenerate it and change the seed), or when it is refused, unreadable
-/// or names no seed or overworld. Other refused or unreadable saved data only falls back to
-/// defaults (R52's table) and is never rewritten.
+/// exists (Paper would regenerate it and change the seed), when it is refused, unreadable or
+/// names no seed or overworld, or when any saved data would need a conversion. Other unreadable
+/// or versionless saved data falls back to defaults (R52's table) and is never rewritten.
 #[allow(
     clippy::too_many_lines,
     reason = "one read per saved-data document, in level.dat order"
@@ -1250,11 +1298,9 @@ pub(crate) fn read_level(
     // dimension (R54), like the clocks: the import leaves the root files untouched.
     border.path = saved_data::overworld_file(paths, WORLD_BORDER)?;
     let overrides_path = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
-    let mut overrides = SavedDoc::read(&overrides_path, LEVEL_OVERRIDES);
-    overrides.warn_if_ignored(&overrides_path);
+    let mut overrides = SavedDoc::load(&overrides_path, LEVEL_OVERRIDES)?;
     let metadata_path = saved_data::overworld_file(paths, METADATA)?;
-    let metadata = SavedDoc::read(&metadata_path, METADATA);
-    metadata.warn_if_ignored(&metadata_path);
+    let metadata = SavedDoc::load(&metadata_path, METADATA)?;
     for id in [WORLD_GEN_SETTINGS, WORLD_CLOCKS, GAME_RULES, WEATHER] {
         if copies_differ(paths, id)? {
             warn!(
@@ -1263,15 +1309,6 @@ pub(crate) fn read_level(
                 id.trim_start_matches("minecraft:")
             );
         }
-    }
-
-    let mut world_uuid = metadata.data().and_then(saved_data::metadata_uuid);
-    if !has_paper_data {
-        let imported = import::run(paths, level_data)?;
-        if let Some(document) = imported.level_overrides {
-            overrides = SavedDoc::Accepted(document);
-        }
-        world_uuid = world_uuid.or(imported.world_uuid);
     }
 
     if level_dat::redstone_experiments(level_data) {
@@ -1313,6 +1350,15 @@ pub(crate) fn read_level(
     let command_storage = CommandStorageDocuments::read(paths)?;
     let level_ids: Vec<LevelId> = dimensions.iter().map(|(level, _)| *level).collect();
     let (maps, stored_maps, last_map_id) = MapsDocument::read(paths, &level_ids)?;
+    // The import writes files, so it runs once every saved-data file has been accepted.
+    let mut world_uuid = metadata.data().and_then(saved_data::metadata_uuid);
+    if !has_paper_data {
+        let imported = import::run(paths, level_data)?;
+        if let Some(document) = imported.level_overrides {
+            overrides = SavedDoc::Accepted(document);
+        }
+        world_uuid = world_uuid.or(imported.world_uuid);
+    }
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let (written_by_plank, poi_ticket_repair_done) = level_dat::poi_repair_flags(level_data);
@@ -1323,6 +1369,14 @@ pub(crate) fn read_level(
         dimensions,
         levels,
         spawn: spawn(override_data, level_data, &others),
+        // As Paper, the overworld's overrides decide; `level.dat` only without them. A
+        // world whose `level.dat` puts the spawn in another level counts as initialised:
+        // its import left the overrides false with that level's coordinates in them.
+        initialized: spawn_is_elsewhere(level_data)
+            || override_data
+                .and_then(|o| o.boolean("initialized"))
+                .or_else(|| level_data.boolean("initialized"))
+                .unwrap_or(true),
         game_time: override_data
             .and_then(|o| o.long("game_time"))
             .or_else(|| level_data.long("Time"))
@@ -1352,6 +1406,7 @@ pub(crate) fn read_level(
         paths: paths.clone(),
         level_name: level_name.to_owned(),
         level_dat,
+        spawn: info.spawn,
         world_clocks: writable(clocks),
         world_clocks_path: saved_data::overworld_file(paths, WORLD_CLOCKS)?,
         level_overrides: writable(overrides),
@@ -1407,6 +1462,7 @@ fn read_world_gen_settings(
                 found,
             })
         }
+        SavedDoc::Refused(Some(found)) => Err(saved_data::refusal(&path, found)),
         SavedDoc::Refused(found) => Err(OpenError::TooOld {
             level: level_name.to_owned(),
             file: path,
@@ -1424,13 +1480,18 @@ fn lookup(
     fallback: bool,
 ) -> Result<(PathBuf, SavedDoc), OpenError> {
     let overworld = saved_data::overworld_file(paths, id)?;
-    let mut found = (overworld.clone(), SavedDoc::read(&overworld, id));
+    // `world_gen_settings` has its own refusals.
+    let read = |path: &Path| {
+        if id == WORLD_GEN_SETTINGS {
+            Ok(SavedDoc::read(path, id))
+        } else {
+            SavedDoc::load(path, id)
+        }
+    };
+    let mut found = (overworld.clone(), read(&overworld)?);
     if fallback && found.1 == SavedDoc::Absent {
         let root = saved_data::root_file(paths, id)?;
-        found = (root.clone(), SavedDoc::read(&root, id));
-    }
-    if id != WORLD_GEN_SETTINGS {
-        found.1.warn_if_ignored(&found.0);
+        found = (root.clone(), read(&root)?);
     }
     Ok(found)
 }
@@ -1464,17 +1525,18 @@ fn writable(found: SavedDoc) -> Option<Compound> {
     }
 }
 
-/// The spawn (R53): `level_overrides.spawn`, else `level.dat`'s `spawn`, else the origin.
-///
-/// Paper's respawn dimension (`level.dat`'s `paperSpawnDimension`, else the dimension of its
-/// `spawn`) picks the level whose own `level_overrides` hold the spawn; a respawn dimension
-/// that is not a loaded level, or whose spawn does not decode, leaves the overworld's.
-fn spawn(
-    overrides: Option<&Compound>,
-    level_data: &Compound,
-    others: &[OtherLevelDocuments],
-) -> SpawnPoint {
-    let respawn_level = level_data
+/// Whether `level.dat`'s `spawn` names a level other than the overworld.
+fn spawn_is_elsewhere(level_data: &Compound) -> bool {
+    level_data
+        .compound("spawn")
+        .and_then(saved_data::spawn_dimension)
+        .is_some_and(|dimension| Some(dimension.as_str()) != LevelId::OVERWORLD.name())
+}
+
+/// Paper's respawn dimension: `level.dat`'s `paperSpawnDimension`, else the dimension of its
+/// `spawn`.
+fn respawn_dimension(level_data: &Compound) -> Option<String> {
+    level_data
         .string("paperSpawnDimension")
         .map(str::to_owned)
         .or_else(|| {
@@ -1482,18 +1544,40 @@ fn spawn(
                 .compound("spawn")
                 .and_then(saved_data::spawn_dimension)
         })
+}
+
+/// The spawn (R53): `level_overrides.spawn`, else `level.dat`'s `spawn`, else the origin.
+///
+/// Paper's respawn dimension (`level.dat`'s `paperSpawnDimension`, else the dimension of its
+/// `spawn`) picks the level whose own `level_overrides` hold the spawn, else (a vanilla
+/// world) `level.dat`'s `spawn` when it names that level. A respawn dimension that is not a
+/// loaded level, or without either spawn, leaves the overworld's.
+fn spawn(
+    overrides: Option<&Compound>,
+    level_data: &Compound,
+    others: &[OtherLevelDocuments],
+) -> SpawnPoint {
+    let respawn_level = respawn_dimension(level_data)
         .and_then(|name| LevelId::from_name(&name))
         .filter(|level| *level != LevelId::OVERWORLD);
     if let Some(level) = respawn_level
         && let Some(other) = others.iter().find(|o| o.level == level)
-        && let Some(spawn) = other
+    {
+        let own = other
             .level_overrides
             .as_ref()
             .and_then(|o| o.compound("data"))
             .and_then(|d| d.compound("spawn"))
-            .and_then(|s| saved_data::read_spawn(s, false))
-    {
-        return SpawnPoint { level, ..spawn };
+            .and_then(|s| saved_data::read_spawn(s, false));
+        let root = || {
+            level_data
+                .compound("spawn")
+                .filter(|s| saved_data::spawn_dimension(s).as_deref() == level.name())
+                .and_then(|s| saved_data::read_spawn(s, true))
+        };
+        if let Some(spawn) = own.or_else(root) {
+            return SpawnPoint { level, ..spawn };
+        }
     }
     overworld_spawn(overrides, level_data)
 }

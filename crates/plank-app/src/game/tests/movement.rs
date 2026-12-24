@@ -684,3 +684,46 @@ fn only_players_who_may_fly_can_start_flying() {
         .abilities;
     assert!(!abilities.flying);
 }
+
+/// `getMaximumFlyingTicks` of an entity without gravity: no floating is too long.
+#[test]
+fn a_player_without_gravity_is_not_kicked_for_floating() {
+    let (mut state, storage, channel) = floor_state(ServerSettings::default());
+    storage.script_player(
+        GameProfile::offline("Alex").id,
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: plank_ports::StoredPlayer {
+                pos: Some([0.5, -60.0, 0.5]),
+                rotation: Some([0.0, 0.0]),
+                on_ground: true,
+                ..plank_ports::StoredPlayer::default()
+            },
+            raw: Arc::new(plank_nbt::Compound::new().with("NoGravity", true)),
+        })),
+    );
+    let client = join(&mut state, &storage, &channel, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    state.tick(Instant::now());
+    let spawn = state.players[&1].pos();
+    let mut p = Joined {
+        state,
+        client,
+        spawn,
+        _storage: storage,
+        _channel: channel,
+    };
+    p.confirm(1, spawn);
+    p.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+    p.tick();
+    p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    p.tick();
+    p.tick();
+    p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    for _ in 0..200 {
+        p.tick();
+    }
+    assert!(p.online());
+}

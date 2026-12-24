@@ -20,19 +20,24 @@
 //! rules the player's UUID, pitch, eyes, known movement and inventory (ammunition); the living
 //! events of shields, spears and the mace become packets (an item cooldown, a stopped use, a
 //! sound to the others, a motion to the trackers only); the touch takes arrows after the orbs
-//! (`entities::arrows`); the living tick counts down the impulse grace and runs the Riptide
-//! spin; the synched values carry the stuck arrows (index 12); the impulse context's keys are
-//! the living state's; the save document gets the player's pearls (`player/pearls.rs`).
+//! (`entities::arrows`); the living tick counts down the impulse grace (the Riptide spin runs
+//! after the server travel, `player/movement.rs`); the synched values carry the stuck arrows
+//! and stingers (indices 12 and 13); the impulse context's keys are the living state's; the
+//! save document gets the player's pearls (`player/pearls.rs`).
 
 use crate::game::levels::holding_player;
 use std::sync::Arc;
 
+use crate::game::inventory::equipment::current_equipment;
 use bytes::Bytes;
 use plank_data::registry::static_registry;
+use plank_game::attribute::equipment::apply_change;
 use plank_game::enchant::EQUIPMENT_ORDER;
 use plank_game::entity::EntityRef;
+use plank_game::interaction::rules::STANDING_EYE_HEIGHT;
 use plank_game::inventory::use_state::AfterUse;
 use plank_game::living::damage::DamageSource;
+use plank_game::living::state::saved_keys;
 use plank_game::living::tick::{self, HealthSync, PlayerBody, TickInput};
 use plank_game::living::{
     Abilities, LivingCtx, LivingEvent, LivingEvents, LivingState, SourceEntity,
@@ -63,38 +68,6 @@ use super::super::scoreboard::StatScoreChange;
 use super::super::tracking::LivingData;
 use super::{Player, StandUp, stand_up};
 use plank_game::stat::{StatKey, custom};
-
-/// The keys of the player's file the living state owns (D22): the stored document no longer
-/// decides them; a save writes them from the living state and the body.
-pub(in crate::game) const LIVING_KEYS: [&str; 25] = [
-    "Health",
-    "HurtTime",
-    "DeathTime",
-    "AbsorptionAmount",
-    "attributes",
-    "active_effects",
-    "Fire",
-    "Air",
-    "TicksFrozen",
-    "fall_distance",
-    "invulnerable_time",
-    "foodLevel",
-    "foodTickTimer",
-    "foodSaturationLevel",
-    "foodExhaustionLevel",
-    "XpLevel",
-    "XpP",
-    "XpTotal",
-    "XpSeed",
-    "Score",
-    "LastDeathLocation",
-    "respawn",
-    // M10b (B29): the impulse context.
-    plank_game::living::impulse::IMPACT_KEY,
-    plank_game::living::impulse::GRACE_KEY,
-    // M11e: where the bad omen became a raid omen.
-    plank_game::living::state::RAID_OMEN_POSITION_KEY,
-];
 
 /// At most this many moves are kept for the contact pass.
 const MAX_MOVEMENTS: usize = 100;
@@ -174,6 +147,12 @@ impl Player {
             && let Some(raw) = self.raw.as_deref()
         {
             self.living = LivingState::from_nbt(raw);
+            apply_saved_values(&mut self.living, raw, self.abilities.walk_speed);
+            // `CraftPlayer.readExtraData`: a file without it keeps no level.
+            self.keep_level = raw
+                .compound("bukkit")
+                .and_then(|bukkit| bukkit.boolean("keepLevel"))
+                .unwrap_or(false);
             // `Player.readAdditionalSaveData`: a saved player without a seed draws one (a
             // player without a save keeps seed 0 until the first enchantment).
             if self.living.experience.seed == 0 {
@@ -194,9 +173,9 @@ impl Player {
         }
     }
 
-    /// The document a save hands to storage: the stored one with every key of
-    /// [`LIVING_KEYS`] taken from the living state and the body (in place when the document
-    /// had it, removed when the state has none).
+    /// The document a save hands to storage: the stored one with every key the living state
+    /// owns ([`saved_keys`], D22) taken from the living state and the body (in place when the
+    /// document had it, removed when the state has none).
     #[allow(
         clippy::unnecessary_wraps,
         reason = "the save request's `raw` field is optional"
@@ -205,7 +184,7 @@ impl Player {
         let mut doc = self.raw.as_deref().cloned().unwrap_or_default();
         let mut owned = Compound::new();
         self.living.write_nbt(&mut owned);
-        for key in LIVING_KEYS {
+        for key in saved_keys() {
             match owned.get(key) {
                 Some(tag) => {
                     doc.insert(key, tag.clone());
@@ -215,11 +194,35 @@ impl Player {
                 }
             }
         }
+        self.write_official_keys(&mut doc);
+        // A key no version writes any more: Paper drops it when it saves the player again.
+        doc.remove("ignore_fall_damage_from_current_explosion");
         // M10b (B22): the player's ender pearls.
         super::pearls::write_pearls(&self.pearls, &mut doc);
         // M11c2 SC: the warden spawn tracker (its compound, as ServerPlayer saves it).
         self.warden_tracker.save(&mut doc);
         Some(Arc::new(doc))
+    }
+
+    /// The keys the official save always writes that no other writer here owns, and the
+    /// removal of the two keys the load folds into the player's own state.
+    fn write_official_keys(&self, doc: &mut Compound) {
+        self.flags.write(doc);
+        doc.insert("FallFlying", self.living.fall_flying);
+        if !doc.contains_key("Brain") {
+            let brain = Compound::new().with("memories", Compound::new());
+            doc.insert("Brain", brain);
+        }
+        if !doc.contains_key("spawn_extra_particles_on_fall") {
+            doc.insert("spawn_extra_particles_on_fall", false);
+        }
+        // A consumed `Team` is in the scoreboard now and `Bukkit.MaxHealth` in the
+        // attributes; Paper writes neither back, and a key kept would undo a later change at
+        // the next join. A team that does not exist keeps its key.
+        if self.flags().team_joined {
+            doc.remove("Team");
+        }
+        doc.remove("Bukkit.MaxHealth");
     }
 
     /// The abilities as the living rules read them (the player's own, which the game mode
@@ -232,6 +235,27 @@ impl Player {
             instabuild: self.abilities.instabuild,
         }
     }
+}
+
+/// What the load of a player reads beside its living keys: the walking speed becomes the
+/// movement speed's base, Paper's `Bukkit.MaxHealth` the maximum health's, and a saved glide
+/// goes on.
+fn apply_saved_values(living: &mut LivingState, raw: &Compound, walk_speed: f32) {
+    if raw.compound("abilities").is_some() {
+        living
+            .attributes
+            .set_base("minecraft:movement_speed", f64::from(walk_speed));
+    }
+    if let Some(max) = raw.double("Bukkit.MaxHealth") {
+        living.attributes.set_base("minecraft:max_health", max);
+        // A health that is no number reads as the maximum.
+        let health = raw
+            .float("Health")
+            .filter(|health| !health.is_nan())
+            .unwrap_or_else(|| living.max_health());
+        living.health = health.clamp(0.0, living.max_health());
+    }
+    living.fall_flying = raw.boolean("FallFlying").unwrap_or(false);
 }
 
 /// The players behind damage sources, resolved on demand instead of as a list built before
@@ -296,7 +320,11 @@ pub(in crate::game) struct PlayerCtx<'a> {
     in_water: bool,
     client_loaded: bool,
     spectator: bool,
+    /// The permanent `Invulnerable` flag.
+    invulnerable: bool,
+    silent: bool,
     sneaking: bool,
+    has_shoulders: bool,
     /// The bed the player sleeps in.
     sleeping: Option<BlockPos>,
     /// A hurt woke it: the teleport out of the bed zeroes the motion before a knockback.
@@ -354,7 +382,10 @@ impl<'a> PlayerCtx<'a> {
             // player on its way out of the end.
             client_loaded: player.has_client_loaded() && !player.awaiting_exit(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
+            invulnerable: player.flags().invulnerable,
+            silent: player.flags().silent,
             sneaking: player.shift_key_down(),
+            has_shoulders: !player.shoulders().is_empty(),
             sleeping: player.sleeping().map(|sleep| sleep.pos),
             woke: false,
             motion: vitals.body.motion,
@@ -444,6 +475,14 @@ impl LivingCtx for PlayerCtx<'_> {
         self.entity_id
     }
 
+    fn invulnerable(&self) -> bool {
+        self.invulnerable
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent
+    }
+
     fn scoreboard_name(&self) -> Option<&str> {
         Some(&self.name)
     }
@@ -469,6 +508,10 @@ impl LivingCtx for PlayerCtx<'_> {
         self.sneaking
     }
 
+    fn has_shoulder_entities(&self) -> bool {
+        self.has_shoulders
+    }
+
     fn is_sleeping(&self) -> bool {
         self.sleeping.is_some()
     }
@@ -481,7 +524,7 @@ impl LivingCtx for PlayerCtx<'_> {
         self.position = stand.pos;
         self.yaw = stand.yaw;
         self.pitch = stand.pitch;
-        self.eyes = Vec3::new(stand.pos.x, stand.pos.y + 1.62, stand.pos.z);
+        self.eyes = Vec3::new(stand.pos.x, stand.pos.y + STANDING_EYE_HEIGHT, stand.pos.z);
         self.motion = Vec3::default();
         self.woke = true;
         self.events.push(LivingEvent::StoppedSleeping {
@@ -543,13 +586,20 @@ impl LivingCtx for PlayerCtx<'_> {
                     .ok()
                     .and_then(plank_data::entities::entity_type)
                     .is_some_and(plank_data::entities::EntityType::is_living);
+                let held_item_name = match &stored.kind {
+                    plank_game::entity::EntityKind::Mob(mob) => {
+                        custom_item_name(mob.mob.equipment.get(EquipmentSlot::Mainhand))
+                    }
+                    _ => None,
+                };
                 Some(SourceEntity {
                     position: stored.base.pos,
                     living,
                     player: false,
                     creative: false,
-                    name: TextComponent::text(""),
-                    held_item_name: None,
+                    name: crate::game::entities::record_display_name(stored)
+                        .unwrap_or_else(|| TextComponent::text("")),
+                    held_item_name,
                     weapon: plank_game::entity::projectile::weapon_of(stored),
                     hurt_knockback,
                     using_other_item: false,
@@ -598,9 +648,7 @@ impl LivingCtx for PlayerCtx<'_> {
 /// weapon does not disable a shield).
 pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
     let weapon = player.main_hand_stack();
-    let held_item_name = (!weapon.is_empty()
-        && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
-    .then(|| crate::game::commands::arguments::display_name(&weapon));
+    let held_item_name = custom_item_name(&weapon);
     SourceEntity {
         position: player.pos(),
         living: true,
@@ -612,6 +660,12 @@ pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
         hurt_knockback: None,
         using_other_item: using_other_item(player),
     }
+}
+
+/// The display name of a weapon with a custom name (the `.item` death messages).
+pub(in crate::game) fn custom_item_name(weapon: &ItemStack) -> Option<TextComponent> {
+    (!weapon.is_empty() && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
+        .then(|| crate::game::commands::arguments::display_name(weapon))
 }
 
 /// Whether `player` is using an item that is not its main-hand stack (`getActiveItem` is
@@ -648,18 +702,37 @@ pub(in crate::game) fn write_equipment(player: &mut Player, slot: EquipmentSlot,
 }
 
 impl Player {
+    /// A tick in an erupting geyser: the fall the player accumulated is cut to one block
+    /// and, when `launch` and the server-side upward motion is below `max_motion_y`, the
+    /// motion rises. The client launches itself, so no velocity is sent.
+    pub(in crate::game) fn lift_in_geyser(&mut self, launch: bool, max_motion_y: f64) {
+        let motion_y = self.movement.vitals.body.motion.y;
+        super::gliding::check_fall_distance_accumulation(&mut self.living, motion_y);
+        if launch && motion_y < max_motion_y {
+            // A float in the official source.
+            self.movement.vitals.body.motion.y += f64::from(0.2_f32);
+        }
+    }
+
     /// The synched living values of the player now (D33).
     pub(in crate::game) fn living_data(&self) -> LivingData {
         let effects = self.living.effects.data();
         LivingData {
             arrow_count: self.living.arrow_count,
+            stinger_count: self.living.stinger_count,
             health: self.living.health,
             absorption: self.living.absorption,
             air: self.living.air,
             ticks_frozen: self.living.ticks_frozen,
-            on_fire: tick::is_on_fire(&self.living),
-            invisible: effects.invisible,
-            glowing: effects.glowing,
+            // The flag follows the ticks left after the tick's own countdown, where an
+            // invulnerable player, capped at 1, has none; a visual fire override wins.
+            on_fire: self
+                .flags
+                .visual_fire
+                .unwrap_or(self.living.fire_ticks > i32::from(self.abilities.invulnerable)),
+            // `ServerPlayer.updateInvisibilityStatus`: a spectator is always invisible.
+            invisible: effects.invisible || self.flags.invisible || self.is_spectator(),
+            glowing: effects.glowing || self.flags.glowing,
             score: self.living.experience.score,
         }
     }
@@ -680,9 +753,18 @@ impl ServerState {
         // award path (the players are borrowed by it). TIME_SINCE_REST is awarded one per
         // awake tick; the phantom spawner reads the same timer (`PlayerRest`).
         let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
+        let mut watchers: Vec<ConnectionId> = Vec::new();
         for (connection, player) in &mut self.players {
+            if player.camera().is_some() {
+                watchers.push(*connection);
+            }
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
+            // Paper does not run `doTick` for a player out of its level: a removed body or
+            // the end credits.
+            if (player.living.dead && player.body_removed()) || player.won_game() {
+                continue;
+            }
             changes.push((
                 *connection,
                 StatKey::custom(custom::PLAY_TIME),
@@ -723,6 +805,7 @@ impl ServerState {
                 StatScoreChange::Set(value) => self.set_stat(connection, key, value),
             }
         }
+        self.tick_spectator_cameras(watchers);
     }
 
     /// Step 6b″ (D33): the living tick of every player in connection order, each followed by
@@ -793,29 +876,28 @@ impl ServerState {
             };
             let effect_data =
                 crate::game::commands::builtin::effect::take_effect_data(&mut player.living);
-            let effects = player.living.effects.data();
-            let (invisible, glowing) = (effects.invisible, effects.glowing);
+            let living = player.living_data();
+            let (invisible, glowing) = (living.invisible, living.glowing);
             self.tracking.sync_effect_data(connection, effect_data);
             self.tracking
                 .sync_effect_flags(connection, invisible, glowing);
         }
     }
 
-    /// `ServerPlayer.removeEntitiesOnShoulder` at once (a switch to spectator): every
-    /// shoulder entity respawns at the player's feet + 0.7 with the player as its owner,
-    /// no grace period.
-    pub(in crate::game) fn drop_shoulders_now(&mut self, connection: ConnectionId) {
-        let Some(player) = self.players.get(&connection) else {
+    /// `ServerPlayer.removeEntitiesOnShoulder` (a hurt, a death, a switch to spectator or
+    /// one of the tick's reasons): 20 ticks after the last landing, every shoulder entity
+    /// respawns at the player's feet + 0.7 with the player as its owner.
+    pub(in crate::game) fn release_shoulders(&mut self, connection: ConnectionId) {
+        let game_time = self.game_time();
+        let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        if player.shoulders().is_empty() {
+        if player.shoulders().is_empty() || player.shoulder_time() + 20 >= game_time {
             return;
         }
         let (owner, pos) = (player.uuid().as_u128(), player.pos());
         let shoulders = player.shoulders().clone();
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
-        }
+        player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
         self.tracking.sync_shoulder_parrots(
             connection,
             &plank_game::entity::mob::shoulder::ShoulderData::default(),
@@ -909,26 +991,8 @@ impl ServerState {
         // level snapshot for it would only re-read the same chunk.
         let state = self.block_state_at(block);
         let in_water = plank_game::fluids::state::fluid_state(state).is_water();
-        if !(falling || in_water || flying || sleeping || in_powder_snow) {
-            return;
-        }
-        let game_time = self.game_time();
-        let Some(player) = self.players.get_mut(&connection) else {
-            return;
-        };
-        if player.shoulders().is_empty() || player.shoulder_time() + 20 >= game_time {
-            return;
-        }
-        let shoulders = player.shoulders().clone();
-        player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
-        let owner = player.uuid().as_u128();
-        let pos = player.pos();
-        self.tracking.sync_shoulder_parrots(
-            connection,
-            &plank_game::entity::mob::shoulder::ShoulderData::default(),
-        );
-        for tag in [shoulders.left, shoulders.right] {
-            self.respawn_shoulder_entity(&tag, pos, owner);
+        if falling || in_water || flying || sleeping || in_powder_snow {
+            self.release_shoulders(connection);
         }
     }
 
@@ -1079,9 +1143,8 @@ impl ServerState {
         let mark = self.outbox_len();
         let outcome = self.with_player_living(connection, facts, |state, body, ctx| {
             let report = tick::player_tick(state, body, ctx, &input);
-            // M10b (B29, B36): the impulse grace and the Riptide spin.
+            // M10b (B29): the impulse grace. The Riptide spin runs after the server travel.
             state.impulse.tick();
-            plank_game::interaction::shoot::spin_attack_tick(state, ctx);
             // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
             plank_game::combat::mace::explode_pending(state, ctx);
             report
@@ -1102,6 +1165,9 @@ impl ServerState {
         // its move left the player (M10b FX2, `ServerState::players_server_travel`); the
         // report's pushes from the unmoved box are not used.
         self.apply_living_events(connection, events);
+        if report.leaves_vehicle {
+            crate::game::riding::stop_riding(self, connection);
+        }
         // M10b (B46): the spear's kinetic charge marked due by this tick's use tick.
         self.kinetic_charge(connection);
         // M10b (B31): `updateFallFlying` (gliding's flag and the elytra's wear).
@@ -1129,11 +1195,86 @@ impl ServerState {
                 }
             }
         }
+        let worn = !report.item_damage.is_empty() || !report.detection_damage.is_empty();
         for (slot, amount) in report.item_damage {
             self.damage_equipment(connection, slot, amount);
         }
+        self.wear_in_detection(connection, report.detection_damage);
+        // `baseTick`'s `onChangedBlock` runs before the tick's `detectEquipmentUpdates`,
+        // which therefore sees what it wore off in this tick.
+        if worn {
+            self.detect_equipment_updates(connection);
+        }
         self.drain_living_outbox(mark);
         self.drain_entity_events();
+    }
+
+    /// Wears the items the location effects of a detection asked for and records the worn
+    /// stacks as the ones seen (`collectEquipmentChanges` runs the effects on the stacks
+    /// `handleEquipmentChanges` then copies). A stack that breaks here had its modifiers
+    /// added first and taken off again by `onEquippedItemBroken`, and the detection still
+    /// sends its emptied slot.
+    fn wear_in_detection(&mut self, connection: ConnectionId, damage: Vec<(EquipmentSlot, i32)>) {
+        for (slot, amount) in damage {
+            let Some(index) = EQUIPMENT_ORDER.iter().position(|s| *s == slot) else {
+                continue;
+            };
+            let Some(player) = self.players.get(&connection) else {
+                return;
+            };
+            let before = current_equipment(player)[index].clone();
+            self.damage_equipment(connection, slot, amount);
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            let worn = current_equipment(player)[index].clone();
+            if worn.is_empty() && !before.is_empty() {
+                let seen = player.inventory().last_equipment[index].clone();
+                let attributes = &mut player.living_mut().attributes;
+                apply_change(attributes, slot, &seen, &before);
+                apply_change(attributes, slot, &before, &ItemStack::EMPTY);
+                player.inventory_mut().last_equipment[index] = before;
+            }
+            if let Some(applied) = player.movement.vitals.body.applied_equipment.get_mut(index) {
+                *applied = worn;
+            }
+        }
+    }
+
+    /// The location effects of a changed slot, as `collectEquipmentChanges` runs them in
+    /// the same detection as the items' attribute modifiers: at a player's action too, not
+    /// at its next living tick. The wear they cause (Soul Speed's boots) is part of this
+    /// detection: the stack recorded as seen is the worn one.
+    pub(in crate::game) fn run_equipment_location(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let applied = &player.movement.vitals.body.applied_equipment;
+        let current = current_equipment(player);
+        if player.body_removed() || current.as_slice() == applied.as_slice() {
+            return;
+        }
+        let entity_id = player.entity_id();
+        let facts = self.player_facts();
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let mut input = TickInput::standing(player.pos());
+        if let Some(own) = facts.iter().find(|f| f.entity_id == entity_id) {
+            input.eyes = own.eyes;
+            input.bounding_box = own.bounding_box;
+        }
+        input.game_mode = player.game_mode();
+        input.flying = player.is_flying();
+        input.in_water = player.movement.vitals.body.was_touching_water;
+        let outcome = self.with_player_living(connection, &facts, |state, body, ctx| {
+            tick::equipment_location_effects(state, body, ctx, &input, &current)
+        });
+        let Some((item_damage, events)) = outcome else {
+            return;
+        };
+        self.apply_living_events(connection, events);
+        self.wear_in_detection(connection, item_damage);
     }
 
     /// `change_item_damage` of an enchantment effect (Soul Speed's boots):
@@ -1257,12 +1398,10 @@ impl ServerState {
         // before the body ran, as the old list had it.
         let own = (entity_id, source_of(&player));
         let position = player.pos();
-        let eyes = facts
-            .iter()
-            .find(|f| f.entity_id == entity_id)
-            .map_or(Vec3::new(position.x, position.y + 1.62, position.z), |f| {
-                f.eyes
-            });
+        let eyes = facts.iter().find(|f| f.entity_id == entity_id).map_or(
+            Vec3::new(position.x, position.y + STANDING_EYE_HEIGHT, position.z),
+            |f| f.eyes,
+        );
         let (result, events) = holding_player(
             self,
             |s| &mut s.players,
@@ -1349,6 +1488,9 @@ impl ServerState {
             if let Some(((), events)) = outcome {
                 self.apply_living_events(connection, events);
                 self.post_player_equip(connection, update.slot, &old, &new);
+                // The detection of this tick: before the living tick, so the location
+                // effects and the items' modifiers go together.
+                self.detect_equipment_updates(connection);
             }
         }
     }
@@ -1392,7 +1534,8 @@ impl ServerState {
             return;
         };
         if let Some(player) = self.players.get_mut(&connection) {
-            tick::ignite_for_ticks(&mut player.living, ticks);
+            let invulnerable = player.abilities.invulnerable;
+            tick::ignite_for_ticks(&mut player.living, ticks, invulnerable);
         }
     }
 
@@ -1457,6 +1600,7 @@ impl ServerState {
                     let except = exclude_self.then_some(connection);
                     self.send_sound_near(except, sound, pos, volume, pitch);
                 }
+                LivingEvent::ReleaseShoulders => self.release_shoulders(connection),
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),

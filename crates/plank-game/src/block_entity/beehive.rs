@@ -54,6 +54,8 @@ use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `BeehiveBlockEntity.MAX_OCCUPANTS`.
 pub const MAX_OCCUPANTS: usize = 3;
+/// [`MAX_OCCUPANTS`] as a hive's stored capacity.
+const DEFAULT_MAX_BEES: i32 = 3;
 /// `MIN_TICKS_BEFORE_REENTERING_HIVE`: the stay-out countdown of a bee scared by a harvest.
 pub const MIN_TICKS_BEFORE_REENTERING_HIVE: i32 = 400;
 /// `MIN_OCCUPATION_TICKS_NECTAR`.
@@ -160,13 +162,28 @@ impl Occupant {
     }
 }
 
+/// Paper's per-hive capacity (`Bukkit.MaxEntities`, which plugins set).
+const MAX_ENTITIES: &str = "Bukkit.MaxEntities";
+
 /// A beehive's or bee nest's own live keys.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BeehiveLive {
     /// The stored occupants, oldest first.
     pub stored: Vec<Occupant>,
     /// The saved flower position (`flower_pos`).
     pub saved_flower_pos: Option<BlockPos>,
+    /// The hive's capacity; the block entity keeps the saved key itself.
+    pub max_bees: i32,
+}
+
+impl Default for BeehiveLive {
+    fn default() -> Self {
+        Self {
+            stored: Vec::new(),
+            saved_flower_pos: None,
+            max_bees: DEFAULT_MAX_BEES,
+        }
+    }
 }
 
 impl BeehiveLive {
@@ -175,6 +192,7 @@ impl BeehiveLive {
         Self {
             stored: Occupant::list_from(nbt),
             saved_flower_pos: block_pos(nbt.int_array(FLOWER_POS)),
+            max_bees: nbt.int(MAX_ENTITIES).unwrap_or(DEFAULT_MAX_BEES),
         }
     }
 
@@ -197,9 +215,14 @@ impl BeehiveLive {
         self.stored.is_empty()
     }
 
-    /// `BeehiveBlockEntity.isFull`.
+    /// `BeehiveBlockEntity.isFull` as Paper has it: exactly the capacity.
     pub fn is_full(&self) -> bool {
-        self.stored.len() == MAX_OCCUPANTS
+        i64::try_from(self.stored.len()).is_ok_and(|count| count == i64::from(self.max_bees))
+    }
+
+    /// Whether another bee fits (`addOccupant`).
+    pub fn has_room(&self) -> bool {
+        i64::try_from(self.stored.len()).is_ok_and(|count| count < i64::from(self.max_bees))
     }
 }
 
@@ -250,14 +273,13 @@ pub fn is_sedated(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     false
 }
 
-/// `BeehiveBlockEntity.isFireNearby`: a fire block in the 3×3×3 box around `pos`.
+/// `BeehiveBlockEntity.isFireNearby`: a fire block (not soul fire) in the 3×3×3 box around `pos`.
 pub fn is_fire_nearby(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     (pos.y - 1..=pos.y + 1).any(|y| {
         (pos.z - 1..=pos.z + 1).any(|z| {
             (pos.x - 1..=pos.x + 1).any(|x| {
-                plank_data::blocks::block_of_state(world.state(BlockPos::new(x, y, z))).is_some_and(
-                    |block| matches!(block.name, "minecraft:fire" | "minecraft:soul_fire"),
-                )
+                plank_data::blocks::block_of_state(world.state(BlockPos::new(x, y, z)))
+                    .is_some_and(|block| block.name == "minecraft:fire")
             })
         })
     })
@@ -571,8 +593,53 @@ pub fn empty_all_living(
     release_all(world, pos, state, occupants, player, status, flower)
 }
 
-/// Releases `occupants` (taken out of the live hive) in order, returning the spawned bee
-/// ids; a refused one goes back.
+/// `BeehiveBlock.getDrops`: whether the drops of an explosion or a block break by the stored
+/// entity `entity` let the occupants out (primed TNT, a creeper, a wither, a wither skull or
+/// a TNT minecart).
+pub fn releases_on_drops(world: &dyn BlockWorld, entity: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(entity)
+        .is_some_and(|entity| {
+            matches!(
+                crate::entity::types::type_name(entity.base.type_id),
+                Some(
+                    "minecraft:tnt"
+                        | "minecraft:creeper"
+                        | "minecraft:wither"
+                        | "minecraft:wither_skull"
+                        | "minecraft:tnt_minecart"
+                )
+            )
+        })
+}
+
+/// `emptyAllLivingFromHive` as an emergency for a hive whose block is already gone, from the
+/// data `nbt` it had. Returns how many occupants stayed (they are lost with it).
+pub fn release_removed(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    nbt: &Compound,
+    player: Option<i32>,
+) -> usize {
+    let hive = BeehiveLive::decode(nbt);
+    let stored = hive.stored.len();
+    let spawned = release_all(
+        world,
+        pos,
+        state,
+        hive.stored,
+        player,
+        BeeReleaseStatus::Emergency,
+        hive.saved_flower_pos,
+    );
+    stored - spawned.len()
+}
+
+/// Releases `occupants` (taken out of the hive) in order, returning the spawned bee ids; a
+/// refused one goes back into the live hive.
 fn release_all(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -608,8 +675,10 @@ fn release_all(
     if spawned.is_empty() {
         return spawned;
     }
-    world.context().block_entities.set_changed(pos);
-    super::commit(world, pos);
+    if world.block_entity(pos).is_some() {
+        world.context().block_entities.set_changed(pos);
+        super::commit(world, pos);
+    }
     let Some(player) = player else {
         return spawned;
     };
@@ -667,7 +736,7 @@ pub fn set_stay_out(mob: &mut crate::entity::mob::Mob, ticks: i32) {
 /// `BeehiveBlockEntity.addOccupant`: a bee enters when there is room.
 pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
     let has_room = super::with_live(world, pos, |_, live| match &live.state {
-        LiveState::Beehive(hive) => !hive.is_full(),
+        LiveState::Beehive(hive) => hive.has_room(),
         _ => false,
     })
     .unwrap_or(false);
@@ -705,7 +774,7 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
         let LiveState::Beehive(hive) = &mut live.state else {
             return false;
         };
-        if hive.stored.len() >= MAX_OCCUPANTS {
+        if !hive.has_room() {
             return false;
         }
         if let Some(flower) = flower

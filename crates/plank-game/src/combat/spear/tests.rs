@@ -22,6 +22,7 @@ fn iron_spear() -> ItemStack {
 /// S12's Attacker with `weapon` (attack damage 3: an iron spear) at full strength, standing.
 fn jabber(weapon: ItemStack) -> StabAttacker {
     StabAttacker {
+        stack: weapon.clone(),
         attacker: AttackerSnapshot {
             id: 1,
             pos: Vec3::new(0.5, Y, 0.5),
@@ -40,6 +41,7 @@ fn jabber(weapon: ItemStack) -> StabAttacker {
             known_lateral_speed_sqr: 0.0,
             movement_speed: 0.1,
             fall_flying: false,
+            main_hand: None,
         },
         eyes: Vec3::new(0.5, Y + 1.62, 0.5),
         look: view_vector(0.0, -90.0),
@@ -314,6 +316,11 @@ fn stab_skips_a_player_in_its_invulnerable_window() {
     assert!(hit_targets(&world, &jab).is_empty());
     world.add_player(standing(3, Vec3::new(2.2, Y, 0.5)));
     assert_eq!(hit_targets(&world, &jab), [EntityRef::Player(3)]);
+    // The permanent flag is `isInvulnerable` for a player too.
+    let mut flagged = standing(3, Vec3::new(2.2, Y, 0.5));
+    flagged.invulnerable = true;
+    world.add_player(flagged);
+    assert!(hit_targets(&world, &jab).is_empty(), "Invulnerable:1b");
 }
 
 /// The sulfur cube's `isInvulnerableToPiercingWeapon` override: a primed cube is hit even when

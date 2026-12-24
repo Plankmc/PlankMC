@@ -191,8 +191,8 @@ fn raider_mut<'a>(mob: &'a mut MobCtx<'_>) -> Option<&'a mut RaiderData> {
     mob.mob_mut().species.raider_mut()
 }
 
-/// `findPatrolCompanions`: the other patrolling monsters (that may join a patrol, which every
-/// raider may without a raid) in the mob's box grown by 16.
+/// `findPatrolCompanions`: the other patrolling monsters that may join a patrol (every raider
+/// without an active raid, `Raider.canJoinPatrol`) in the mob's box grown by 16.
 fn companions(mob: &MobCtx<'_>) -> Vec<i32> {
     let me = mob.id;
     let aabb = super::target::inflate(mob.base().bounding_box(), 16.0, 16.0, 16.0);
@@ -203,6 +203,10 @@ fn companions(mob: &MobCtx<'_>) -> Vec<i32> {
             entity.base.id != me
                 && entity.base.removal.is_none()
                 && matches!(&entity.kind, EntityKind::Mob(m) if m.species.raider().is_some())
+                && !crate::village::raid_raider::has_active_raid(
+                    mob.world.as_dyn(),
+                    entity.base.uuid,
+                )
         })
 }
 

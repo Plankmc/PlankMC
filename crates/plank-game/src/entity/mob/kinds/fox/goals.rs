@@ -31,7 +31,10 @@ use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal};
 use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
 use crate::entity::ai::goal::look::LookAtPlayerGoal;
 use crate::entity::ai::goal::movement::{FloatGoal, fluid_height};
+use crate::entity::ai::goal::patrol::motion_blocking_no_leaves;
 use crate::entity::ai::goal::target::{EntityClass, inflate};
+use crate::entity::ai::navigation::{bottom_center, closer_to_center_than};
+use crate::entity::ai::random_pos;
 use crate::entity::mob::MobCtx;
 use crate::hooks::TargetReason;
 use crate::loot::random::RandomSource;
@@ -1278,8 +1281,7 @@ impl FoxFollowParentGoal {
     }
 }
 
-/// `Fox.FoxStrollThroughVillageGoal`: the night stroll through a village (villages are not
-/// modelled yet: the village check always fails after the draw, a known difference).
+/// `Fox.FoxStrollThroughVillageGoal`: the night stroll through a village.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FoxStrollThroughVillageGoal {
     /// `interval` (`reducedTickDelay(200)`).
@@ -1308,8 +1310,8 @@ impl FoxStrollThroughVillageGoal {
         "FoxStrollThroughVillageGoal"
     }
 
-    /// `canUse`: no controlling passenger, night, the interval draw, then a village within 6
-    /// (never, until villages exist) and a land position.
+    /// `canUse`: no controlling passenger, night, the interval draw, a village within 6
+    /// sections and a land position towards it, then a fox free to move.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if has_controlling_passenger(cx.mob) {
             return false;
@@ -1320,13 +1322,23 @@ impl FoxStrollThroughVillageGoal {
         if cx.mob.e().next_int(self.interval) != 0 {
             return false;
         }
-        // `isCloseToVillage(pos, 6)`: no village points of interest yet.
-        false
+        let pos = cx.mob.base().block_pos();
+        if cx.mob.world.poi_sections_to_village(pos.section()) > 6 {
+            return false;
+        }
+        let land = random_pos::land_pos_with_weight(cx.mob, &*cx.nav, 15, 7, |mob, at| {
+            -f64::from(mob.world.poi_sections_to_village(at.section()))
+        });
+        self.wanted = land.map(block_of);
+        self.wanted.is_some() && can_stroll(cx.mob)
     }
 
-    /// `canContinueToUse`.
-    pub fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
-        false
+    /// `canContinueToUse`: still walking to the wanted position.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.wanted.is_some()
+            && !cx.nav.is_done()
+            && cx.nav.target_pos() == self.wanted
+            && can_stroll(cx.mob)
     }
 
     /// `isInterruptable`.
@@ -1342,13 +1354,63 @@ impl FoxStrollThroughVillageGoal {
     /// `stop`.
     pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
 
-    /// `tick`.
-    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+    /// `tick`: once the walk is over and still far, a step of 10 blocks towards a point
+    /// short of the wanted position, else a random one.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(wanted) = self.wanted else {
+            return;
+        };
+        let here = cx.mob.base().pos;
+        if !cx.nav.is_done() || closer_to_center_than(wanted, here, 10.0) {
+            return;
+        }
+        let far = bottom_center(wanted);
+        let (x, y, z) = (
+            (here.x - far.x) * 0.4 + far.x - here.x,
+            (here.y - far.y) * 0.4 + far.y - here.y,
+            (here.z - far.z) * 0.4 + far.z - here.z,
+        );
+        let length = (x * x + y * y + z * z).sqrt();
+        let scale = if length < f64::from(1.0e-5_f32) {
+            0.0
+        } else {
+            10.0 / length
+        };
+        let step = block_of(Vec3::new(
+            x * scale + here.x,
+            y * scale + here.y,
+            z * scale + here.z,
+        ));
+        if !walk_to_surface(cx, step) {
+            let at = cx.mob.base().block_pos();
+            let dx = -8 + cx.mob.e().next_int(16);
+            let dz = -8 + cx.mob.e().next_int(16);
+            walk_to_surface(cx, BlockPos::new(at.x + dx, at.y, at.z + dz));
+        }
+    }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
     }
+}
+
+/// `canFoxMove` of the village stroll.
+fn can_stroll(cx: &MobCtx<'_>) -> bool {
+    cx.target().is_none()
+        && fox(cx).is_some_and(|data| !data.sleeping() && !data.sitting() && !data.defending())
+}
+
+/// Walks to the surface (`MOTION_BLOCKING_NO_LEAVES`) of `column`; whether a path was found.
+fn walk_to_surface(cx: &mut AiCx<'_, '_>, column: BlockPos) -> bool {
+    let y = motion_blocking_no_leaves(cx.mob.world.as_dyn(), column.x, column.z);
+    cx.nav.move_to_pos(
+        cx.mob,
+        f64::from(column.x),
+        f64::from(y),
+        f64::from(column.z),
+        1.0,
+    )
 }
 
 /// `Fox.FoxEatBerriesGoal` (`MoveToBlockGoal`): walks to a sweet berry bush or glow berry

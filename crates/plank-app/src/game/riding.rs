@@ -5,6 +5,7 @@
 //! bar are later slices; the vehicle-side passenger diff already exists in the generic
 //! tracker.
 
+use plank_data::shapes::Aabb;
 use plank_game::entity::RemovalReason;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
@@ -19,6 +20,16 @@ use plank_types::Vec3;
 
 use super::ServerState;
 use super::player::Player;
+
+/// The area `player` touches items, orbs, arrows and pufferfish in, with the box of its pose
+/// and of the vehicle it rides.
+pub(in crate::game) fn pickup_area(player: &Player, store: &EntityStore) -> Aabb {
+    let vehicle = player
+        .vehicle()
+        .and_then(|id| store.get(id))
+        .map(plank_game::entity::Entity::bounding_box);
+    plank_game::entity::riding::pickup_area(player.pose_box(player.pos()), vehicle)
+}
 
 /// The movement keys of a player-input packet's `flags` (vanilla's `Input` bits).
 pub(crate) fn ride_input(flags: u8) -> RideInput {
@@ -304,21 +315,78 @@ fn collect_stack(store: &EntityStore, id: i32, ids: &mut Vec<i32>) {
     }
 }
 
-/// The player passengers of the stack rooted at `id` (`Entity.countPlayerPassengers` over
-/// the indirect passengers): the passenger ids that belong to a player in `player_ids`.
-fn count_player_passengers(store: &EntityStore, id: i32, player_ids: &[i32]) -> usize {
-    let Some(entity) = store.get(id) else {
-        return 0;
+/// What `saveParentVehicle` finds under a player.
+enum RiddenStack {
+    /// Not riding, or nothing that can be saved.
+    None,
+    /// Another player is aboard: the stack stays with the level.
+    Shared,
+    /// The player alone: the `RootVehicle` compound and the stack's entity ids, root first.
+    Alone(Compound, Vec<i32>),
+}
+
+fn ridden_stack(store: &EntityStore, player: &Player) -> RiddenStack {
+    let Some(ridden) = player.vehicle() else {
+        return RiddenStack::None;
     };
-    entity
-        .base
-        .passenger_ids
-        .iter()
-        .map(|passenger| {
-            usize::from(player_ids.contains(passenger))
-                + count_player_passengers(store, *passenger, player_ids)
-        })
-        .sum()
+    let Some(attached) = store.get(ridden) else {
+        return RiddenStack::None;
+    };
+    let attach = attached.base.uuid;
+    let mut root = ridden;
+    while let Some(up) = store.get(root).and_then(|e| e.base.vehicle) {
+        root = up;
+    }
+    let Some(root_entity) = store.get(root) else {
+        return RiddenStack::None;
+    };
+    // The count the chunk records go by, so a stack is in exactly one of the two.
+    if store.player_passengers(root_entity) != 1 {
+        return RiddenStack::Shared;
+    }
+    let lookup = |id: i32| store.get(id);
+    let Some(entity) = nbt::encode_root(root_entity, &lookup) else {
+        return RiddenStack::None;
+    };
+    let mut ids = Vec::new();
+    collect_stack(store, root, &mut ids);
+    let mut compound = Compound::new();
+    compound.insert("Attach", Tag::IntArray(uuid_ints(attach).to_vec()));
+    compound.insert("Entity", Tag::Compound(entity));
+    RiddenStack::Alone(compound, ids)
+}
+
+/// The `RootVehicle` of a player riding in the level whose entities `store` holds, from the
+/// live entities and leaving them where they are; `None` when nothing is saved with the player.
+pub(crate) fn live_root_vehicle(store: &EntityStore, player: &Player) -> Option<Compound> {
+    match ridden_stack(store, player) {
+        RiddenStack::Alone(compound, _) => Some(compound),
+        RiddenStack::None | RiddenStack::Shared => None,
+    }
+}
+
+/// The save of a player who stays in the level (the rolling save and `/save-all`): a ridden
+/// stack goes into `RootVehicle` from the live entities and stays where it is.
+pub(crate) fn save_player_riding(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    world_uuid: Option<uuid::Uuid>,
+) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    let stack = live_root_vehicle(&state.block_changes.context.entities, player);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let riding = stack.is_some();
+    if riding {
+        player.set_root_vehicle(stack);
+    }
+    super::save_player(state.storage.as_ref(), world_uuid, player);
+    if riding {
+        player.set_root_vehicle(None);
+    }
 }
 
 /// `ServerPlayer.saveParentVehicle` at logout (M11d SK-R3): the root stack of a riding player
@@ -332,53 +400,29 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
     let Some(ridden) = player.vehicle() else {
         return;
     };
-    let mut ids = Vec::new();
-    let mut shared = false;
-    let saved = {
-        let store = &state.block_changes.context.entities;
-        let Some(attached) = store.get(ridden) else {
-            return;
-        };
-        let attach = attached.base.uuid;
-        let mut root = ridden;
-        while let Some(up) = store.get(root).and_then(|e| e.base.vehicle) {
-            root = up;
-        }
-        let Some(root_entity) = store.get(root) else {
-            return;
-        };
-        // The leaver may already be out of the player map (the quit path removes them first).
-        let mut player_ids: Vec<i32> = state.players.values().map(Player::entity_id).collect();
-        if !player_ids.contains(&player.entity_id()) {
-            player_ids.push(player.entity_id());
-        }
-        if count_player_passengers(store, root, &player_ids) == 1 {
-            let lookup = |id: i32| store.get(id);
-            let Some(entity) = nbt::encode_root(root_entity, &lookup) else {
-                return;
-            };
-            collect_stack(store, root, &mut ids);
-            let mut compound = Compound::new();
-            compound.insert("Attach", Tag::IntArray(uuid_ints(attach).to_vec()));
-            compound.insert("Entity", Tag::Compound(entity));
-            compound
-        } else {
-            // Not the root's only player: nothing is saved with the leaver and the stack
-            // stays; the detach below gives up only the leaver's seat (vanilla's `unRide`).
-            shared = true;
-            Compound::new()
-        }
-    };
-    if shared {
-        player.set_root_vehicle(None);
-        player.set_vehicle(None);
-        let leaver = player.entity_id();
-        if let Some(direct) = state.block_changes.context.entities.get_mut(ridden) {
-            direct.base.passenger_ids.retain(|id| *id != leaver);
-        }
-        state.refresh_store_records();
-        return;
+    let stack = ridden_stack(&state.block_changes.context.entities, player);
+    let leaver = player.entity_id();
+    if !matches!(stack, RiddenStack::None) {
+        // `PlayerList.remove`: the player stops riding, before the stack of a lone rider
+        // leaves.
+        plank_game::entity::mount::leave_at_logout(&mut state.level_blocks(), leaver, ridden);
+        state.drain_entity_events();
     }
+    let (saved, ids) = match stack {
+        RiddenStack::None => return,
+        // Not the root's only player: nothing is saved with the leaver and the stack
+        // stays; the detach gives up only the leaver's seat (vanilla's `unRide`).
+        RiddenStack::Shared => {
+            player.set_root_vehicle(None);
+            player.set_vehicle(None);
+            if let Some(direct) = state.block_changes.context.entities.get_mut(ridden) {
+                direct.base.passenger_ids.retain(|id| *id != leaver);
+            }
+            state.refresh_store_records();
+            return;
+        }
+        RiddenStack::Alone(saved, ids) => (saved, ids),
+    };
     player.set_root_vehicle(Some(saved));
     player.set_vehicle(None);
     for id in ids {
@@ -469,6 +513,6 @@ pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: Connecti
         return;
     };
     let (mut world, mut players) = state.entity_phase_parts();
-    plank_game::entity::mount::mount_player(&mut world, &mut players, player_id, target);
+    plank_game::entity::mount::mount_player_on_join(&mut world, &mut players, player_id, target);
     state.refresh_store_records();
 }

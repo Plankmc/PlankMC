@@ -682,6 +682,9 @@ pub(crate) fn dispatch_events(
                     );
                 }
             }
+            WorldEvent::RaidBarProgress { .. } => {
+                super::village::raids::send_bar_progress(players, &event);
+            }
             // D30: the neighbour updater's debug listener.
             WorldEvent::NeighborUpdate { pos } => changes.debug_audience.send(players, pos),
             WorldEvent::ChainedUpdatesCapped { pos } => {

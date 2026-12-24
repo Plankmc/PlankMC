@@ -201,6 +201,22 @@ impl ParsedComponent {
         }
     }
 
+    /// Whether the component holds a selector, a score or NBT values, which only a source
+    /// can resolve.
+    pub fn is_dynamic(&self) -> bool {
+        let own = match &self.content {
+            ParsedContent::Selector { .. }
+            | ParsedContent::Score { .. }
+            | ParsedContent::Nbt { .. } => true,
+            ParsedContent::Translatable { args, .. } => args.iter().any(Self::is_dynamic),
+            ParsedContent::Object { fallback, .. } => {
+                fallback.as_ref().is_some_and(|text| text.is_dynamic())
+            }
+            ParsedContent::Text(_) | ParsedContent::Keybind(_) => false,
+        };
+        own || self.extra.iter().any(Self::is_dynamic)
+    }
+
     /// Resolves selector contents against the source (vanilla's `ComponentUtils.resolve`):
     /// each becomes the display names of the entities it finds, joined by its separator.
     /// Fails like the selector does (`argument.entity.selector.not_allowed` for sources that
@@ -399,8 +415,8 @@ fn resolve_nbt(
             .find_targets(source, world, &world.entities())?
             .iter()
             .filter_map(|target| match target {
-                SelectorTarget::Player(player) => player.nbt.clone(),
-                SelectorTarget::Entity(entity) => entity.nbt.clone(),
+                SelectorTarget::Player(player) => world.player_nbt(player),
+                SelectorTarget::Entity(entity) => world.entity_nbt(entity),
             })
             .collect(),
         NbtSource::Block(_, coordinates) => world

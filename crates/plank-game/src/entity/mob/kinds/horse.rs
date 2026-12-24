@@ -483,7 +483,7 @@ fn make_mad(cx: &mut MobCtx<'_>) {
         return;
     }
     stand_if_possible(cx);
-    if let Some(sound) = super::super::sounds::sound_id(angry_sound(cx.mob())) {
+    if let Some(sound) = angry_sound(cx.mob()).and_then(super::super::sounds::sound_id) {
         let volume = super::super::living::sound_volume(cx.type_id());
         let pitch = super::super::sounds::voice_pitch(cx);
         cx.sound(sound, volume, pitch);
@@ -676,6 +676,16 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     }
 }
 
+/// `Horse.playGallopSound`: the breath a gallop beat of the plain horse sometimes adds (a
+/// silent one draws too).
+fn gallop_breath(world: &mut dyn BlockWorld, baby: bool) -> Option<&'static str> {
+    (world.context().entity_random.next_int(10) == 0).then_some(if baby {
+        "minecraft:entity.baby_horse.breathe"
+    } else {
+        "minecraft:entity.horse.breathe"
+    })
+}
+
 /// `AbstractHorse.playStepSound` (and `Llama`'s override): the step sound of the stored
 /// horse-family entity `id` stepping on `block_state` at `block_pos`, at the entity's
 /// position. A ridden horse that can gallop counts its gallop steps (wood steps while the
@@ -691,7 +701,7 @@ pub fn play_step_sound(
     use crate::entity::EntityKind;
     use crate::entity::events::EntityEvent;
 
-    let (pos, silent, source, baby, vehicle, can_gallop, is_llama) = {
+    let (pos, silent, source, baby, vehicle, can_gallop, is_llama, breathes) = {
         let Some(entity) = world.context_ref().entities.get(id) else {
             return;
         };
@@ -711,6 +721,7 @@ pub fn play_step_sound(
             !entity.base.passenger_ids.is_empty(),
             can_gallop,
             is_llama,
+            matches!(mob.species, Species::Horse(_)),
         )
     };
     let push = |world: &mut dyn BlockWorld, name: &str, volume: f32, pitch: f32| {
@@ -772,6 +783,9 @@ pub fn play_step_sound(
         }
         if gallop {
             push(world, "minecraft:entity.horse.gallop", volume, pitch);
+            if breathes && let Some(breath) = gallop_breath(world, baby) {
+                push(world, breath, step.volume * 0.6, pitch);
+            }
         } else if warm_up {
             push(world, "minecraft:entity.horse.step_wood", volume, pitch);
         }
@@ -1078,11 +1092,14 @@ pub fn sounds(mob: &Mob) -> super::super::sounds::MobSoundSet {
 }
 
 /// `getAngrySound` of the horse.
-fn angry_sound(mob: &Mob) -> &'static str {
-    if mob.is_baby() {
-        "minecraft:entity.baby_horse.angry"
-    } else {
-        "minecraft:entity.horse.angry"
+fn angry_sound(mob: &Mob) -> Option<&'static str> {
+    match &mob.species {
+        Species::Horse(_) if mob.is_baby() => Some("minecraft:entity.baby_horse.angry"),
+        Species::Horse(_) => Some("minecraft:entity.horse.angry"),
+        Species::Donkey(_) => Some("minecraft:entity.donkey.angry"),
+        Species::Mule(_) => Some("minecraft:entity.mule.angry"),
+        Species::ZombieHorse(_) => Some("minecraft:entity.zombie_horse.angry"),
+        _ => None,
     }
 }
 

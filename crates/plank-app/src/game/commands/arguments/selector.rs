@@ -252,7 +252,7 @@ fn advancements_match(player: &PlayerView, expected: &[(Identifier, AdvancementC
 
 impl SelectorPredicate {
     /// Whether `player` passes this filter.
-    pub fn test(&self, player: &PlayerView) -> bool {
+    pub fn test(&self, player: &PlayerView, data: &dyn Fn() -> Option<Compound>) -> bool {
         match self {
             Self::Alive => player.alive,
             Self::Name { name, inverted } => (player.name == *name) != *inverted,
@@ -274,10 +274,10 @@ impl SelectorPredicate {
                 found != *inverted
             }
             Self::Nbt { compound, inverted } => {
-                let matched = player.nbt.as_ref().is_some_and(|nbt| {
+                let matched = data().is_some_and(|nbt| {
                     plank_game::interaction::rules::compare_nbt(
                         &plank_nbt::Tag::Compound(compound.clone()),
-                        &plank_nbt::Tag::Compound(nbt.clone()),
+                        &plank_nbt::Tag::Compound(nbt),
                     )
                 });
                 matched != *inverted
@@ -298,7 +298,7 @@ impl SelectorPredicate {
 )]
 impl SelectorPredicate {
     /// Whether the non-player entity `entity` passes this filter (M10 D43).
-    pub(crate) fn test_entity(&self, entity: &EntityTargetView) -> bool {
+    pub(crate) fn test_entity(&self, entity: &EntityTargetView, world: &dyn CommandWorld) -> bool {
         match self {
             Self::Alive => entity.alive,
             Self::Name { name, inverted } => (entity.name == *name) != *inverted,
@@ -319,10 +319,10 @@ impl SelectorPredicate {
                 found != *inverted
             }
             Self::Nbt { compound, inverted } => {
-                let matched = entity.nbt.as_ref().is_some_and(|nbt| {
+                let matched = world.entity_nbt(entity).is_some_and(|nbt| {
                     plank_game::interaction::rules::compare_nbt(
                         &plank_nbt::Tag::Compound(compound.clone()),
-                        &plank_nbt::Tag::Compound(nbt.clone()),
+                        &plank_nbt::Tag::Compound(nbt),
                     )
                 });
                 matched != *inverted
@@ -410,6 +410,16 @@ impl EntitySelector {
         self.current_entity
     }
 
+    /// The UUID it names, when it is one.
+    pub(crate) fn single_uuid(&self) -> Option<Uuid> {
+        self.entity_uuid
+    }
+
+    /// Whether it is a player name.
+    pub(crate) fn names_a_player(&self) -> bool {
+        self.player_name.is_some()
+    }
+
     /// Whether only the source's level is searched.
     pub fn is_world_limited(&self) -> bool {
         self.world_limited
@@ -458,8 +468,17 @@ impl EntitySelector {
         )
     }
 
-    fn test(&self, player: &PlayerView, origin: Vec3, aabb: Option<&Aabb>) -> bool {
-        self.predicates.iter().all(|p| p.test(player))
+    fn test(
+        &self,
+        world: &dyn CommandWorld,
+        player: &PlayerView,
+        origin: Vec3,
+        aabb: Option<&Aabb>,
+    ) -> bool {
+        // At most one build of the player's data, however many filters read it.
+        let data = std::cell::OnceCell::new();
+        let data = || data.get_or_init(|| world.player_nbt(player)).clone();
+        self.predicates.iter().all(|p| p.test(player, &data))
             && aabb.is_none_or(|aabb| aabb.intersects(&player.bounding_box()))
             && self
                 .range
@@ -518,7 +537,7 @@ impl EntitySelector {
             return Ok(source
                 .entity
                 .and_then(|connection| world.player(connection))
-                .filter(|player| self.test(player, origin, aabb.as_ref()))
+                .filter(|player| self.test(world, player, origin, aabb.as_ref()))
                 .into_iter()
                 .collect());
         }
@@ -531,7 +550,7 @@ impl EntitySelector {
             if self.world_limited && player.level != source.level {
                 continue;
             }
-            if self.test(&player, origin, aabb.as_ref()) {
+            if self.test(world, &player, origin, aabb.as_ref()) {
                 result.push(player);
                 if !self.world_limited && result.len() >= limit {
                     return Ok(result);
@@ -563,7 +582,7 @@ impl EntitySelector {
             return Ok(source
                 .entity
                 .and_then(|connection| world.player(connection))
-                .filter(|player| self.test(player, origin, aabb.as_ref()))
+                .filter(|player| self.test(world, player, origin, aabb.as_ref()))
                 .into_iter()
                 .collect());
         }
@@ -588,7 +607,7 @@ impl EntitySelector {
                 if result.len() >= limit {
                     break;
                 }
-                if self.test(player, origin, aabb.as_ref()) {
+                if self.test(world, player, origin, aabb.as_ref()) {
                     result.push(player.clone());
                 }
             }
@@ -661,8 +680,14 @@ impl EntitySelector {
     reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
 )]
 impl EntitySelector {
-    fn test_entity(&self, entity: &EntityTargetView, origin: Vec3, aabb: Option<&Aabb>) -> bool {
-        self.predicates.iter().all(|p| p.test_entity(entity))
+    fn test_entity(
+        &self,
+        entity: &EntityTargetView,
+        world: &dyn CommandWorld,
+        origin: Vec3,
+        aabb: Option<&Aabb>,
+    ) -> bool {
+        self.predicates.iter().all(|p| p.test_entity(entity, world))
             && aabb.is_none_or(|aabb| aabb.intersects(&entity_box(entity)))
             && self
                 .range
@@ -734,7 +759,7 @@ impl EntitySelector {
                 return Ok(entities
                     .iter()
                     .find(|entity| entity.id == id)
-                    .filter(|entity| self.test_entity(entity, origin, aabb.as_ref()))
+                    .filter(|entity| self.test_entity(entity, world, origin, aabb.as_ref()))
                     .cloned()
                     .map(SelectorTarget::Entity)
                     .into_iter()
@@ -744,7 +769,7 @@ impl EntitySelector {
                 source
                     .entity
                     .and_then(|connection| world.player(connection))
-                    .filter(|player| self.test(player, origin, aabb.as_ref()))
+                    .filter(|player| self.test(world, player, origin, aabb.as_ref()))
                     .into_iter()
                     .collect(),
             ));
@@ -784,13 +809,13 @@ impl EntitySelector {
                 }
                 match found {
                     Found::Player(player) => {
-                        if self.test(player, origin, aabb.as_ref()) {
+                        if self.test(world, player, origin, aabb.as_ref()) {
                             result.push(SelectorTarget::Player(player.clone()));
                         }
                     }
                     Found::Entity(entity) => {
                         if wants(entity.type_id.as_str())
-                            && self.test_entity(entity, origin, aabb.as_ref())
+                            && self.test_entity(entity, world, origin, aabb.as_ref())
                         {
                             result.push(SelectorTarget::Entity(entity.clone()));
                         }

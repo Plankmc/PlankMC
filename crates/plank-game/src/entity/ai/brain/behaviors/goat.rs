@@ -6,12 +6,9 @@
 //! there, after 20 ticks it writes the ram target and plays the prepare sound.
 //!
 //! `RamTarget` charges at the ram target; its first tick inside the goat's own box hurts the
-//! first matching entity and finishes the ram, a `#minecraft:snaps_goat_horn` block in front
+//! first matching entity (a `mob_attack_no_aggro` hurt, so nothing retaliates) and finishes the ram, a `#minecraft:snaps_goat_horn` block in front
 //! drops a horn instead, and a lost or reached target finishes it too. Finishing sets the ram
 //! cooldown (600..6000, a screaming goat 100..300) from the level random `L`.
-//!
-//! Known differences: the hit uses `doHurtTarget`'s `mob_attack` source (vanilla ramming is a
-//! no-aggro attack); the extra ram knockback is applied on top of it with the goat's speed.
 
 use plank_types::{BlockPos, Vec3};
 
@@ -24,7 +21,9 @@ use crate::entity::ai::brain::memory::{
 use crate::entity::mob::kinds::goat;
 use crate::entity::mob::species::Species;
 use crate::entity::{EntityRef, players::PlayerChange};
+use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
+use plank_items::components::equippable::EquipmentSlot;
 
 /// `PrepareRamNearestTarget.TIME_OUT_DURATION`.
 pub const PREPARE_TIMEOUT: i32 = 160;
@@ -455,11 +454,25 @@ fn nearby_ram_target(cx: &mut AiCx<'_, '_>) -> Option<EntityRef> {
         .map(|facts| facts.entity)
 }
 
-/// `RamTarget`'s hit: the attack damage hurt, then the extra ram knockback.
+/// `RamTarget`'s hit: the attack damage hurt with the no-aggro mob attack and its
+/// post-attack effects, then the ram knockback.
 fn hit_target(cx: &mut AiCx<'_, '_>, target: EntityRef, direction: Vec3) {
-    crate::entity::mob::attack::do_hurt_target(cx.mob, target);
-    // `speedFactor = clamp(getSpeed() × 1.65, 0.2, 3) + 0.25 × (speed − slowness)`; the
-    // blocking factor is 1 (the item blocking of the hit is not split out here).
+    let me = EntityRef::Stored(cx.mob.id);
+    let source_of = |kind: &str| {
+        let mut source = DamageSource::of(kind);
+        source.direct = Some(me);
+        source.causing = Some(me);
+        source
+    };
+    let source = source_of("minecraft:mob_attack_no_aggro");
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
+    let damage = cx.mob.attribute("minecraft:attack_damage") as f32;
+    if cx.mob.hurt(target, &source, damage).hurt {
+        let weapon = cx.mob.mob().mob.equipment.get(EquipmentSlot::Mainhand);
+        let weapon = weapon.clone();
+        crate::entity::mob::attack::post_attack(cx.mob, target, &weapon, &source);
+    }
+    // `speedFactor = clamp(getSpeed() × 1.65, 0.2, 3) + 0.25 × (speed − slowness)`.
     let speed = cx.mob.mob().mob.body.speed;
     let speed_level =
         crate::entity::mob::tick::effect_amplifier(&cx.mob.mob().living, "minecraft:speed")
@@ -471,7 +484,18 @@ fn hit_target(cx: &mut AiCx<'_, '_>, target: EntityRef, direction: Vec3) {
     let boost = 0.25 * (speed_level - slow_level) as f32;
     let factor = (speed * 1.65).clamp(0.2, 3.0) + boost;
     let force = if cx.mob.mob().is_baby() { 1.0 } else { 2.5 };
-    let strength = f64::from(factor * force);
+    // A victim that blocks a plain mob attack is pushed half as far.
+    let blocked = match target {
+        EntityRef::Player(player) => cx.mob.players.apply_item_blocking(
+            &mut *cx.mob.world,
+            player,
+            &source_of("minecraft:mob_attack"),
+            damage,
+        ),
+        EntityRef::Stored(_) => 0.0,
+    };
+    let blocking = if blocked > 0.0 { 0.5 } else { 1.0 };
+    let strength = f64::from(blocking * factor * force);
     knock_back(cx, target, strength, direction.x, direction.z);
 }
 
@@ -488,7 +512,7 @@ fn knock_back(cx: &mut AiCx<'_, '_>, target: EntityRef, strength: f64, x: f64, z
         }
         EntityRef::Stored(id) => {
             crate::entity::mob::living::with_living(&mut *cx.mob.world, id, |state, ctx| {
-                apply_knockback(state, ctx, strength, x, z)
+                apply_knockback(state, ctx, strength, x, z);
             });
         }
     }

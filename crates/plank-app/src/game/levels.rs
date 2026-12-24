@@ -104,6 +104,17 @@ impl ServerState {
         );
     }
 
+    /// Runs `f` on the raid runtimes of the parked level `level`.
+    pub(in crate::game) fn with_parked_raids(
+        &mut self,
+        level: LevelId,
+        f: impl FnOnce(&mut plank_game::village::raid::RaidRuntimes),
+    ) {
+        if let Some(parked) = self.levels.parked.get_mut(&level) {
+            f(&mut parked.changes.context.raids);
+        }
+    }
+
     /// The loaded levels in vanilla's order.
     pub(crate) fn level_ids(&self) -> Vec<LevelId> {
         let mut ids: Vec<LevelId> = self.levels.parked.keys().copied().collect();
@@ -148,6 +159,18 @@ impl ServerState {
                 .values()
                 .find_map(|parked| parked.changes.context.entities.get(id))
         })
+    }
+
+    /// The entity store of every loaded level, the one worked on first.
+    pub(crate) fn entity_stores(
+        &self,
+    ) -> impl Iterator<Item = (LevelId, &plank_game::entity::store::EntityStore)> {
+        std::iter::once((self.world.level, &self.block_changes.context.entities)).chain(
+            self.levels
+                .parked
+                .iter()
+                .map(|(level, parked)| (*level, &parked.changes.context.entities)),
+        )
     }
 
     /// Whether `level` is loaded.
@@ -230,6 +253,33 @@ impl ServerState {
         worlds.push((&mut self.world, &self.block_changes.context.entities));
         worlds.sort_unstable_by_key(|(world, _)| world.level);
         worlds
+    }
+
+    /// The loaded level `level`, worked on or not, with its entity store.
+    pub(crate) fn level_store(
+        &self,
+        level: LevelId,
+    ) -> Option<(&World, &plank_game::entity::store::EntityStore)> {
+        if self.world.level == level {
+            return Some((&self.world, &self.block_changes.context.entities));
+        }
+        self.levels
+            .parked
+            .get(&level)
+            .map(|parked| (&parked.world, &parked.changes.context.entities))
+    }
+
+    /// Every loaded level in vanilla's order, worked on or not, with its entity store.
+    pub(crate) fn level_stores(&self) -> Vec<(&World, &plank_game::entity::store::EntityStore)> {
+        let mut levels: Vec<(&World, &plank_game::entity::store::EntityStore)> = self
+            .levels
+            .parked
+            .values()
+            .map(|parked| (&parked.world, &parked.changes.context.entities))
+            .collect();
+        levels.push((&self.world, &self.block_changes.context.entities));
+        levels.sort_unstable_by_key(|(world, _)| world.level);
+        levels
     }
 
     /// Every loaded level's block-change state, worked on or not.

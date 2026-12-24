@@ -45,6 +45,11 @@ pub enum EntityClass {
     Raider,
     /// `AbstractPiglin`: the piglin and the piglin brute (a zombified piglin is a `Zombie`).
     AbstractPiglin,
+    /// `AbstractIllager`: the pillager, vindicator, evoker and illusioner (neither the witch
+    /// nor the ravager).
+    AbstractIllager,
+    /// `Llama`: the llama and the trader llama.
+    Llama,
     /// `Guardian`: the guardian and the elder guardian (M11c1 GS).
     Guardian,
     /// A class without subclasses: exactly this entity type.
@@ -116,6 +121,19 @@ impl EntityClass {
             ),
             Self::Zombie => crate::entity::types::is_zombie(type_id),
             Self::AbstractPiglin => ids.piglins.contains(&type_id),
+            Self::AbstractIllager => matches!(
+                crate::entity::types::type_name(type_id),
+                Some(
+                    "minecraft:pillager"
+                        | "minecraft:vindicator"
+                        | "minecraft:evoker"
+                        | "minecraft:illusioner"
+                )
+            ),
+            Self::Llama => matches!(
+                crate::entity::types::type_name(type_id),
+                Some("minecraft:llama" | "minecraft:trader_llama")
+            ),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
             Self::Guardian => matches!(
                 crate::entity::types::type_name(type_id),
@@ -163,6 +181,8 @@ pub enum TargetSelector {
     AngryAt,
     /// IP: not a baby (the ravager's villager goal).
     NotBaby,
+    /// The trader llama's zombie goal: any zombie but a zombified piglin.
+    NotZombifiedPiglin,
     /// IP: `LivingEntity.attackable()` (the vindicator's Johnny goal): not an armor stand.
     Attackable,
     /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
@@ -201,6 +221,9 @@ impl TargetSelector {
             | Self::HealableRaider => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby && !facts.in_water),
             Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
+            Self::NotZombifiedPiglin => Some(|facts: &LivingFacts| {
+                crate::entity::types::type_name(facts.type_id) != Some("minecraft:zombified_piglin")
+            }),
             Self::Attackable => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
             }),
@@ -254,6 +277,7 @@ impl TargetSelector {
             Self::None
             | Self::TurtleBabyOnLand
             | Self::NotBaby
+            | Self::NotZombifiedPiglin
             | Self::Attackable
             | Self::WolfPrey
             | Self::FoxLandPrey
@@ -735,8 +759,7 @@ impl NearestAttackableTargetGoal {
     /// range box (index order), measured from the mob's (x, eye y, z).
     pub(crate) fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
         let follow = cx.mob.attribute(FOLLOW_RANGE) * f64::from(scale);
-        let mut conditions = TargetingConditions::combat().range(follow);
-        conditions.selector = self.selector.function();
+        let conditions = self.conditions(follow);
         let pos = cx.mob.base().pos;
         let from = Vec3::new(pos.x, cx.mob.eye_pos().y, pos.z);
         let candidates = if self.class == EntityClass::Player {
@@ -761,6 +784,26 @@ impl NearestAttackableTargetGoal {
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         self.base.can_continue(cx)
+    }
+
+    /// The search's conditions within `range`.
+    fn conditions(&self, range: f64) -> TargetingConditions {
+        let mut conditions = TargetingConditions::combat().range(range);
+        conditions.selector = self.selector.function();
+        conditions
+    }
+
+    /// Whether the found target still passes the search's conditions: combat, follow range,
+    /// line of sight and selector. The mob's target is not set again.
+    pub(crate) fn found_still_matches(&self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(facts) = self.target.and_then(|target| cx.mob.living(target)) else {
+            return false;
+        };
+        let follow = cx.mob.attribute(FOLLOW_RANGE);
+        self.selector.test_with_mob(cx.mob, &facts)
+            && self
+                .conditions(follow)
+                .test(cx.mob, Some(&mut *cx.sensing), &facts)
     }
 
     /// `isInterruptable`.

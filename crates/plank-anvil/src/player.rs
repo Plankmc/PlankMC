@@ -50,9 +50,6 @@ const DAT_OLD: &str = ".dat_old";
 /// is never read again for another player with the same name.
 const OFFLINE_READ: &str = ".offline-read";
 
-/// The dimension written for a level that names no vanilla level.
-const OVERWORLD: &str = "minecraft:overworld";
-
 /// The player's main inventory (`ItemStackWithSlot` list).
 const INVENTORY: &str = "Inventory";
 
@@ -175,105 +172,10 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
     }
 }
 
-/// The document to store for a save (R64): the loaded document (`save.raw`, or an empty one
-/// for a new player) with the keys Plank owns rewritten and every other key kept, in place.
-///
-/// Owned keys:
-///
-/// * `Pos`, `Rotation`, `Motion` and `fall_distance` as given (vanilla stores the current
-///   delta movement and fall distance), `OnGround`, `Dimension` (the level's name), `UUID`,
-///   `DataVersion`
-///   (5023), `SelectedItemSlot`, `playerGameType` and `previousPlayerGameType` (removed when
-///   `None`, as vanilla's `storeNullable` does, so a stale value cannot linger);
-/// * the 7 `abilities` keys, as the application derived them from the game mode (other keys in
-///   that compound are kept);
-/// * `WorldUUIDMost`/`WorldUUIDLeast`, removed when the world UUID is unknown: Paper prefers
-///   them over `Dimension`, so stale values would send the player to another world;
-/// * `bukkit.lastKnownName`, `bukkit.lastPlayed` (`now_ms`), `bukkit.firstPlayed` (the login
-///   time, only if absent), `Paper.LastLogin` (the login time) and `Paper.LastSeen` (`now_ms`),
-///   as Paper's `CraftPlayer` writes them;
-/// * `Health 20f` and `DeathTime 0s` when the player was reset to full health (D12);
-/// * `RootVehicle.Entity.Pos`, set to the saved position when it differs from the loaded one.
-///   Paper respawns the vehicle from its stored position and remounts the player, which would
-///   otherwise teleport the player back to where the vehicle was left;
-/// * only when `fields.items` is `Some` (M7 D19): `Inventory` and `EnderItems` (written even
-///   when empty, as vanilla does) and `equipment` (removed when absent or empty, as vanilla
-///   omits it). With `None` the three loaded keys are kept unchanged;
-/// * only when `fields.recipe_book` is `Some`: `recipeBook`.
-///
-/// Keys that already exist keep their position; new keys are appended in vanilla's save order.
-/// The loaded document is deep-cloned, which recurses once per nesting level: call this on a
-/// thread with a large stack (the storage workers have 8 MiB).
+/// The document to store for a save (R64): [`plank_ports::player_document`] in the running
+/// version.
 pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
-    let fields = &save.fields;
-    let mut doc = save.raw.as_deref().cloned().unwrap_or_default();
-    let loaded_pos: Option<[f64; 3]> = exactly(doc.numbers("Pos"));
-
-    doc.insert("Pos", doubles(fields.pos));
-    doc.insert("Motion", doubles(fields.motion));
-    doc.insert(
-        "Rotation",
-        Tag::List(fields.rotation.iter().map(|&v| Tag::Float(v)).collect()),
-    );
-    doc.insert("fall_distance", fields.fall_distance);
-    doc.insert("OnGround", fields.on_ground);
-    doc.insert("UUID", uuid_ints(uuid));
-    if let Some(world) = save.world_uuid {
-        let (most, least) = world.as_u64_pair();
-        doc.insert("WorldUUIDMost", most.cast_signed());
-        doc.insert("WorldUUIDLeast", least.cast_signed());
-    } else {
-        doc.remove("WorldUUIDMost");
-        doc.remove("WorldUUIDLeast");
-    }
-    if fields.health_reset {
-        doc.insert("Health", 20.0f32);
-        doc.insert("DeathTime", 0i16);
-    }
-    if let Some(items) = &fields.items {
-        match &items.equipment {
-            Some(equipment) if !equipment.is_empty() => {
-                doc.insert(EQUIPMENT, equipment.clone());
-            }
-            _ => {
-                doc.remove(EQUIPMENT);
-            }
-        }
-    }
-    doc.insert("DataVersion", gate::current_data_version());
-    if let Some(items) = &fields.items {
-        doc.insert(INVENTORY, compound_list(&items.inventory));
-    }
-    doc.insert("SelectedItemSlot", fields.selected_slot);
-    write_abilities(doc.compound_entry("abilities"), &fields.abilities);
-    if let Some(items) = &fields.items {
-        doc.insert(ENDER_ITEMS, compound_list(&items.ender_items));
-    }
-    doc.insert("playerGameType", fields.game_type);
-    if let Some(previous) = fields.previous_game_type {
-        doc.insert("previousPlayerGameType", previous);
-    } else {
-        doc.remove("previousPlayerGameType");
-    }
-    if let Some(recipe_book) = &fields.recipe_book {
-        doc.insert(RECIPE_BOOK, recipe_book.clone());
-    }
-    doc.insert("Dimension", fields.dimension.name().unwrap_or(OVERWORLD));
-
-    let bukkit = doc.compound_entry("bukkit");
-    bukkit.insert("lastKnownName", save.name.as_str());
-    bukkit.insert("lastPlayed", now_ms);
-    if !bukkit.contains_key("firstPlayed") {
-        bukkit.insert("firstPlayed", save.login_ms);
-    }
-    let paper = doc.compound_entry("Paper");
-    paper.insert("LastLogin", save.login_ms);
-    paper.insert("LastSeen", now_ms);
-
-    if !loaded_pos.is_some_and(|loaded| same_position(loaded, fields.pos)) {
-        move_root_vehicle(&mut doc, fields.pos);
-    }
-    doc
+    plank_ports::player_document(save, uuid, now_ms, gate::current_data_version())
 }
 
 /// Writes a player's file with vanilla's rotation (R65): the merged document ([`merge_player`])
@@ -525,11 +427,6 @@ fn compounds(raw: &Compound, key: &str) -> Vec<Compound> {
         .collect()
 }
 
-/// A list tag of compounds.
-fn compound_list(entries: &[Compound]) -> Tag {
-    Tag::List(entries.iter().cloned().map(Tag::Compound).collect())
-}
-
 /// `values` as an array, only when it has exactly `N` elements (vanilla `Util.fixedSize`).
 fn exactly<T, const N: usize>(values: Option<Vec<T>>) -> Option<[T; N]> {
     values?.try_into().ok()
@@ -637,40 +534,6 @@ fn last_death_location(raw: &Compound) -> Option<(String, [i32; 3])> {
     Some((dimension, pos))
 }
 
-/// The 7 keys of vanilla's `Abilities.Packed` codec, in its order.
-fn write_abilities(target: &mut Compound, abilities: &StoredAbilities) {
-    target.insert("invulnerable", abilities.invulnerable);
-    target.insert("flying", abilities.flying);
-    target.insert("mayfly", abilities.may_fly);
-    target.insert("instabuild", abilities.instabuild);
-    target.insert("mayBuild", abilities.may_build);
-    target.insert("flySpeed", abilities.fly_speed);
-    target.insert("walkSpeed", abilities.walk_speed);
-}
-
-/// Sets the stored vehicle's position to the player's (R64). Only an existing
-/// `RootVehicle.Entity` compound is changed; nothing is created.
-fn move_root_vehicle(doc: &mut Compound, pos: [f64; 3]) {
-    if let Some(vehicle) = doc
-        .compound_mut("RootVehicle")
-        .and_then(|root| root.compound_mut("Entity"))
-    {
-        vehicle.insert("Pos", doubles(pos));
-    }
-}
-
-/// Whether two positions are bit-for-bit equal (a `NaN` never matches).
-fn same_position(a: [f64; 3], b: [f64; 3]) -> bool {
-    a.iter()
-        .zip(b.iter())
-        .all(|(x, y)| x.to_bits() == y.to_bits() && !x.is_nan())
-}
-
-/// A `List<Double>` (vanilla's `Vec3` codec).
-fn doubles(values: [f64; 3]) -> Tag {
-    Tag::List(values.iter().map(|&v| Tag::Double(v)).collect())
-}
-
 /// A UUID as vanilla's `UUIDUtil.CODEC` stores it: four big-endian ints, most significant
 /// first.
 fn uuid_ints(uuid: Uuid) -> Vec<i32> {
@@ -765,6 +628,12 @@ mod tests {
     use plank_ports::{LevelId, PlayerFields, PlayerItems};
 
     use super::*;
+
+    const OVERWORLD: &str = "minecraft:overworld";
+
+    fn doubles(values: [f64; 3]) -> Tag {
+        Tag::List(values.iter().map(|&v| Tag::Double(v)).collect())
+    }
 
     fn stored(doc: &Compound) -> StoredPlayer {
         extract_stored(doc)
@@ -1207,56 +1076,29 @@ mod tests {
         assert_eq!(back.equipment, fresh.fields.items.unwrap().equipment);
     }
 
+    /// `saveParentVehicle` stores the root vehicle at its own position; the player's `Pos` is
+    /// the seat, so it never overwrites the vehicle's.
     #[test]
-    fn a_vehicle_is_moved_only_when_the_player_moved() {
+    fn a_saved_vehicle_keeps_its_own_position() {
         let vehicle = Compound::new()
             .with("Attach", Tag::IntArray(vec![1, 2, 3, 4]))
             .with(
                 "Entity",
                 Compound::new()
-                    .with("id", "minecraft:horse")
-                    .with("Pos", doubles([1.5, 64.0, -2.5]))
-                    .with("Motion", doubles([0.0, -0.1, 0.0])),
+                    .with("id", "minecraft:happy_ghast")
+                    .with("Pos", doubles([1.5, 64.0, -2.5])),
             );
         let raw = Compound::new()
-            .with("Pos", doubles([1.5, 64.0, -2.5]))
+            .with("Pos", doubles([100.0, 64.0, 100.0]))
             .with("RootVehicle", vehicle.clone());
         let mut save = new_player_save();
         save.raw = Some(Arc::new(raw));
-        let uuid = Uuid::nil();
+        save.fields.pos = [3.2, 67.4, -2.5];
 
-        let unmoved = merge_player(&save, uuid, 0);
-        assert_eq!(unmoved.compound("RootVehicle"), Some(&vehicle));
-
-        save.fields.pos = [10.5, 70.0, 3.5];
-        let moved = merge_player(&save, uuid, 0);
-        let root = moved.compound("RootVehicle").unwrap();
-        assert_eq!(root.get("Attach"), vehicle.get("Attach"));
-        let entity = root.compound("Entity").unwrap();
-        assert_eq!(entity.get("Pos"), Some(&doubles([10.5, 70.0, 3.5])));
-        assert_eq!(entity.string("id"), Some("minecraft:horse"));
-        assert_eq!(entity.get("Motion"), Some(&doubles([0.0, -0.1, 0.0])));
-        let keys: Vec<&str> = entity.iter().map(|(k, _)| k).collect();
-        assert_eq!(keys, ["id", "Pos", "Motion"]);
-
-        // A vehicle without an `Entity` compound is left alone; none is created.
-        let mut odd = new_player_save();
-        odd.raw = Some(Arc::new(
-            Compound::new().with("RootVehicle", Compound::new().with("Attach", 1i32)),
-        ));
-        let doc = merge_player(&odd, uuid, 0);
-        assert_eq!(
-            doc.compound("RootVehicle"),
-            Some(&Compound::new().with("Attach", 1i32))
-        );
-        assert!(!merge_player(&new_player_save(), uuid, 0).contains_key("RootVehicle"));
-    }
-
-    #[test]
-    fn a_nan_position_never_counts_as_unchanged() {
-        assert!(same_position([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]));
-        assert!(!same_position([1.0, 2.0, 3.0], [1.0, 2.0, 3.5]));
-        assert!(!same_position([f64::NAN, 2.0, 3.0], [f64::NAN, 2.0, 3.0]));
+        let doc = merge_player(&save, Uuid::nil(), 0);
+        assert_eq!(doc.compound("RootVehicle"), Some(&vehicle));
+        assert_eq!(doc.get("Pos"), Some(&doubles([3.2, 67.4, -2.5])));
+        assert!(!merge_player(&new_player_save(), Uuid::nil(), 0).contains_key("RootVehicle"));
     }
 
     #[test]

@@ -514,11 +514,12 @@ pub fn brain_spec(type_id: i32) -> BrainSpec {
     }
 }
 
-/// `registerGoals` of a fresh camel: its navigation floats and walks over fences
-/// (`setCanWalkOverFences` is the evaluator's default for a camel here), and its brain (built
+/// `registerGoals` of a fresh camel: its navigation floats and walks over fences (the
+/// constructor's `setCanWalkOverFences(true)`), and its brain (built
 /// without drawing: the constructor draws the sensor delays from the entity random next).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     crate::entity::ai::Navigator::set_can_float(&mut ai.navigation, true);
+    ai.navigation.set_can_walk_over_fences(true);
     ai.brain = Some(Box::new(Brain::new(
         &brain_spec(type_id),
         &mut JavaRandom::new(0),

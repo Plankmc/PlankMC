@@ -12,8 +12,10 @@
 //! entity touching an unloaded chunk (its box grown by one) sees no fluid.
 //!
 //! Touching water resets the fall distance and, on entering (not on the first tick), plays the
-//! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
-//! at a volume of 0.25 or more; a player's splash is not sent to the player) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
+//! splash: `entity.generic.splash`, below a volume of 0.25 the species' own (monsters and
+//! hoglins, dolphins, axolotls) (players: `entity.player.splash`, or the high-speed splash at
+//! 0.25 or more; a player's splash is not sent to the player) with the volume
+//! `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)` (a controlling passenger's motion × 0.9)
 //! and the pitch `1 ± 0.4` from the entity random, then the particle draws:
 //! `1 + width * 20` rounds of 3 doubles (the bubble loop) then 2 (the splash loop) on
 //! the entity random (rounded up as each loop runs), and last the `splash` game event. 26.3's
@@ -381,18 +383,86 @@ pub(crate) fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool 
     (x0..=x1).any(|cx| (z0..=z1).any(|cz| !world.is_loaded(BlockPos::new(cx << 4, y, cz << 4))))
 }
 
+/// The motion that sets the splash's volume and its factor: the controlling passenger's, or
+/// the entity's own.
+fn splash_motion(world: &dyn BlockWorld, body: &ContactBody) -> (Vec3, f32) {
+    if let EntityRef::Stored(id) = body.entity {
+        if crate::entity::riding::controlling_player_of_level(world, id).is_some() {
+            return (crate::entity::riding::RIDING_PLAYER_MOTION, 0.9);
+        }
+        if let Some(rider) = crate::entity::mount::controlling_passenger(world, id) {
+            let motion = world
+                .context_ref()
+                .entities
+                .get(rider)
+                .map_or(Vec3::ZERO, |e| e.base.motion);
+            return (motion, 0.9);
+        }
+    }
+    (body.motion, 0.2)
+}
+
+/// `getSwimSplashSound` of a type: the monsters' and the hoglin's, the dolphin's, the
+/// axolotl's, else the generic one.
+fn species_splash(type_id: i32) -> &'static str {
+    match crate::entity::types::type_name(type_id) {
+        Some("minecraft:dolphin") => "minecraft:entity.dolphin.splash",
+        Some("minecraft:axolotl") => "minecraft:entity.axolotl.splash",
+        Some(
+            "minecraft:blaze"
+            | "minecraft:bogged"
+            | "minecraft:breeze"
+            | "minecraft:cave_spider"
+            | "minecraft:creaking"
+            | "minecraft:creeper"
+            | "minecraft:drowned"
+            | "minecraft:elder_guardian"
+            | "minecraft:enderman"
+            | "minecraft:endermite"
+            | "minecraft:evoker"
+            | "minecraft:frostbite"
+            | "minecraft:giant"
+            | "minecraft:guardian"
+            | "minecraft:hoglin"
+            | "minecraft:husk"
+            | "minecraft:illusioner"
+            | "minecraft:parched"
+            | "minecraft:piglin"
+            | "minecraft:piglin_brute"
+            | "minecraft:pillager"
+            | "minecraft:ravager"
+            | "minecraft:silverfish"
+            | "minecraft:skeleton"
+            | "minecraft:spider"
+            | "minecraft:stray"
+            | "minecraft:vex"
+            | "minecraft:vindicator"
+            | "minecraft:warden"
+            | "minecraft:witch"
+            | "minecraft:wither"
+            | "minecraft:wither_skeleton"
+            | "minecraft:zoglin"
+            | "minecraft:zombie"
+            | "minecraft:zombie_villager"
+            | "minecraft:zombified_piglin",
+        ) => "minecraft:entity.hostile.splash",
+        _ => "minecraft:entity.generic.splash",
+    }
+}
+
 /// `doWaterSplashEffect`; see the module documentation.
 #[allow(clippy::cast_possible_truncation, reason = "Java's (float) casts")]
 fn splash(world: &mut dyn BlockWorld, body: &ContactBody) {
-    let v = body.motion;
+    let (v, factor) = splash_motion(world.as_dyn(), body);
     let lateral = f64::from(0.2_f32);
     let speed = (v.x * v.x * lateral + v.y * v.y + v.z * v.z * lateral).sqrt() as f32;
-    let volume = (speed * 0.2).min(1.0);
+    let volume = (speed * factor).min(1.0);
     let player = body.entity.is_player() || is_type(body.type_id, "minecraft:player");
     let sound = match (player, volume < 0.25) {
         (true, true) => "minecraft:entity.player.splash",
         (true, false) => "minecraft:entity.player.splash.high_speed",
-        (false, _) => "minecraft:entity.generic.splash",
+        (false, true) => species_splash(body.type_id),
+        (false, false) => "minecraft:entity.generic.splash",
     };
     let pitch = {
         let random = &mut world.context().entity_random;
@@ -1044,5 +1114,87 @@ mod tests {
                 assert_eq!(untouched, !splashes, "{version:?}");
             });
         }
+    }
+
+    /// `doWaterSplashEffect`: a slow entry plays the species' splash (the monsters and the
+    /// hoglin, the dolphin, the axolotl), a fast one the generic splash; a ridden mob is as
+    /// loud as its rider's motion says.
+    #[test]
+    fn splash_sounds_by_species() {
+        let splash = |kind: &str, fall: f64, rider: Option<f64>| {
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 0, 0), water(0));
+            let id = world.add_mob(&format!("minecraft:{kind}"), Vec3::new(0.5, 0.5, 0.5));
+            {
+                let entity = world.context().entities.get_mut(id).unwrap();
+                entity.base.tick_count = 5;
+                entity.base.motion = Vec3::new(0.0, -fall, 0.0);
+            }
+            if let Some(speed) = rider {
+                let rider = world.add_mob("minecraft:zombie", Vec3::new(0.5, 3.0, 0.5));
+                world.context().entities.get_mut(rider).unwrap().base.motion =
+                    Vec3::new(0.0, -speed, 0.0);
+                ride(&mut world, rider, id);
+            }
+            world.context().events.entities.take();
+            update_fluid_state(&mut world, EntityRef::Stored(id));
+            let events = world.context().events.entities.take();
+            let [crate::entity::events::EntityEvent::Sound { sound, volume, .. }] =
+                events.as_slice()
+            else {
+                panic!("{kind}: {events:?}");
+            };
+            (*sound, *volume)
+        };
+        let id = |name: &str| {
+            crate::blocks::sign::sound_id(&format!("minecraft:entity.{name}.splash")).unwrap()
+        };
+        for (kind, slow) in [
+            ("zombie", "hostile"),
+            ("drowned", "hostile"),
+            ("guardian", "hostile"),
+            ("silverfish", "hostile"),
+            ("hoglin", "hostile"),
+            ("dolphin", "dolphin"),
+            ("axolotl", "axolotl"),
+            ("slime", "generic"),
+            ("pig", "generic"),
+        ] {
+            assert_eq!(splash(kind, 0.5, None).0, id(slow), "{kind} slow");
+            assert_eq!(splash(kind, 2.0, None).0, id("generic"), "{kind} fast");
+        }
+        // A chicken jockey: the zombie's motion at 0.9 and the chicken's own splash.
+        let (sound, volume) = splash("chicken", 2.0, Some(0.2));
+        assert_eq!(sound, id("generic"));
+        assert!((volume - 0.18).abs() < 1e-6, "{volume}");
+    }
+
+    /// A player riding a vehicle falls by one tick of gravity on the server: that is the
+    /// motion its splash is as loud as, not the vehicle's own.
+    #[test]
+    fn a_player_steered_vehicle_splashes_with_the_riders_fall() {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), water(0));
+        let boat = spawn_boat(
+            &mut world,
+            Vec3::new(0.5, 0.5, 0.5),
+            crate::entity::vehicle::BoatStatus::InAir,
+        );
+        let mut facts = crate::world::PlayerFacts::standing(50, Vec3::new(0.5, 1.0, 0.5));
+        facts.vehicle = Some(boat);
+        world.add_player(facts);
+        {
+            let base = &mut world.context().entities.get_mut(boat).unwrap().base;
+            base.tick_count = 5;
+            base.motion = Vec3::new(0.0, -2.0, 0.0);
+            base.passenger_ids.push(50);
+        }
+        world.context().events.entities.take();
+        update_fluid_state(&mut world, EntityRef::Stored(boat));
+        let events = world.context().events.entities.take();
+        let [crate::entity::events::EntityEvent::Sound { volume, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert!((volume - 0.070_56).abs() < 1e-5, "{volume}");
     }
 }

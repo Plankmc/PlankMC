@@ -48,11 +48,11 @@ use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
@@ -429,6 +429,21 @@ pub fn clear_opened_chest_pos(cx: &mut MobCtx<'_>) {
     };
     golem.opened_chest_pos = None;
     set_data(cx, &golem);
+}
+
+/// `CopperGolem.getContainerInteractionRange`.
+pub const CONTAINER_INTERACTION_RANGE: f64 = 3.0;
+
+/// `CopperGolem.hasContainerOpen`: `entity` is a copper golem that opened the block at
+/// `pos`, or the chest whose double chest has its other half there.
+pub fn has_container_open(world: &dyn BlockWorld, entity: &Entity, pos: BlockPos) -> bool {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return false;
+    };
+    let Some(opened) = data_of(mob).and_then(|data| data.opened_chest_pos) else {
+        return false;
+    };
+    opened == pos || crate::container::other_chest_half(opened, world.state(opened)) == Some(pos)
 }
 
 /// The item in the golem's main hand.

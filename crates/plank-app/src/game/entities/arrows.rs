@@ -1,6 +1,6 @@
 //! The players' touch of arrows and tridents (M10b design B17): in the player living tick's
-//! touch (step 6b″, after items and orbs), every arrow, spectral arrow and trident whose box
-//! meets the player's box inflated by (1, 0.5, 1), in the store's query order, goes through
+//! touch (step 6b″, after items and orbs), every arrow, spectral arrow and trident in the
+//! player's pickup area (with its vehicle's box for a rider), in the store's query order, goes through
 //! `plank_game::entity::projectile::arrow::player_touch` (in ground or returning, no shake, the
 //! pickup rule, the trident's owner rule). A pickup queues `take_item_entity` (count 1) and
 //! the arrow's removal; both go to the arrow's viewers at once (the entity outbox is drained
@@ -15,20 +15,13 @@ use plank_types::GameMode;
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
+use super::super::riding;
 use super::pickup_target;
-
-/// Half the width of a player's box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's box.
-const PLAYER_HEIGHT: f64 = 1.8;
-/// Height of a crouching player's box.
-const CROUCHING_HEIGHT: f64 = 1.5;
 
 impl ServerState {
     /// The player `connection` touches the arrows and tridents around it (B17); see the module
     /// documentation.
     pub(crate) fn touch_projectiles(&mut self, connection: ConnectionId) {
-        let crouching = self.tracking.is_crouching(connection);
         let Some(player) = self.players.get(&connection) else {
             return;
         };
@@ -39,20 +32,7 @@ impl ServerState {
         {
             return;
         }
-        let pos = player.pos();
-        let height = if crouching {
-            CROUCHING_HEIGHT
-        } else {
-            PLAYER_HEIGHT
-        };
-        let area = [
-            pos.x - PLAYER_HALF_WIDTH - 1.0,
-            pos.y - 0.5,
-            pos.z - PLAYER_HALF_WIDTH - 1.0,
-            pos.x + PLAYER_HALF_WIDTH + 1.0,
-            pos.y + height + 0.5,
-            pos.z + PLAYER_HALF_WIDTH + 1.0,
-        ];
+        let area = riding::pickup_area(player, &self.block_changes.context.entities);
         let store = &self.block_changes.context.entities;
         let touching = store.entities_in(&area, |entity| {
             entity.base.is_alive()

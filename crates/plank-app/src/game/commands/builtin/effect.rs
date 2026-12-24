@@ -564,6 +564,8 @@ struct PlayerLiving<'a> {
     hands: [ItemStack; 2],
     abilities: Abilities,
     main_arm_is_right: bool,
+    has_shoulders: bool,
+    silent: bool,
     /// The bed the player sleeps in, and where the player is.
     sleeping: Option<plank_types::BlockPos>,
     position: plank_types::Vec3,
@@ -596,6 +598,14 @@ impl LivingCtx for PlayerLiving<'_> {
 
     fn main_arm_is_right(&self) -> bool {
         self.main_arm_is_right
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent
+    }
+
+    fn has_shoulder_entities(&self) -> bool {
+        self.has_shoulders
     }
 
     fn position(&self) -> plank_types::Vec3 {
@@ -644,6 +654,8 @@ impl ServerState {
         let entity_id = player.entity_id();
         let hands = [player.main_hand_stack(), player.off_hand_stack()];
         let main_arm_is_right = player.main_hand() == 1;
+        let has_shoulders = !player.shoulders().is_empty();
+        let silent = player.flags().silent;
         let sleeping = player.sleeping().map(|sleep| sleep.pos);
         let (position, yaw, pitch) = (player.pos(), player.yaw(), player.pitch());
         let mode = player.game_mode();
@@ -661,6 +673,8 @@ impl ServerState {
             hands,
             abilities,
             main_arm_is_right,
+            has_shoulders,
+            silent,
             sleeping,
             position,
             yaw,

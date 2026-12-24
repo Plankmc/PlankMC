@@ -41,43 +41,15 @@ impl<'a> StateWorld<'a> {
     }
 }
 
-/// A player's saved NBT without the id, with the live position, rotation and dimension and
-/// the selected item (`NbtPredicate.getEntityTagToCompare`), for the `nbt=` selector option
-/// and `nbt` text components.
-fn player_nbt(player: &crate::game::player::Player) -> plank_nbt::Compound {
-    use plank_nbt::Tag;
-    let mut data = player
-        .living_save_raw()
-        .map_or_default(std::sync::Arc::unwrap_or_clone);
-    data.remove("id");
-    player.write_sleeping(&mut data);
-    let pos = player.pos();
-    data.insert(
-        "Pos",
-        Tag::List(vec![
-            Tag::Double(pos.x),
-            Tag::Double(pos.y),
-            Tag::Double(pos.z),
-        ]),
-    );
-    data.insert(
-        "Rotation",
-        Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
-    );
-    if let Some(name) = player.level().name() {
-        data.insert("Dimension", name.to_owned());
-    }
-    data.insert("playerGameType", i32::from(player.game_mode().id()));
-    let selected = player.main_hand_stack();
-    if !selected.is_empty()
-        && let Ok(tag) = selected.to_nbt()
-    {
-        data.insert("SelectedItem", Tag::Compound(tag));
-    }
-    data
-}
-
 impl CommandWorld for StateWorld<'_> {
+    /// Built from the live player only when a selector or a component asks for it.
+    fn player_nbt(&self, player: &PlayerView) -> Option<plank_nbt::Compound> {
+        player
+            .nbt
+            .clone()
+            .or_else(|| self.state.player_tag_to_compare(player.connection))
+    }
+
     fn players(&self) -> Vec<PlayerView> {
         let mut players: Vec<_> = self.state.players.iter().collect();
         // Join order: entity ids are handed out in join order, as the tab list uses.
@@ -127,7 +99,6 @@ impl CommandWorld for StateWorld<'_> {
                         })
                     })
                     .collect();
-                view.nbt = Some(player_nbt(player));
                 view
             })
             .collect()
@@ -135,6 +106,13 @@ impl CommandWorld for StateWorld<'_> {
 
     fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
         self.state.selector_entities()
+    }
+
+    fn entity_nbt(
+        &self,
+        entity: &crate::game::entities::EntityTargetView,
+    ) -> Option<plank_nbt::Compound> {
+        self.state.entity_saved_nbt(entity.id)
     }
 
     fn tracked_holders(&self) -> Vec<String> {

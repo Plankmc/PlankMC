@@ -303,6 +303,51 @@ fn m11d_dm_dolphin_goals_are_registered_in_order() {
 }
 
 #[test]
+fn a_fed_dolphin_heads_for_the_structure_the_level_finds() {
+    let treasure = plank_types::BlockPos::new(400, 0, -800);
+    let mut h = harness();
+    h.world.set_dolphin_structure(Some(treasure));
+    if let Species::Dolphin(data) = &mut mob(&mut h).species {
+        data.got_fish = true;
+    }
+    let mut goal = DolphinGoal::SwimToTreasure { stuck: false };
+    h.run(|cx| {
+        assert!(goal.can_use(cx), "a fish and air");
+        goal.start(cx);
+    });
+    assert!(matches!(goal, DolphinGoal::SwimToTreasure { stuck: false }));
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    // Its navigation is done: a step towards the treasure at speed 1.3.
+    h.nav.done = true;
+    h.nav.stable = true;
+    h.run(|cx| goal.tick(cx));
+    let step = h.nav.requests.iter().find_map(|request| match request {
+        crate::entity::ai::NavRequest::MoveToPos { x, z, speed, .. } => Some((*x, *z, *speed)),
+        _ => None,
+    });
+    let (x, z, speed) = step.expect("a step");
+    let ahead = (x - 0.5) * 399.5 + (z - 0.5) * -800.5;
+    assert!(ahead > 0.0, "towards the treasure: {x} {z}");
+    assert!((speed - 1.3).abs() < 1e-9, "{speed}");
+    // Over the treasure's column, at any height, the goal is over.
+    h.world.context().entities.get_mut(h.id).unwrap().base.pos = Vec3::new(400.5, 64.0, -799.5);
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+    h.world.context().entities.get_mut(h.id).unwrap().base.pos = Vec3::new(0.5, 64.0, 0.5);
+    let Species::Dolphin(data) = &mob(&mut h).species else {
+        panic!("not a dolphin");
+    };
+    assert_eq!(data.treasure_pos, Some(treasure));
+    let events = h.world.context().events.entities.take();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::entity::events::EntityEvent::EntityEvent { event: 38, .. }
+        )),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn m11d_dm_dolphin_treasure_goal_is_stuck_without_a_locator() {
     let mut h = harness();
     if let Species::Dolphin(data) = &mut mob(&mut h).species {

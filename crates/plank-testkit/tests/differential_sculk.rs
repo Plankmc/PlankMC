@@ -7,6 +7,8 @@
 //! * [`sensor_vibrations`]: scripted `block_place` / `block_destroy` vibrations beside a sculk
 //!   sensor: the phase and power block updates, the tendrils game event and click sound, the
 //!   cooldown and the return to inactive.
+//! * [`sensor_resting_item`]: an item dropped without motion on top of a sculk sensor: the
+//!   activation when it lands and the next one after the cooldown, tick by tick.
 //! * [`shrieker_warden`]: Alpha places blocks beside a sculk sensor next to a `can_summon`
 //!   shrieker four times (the warning cooldown between them): the shrieking state, the
 //!   warning reply sounds and, at warning 4, the warden that digs out.
@@ -30,24 +32,15 @@
 
 use anyhow::Result;
 use plank_protocol::packets::play::{self, move_flags};
+use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
+use plank_testkit::tick_cases::Kind;
 use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, preamble};
 
-/// A sound line reduced to its name, source and volume: the position and the pitch are drawn
-/// from the level random.
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
-
 /// The lines every sculk scenario may show: block updates of the sculk blocks, sounds without
-// their drawn position and pitch, level events, game events, block entity data and the
-// entities' synched data.
+/// their drawn position and pitch ([`sound_shape`]), level events, game events, block entity
+/// data and the entities' synched data.
 fn sculk_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
@@ -56,19 +49,7 @@ fn sculk_line(l: &str) -> Option<String> {
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
-        // The mob flags (left-handed) are synced, but their 5 % roll draws from each server's
-        // own level random (`Mob.finalizeSpawn`), so the warden's flag can differ between the
-        // two runs: the flags entry is dropped, the rest of the metadata still counts.
-        let masked = mask(l, " at (", ")");
-        let Some((head, tail)) = masked.split_once('[') else {
-            return Some(masked);
-        };
-        let entries: Vec<&str> = tail
-            .trim_end_matches(']')
-            .split(", ")
-            .filter(|entry| !entry.starts_with("15="))
-            .collect();
-        return (!entries.is_empty()).then(|| format!("{head}[{}]", entries.join(", ")));
+        return without_mob_flags(&mask(l, " at (", ")"));
     }
     if l.starts_with("attributes ") {
         return Some(mask(l, " at (", ")"));
@@ -85,19 +66,10 @@ fn sculk_line(l: &str) -> Option<String> {
     kept.then(|| l.to_owned())
 }
 
-/// The sensor's lines, with Paper's second activation at power 15 pinned out (it follows the
-/// destroy with a vibration at the sensor's own block; Plank does not reproduce it).
-fn sensor_line(l: &str) -> Option<String> {
-    if l.starts_with("block_update ") && l.contains("power=15,") {
-        return None;
-    }
-    sculk_line(l)
-}
-
 /// The shrieker chain's lines: the sensor's updates and sounds, the shrieker's state and
 /// level event, the warden's spawn by type only (a mob's add data is its owner, only resolved
 /// for players, M10b B10), its sounds (the step sound follows its wandering) and synched data
-/// without poses (not synched yet) or default values.
+/// without the drawn mob flags.
 fn shrieker_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return (!sound.contains("warden.step")).then_some(sound);
@@ -105,11 +77,6 @@ fn shrieker_line(l: &str) -> Option<String> {
     if l.starts_with("add_entity ") {
         let kind = l.split(' ').nth(2).unwrap_or("");
         return Some(format!("add_entity <e> {kind}"));
-    }
-    if l.starts_with("entity_data ") {
-        let line = crate::differential_bosses::without_pose(l)?;
-        let line = crate::differential_bosses::strip_defaults(&line);
-        return (!line.ends_with("[]")).then_some(line);
     }
     sculk_line(l)
 }
@@ -129,7 +96,11 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
     lab.steps("registered", 3).await?;
     let from = lab.s.records().len();
-    // A placed and a destroyed block, one block beside the sensor.
+    // A destroyed block one block beside the sensor is the one vibration: `setblock` emits no
+    // game event. Without drops: the destroyed block's item is thrown at random, and one
+    // that comes to rest on the sensor steps on it again after the cooldown
+    // (`SculkSensorBlock.stepOn`), a second activation that only some runs have.
+    lab.cmd("gamerule block_drops false").await?;
     lab.cmd("setblock 4 -60 2 minecraft:stone").await?;
     lab.s.run_ticks("place", 12).await?;
     lab.cmd("setblock 4 -60 2 minecraft:air destroy").await?;
@@ -138,7 +109,48 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
         "sensor on scripted vibrations",
         from,
         Style::QUIET,
-        &sensor_line,
+        &sculk_line,
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sensor_resting_item() {
+    differential("sculk_sensor_resting_item", |lab| {
+        Box::pin(resting_item_body(lab))
+    });
+}
+
+/// An item summoned without motion just above an inactive sensor. It lands and steps on the
+/// sensor, and while it lies there it steps on it again once the cooldown is over
+/// (`Entity.applyEffectsFromBlocks`, `SculkSensorBlock.stepOn`): two activations in the window.
+/// Each tick is compared on its own, so the ticks of the activations count.
+async fn resting_item_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
+    lab.steps("registered", 3).await?;
+    let from = lab.s.records().len();
+    lab.summon(
+        "item",
+        "item",
+        [3.5, -59.4, 2.5],
+        "{Item:{id:\"minecraft:stone\",count:1},Motion:[0.0d,0.0d,0.0d],PickupDelay:32767}",
+    )
+    .await?;
+    for tick in 1..=80 {
+        let before = lab.s.records().len();
+        lab.s.run_ticks(&format!("t{tick}"), 1).await?;
+        lab.window(&format!("tick {tick}"), before, Style::QUIET, &sculk_line);
+    }
+    let activations = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.starts_with("block_update ") && l.contains("sculk_sensor_phase=active"))
+        .count();
+    println!("{:?}: {activations} activations", lab.s.kind());
+    anyhow::ensure!(
+        lab.s.kind() != Kind::Paper || activations >= 2,
+        "Paper's sensor activated {activations} times under a resting item"
     );
     Ok(())
 }
@@ -189,7 +201,7 @@ async fn walking_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.run_ticks("walk", 1).await?;
     }
     lab.s.run_ticks("settle", 40).await?;
-    lab.window("the sensor on walking", from, Style::QUIET, &sensor_line);
+    lab.window("the sensor on walking", from, Style::QUIET, &sculk_line);
     assert!(
         lab.out.iter().any(|line| line.contains("power=")),
         "the sensor heard the walk"
@@ -273,12 +285,11 @@ async fn catalyst_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.run_ticks("spread", 100).await?;
     // Counts rather than lines in order: the app groups a tick's block changes per section,
     // and the spread's directions follow the shared level random, whose state differs after
-    // the death's loot and orb draws. Paper also resends the dying mob's attributes (TK pin).
+    // the death's loot and orb draws.
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for index in from..lab.s.records().len() {
         for line in lab.record_lines(index, Style::QUIET) {
-            if line.starts_with("attributes ")
-                || line.contains("experience_orb")
+            if line.contains("experience_orb")
                 || line.starts_with("take ")
                 || line.contains("set_experience")
             {
@@ -311,6 +322,7 @@ async fn catalyst_body(lab: &mut Lab<'_>) -> Result<()> {
                 }
                 *counts.entry(format!("block_update {state}")).or_default() += 1;
             } else if line.starts_with("entity_data ")
+                || line.starts_with("attributes ")
                 || line.starts_with("entity_event ")
                 || line.starts_with("remove ")
             {

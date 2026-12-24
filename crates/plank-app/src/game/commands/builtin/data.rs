@@ -71,7 +71,7 @@ pub(crate) fn entity_access(
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
     let state = exec.state();
-    let entities = state.command_entities();
+    let entities = state.command_entities_for(&selector, &source);
     selector
         .target(&source, &StateWorld::new(state), &entities)
         .map(Target::Entity)
@@ -775,16 +775,9 @@ fn entity_data(
         SelectorTarget::Player(player) => {
             // `/data` reads `NbtPredicate.getEntityTagToCompare`: the saved document with a
             // player's held stack. The client's tag query has the document alone.
-            let mut data = player_data(state, player.connection);
-            let selected = state
-                .players
-                .get(&player.connection)
-                .map(crate::game::player::Player::main_hand_stack)
-                .filter(|stack| !stack.is_empty());
-            if let Some(Ok(tag)) = selected.map(|stack| stack.to_nbt()) {
-                data.insert("SelectedItem", Tag::Compound(tag));
-            }
-            Ok(data)
+            Ok(state
+                .player_tag_to_compare(player.connection)
+                .unwrap_or_default())
         }
         SelectorTarget::Entity(view) => {
             let world = state.level_blocks();
@@ -832,38 +825,7 @@ pub(crate) fn player_data(
     state: &mut crate::game::ServerState,
     connection: plank_ports::ConnectionId,
 ) -> Compound {
-    let Some(player) = state.players.get(&connection) else {
-        return Compound::new();
-    };
-    let mut data = player
-        .living_save_raw()
-        .map_or_default(std::sync::Arc::unwrap_or_clone);
-    data.remove("id");
-    // `Entity.saveWithoutId`: `Tags` is the live set, only when it is not empty. The
-    // loaded document may still hold the list it was saved with.
-    if player.tags().is_empty() {
-        data.remove("Tags");
-    } else {
-        data.insert(
-            "Tags",
-            Tag::List(player.tags().iter().cloned().map(Tag::String).collect()),
-        );
-    }
-    player.write_sleeping(&mut data);
-    let vehicle = player
-        .vehicle()
-        .and_then(|id| state.block_changes.context.entities.get(id))
-        .map(|entity| entity.base.pos);
-    insert_rider_pos(&mut data, vehicle, player.pos());
-    data.insert(
-        "Rotation",
-        Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
-    );
-    if let Some(name) = player.level().name() {
-        data.insert("Dimension", name.to_owned());
-    }
-    data.insert("playerGameType", i32::from(player.game_mode().id()));
-    data
+    state.player_document(connection).unwrap_or_default()
 }
 
 fn set_entity_data(
@@ -880,7 +842,16 @@ fn set_entity_data(
         entity_nbt::AppliedLoad::Invalid => {
             Err(command_error_key("commands.data.entity.invalid", vec![]))
         }
-        entity_nbt::AppliedLoad::Kept | entity_nbt::AppliedLoad::Discarded => Ok(()),
+        entity_nbt::AppliedLoad::Kept => {
+            state.resolve_display_text(id);
+            // `readAdditionalSaveData` ran again: a raider adds itself to its raid again.
+            state.rejoin_saved_raid(id);
+            Ok(())
+        }
+        entity_nbt::AppliedLoad::Discarded => {
+            state.resolve_display_text(id);
+            Ok(())
+        }
     }
 }
 
@@ -1017,6 +988,30 @@ mod shape {
 #[cfg(test)]
 mod tests {
     use super::super::setblock::test_support::{args, key, server};
+
+    /// The plain text of an RCON answer stops after 33 pieces of a translation; the cut
+    /// answer is the one Paper gives, in both versions.
+    #[test]
+    fn a_long_rcon_answer_is_cut_as_paper_cuts_it() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let mut server = server();
+        let mut rcon = |command: &str| {
+            let (reply, answer) = flume::unbounded();
+            server.state.rcon_command(1, command, reply);
+            answer.try_recv().unwrap_or_default()
+        };
+        rcon("summon minecraft:block_display 0 -60 0");
+        let data = "data get entity @e[type=block_display,limit=1] transformation";
+        assert_eq!(
+            rcon(data),
+            "Block Display has the following entity data: {translation: [0.0f, 0.0f, 0.0f], \
+             right_rotation: [0.0f, 0.0f, 0.0..."
+        );
+        assert_eq!(
+            rcon(&format!("{data}.scale")),
+            "Block Display has the following entity data: [1.0f, 1.0f, 1.0f]"
+        );
+    }
     use super::player_data;
     use plank_types::Identifier;
 
@@ -1476,6 +1471,90 @@ mod tests {
         };
         assert!(pig_mob.mob.aggressive, "the pig keeps its aggressive flag");
         assert_eq!(pig_mob.living.health, 5.0, "the merged Health was read");
+    }
+
+    /// A synched value merged back to its default is sent to the clients that saw the other
+    /// one.
+    #[test]
+    fn a_value_merged_back_to_its_default_is_sent() {
+        use plank_protocol::packets::play::entity::entity_data_serializer as serializer;
+        use plank_protocol::packets::play::{EntityDataValue, SetEntityData};
+
+        use super::super::kill::tests::{clear, decoded, tick};
+
+        let sent = |server: &super::super::setblock::test_support::Server| {
+            let values: Vec<EntityDataValue> = decoded::<SetEntityData>(&server.alex)
+                .into_iter()
+                .flat_map(|packet| packet.items)
+                .map(|item| item.value)
+                .collect();
+            clear(&server.alex);
+            values
+        };
+        let mut server = server();
+        // The shulker's two faces need a block under and above it.
+        server.run("setblock 6 -61 2 minecraft:stone");
+        server.run("setblock 6 -59 2 minecraft:stone");
+        server.chats();
+        let mut failures = Vec::new();
+        for (kind, x, nbt, merge, expected) in [
+            (
+                "enderman",
+                2,
+                "carriedBlockState:\"minecraft:stone\"",
+                "{carriedBlockState:\"minecraft:air\"}",
+                EntityDataValue::OptionalBlockState(None),
+            ),
+            (
+                "armadillo",
+                2,
+                "state:\"scared\"",
+                "{state:\"idle\"}",
+                EntityDataValue::Enum {
+                    serializer: serializer::ARMADILLO_STATE,
+                    id: 0,
+                },
+            ),
+            (
+                "shulker",
+                6,
+                "AttachFace:1b",
+                "{AttachFace:0b}",
+                EntityDataValue::Direction(0),
+            ),
+            (
+                "copper_golem",
+                2,
+                "weather_state:\"exposed\"",
+                "{weather_state:\"unaffected\"}",
+                EntityDataValue::Enum {
+                    serializer: serializer::WEATHERING_COPPER_STATE,
+                    id: 0,
+                },
+            ),
+        ] {
+            clear(&server.alex);
+            server.run(&format!(
+                "summon minecraft:{kind} {x} -60 2 {{NoAI:1b,{nbt}}}"
+            ));
+            assert_eq!(server.only_key(), "commands.summon.success", "{kind}");
+            for _ in 0..4 {
+                tick(&mut server);
+            }
+            let paired = sent(&server);
+            server.run(&format!(
+                "data merge entity @e[type=minecraft:{kind},limit=1] {merge}"
+            ));
+            let chats = server.chats();
+            for _ in 0..4 {
+                tick(&mut server);
+            }
+            let after = sent(&server);
+            if paired.contains(&expected) || !after.contains(&expected) {
+                failures.push(format!("{kind}: {paired:?}\n  {after:?}\n  {chats:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     /// An armor stand's pose is ordinary entity data: `/data merge` changes it and `/data get`

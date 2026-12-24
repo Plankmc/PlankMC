@@ -112,7 +112,8 @@ pub fn hurt(
     if !entity.base.is_alive() {
         return true;
     }
-    if invulnerable_to(entity, source, creative) {
+    // Breaking it would destroy a locked stack, so it takes no hit.
+    if invulnerable_to(entity, source, creative) || holds_locked_stack(world.as_dyn(), id) {
         return false;
     }
     let damage = {
@@ -195,9 +196,25 @@ fn invulnerable_to(entity: &Entity, source: &DamageSource, creative: bool) -> bo
             && !creative)
 }
 
+/// Whether the vehicle `id` carries a stack Plank cannot decode.
+fn holds_locked_stack(world: &dyn BlockWorld, id: i32) -> bool {
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Vehicle(vehicle)) => vehicle.container().is_some_and(|container| {
+            container
+                .slots(27)
+                .iter()
+                .any(plank_items::ItemSlot::is_locked)
+        }),
+        _ => false,
+    }
+}
+
 /// `VehicleEntity.destroy(level, source)`: kills the vehicle and drops its item (with its
 /// custom name) at its position when the entity-drops rule is on.
 pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
+    if holds_locked_stack(world.as_dyn(), id) {
+        return;
+    }
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };

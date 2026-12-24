@@ -28,7 +28,7 @@ use super::workstation::{
     WorkContext, WorkEffect, clear_container, combiner_quick_move, local_stack, set_local,
 };
 use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState};
-use crate::recipe::{RecipeKind, manager, matching};
+use crate::recipe::{RecipeIdx, RecipeKind, manager, matching};
 
 /// The template slot.
 pub const SLOT_TEMPLATE: usize = 0;
@@ -97,8 +97,18 @@ fn apply_trim(base: &ItemStack, addition: &ItemStack, pattern: &str) -> ItemStac
 
 /// `getRecipeFor(SMITHING, input)` then `assemble`: the result of the three inputs.
 pub fn compute_result(template: &ItemStack, base: &ItemStack, addition: &ItemStack) -> ItemStack {
+    matching_recipe(template, base, addition).map_or(ItemStack::EMPTY, |(_, result)| result)
+}
+
+/// The recipe [`compute_result`] uses, with its result.
+fn matching_recipe(
+    template: &ItemStack,
+    base: &ItemStack,
+    addition: &ItemStack,
+) -> Option<(RecipeIdx, ItemStack)> {
     let recipes = manager();
-    for recipe in recipes.recipes() {
+    for (index, recipe) in recipes.recipes().iter().enumerate() {
+        let index = RecipeIdx::try_from(index).ok()?;
         match &recipe.kind {
             RecipeKind::SmithingTransform {
                 template: t,
@@ -110,7 +120,8 @@ pub fn compute_result(template: &ItemStack, base: &ItemStack, addition: &ItemSta
                     && test_optional(Some(b), base)
                     && test_optional(a.as_ref(), addition)
                 {
-                    return matching::create_with_original_components(result, base, 0);
+                    let result = matching::create_with_original_components(result, base, 0);
+                    return Some((index, result));
                 }
             }
             RecipeKind::SmithingTrim {
@@ -122,12 +133,12 @@ pub fn compute_result(template: &ItemStack, base: &ItemStack, addition: &ItemSta
                 && test_optional(Some(b), base)
                 && test_optional(Some(a), addition) =>
             {
-                return apply_trim(base, addition, pattern);
+                return Some((index, apply_trim(base, addition, pattern)));
             }
             _ => {}
         }
     }
-    ItemStack::EMPTY
+    None
 }
 
 /// The smithing table's rules.
@@ -220,6 +231,11 @@ impl MenuLogic for SmithingMenu {
         // `carried.onCraftedBy(player, carried.getCount())` for the stack handed to `onTake`.
         if !taken.is_empty() {
             self.ctx.note_result(taken.clone());
+        }
+        let inputs =
+            [SLOT_TEMPLATE, SLOT_BASE, SLOT_ADDITION].map(|slot| local_stack(access, slot));
+        if let Some((recipe, _)) = matching_recipe(&inputs[0], &inputs[1], &inputs[2]) {
+            self.ctx.note_used_recipe(recipe, inputs.to_vec());
         }
         Self::shrink(access, SLOT_TEMPLATE);
         Self::shrink(access, SLOT_BASE);

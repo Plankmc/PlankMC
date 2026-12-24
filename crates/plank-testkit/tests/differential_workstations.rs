@@ -13,6 +13,9 @@
 //!   the result.
 //! * [`workstations_stonecutter`]: the recipe list of stone (the selected-recipe data slot),
 //!   choosing a recipe, taking it, a stack of two.
+//! * [`workstations_recipe_takes`]: an armour trim at the smithing table and a stonecutter cut,
+//!   with the recipes forgotten first: what each take learns, the trim advancement and the
+//!   `crafted` statistic.
 //! * [`workstations_enchanting`]: the table's random values depend on the player's enchantment
 //!   seed, which differs between the servers and cannot be set. The script reads the seed and
 //!   the three costs and clues each server sends and checks them against the offers computed
@@ -95,6 +98,7 @@ fn menu_line(line: &str) -> bool {
         "data w",
         "close w",
         "set_experience",
+        "answer ",
     ]
     .iter()
     .any(|prefix| line.starts_with(prefix))
@@ -306,6 +310,76 @@ async fn anvil_script(server: &TickServer) -> Result<Report> {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn workstations_anvil() {
     differential("workstations_anvil", anvil);
+}
+
+// =============================================================================================
+// What a take records
+// =============================================================================================
+
+const SMITHING: BlockPos = p(2, -60, 1);
+const CUTTER: BlockPos = p(2, -60, 3);
+
+fn recipe_takes(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(recipe_takes_script(server))
+}
+
+async fn recipe_takes_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    build(
+        &mut s,
+        &[
+            "setblock 2 -60 1 minecraft:smithing_table",
+            "setblock 2 -60 3 minecraft:stonecutter[facing=north]",
+            "scoreboard objectives add trimmed minecraft.crafted:minecraft.iron_chestplate",
+            "give Alpha minecraft:silence_armor_trim_smithing_template",
+            "give Alpha minecraft:iron_chestplate",
+            "give Alpha minecraft:redstone",
+            "give Alpha minecraft:stone",
+        ],
+    )
+    .await?;
+    // Holding the ingredients unlocked the recipes: forget them.
+    s.query("recipe take Alpha *")?;
+    let w = s.open_menu("open smithing", ALPHA, SMITHING).await?;
+    // The hotbar starts at menu slot 31.
+    for (label, slot) in [("template", 31), ("chestplate", 32), ("redstone", 33)] {
+        s.click_step(label, ALPHA, &click(w, slot, ClickType::QuickMove))
+            .await?;
+    }
+    s.click_step("take the trim", ALPHA, &click(w, 3, ClickType::QuickMove))
+        .await?;
+    s.steps("trimmed", 2).await?;
+    s.close_menu("close smithing", ALPHA, w).await?;
+    let w = s.open_menu("open cutter", ALPHA, CUTTER).await?;
+    s.click_step("stone", ALPHA, &click(w, 32, ClickType::QuickMove))
+        .await?;
+    button(&mut s, "first cut", w, 0).await?;
+    s.click_step("take the cut", ALPHA, &click(w, 1, ClickType::QuickMove))
+        .await?;
+    s.steps("cut", 2).await?;
+    s.close_menu("close cutter", ALPHA, w).await?;
+    let mut answers = Vec::new();
+    for command in [
+        "scoreboard players get Alpha trimmed",
+        "execute if entity @a[name=Alpha,advancements={minecraft:adventure/trim_with_any_armor_pattern=true}]",
+        "recipe take Alpha minecraft:silence_armor_trim_smithing_template_smithing_trim",
+        "recipe take Alpha minecraft:stone_slab_from_stone_stonecutting",
+        "recipe take Alpha minecraft:stone_stairs_from_stone_stonecutting",
+        "recipe take Alpha minecraft:chiseled_stone_bricks_from_stone_stonecutting",
+    ] {
+        answers.push((command, s.query(command)?));
+    }
+    let mut report = finish(s).await?;
+    for (command, answer) in answers {
+        report.put(command, format!("answer {answer}"));
+    }
+    Ok(report)
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn workstations_recipe_takes() {
+    differential("workstations_recipe_takes", recipe_takes);
 }
 
 // =============================================================================================

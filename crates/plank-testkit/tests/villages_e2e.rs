@@ -317,33 +317,45 @@ fn saved_poi_records(world: &std::path::Path) -> Vec<String> {
     poi_records(section)
 }
 
-/// The villager's brain memories as the `data get` command prints them.
-async fn brain_of(script: &mut TickScript<'_>) -> Result<String> {
+/// The villager's answers for its bed, job site and bell. Each memory is asked by itself:
+/// like Paper, the remote console cuts a long answer, such as the whole brain, after a few
+/// dozen parts.
+async fn places_of(script: &mut TickScript<'_>) -> Result<Vec<String>> {
+    let queries = [
+        "minecraft:home",
+        "minecraft:job_site",
+        "minecraft:meeting_point",
+    ]
+    .map(|memory| {
+        format!(
+            "data get entity @e[type=minecraft:villager,tag=m,limit=1] \
+             Brain.memories.\"{memory}\""
+        )
+    });
     script
-        .command("data get entity @e[type=minecraft:villager,tag=m,limit=1] Brain.memories")
+        .commands(&queries.each_ref().map(String::as_str))
         .await
 }
 
 /// Runs ticks until the villager has claimed its bed, its job site (not only the potential
 /// one) and the bell, at most 1200: it looks for them at random times, so a fixed number of
-/// ticks is chance. Fails with the whole brain.
+/// ticks is chance. Fails with the three answers.
 async fn wait_for_places(script: &mut TickScript<'_>) -> Result<()> {
-    let mut brain = String::new();
+    let mut places = Vec::new();
     for _ in 0..60 {
         script.run_ticks("brain", 20).await?;
-        brain = brain_of(script).await?;
-        if [
-            "minecraft:home",
-            "minecraft:job_site",
-            "minecraft:meeting_point",
-        ]
-        .iter()
-        .all(|memory| brain.contains(memory))
+        places = places_of(script).await?;
+        // A missing memory is answered with an error that names it too.
+        if places
+            .iter()
+            .all(|answer| answer.contains("has the following entity data"))
         {
             return Ok(());
         }
     }
-    anyhow::bail!("the villager has not claimed its bed, job site and bell in 1200 ticks: {brain}")
+    anyhow::bail!(
+        "the villager has not claimed its bed, job site and bell in 1200 ticks: {places:?}"
+    )
 }
 
 #[test]
@@ -413,10 +425,10 @@ fn poi_persistence() {
                 saved.len()
             );
             let job = field(&saved[0], &["Brain", "memories", "minecraft:job_site"]);
-            let brain = brain_of(&mut script).await?;
+            let places = places_of(&mut script).await?;
             ensure!(
                 job.as_deref().is_some_and(|job| job.contains("2, -60, 4")),
-                "job-site memory after the restart: {job:?}; brain: {brain}"
+                "job-site memory after the restart: {job:?}; places: {places:?}"
             );
             script.finish().await?;
             anyhow::Ok(())

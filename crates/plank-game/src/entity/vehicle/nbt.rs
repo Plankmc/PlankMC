@@ -223,15 +223,13 @@ pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
     Some((base, vehicle))
 }
 
-/// Writes the live common values of the base back into the record's stored compound: the
-/// position, motion, rotation, UUID, on-ground flag, fall distance, fire, air, portal
-/// cooldown and invulnerable time.
+/// Writes the live common values of the base back into the record's stored compound, every
+/// key of `Entity.saveWithoutId`.
 ///
-/// `EntityBase` is the live authority for the common keys; only the values a simulated
-/// vehicle can change are bridged here, and only when they differ from what the loader read.
-/// Every other common key (the name, tags, custom data, invulnerability) stays as stored,
-/// owned by the raw compound until a later slice needs it. `Passengers` is never written
-/// here; the shared root save owns it.
+/// `EntityBase` is the live authority for the common keys, and a value is written only when
+/// it differs from what the loader read. An optional key whose value is unset, false or
+/// empty is removed, as `saveWithoutId` leaves it out. `Passengers` is never written here;
+/// the shared root save owns it.
 ///
 /// The comparison is against the stored compound decoded as the entity loader reads it
 /// (`CommonBaseline`), not against the raw tags: a wrong-length vector, a clamped motion, a
@@ -299,6 +297,74 @@ pub fn write_bridged_common_keys(vehicle: &mut Vehicle, base: &EntityBase) {
         vehicle
             .raw
             .insert("UUID", crate::entity::item::uuid_tag(base.uuid));
+    }
+    write_bridged_optional_keys(&mut vehicle.raw, base);
+}
+
+/// The keys commands, items and the world set on any entity: the name, the flags, the frozen
+/// ticks, the tags and the custom data.
+fn write_bridged_optional_keys(raw: &mut Compound, base: &EntityBase) {
+    let invulnerable = raw.boolean("Invulnerable").unwrap_or(false);
+    if invulnerable != base.invulnerable {
+        raw.insert("Invulnerable", base.invulnerable);
+    }
+    if raw.get("CustomName") != base.custom_name.as_ref() {
+        match &base.custom_name {
+            Some(name) => {
+                raw.insert("CustomName", name.clone());
+            }
+            None => {
+                raw.remove("CustomName");
+            }
+        }
+    }
+    for (key, value) in [
+        ("CustomNameVisible", base.custom_name_visible),
+        ("Silent", base.silent),
+        ("NoGravity", base.no_gravity),
+        ("Glowing", base.glowing),
+        ("HasVisualFire", base.has_visual_fire),
+    ] {
+        if raw.boolean(key).unwrap_or(false) != value {
+            if value {
+                raw.insert(key, true);
+            } else {
+                raw.remove(key);
+            }
+        }
+    }
+    if raw.int("TicksFrozen").unwrap_or(0) != base.ticks_frozen {
+        if base.ticks_frozen > 0 {
+            raw.insert("TicksFrozen", base.ticks_frozen);
+        } else {
+            raw.remove("TicksFrozen");
+        }
+    }
+    let stored_tags = raw
+        .list("Tags")
+        .into_iter()
+        .flatten()
+        .filter_map(Tag::as_str);
+    if !stored_tags.eq(base.tags.iter().map(String::as_str)) {
+        if base.tags.is_empty() {
+            raw.remove("Tags");
+        } else {
+            raw.insert(
+                "Tags",
+                Tag::List(base.tags.iter().cloned().map(Tag::String).collect()),
+            );
+        }
+    }
+    let stored_data = raw.compound("data").filter(|data| !data.is_empty());
+    if stored_data != base.custom_data.as_ref() {
+        match &base.custom_data {
+            Some(data) if !data.is_empty() => {
+                raw.insert("data", data.clone());
+            }
+            _ => {
+                raw.remove("data");
+            }
+        }
     }
 }
 
@@ -1325,7 +1391,7 @@ mod tests {
             panic!("an item decodes");
         };
         item.base.id = 7;
-        let opaque = Compound::new().with("id", "minecraft:marker");
+        let opaque = Compound::new().with("id", "minecraft:mannequin");
         let mut base = EntityBase::new(0, 0, 0, Vec3::default(), 0.0, 0.0);
         base.passenger_ids = vec![7, 99]; // 99 is a player: no stored record
         base.passengers = vec![opaque.clone()];
@@ -1351,7 +1417,7 @@ mod tests {
     /// With no live change, the root-save form keeps a canonical stored list's bytes.
     #[test]
     fn root_save_keeps_unchanged_storage() {
-        let opaque = Compound::new().with("id", "minecraft:marker");
+        let opaque = Compound::new().with("id", "minecraft:mannequin");
         let stored = stored("minecraft:oak_boat")
             .with("Passengers", Tag::List(vec![Tag::Compound(opaque.clone())]));
         let (base, vehicle) = decode_with_base(&stored).unwrap();

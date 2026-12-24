@@ -967,3 +967,89 @@ fn a_quit_after_a_long_wait_keeps_one_pearl() {
     let saved = raw.list("ender_pearls").map_or(0, <[_]>::len);
     assert_eq!(pearls(&mut game.0, LevelId::OVERWORLD) + saved, 1);
 }
+
+/// The `ender_pearls` of Alex's last save.
+fn saved_pearls(game: &Game) -> usize {
+    game.1.complete_all();
+    let raw = game.1.player(uuid_of("Alex")).unwrap().raw.unwrap();
+    assert!(raw.compound("RootVehicle").is_none());
+    raw.list("ender_pearls").map_or(0, <[_]>::len)
+}
+
+fn live_pearls(state: &mut ServerState) -> [usize; 2] {
+    [LevelId::OVERWORLD, LevelId::END].map(|level| pearls(state, level))
+}
+
+/// A waiting player with a pearl in two levels: `/save-all` and the rolling save have both
+/// in its data and leave them in their levels, a quit or a stop moves them into its data, and
+/// the rejoin brings them back.
+#[test]
+fn the_pearls_of_a_waiting_player_through_every_save() {
+    for stop in [false, true] {
+        let mut game = game();
+        let alex = game.3.clone();
+        let at = Vec3::new(-3999.5, -50.0, -3999.5);
+        visit(&mut game, 1, &alex, LevelId::OVERWORLD, at);
+        floating_pearl(&mut game.0, LevelId::OVERWORLD, at);
+        wait_in_the_end(&mut game, &[(1, &alex)]);
+        floating_pearl(&mut game.0, LevelId::END, Vec3::new(100.5, 60.0, 0.5));
+        start_waiting(&mut game);
+
+        game.0.console_command("save-all");
+        assert_eq!(saved_pearls(&game), 2, "/save-all");
+        game.0.save_in_place(1);
+        assert_eq!(saved_pearls(&game), 2, "rolling save");
+        assert_eq!(live_pearls(&mut game.0), [1, 1]);
+        assert!(game.0.players[&1].body_removed(), "still waiting");
+
+        if stop {
+            game.0.shutdown();
+        } else {
+            game.0
+                .handle(Inbound::Leave { connection: 1 }, Instant::now());
+        }
+        assert_eq!(saved_pearls(&game), 2, "stop: {stop}");
+        assert_eq!(live_pearls(&mut game.0), [0, 0], "stop: {stop}");
+        if stop {
+            continue;
+        }
+        let (state, storage, rx, _) = &mut game;
+        run(state, storage, rx, 400);
+        game.3 = join(state, storage, rx, 1, "Alex");
+        travel(&mut game);
+        run(&mut game.0, &game.1, &game.2, 20);
+        assert_eq!(live_pearls(&mut game.0), [1, 1], "after the rejoin");
+        game.0.save_in_place(1);
+        assert_eq!(saved_pearls(&game), 2, "after the rejoin");
+    }
+}
+
+/// A spectator watching a player keeps its camera while that player waits to leave the end,
+/// and goes where it arrives.
+#[test]
+fn a_spectator_follows_a_player_through_the_wait() {
+    let mut game = game();
+    let bed = BlockPos::new(FAR, -60, FAR);
+    far_bed(&mut game, bed);
+    game.1.script_player(uuid_of("Bea"), saved_in(1));
+    let bea = join(&mut game.0, &game.1, &game.2, 2, "Bea");
+    run(&mut game.0, &game.1, &game.2, 8);
+    set_respawn(&mut game.0, 1, "minecraft:overworld", bed, false);
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex), (2, &bea)]);
+    game.0.console_command("gamemode spectator Bea");
+    let target = game.0.players[&1].entity_id();
+    let pos = game.0.players[&1].pos();
+    game.0.in_level(LevelId::END, false, |state| {
+        state.watch_entity(2, target, pos);
+    });
+    open_exit(&mut game.0);
+    for _ in 0..5 {
+        game.0.tick(Instant::now());
+    }
+    assert!(game.0.players[&1].body_removed(), "still waiting");
+    assert_eq!(game.0.players[&2].camera(), Some(target));
+    travel(&mut game);
+    run(&mut game.0, &game.1, &game.2, 5);
+    assert_eq!(game.0.player_level(2), Some(LevelId::OVERWORLD));
+}

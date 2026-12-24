@@ -276,10 +276,13 @@ impl AttributeMap {
         }
     }
 
-    /// `removeAttributeModifiers`: removes each listed modifier by id.
+    /// `removeAttributeModifiers`: removes each listed modifier by id from the instances
+    /// that exist; it creates none, so an attribute nothing else looked up stays unsaved.
     pub fn remove_modifiers(&mut self, modifiers: &[(String, AttributeModifier)]) {
         for (name, modifier) in modifiers {
-            self.remove_modifier(name, &modifier.id);
+            if self.instance(name).is_some() {
+                self.remove_modifier(name, &modifier.id);
+            }
         }
     }
 
@@ -743,5 +746,19 @@ mod tests {
         let total = Operation::AddMultipliedTotal;
         assert_eq!(value(1e308, total, &[1.0, -0.5]), f64::INFINITY);
         assert_eq!(value(1e308, total, &[-0.5, 1.0]), 1e308);
+    }
+
+    #[test]
+    fn removing_the_modifiers_of_an_item_creates_no_instance() {
+        let mut map = AttributeMap::for_player();
+        map.remove_modifiers(&[(
+            names::ATTACK_DAMAGE.to_owned(),
+            AttributeModifier::new(
+                "minecraft:base_attack_damage".to_owned(),
+                1.0,
+                Operation::AddValue,
+            ),
+        )]);
+        assert!(map.instance(names::ATTACK_DAMAGE).is_none());
     }
 }

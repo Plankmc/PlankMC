@@ -409,8 +409,9 @@ fn create_temporary(mut name: impl FnMut() -> PathBuf) -> Result<(PathBuf, fs::F
     }
 }
 
-/// Writes `bytes` to `path` with [`write_atomic_with`].
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes `bytes` to `path` with [`write_atomic_with`]. Plank's other derived files in the
+/// cache folder are written the same way.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic_with(path, |file| Ok(file.write_all(bytes)?))
 }
 

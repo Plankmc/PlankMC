@@ -4,7 +4,8 @@
 //! everything back. Loading validates them like vanilla (M7 design D15): a block entity with
 //! an unknown or missing `id`, or whose block does not have a block entity of that type, is
 //! dropped with a warning, so the next save no longer has it. `keepPacked` compounds stay
-//! pending, verbatim, as vanilla keeps them packed.
+//! pending, verbatim, until the loaded chunk creates their block entities, and so does a
+//! `DUMMY` of a chunk stored before it was full.
 
 use plank_data::physics;
 use plank_data::registry::{Registry, static_registry};
@@ -47,14 +48,21 @@ fn types() -> Option<&'static Registry> {
 ///
 /// * Positions are read leniently (any numeric tag, default 0). An entity whose `x`/`z` lie in
 ///   another chunk is logged and relocated to the same local position in this chunk.
-/// * `keepPacked:1b` keeps the compound pending: stored, never sent.
+/// * `keepPacked:1b` keeps the compound pending: stored, never sent. So does the `DUMMY` id in
+///   an `unfinished` chunk (a `light` or `spawn` root), whose block entities are all pending
+///   in vanilla and Paper.
 /// * A known `id` (default namespace `minecraft`) makes a live entity; the last duplicate at a
 ///   position wins. An unknown or missing `id` is logged and dropped (vanilla
 ///   `BlockEntity.loadStatic`).
 ///
 /// Elements that are not compounds are skipped, as vanilla does. The block state at the
 /// position is checked afterwards, once the sections are known ([`validate`]).
-pub(super) fn read(tag: Option<Tag>, pos: ChunkPos, ctx: &CodecContext<'_>) -> BlockEntities {
+pub(super) fn read(
+    tag: Option<Tag>,
+    pos: ChunkPos,
+    unfinished: bool,
+    ctx: &CodecContext<'_>,
+) -> BlockEntities {
     let mut entities = BlockEntities::new();
     let Some(Tag::List(items)) = tag else {
         return entities;
@@ -74,7 +82,9 @@ pub(super) fn read(tag: Option<Tag>, pos: ChunkPos, ctx: &CodecContext<'_>) -> B
                  {pos}; relocating"
             );
         }
-        if nbt.boolean("keepPacked").unwrap_or(false) {
+        if nbt.boolean("keepPacked").unwrap_or(false)
+            || unfinished && nbt.string("id") == Some("DUMMY")
+        {
             entities.push_pending(nbt);
             continue;
         }
@@ -139,7 +149,7 @@ pub(super) fn validate(chunk: &mut Chunk, ctx: &CodecContext<'_>) {
 /// `saveWithoutMetadata` always writes them), `id` (the registry name of its type), absolute
 /// `x`/`y`/`z` in this chunk and `keepPacked:0b`, as vanilla's `saveWithFullMetadata` plus
 /// `getBlockEntityNbtForSaving` write them; then the pending compounds, verbatim, in the order
-/// they were loaded.
+/// they were loaded, except that a `DUMMY` of a chunk written as full is packed.
 pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
     let entities = chunk.block_entities();
     let registry = types();
@@ -163,7 +173,14 @@ pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
         nbt.insert("keepPacked", false);
         list.push(Tag::Compound(nbt));
     }
-    list.extend(entities.pending().iter().cloned().map(Tag::Compound));
+    for nbt in entities.pending() {
+        let mut nbt = nbt.clone();
+        // A full chunk keeps a `DUMMY` only when it is packed.
+        if !chunk.creature_pass_pending() && nbt.string("id") == Some("DUMMY") {
+            nbt.insert("keepPacked", true);
+        }
+        list.push(Tag::Compound(nbt));
+    }
     Ok(Tag::List(list))
 }
 
@@ -194,6 +211,7 @@ mod tests {
         let entities = read(
             Some(Tag::List(vec![Tag::Compound(nbt)])),
             ChunkPos::new(0, 0),
+            false,
             &ctx,
         );
         let entity = entities

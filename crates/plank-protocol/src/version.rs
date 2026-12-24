@@ -870,6 +870,7 @@ impl VersionTranslate for ParticleOptions {
             Self::Block(state) | Self::BlockParticle { state, .. } => {
                 state.0 = ids.block_state(state.0)?;
             }
+            Self::Item(stack) => stack.translate(ids)?,
             // The particle type id is decoded/encoded by the version the payload is read from
             // or written to; the option's shape (colour, trail, vibration) carries no id.
             Self::Simple(_)
@@ -883,7 +884,6 @@ impl VersionTranslate for ParticleOptions {
             | Self::Dust { .. }
             | Self::DustColorTransition { .. }
             | Self::Spell { .. }
-            | Self::Item(_)
             | Self::SculkCharge(_)
             | Self::Shriek(_)
             | Self::Geyser { .. }
@@ -3291,6 +3291,47 @@ mod tests {
         assert_eq!(translated.items[0], EncodedStack::EMPTY);
         assert_eq!(translated.items[1].item_and_count(), Some((session, 4)));
         assert_eq!(translated.carried.item_and_count(), Some((session, 2)));
+    }
+
+    /// An item particle's stack, with the component types of its patch, crosses to a 26.3
+    /// session with that session's ids, in the particle packet and inside entity data.
+    #[test]
+    fn item_particles_carry_the_session_ids() {
+        install_items();
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let session = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
+        let shifted = |registry: &str| {
+            let table = translation::registry(registry).unwrap();
+            let (old, new) = table
+                .from_26_3
+                .iter()
+                .enumerate()
+                .find_map(|(old, new)| {
+                    let old = u32::try_from(old).unwrap();
+                    new.filter(|new| *new != old).map(|new| (old, new))
+                })
+                .unwrap();
+            (i32::try_from(new).unwrap(), i32::try_from(old).unwrap())
+        };
+        let (item, older_item) = shifted("minecraft:item");
+        let (component, older_component) = shifted("minecraft:data_component_type");
+        // Count 2, nothing added, one component removed.
+        let template = |item: i32, component: i32| {
+            let mut bytes = Vec::new();
+            for value in [item, 2, 0, 1, component] {
+                VarInt(value).encode(&mut bytes).unwrap();
+            }
+            ParticleOptions::Item(EncodedStackTemplate::from_wire(bytes))
+        };
+        let expected = template(older_item, older_component);
+
+        let mut particle = template(item, component);
+        particle.translate(&session.ids_to_session()).unwrap();
+        assert_eq!(particle, expected);
+
+        let mut value = EntityDataValue::Particle(template(item, component));
+        value.translate(&session.ids_to_session()).unwrap();
+        assert_eq!(value, EntityDataValue::Particle(expected));
     }
 
     #[test]

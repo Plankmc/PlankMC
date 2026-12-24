@@ -46,6 +46,7 @@ use plank_protocol::packets::play::{BlockUpdate, LevelEvent, SectionBlocksUpdate
 use plank_protocol::{State, decode_exact};
 use plank_testkit::blocks_cases::{pos_text, state_name};
 use plank_testkit::client::Captured;
+use plank_testkit::comparison_rules::random_pitch;
 use plank_testkit::harness::ensure_paper_26_4;
 use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
@@ -294,8 +295,7 @@ fn sound_name(id: i32) -> String {
 }
 
 /// The level-event, sound and block-change lines of `packets` inside one lane's box, in
-/// arrival order. Sound pitches are left out (drawn from the level
-/// random, which differs between servers).
+/// arrival order. A sound shows its pitch unless the server draws it ([`random_pitch`]).
 fn lane_trace_lines(packets: &[Captured], z: i32) -> Vec<String> {
     let in_lane = |pos: BlockPos| {
         (-1..=2).contains(&pos.x)
@@ -350,8 +350,14 @@ fn lane_trace_lines(packets: &[Captured], z: i32) -> Vec<String> {
                             location, ..
                         } => location.to_string(),
                     };
+                    let from_block = sound.source.0 == 4;
+                    let pitch = if random_pitch(&name, from_block, sound.volume, sound.pitch) {
+                        String::new()
+                    } else {
+                        format!(" pitch {}", sound.pitch)
+                    };
                     lines.push(format!(
-                        "sound {name} source{} at ({}, {}, {}) volume {}",
+                        "sound {name} source{} at ({}, {}, {}) volume {}{pitch}",
                         sound.source.0,
                         f64::from(sound.x) / 8.0,
                         f64::from(sound.y) / 8.0,

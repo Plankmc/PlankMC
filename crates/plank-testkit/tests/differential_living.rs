@@ -5,7 +5,7 @@
 //! Players are never frozen by `/tick freeze`, so each scenario runs in real time with scripted
 //! survival clients ([`plank_testkit::living_cases`]) and is compared as **sequences of
 //! observed values per event**: every packet a player received since the case began, normalised
-//! by [`LivingCrew::lines`] (noise left out, entities named by spawn order, sound pitches and
+//! by [`LivingCrew::lines`] (noise left out, entities named by spawn order, random sound pitches and
 //! random volumes hidden, `update_attributes` compared as a set of attributes — Paper's order is
 //! a per-start hash order, D21 — and each run of effect packets of one tick compared as a set —
 //! Paper ticks a player's effects in hash-map order, D27). The rows are **per packet kind**
@@ -95,12 +95,12 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         "damage_and_armor",
         "protection_4_player_attack @Bravo sound",
         OneOf(&[
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15",
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15 pitch 1.000",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15 pitch 1.000",
         ]),
         OneOf(&[
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15",
-            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15 pitch 1.000",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15 pitch 1.000",
         ]),
         KNOCKBACK_STEP,
     ),
@@ -191,15 +191,15 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     pin(
         "effects_and_totems",
         "(ticks) death entity_event @Alpha (weaving)",
-        Has("0 "),
-        Has("0 "),
+        OneOf(WEAVING_DISTANCES),
+        OneOf(WEAVING_DISTANCES),
         WEAVING_REMOVAL,
     ),
     pin(
         "effects_and_totems",
         "(ticks) death entity_event @Bravo (weaving)",
-        Has("0 "),
-        Has("0 "),
+        OneOf(WEAVING_DISTANCES),
+        OneOf(WEAVING_DISTANCES),
         WEAVING_REMOVAL,
     ),
     // ---- food_and_eating
@@ -215,7 +215,8 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         "(server ticks) eat player_position @Alpha (chorus_fruit)",
         Has("0"),
         Has("0"),
-        "the optional second position packet (see the row above)",
+        "sometimes equal: the optional second position packet (see the row above), which most \
+         runs have on both servers or on neither",
     ),
     pin(
         "food_and_eating",
@@ -262,6 +263,10 @@ const TRACKER_ORDER: &str = "reported: the second value goes out with the dying 
 const KNOCKBACK_STEP: &str = "the grass step sound after the knockback comes from the server-side travel's move at the landing tick; which travel tick emits it (and so which eighth-block quantum its position falls in) depends on the host's tick alignment, on both servers";
 const CHORUS_TELEPORT: &str = "the chorus destination is drawn from the eater's unseeded entity random; when the accepted teleport is handled before the position reset of the next tick and the jump is long, either server corrects it with a second position packet, so the packet count varies from run to run on both servers";
 const IMMEDIATE_RACE: &str = "not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
+/// The ticks from event 3 to event 60 of a weaving death, as measured on both servers. The
+/// two sides can be equal (the gate saw 22 and 22), so this pin does not ask for a
+/// difference; a distance outside these fails.
+const WEAVING_DISTANCES: &[&str] = &["0 19", "0 20", "0 21", "0 22", "0 23", "0 24"];
 const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ORB_MERGE_RACE: &str = "varies between runs on both servers: they merge equal orbs at random as they spawn (D15) and the value an orb shows when first seen depends on how many merged into it later in real time, so the observed total was 62 to 70 on Paper and 63 to 70 on Plank; Plank merges the same way (it showed 63 once), and neither can exceed the 70 of level 10";
 
@@ -1327,7 +1332,8 @@ async fn soul_speed_boots_script(server: &TickServer) -> Result<Report> {
     l.crew
         .build(&["fill 38 -61 -12 42 -61 -8 minecraft:soul_sand"])
         .await?;
-    l.crew.teleport("Alpha", 40.5, -60.0, -10.5).await?;
+    // Soul sand is 0.875 high: on it, not above it, the boots wear as they should.
+    l.crew.teleport("Alpha", 40.5, -60.125, -10.5).await?;
     l.pump(1.0).await?;
     let a = "Alpha";
     // Boots on by shift-click while standing still on the soul sand.
@@ -1979,10 +1985,13 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     .await?;
     l.pump(0.5).await?;
     let m = eat(&mut l, "ominous_bottle", 0, 46).await?;
-    let effects = l.rcon("data get entity Alpha active_effects").await?;
+    // One effect is asked for: the answer to the whole list is cut.
+    let answer = l
+        .rcon("execute if data entity Alpha active_effects[{id:\"minecraft:bad_omen\"}]")
+        .await?;
     anyhow::ensure!(
-        effects.contains("bad_omen"),
-        "the ominous bottle gave no bad omen: {effects}"
+        crate::differential_block_contact::condition_result(&answer) == Some(true),
+        "the ominous bottle gave no bad omen: {answer}"
     );
     l.case("eat:ominous_bottle", &m, &both)?;
     l.finish_clocked().await

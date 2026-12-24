@@ -45,7 +45,7 @@ use plank_testkit::tick_cases::{
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::differential_mobs::{
-    ALPHA, Body, Lab, Style, diff, mask, norm_labels, preamble, runtime,
+    ALPHA, Body, Lab, Style, diff, mask, norm_labels, preamble, runtime, without_pickup,
 };
 
 const POOL_KINDS: [&str; 6] = [
@@ -146,9 +146,47 @@ fn is_own(l: &str) -> bool {
         || l == "other minecraft:update_advancements"
 }
 
+/// An `add_entity` line whose yaw the official server draws at the spawn: the yaw shows `~`,
+/// the pitch stays. A head yaw equal to the drawn yaw shows `=yaw`, a compared fact; any other
+/// head yaw shows its value, unless `head_drawn` says the head has a draw of its own (`~`). A
+/// line without a rotation is one whose three values are zero (the draw can give a zero yaw),
+/// so it gets the same form.
+///
+/// * Spawners and trial spawners turn the mob by a random yaw after loading it
+///   (`BaseSpawner.serverTick`, `TrialSpawner.spawnMob`), and Paper's `Entity.snapTo` copies
+///   that yaw to the head (its "Update head rotation" change).
+/// * A spawn egg and a mob bucket draw the yaw and copy it to the head (`EntityType.create`).
+/// * A slime split draws the yaw (`AbstractCubeMob.setUpSplitCube`). Paper's `snapTo` copies
+///   it to the head, Plank keeps the yaw the new mob's constructor drew: an open difference
+///   (known-differences: `Head yaw of split slime children`), so the head stays hidden.
+pub(crate) fn drawn_yaw(line: &str, head_drawn: bool) -> String {
+    let (spawn, rotation) = line.split_once(" rot ").unwrap_or((line, "0 0 head 0"));
+    let words: Vec<&str> = rotation.split(' ').collect();
+    let [yaw, pitch, "head", head_yaw] = words[..] else {
+        return line.to_owned();
+    };
+    let head_yaw = if head_drawn {
+        "~"
+    } else if head_yaw == yaw {
+        "=yaw"
+    } else {
+        head_yaw
+    };
+    format!("{spawn} rot ~ {pitch} head {head_yaw}")
+}
+
 /// Lines both servers send for a spawn whose position, motion and values are random: the
 /// positions masked, labels collapsed.
 fn spawn_shape(l: &str) -> Option<String> {
+    let line = mob_shape(l)?;
+    Some(if line.starts_with("add_entity") {
+        drawn_yaw(&line, false)
+    } else {
+        line
+    })
+}
+
+fn mob_shape(l: &str) -> Option<String> {
     if is_own(l) || l == "bundle" || l == "~tick~" {
         return None;
     }
@@ -259,8 +297,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
         if is_own(l) {
             return None;
         }
-        // An entity-data flag that never left its default is not sent by Paper (known, TK).
-        Some(l.replace(", 16=false", ""))
+        Some(l.to_owned())
     });
 
     lab.cmd("kill @e[tag=m]").await?;
@@ -323,7 +360,7 @@ async fn creeper_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
         lab.steps(&format!("fuse {i}"), 1).await?;
     }
     lab.section("an ignited creeper", from, Style::QUIET, &|l| {
-        if is_own(l) || l == "bundle" || l == "other minecraft:level_particles" {
+        if is_own(l) || l == "bundle" {
             return None;
         }
         if ["motion", "sync", "move", "teleport", "rot"]
@@ -409,7 +446,10 @@ async fn slime_body(lab: &mut Lab<'_>) -> Result<()> {
             }
             let l = norm_labels(l, &v);
             if l.starts_with("add_entity") {
-                return Some(mask(&l, " at (", ") data"));
+                let l = mask(&l, " at (", ") data");
+                // The split's slime balls and orbs keep their own rotation rule.
+                let child = l.contains(" slime ");
+                return Some(if child { drawn_yaw(&l, true) } else { l });
             }
             if l.starts_with("remove") || l.starts_with("entity_event") {
                 return Some(l);
@@ -484,14 +524,11 @@ async fn sheep_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 fn sheep_line<const STRICT: bool>(l: &str, victim: &str) -> Option<String> {
-    // `remove [#n]`: a dropped wool item that Alpha picked up (the timing is its random motion).
-    if is_own(l)
-        || l == "bundle"
-        || l == "other minecraft:level_particles"
-        || l.starts_with("remove [#")
-    {
+    // The dropped wool that Alpha picks up (the timing is its random motion).
+    if is_own(l) || l == "bundle" {
         return None;
     }
+    let l = &without_pickup(l)?;
     if !STRICT && l.starts_with("sound") {
         let name = l.split(' ').nth(1).unwrap_or("");
         return Some(format!("sound {name}"));
@@ -1261,4 +1298,32 @@ async fn inhabited_body(lab: &mut Lab<'_>) -> Result<()> {
         last = now;
     }
     Ok(())
+}
+
+#[test]
+fn only_the_drawn_parts_of_a_spawn_rotation_are_hidden() {
+    let spawn = "add_entity <e> pig at (<mask>) data 0";
+    // The head equals the drawn yaw: hidden value, compared equality.
+    assert_eq!(
+        drawn_yaw(&format!("{spawn} rot 90 0 head 90"), false),
+        format!("{spawn} rot ~ 0 head =yaw")
+    );
+    // A drawn yaw of zero leaves no rotation on the line.
+    assert_eq!(
+        drawn_yaw(spawn, false),
+        format!("{spawn} rot ~ 0 head =yaw")
+    );
+    // A head that differs from the yaw and a pitch still show.
+    assert_eq!(
+        drawn_yaw(&format!("{spawn} rot 90 0 head 0"), false),
+        format!("{spawn} rot ~ 0 head 0")
+    );
+    assert_eq!(
+        drawn_yaw(&format!("{spawn} rot 90 45 head -90"), false),
+        format!("{spawn} rot ~ 45 head -90")
+    );
+    assert_eq!(
+        drawn_yaw(&format!("{spawn} rot 90 0 head 90"), true),
+        format!("{spawn} rot ~ 0 head ~")
+    );
 }

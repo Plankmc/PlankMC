@@ -34,6 +34,8 @@
 // Linear scripts.
 #![allow(clippy::too_many_lines)]
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
@@ -52,39 +54,84 @@ use plank_types::{ChunkPos, Vec3, offline_uuid};
 
 use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
-    is_pickup, mask, no_graze_floor, setup,
+    mask, no_graze_floor, setup, without_pickup,
 };
+use plank_testkit::comparison_rules::{data_entries, data_line, sound_shape};
+
+/// The entity type of each label, from the spawns both players saw.
+type Kinds = BTreeMap<String, String>;
+
+/// [`Kinds`] of everything recorded so far.
+fn spawned_kinds(lab: &Lab<'_>) -> Kinds {
+    let mut kinds = Kinds::new();
+    for player in lab.s.players() {
+        for index in 0..lab.s.records().len() {
+            for line in lab.record_lines_of(&player.name, index, Style::QUIET) {
+                let mut words = line.split(' ');
+                if let (Some("add_entity"), Some(label), Some(kind)) =
+                    (words.next(), words.next(), words.next())
+                {
+                    kinds.entry(label.to_owned()).or_insert(kind.to_owned());
+                }
+            }
+        }
+    }
+    kinds
+}
+
+/// The synched index of an entity of type `kind` whose value the two servers do not share: the
+/// boost time of a pig or strider, drawn when the boost starts, and the game time of a
+/// camel's last pose change.
+fn unshared_index(kind: &str) -> Option<&'static str> {
+    match kind {
+        "pig" | "strider" => Some("18"),
+        "camel" | "camel_husk" => Some("20"),
+        _ => None,
+    }
+}
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
-/// synched values their value (the drawn boost power, jump strength and pose timers).
-fn mount_line_raw(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+/// the synched values of [`unshared_index`] their value.
+fn mount_line_raw(l: &str, kinds: &Kinds) -> Option<String> {
+    let l = &without_pickup(l)?;
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("add_entity ") {
         return Some(mask(l, " at (", ") data"));
     }
-    if l.starts_with("entity_data ") {
-        // [0=1, 17=300] -> [0=<v>, 17=<v>]
-        let (head, rest) = l.split_once('[')?;
-        let (list, tail) = rest.split_once(']')?;
-        let masked: Vec<String> = list
-            .split(", ")
-            .map(|entry| match entry.split_once('=') {
-                Some((index, _)) => format!("{index}=<v>"),
-                None => entry.to_owned(),
-            })
-            .collect();
-        return Some(format!("{head}[{}]{tail}", masked.join(", ")));
+    if let Some((label, mut entries)) = data_entries(l) {
+        let unshared = kinds.get(label).and_then(|kind| unshared_index(kind));
+        for entry in &mut entries {
+            if Some(entry.0) == unshared {
+                entry.1 = "<v>";
+            }
+        }
+        return Some(data_line(label, &entries));
     }
     Some(l.to_owned())
+}
+
+#[test]
+fn a_riding_line_hides_only_the_unshared_values() {
+    let kinds = Kinds::from([
+        ("E1".to_owned(), "pig".to_owned()),
+        ("E2".to_owned(), "camel".to_owned()),
+        ("E3".to_owned(), "horse".to_owned()),
+    ]);
+    for (line, shown) in [
+        (
+            "entity_data E1 [16=true, 18=412]",
+            "entity_data E1 [16=true, 18=<v>]",
+        ),
+        (
+            "entity_data E2 [18=b2, 19=true, 20=7321]",
+            "entity_data E2 [18=b2, 19=true, 20=<v>]",
+        ),
+        ("entity_data E3 [18=b2]", "entity_data E3 [18=b2]"),
+    ] {
+        assert_eq!(mount_line_raw(line, &kinds).as_deref(), Some(shown));
+    }
 }
 
 /// Alpha's main-hand item use between ticks (the carrot on a stick's boost).
@@ -147,11 +194,12 @@ async fn pig_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.input(0).await?;
     lab.cmd("tp Alpha 0.5 -60 5.5").await?;
     lab.steps("left", 5).await?;
+    let kinds = spawned_kinds(lab);
     lab.window(
         "a pig entered, boosted and left",
         from,
         Style::QUIET,
-        &mount_line,
+        &|l| mount_line(l, &kinds),
     );
     Ok(())
 }
@@ -390,7 +438,7 @@ async fn baby_pig_body(lab: &mut Lab<'_>) -> Result<()> {
         "the rider sits at the piglet point minus its vehicle point: {answer}"
     );
     lab.window("a zombie on a piglet", from, Style::QUIET, &|l| {
-        crate::differential_mobs::pinned(l)
+        Some(l.to_owned())
     });
     Ok(())
 }
@@ -398,17 +446,17 @@ async fn baby_pig_body(lab: &mut Lab<'_>) -> Result<()> {
 /// Only the shearing's own lines: the unequip sound, the dropped saddle and the cleared
 /// equipment slot.
 fn saddle_shear_line(l: &str) -> Option<String> {
-    if is_pickup(l) {
-        return None;
-    }
+    let l = &without_pickup(l)?;
+    // None of these lines holds synched data.
+    let kinds = Kinds::new();
     if l.starts_with("sound ") && l.contains("saddle.unequip") {
-        return mount_line(l);
+        return mount_line(l, &kinds);
     }
     if l.starts_with("add_entity ") && l.contains("saddle") {
-        return mount_line(l);
+        return mount_line(l, &kinds);
     }
     if l.starts_with("set_equipment") || l.starts_with("equipment") {
-        return mount_line(l);
+        return mount_line(l, &kinds);
     }
     None
 }
@@ -454,7 +502,10 @@ async fn horse_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.command_action(player_command_action::STOP_RIDING_JUMP, 0)
         .await?;
     lab.steps("released", 5).await?;
-    lab.window("a horse jump charged", from, Style::QUIET, &mount_line);
+    let kinds = spawned_kinds(lab);
+    lab.window("a horse jump charged", from, Style::QUIET, &|l| {
+        mount_line(l, &kinds)
+    });
     Ok(())
 }
 
@@ -485,6 +536,7 @@ async fn throw_down_body(lab: &mut Lab<'_>) -> Result<()> {
          equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",
         crate::differential_mobs::uuid_ints(offline_uuid(ALPHA))
     );
+    no_graze_floor(lab, "horse", [2.5, -60.0, 0.5]).await?;
     let horse = lab
         .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
         .await?;
@@ -492,11 +544,11 @@ async fn throw_down_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     throw(lab, -90.0, 0.0).await?;
     lab.steps("thrown at the horse", 5).await?;
-    // A hurt horse rears one time in three, and its ambient sound comes when it likes: its
-    // flags (data 18) and that sound are left out.
-    let line = |l: &str| {
-        mount_line(l).filter(|l| !l.contains("[18=") && !l.contains("entity.horse.ambient"))
-    };
+    // A hurt horse rears one time in three ([`horse_fall_line`]), and its ambient sound
+    // comes when it likes: the rear bit and that sound are left out.
+    let last_flags = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
+    let line =
+        |l: &str| horse_fall_line(l, &last_flags).filter(|l| !l.contains("entity.horse.ambient"));
     lab.window("a horse hit from the ground", from, Style::QUIET, &line);
     lab.steps("recovered", 20).await?;
     lab.interact("mount", &horse).await?;
@@ -547,7 +599,10 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("dash", 10).await?;
     lab.input(0).await?;
-    lab.window("a camel dash charged", from, Style::QUIET, &camel_line);
+    let kinds = spawned_kinds(lab);
+    lab.window("a camel dash charged", from, Style::QUIET, &|l| {
+        camel_line(l, &kinds)
+    });
     Ok(())
 }
 
@@ -588,7 +643,10 @@ async fn camel_grazing_body(lab: &mut Lab<'_>) -> Result<()> {
             && l.split(' ').nth(1) == Some(camel.as_str())
             && (l.contains("[18=") || l.contains(" 18="))
     })?;
-    lab.window("a grazing camel mounted", from, Style::QUIET, &camel_line);
+    let kinds = spawned_kinds(lab);
+    lab.window("a grazing camel mounted", from, Style::QUIET, &|l| {
+        camel_line(l, &kinds)
+    });
     Ok(())
 }
 
@@ -678,16 +736,18 @@ fn horse_flags(l: &str) -> Option<i32> {
 /// sent therefore carries nothing but that bit and is dropped; every other bit and entry
 /// still compares.
 fn horse_fall_line(l: &str, last_flags: &std::cell::Cell<i32>) -> Option<String> {
-    mount_line(l).and_then(|line| {
-        let Some(value) = horse_flags(l).map(|value| value & !32) else {
+    // A horse has no unshared synched value.
+    mount_line(l, &Kinds::new()).and_then(|line| {
+        let Some(raw) = horse_flags(l) else {
             return Some(line);
         };
+        let value = raw & !32;
         if value == last_flags.get() {
             let line = crate::differential_mobs::without_data_entry(&line, "18");
             return (!line.ends_with("[]")).then_some(line);
         }
         last_flags.set(value);
-        Some(line.replace("18=<v>", &format!("18=b{value}")))
+        Some(line.replace(&format!("18=b{raw}"), &format!("18=b{value}")))
     })
 }
 
@@ -714,6 +774,25 @@ fn horse_fall_flags_only_the_rear_bit_is_ignored() {
         horse_fall_line("entity_data E1 [9=12.0f]", &last),
         horse_fall_line("entity_data E1 [9=12.0f, 17=b1]", &last)
     );
+}
+
+/// What the horse fall prints when the drop did no damage: the game time and the horse's
+/// position, ground flag and fall distance as the server holds them now.
+async fn horse_state(lab: &mut Lab<'_>) -> Result<String> {
+    let mut state = format!("game time {}", lab.s.game_time()?);
+    for path in ["Pos", "OnGround", "fall_distance"] {
+        let answer = lab
+            .cmd(&format!(
+                "execute at @a[name=Alpha] run data get entity \
+                 @e[type=minecraft:horse,tag=m,distance=..15,limit=1] {path}"
+            ))
+            .await?;
+        let value = answer
+            .split_once("entity data: ")
+            .map_or(answer.as_str(), |(_, value)| value);
+        state = format!("{state}, {path} {value}");
+    }
+    Ok(state)
 }
 
 async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
@@ -764,10 +843,13 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     let health_after = answer_number(&after)
         .with_context(|| format!("the horse health after the fall: {after:?}"))?;
-    anyhow::ensure!(
-        health_after < health_before,
-        "the horse took no fall damage: {health_before} -> {health_after}"
-    );
+    if health_after >= health_before {
+        // Asked only now: a green run has no command between the drop and the landing.
+        let state = horse_state(lab).await?;
+        anyhow::bail!(
+            "the horse took no fall damage: {health_before} -> {health_after}; afterwards: {state}"
+        );
+    }
     lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
     lab.require_lines(from, "the horse's fall damage", |l| {
         l.starts_with(&format!("damage_event {horse} "))
@@ -849,6 +931,20 @@ fn join_passengers(script: &TickScript<'_>) -> Vec<String> {
     out
 }
 
+/// The pigs a save writes into [`chunks`], and the pigs in the level.
+async fn saved_and_live_pigs(script: &mut TickScript<'_>) -> (usize, String) {
+    let saved = script.saved_entity_list(&chunks()).await.unwrap();
+    let saved = saved
+        .iter()
+        .filter(|e| e.string("id") == Some("minecraft:pig"))
+        .count();
+    let live = script
+        .command("execute if entity @e[type=minecraft:pig]")
+        .await
+        .unwrap();
+    (saved, live)
+}
+
 #[test]
 #[ignore = "Docker: Paper-origin and Plank-origin player data"]
 fn rootvehicle_round_trip() {
@@ -857,7 +953,7 @@ fn rootvehicle_round_trip() {
 
     // 1. Paper: Alpha rides a saddled pig and logs out.
     let server = TickServer::start(Kind::Paper, &base).unwrap();
-    rt.block_on(async {
+    let paper_pigs = rt.block_on(async {
         let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
         script
             .commands(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
@@ -876,8 +972,12 @@ fn rootvehicle_round_trip() {
         let id = script.labels().id_of(&pig).unwrap();
         interact(&mut script, id).await.unwrap();
         script.steps("mounted", 3).await.unwrap();
+        let pigs = saved_and_live_pigs(&mut script).await;
         script.finish().await.unwrap();
+        pigs
     });
+    // A vehicle with exactly one player rider goes with the rider's data, not with its chunk.
+    assert_eq!(paper_pigs.0, 0, "Paper's saved ridden pig");
     let world = server.stop().unwrap();
     let paper = read_nbt(&player_file(world.path()));
     let root = RootVehicle::from_document(&paper).expect("Paper saved no RootVehicle");
@@ -902,11 +1002,7 @@ fn rootvehicle_round_trip() {
         let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
         script.steps("settle", 5).await.unwrap();
         let trace = join_passengers(&script);
-        let saved = script.saved_entity_list(&chunks()).await.unwrap();
-        let pigs = saved
-            .iter()
-            .filter(|e| e.string("id") == Some("minecraft:pig"))
-            .count();
+        let pigs = saved_and_live_pigs(&mut script).await;
         script.finish().await.unwrap();
         (trace, pigs)
     });
@@ -915,7 +1011,8 @@ fn rootvehicle_round_trip() {
         trace.iter().any(|l| l.contains("ridden true")),
         "Plank never put Alpha on the pig"
     );
-    assert_eq!(pigs, 1, "Plank's pig count in the world");
+    assert_eq!(pigs, paper_pigs, "saved and live pigs, Plank against Paper");
+    assert!(pigs.1.contains('1'), "one pig in the level: {}", pigs.1);
     let world = server.stop().unwrap();
 
     // 3. Plank's save has the same Attach, and the pig left the world with it.
@@ -971,15 +1068,15 @@ async fn interact(script: &mut TickScript<'_>, target: i32) -> Result<()> {
 /// camel's stand-up animation, which runs on the world's game time (the two servers do not
 /// share it: the camel is mid-animation at the mount), and a small yaw the camel gets on
 /// Plank before the mount is not explained yet.
-fn camel_line(l: &str) -> Option<String> {
+fn camel_line(l: &str, kinds: &Kinds) -> Option<String> {
     if l.starts_with("player_position ") {
         return None;
     }
-    mount_line(l)
+    mount_line(l, kinds)
 }
 
-fn mount_line(l: &str) -> Option<String> {
-    mount_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
+fn mount_line(l: &str, kinds: &Kinds) -> Option<String> {
+    mount_line_raw(l, kinds).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
 }
 
 /// The pigs stored in the overworld entity records of `world`.
@@ -1043,18 +1140,19 @@ async fn alpha_pos_rounded(lab: &mut Lab<'_>) -> Result<String> {
 /// dismount's own packets in the order they arrived, repeats included (the passengers
 /// of `vehicle`, the effects, the player's position and the vehicle's removal).
 fn rider_packets(lab: &mut Lab<'_>, title: &str, vehicle: &str, from: usize) {
+    let kinds = spawned_kinds(lab);
     for name in [ALPHA, BRAVO] {
         lab.window_of(
             name,
             &format!("{title}, {name}"),
             from,
             Style::QUIET,
-            &mount_line,
+            &|l| mount_line(l, &kinds),
         );
         let vehicle = crate::differential_mobs::norm_labels(vehicle, "<none>");
         let ordered: Vec<String> = (from..lab.s.records().len())
             .flat_map(|index| lab.record_lines_of(name, index, Style::QUIET))
-            .filter_map(|line| mount_line(&line))
+            .filter_map(|line| mount_line(&line, &kinds))
             .filter(|line| {
                 line.starts_with("player_position ")
                     || (line.contains(&vehicle)
@@ -1464,8 +1562,9 @@ async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
     // Alpha rides: the passenger list names it, on each server.
     let carries_alpha = |l: &str| l.starts_with("passengers ") && l.contains("@Alpha");
     lab.require_lines(from, "Alpha mounted the camel", carries_alpha)?;
+    let kinds = spawned_kinds(lab);
     lab.window("the mount", from, Style::QUIET, &|l| {
-        mount_line(l).filter(|l| carries_alpha(l))
+        mount_line(l, &kinds).filter(|l| carries_alpha(l))
     });
     let up = forward_input(lab).await?;
     anyhow::ensure!(!up.contains("passed"), "no key is down yet: {up}");
@@ -1519,7 +1618,7 @@ fn sitting_camel_forward_26_4() {
 // =============================================================================================
 
 fn horse_move_sound(line: &str) -> Option<String> {
-    let line = mount_line_raw(line)?;
+    let line = mount_line_raw(line, &Kinds::new())?;
     let sound = line.starts_with("sound ")
         && (line.contains("entity.horse.step") || line.contains("entity.horse.gallop"));
     sound.then_some(line)

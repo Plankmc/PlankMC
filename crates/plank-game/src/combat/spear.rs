@@ -77,8 +77,13 @@ impl Wielder {
 /// What the stab reads about the attacker beyond the melee snapshot (B45).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StabAttacker {
-    /// The melee snapshot (weapon, damage, knockback, position, ...).
+    /// The melee snapshot (weapon, damage, knockback, position, ...); its weapon is
+    /// `getWeaponItem`, whose enchantments `stabAttack` reads for damage and knockback.
     pub attacker: AttackerSnapshot,
+    /// `getItemBySlot` of the stabbing hand: the reach, the damage source, the durability
+    /// and the `piercing_weapon` or `kinetic_weapon`. It is not the weapon during a Riptide
+    /// spin or for an off-hand charge.
+    pub stack: ItemStack,
     /// The eye position.
     pub eyes: Vec3,
     /// The look vector.
@@ -139,7 +144,8 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 
 /// `PiercingWeapon.canHitEntity` for the jabbing player `attacker`: not invulnerable to the
-/// piercing weapon ([`invulnerable_to_piercing_weapon`]), alive, pickable (players not
+/// piercing weapon ([`invulnerable_to_piercing_weapon`]); then any live interaction, else
+/// alive, pickable (players not
 /// spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
 /// teams always allow the hit (M10 D4); nothing sharing the attacker's root vehicle (26.3,
 /// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
@@ -147,6 +153,13 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool {
     if invulnerable_to_piercing_weapon(world, target) {
         return false;
+    }
+    if let EntityRef::Stored(id) = target
+        && world.context_ref().entities.get(id).is_some_and(|entity| {
+            entity.base.is_alive() && matches!(entity.kind, EntityKind::Interaction(_))
+        })
+    {
+        return true;
     }
     let hit = match target {
         EntityRef::Player(id) => {
@@ -184,7 +197,7 @@ fn invulnerable_to_piercing_weapon(world: &dyn BlockWorld, target: EntityRef) ->
             .players()
             .iter()
             .find(|facts| facts.entity_id == id)
-            .is_some_and(|facts| facts.invulnerable_time > 0),
+            .is_some_and(|facts| facts.invulnerable || facts.invulnerable_time > 0),
         EntityRef::Stored(id) => {
             let store = &world.context_ref().entities;
             let Some(entity) = store.resolve(id).and_then(|record| store.get(record)) else {
@@ -371,7 +384,7 @@ fn stab_hit(
     let victim = victim_facts(world, target);
     let enchanted = crate::enchant::modify_damage_filtered(
         "damage",
-        weapon,
+        &snapshot.weapon,
         Some(&victim),
         &source,
         base,
@@ -384,9 +397,13 @@ fn stab_hit(
         base *= 0.2 + strength * strength * 0.8;
     }
     let knockback = deal.deals_knockback.then(|| {
-        let mut melee = snapshot.clone();
-        melee.weapon = weapon.clone();
-        f64::from(extra_knockback(&melee, target, &source, false, &mut random))
+        f64::from(extra_knockback(
+            snapshot,
+            target,
+            &source,
+            false,
+            &mut random,
+        ))
     });
     Some(StabHit {
         target,
@@ -531,8 +548,9 @@ fn holder_sound(holder: &plank_items::components::records::SoundHolder) -> Optio
 /// documentation): one [`AttackEffect::StabHit`] per target, Lunge's effects, the hit sound
 /// ([`AttackEffect::StabHitSound`]), the attack sound to the others and the swing
 /// ([`AttackEffect::StabSwing`]). Nothing without a `piercing_weapon` in the main hand.
+/// Lunge is read from `getWeaponItem`, so a Riptide spin's trident has none.
 pub fn stab(world: &dyn BlockWorld, attacker: &StabAttacker) -> Vec<AttackEffect> {
-    let weapon = &attacker.attacker.weapon;
+    let weapon = &attacker.stack;
     let Some(ComponentValue::PiercingWeapon(piercing)) = weapon.get(ComponentType::PIERCING_WEAPON)
     else {
         return Vec::new();
@@ -556,7 +574,8 @@ pub fn stab(world: &dyn BlockWorld, attacker: &StabAttacker) -> Vec<AttackEffect
     // `onAttack` (the application resets the attack ticker), then `postPiercingAttack`.
     let mut random = JavaRandom::new(0);
     let rotation = (attacker.pitch, attacker.attacker.yaw);
-    for effect in post_piercing_attack(weapon, &user_facts(attacker), rotation, &mut random) {
+    let lunging = &attacker.attacker.weapon;
+    for effect in post_piercing_attack(lunging, &user_facts(attacker), rotation, &mut random) {
         out.push(match effect {
             PiercingEffect::ItemDamage(amount) => AttackEffect::WeaponDamage { amount },
             PiercingEffect::Exhaustion(amount) => AttackEffect::Exhaustion(amount),
@@ -745,7 +764,7 @@ pub fn kinetic_hits(
     now: i64,
     target_speed: &dyn Fn(EntityRef) -> Vec3,
 ) -> Vec<AttackEffect> {
-    let stack = &attacker.stab.attacker.weapon;
+    let stack = &attacker.stab.stack;
     let Some(ComponentValue::KineticWeapon(kinetic)) = stack.get(ComponentType::KINETIC_WEAPON)
     else {
         return Vec::new();

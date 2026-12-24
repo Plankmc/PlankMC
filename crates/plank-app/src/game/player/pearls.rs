@@ -1,11 +1,12 @@
 //! Ender pearls that belong to a player (M10b design B22; PJ §1.8; X1 S6): saving the player
 //! writes `ender_pearls` (each the whole entity compound with `Pos`, `Motion`, `Owner`,
-//! `LeftOwner` and Paper's keys, plus its `ender_pearl_dimension`); quitting removes them from
-//! the level (`UNLOADED_WITH_PLAYER`, their `remove_entities` before the player's); joining
-//! re-adds them at the same `Pos` and `Motion` with an `ender_pearl` ticket each; a live
+//! `LeftOwner` and Paper's keys, plus its `ender_pearl_dimension`), whichever level each is in;
+//! quitting removes them from their levels (`UNLOADED_WITH_PLAYER`, their `remove_entities`
+//! before the player's); joining re-adds each to its own level at the same `Pos` and `Motion`
+//! with an `ender_pearl` ticket each; a live
 //! pearl's ticket request reaches the chunk manager (`chunks/tickets.rs`).
 //!
-//! A player's pearls are the live `minecraft:ender_pearl` records of the entity store whose
+//! A player's pearls are the live `minecraft:ender_pearl` records of the entity stores whose
 //! `Owner` is the player's UUID, in entity id order. Vanilla's per-player pearl set holds
 //! exactly those (a pearl registers with its owner when its owner is set, at the throw and when
 //! it loads with a chunk while the owner is online, and leaves the set when it is removed for
@@ -82,7 +83,7 @@ fn is_pearl_of(entity: &Entity, owner: u128) -> bool {
 }
 
 impl ServerState {
-    /// The entity ids of the live ender pearls `owner` owns, ascending.
+    /// The entity ids of the live ender pearls `owner` owns in the level worked on, ascending.
     fn pearl_ids(&self, owner: u128) -> Vec<i32> {
         let mut ids: Vec<i32> = self
             .block_changes
@@ -96,36 +97,52 @@ impl ServerState {
         ids
     }
 
-    /// Takes the saved form of `connection`'s live pearls from the store for the next save:
+    /// The saved form of `owner`'s live pearls in every level (`saveEnderPearls`), taking
+    /// nothing.
+    pub(in crate::game) fn live_pearls(&self, owner: u128) -> Vec<Compound> {
+        let mut pearls: Vec<(i32, Compound)> = Vec::new();
+        for (world, store) in self.level_stores() {
+            for entity in store.iter().filter(|entity| is_pearl_of(entity, owner)) {
+                if let Some(mut compound) = entity_nbt::encode(entity) {
+                    compound.insert(ENDER_PEARL_DIMENSION_KEY, world.name());
+                    pearls.push((entity.id(), compound));
+                }
+            }
+        }
+        pearls.sort_unstable_by_key(|(id, _)| *id);
+        pearls.into_iter().map(|(_, compound)| compound).collect()
+    }
+
+    /// Takes the saved form of `connection`'s live pearls, in every level, for the next save:
     /// each pearl's disk compound with its `ender_pearl_dimension` (`saveEnderPearls`).
     pub(in crate::game) fn save_pearls(&mut self, connection: ConnectionId) {
         let Some(owner) = self.players.get(&connection).map(|p| p.uuid().as_u128()) else {
             return;
         };
-        let dimension = self.world.name();
-        let store = &self.block_changes.context.entities;
-        let saved: Vec<Compound> = self
-            .pearl_ids(owner)
-            .into_iter()
-            .filter_map(|id| store.get(id))
-            .filter_map(entity_nbt::encode)
-            .map(|mut compound| {
-                compound.insert(ENDER_PEARL_DIMENSION_KEY, dimension);
-                compound
-            })
-            .collect();
+        let saved = self.live_pearls(owner);
         if let Some(player) = self.players.get_mut(&connection) {
             player.pearls.saved = Some(saved);
         }
     }
 
-    /// `connection` quits: their pearls leave the level (`UNLOADED_WITH_PLAYER`); viewers get
+    /// `connection` quits: their pearls leave their levels (`UNLOADED_WITH_PLAYER`); viewers get
     /// their `remove_entities` at once (before the player's), and the chunks' disk form no
     /// longer holds them. Their tickets stay until they time out.
     pub(in crate::game) fn remove_pearls(&mut self, connection: ConnectionId) {
         let Some(owner) = self.players.get(&connection).map(|p| p.uuid().as_u128()) else {
             return;
         };
+        for level in self.level_ids() {
+            if level == self.world.level {
+                self.remove_level_pearls(owner);
+            } else {
+                self.in_level(level, true, |state| state.remove_level_pearls(owner));
+            }
+        }
+    }
+
+    /// [`ServerState::remove_pearls`] in the level worked on.
+    fn remove_level_pearls(&mut self, owner: u128) {
         let ids = self.pearl_ids(owner);
         if ids.is_empty() {
             return;
@@ -176,16 +193,32 @@ impl ServerState {
         self.save_pearls(connection);
     }
 
-    /// One saved pearl of a joining player (`loadAndSpawnEnderPearl`).
+    /// One saved pearl of a joining player, into its own level (`loadAndSpawnEnderPearl`).
     fn load_pearl(&mut self, mut compound: Compound) {
         let Some(Tag::String(dimension)) = compound.remove(ENDER_PEARL_DIMENSION_KEY) else {
             return;
         };
-        if dimension != self.world.name() {
-            warn!("Trying to load ender pearl without level ({dimension}) being loaded, skipping");
-            return;
+        let level = self
+            .level_stores()
+            .into_iter()
+            .find(|(world, _)| world.name() == dimension)
+            .map(|(world, _)| world.level);
+        match level {
+            Some(level) if level == self.world.level => self.spawn_pearl(&compound, false),
+            // Another level: only its own players see the pearl appear.
+            Some(level) => {
+                self.in_level(level, true, |state| state.spawn_pearl(&compound, true));
+            }
+            None => warn!(
+                "Trying to load ender pearl without level ({dimension}) being loaded, skipping"
+            ),
         }
-        let record = match entity_nbt::decode(&compound) {
+    }
+
+    /// Adds a saved pearl to the level worked on, with its ticket.
+    fn spawn_pearl(&mut self, compound: &Compound, elsewhere: bool) {
+        let dimension = self.world.name();
+        let record = match entity_nbt::decode(compound) {
             Decoded::Record(record) if !self.uuid_in_use(record.base.uuid) => record,
             _ => {
                 warn!("Failed to spawn player ender pearl in level ({dimension}), skipping");
@@ -193,7 +226,11 @@ impl ServerState {
             }
         };
         let chunk = record.base.block_pos().chunk();
-        self.add_store_entity_after_players(*record);
+        if elsewhere {
+            self.add_store_entity(*record);
+        } else {
+            self.add_store_entity_after_players(*record);
+        }
         self.world.chunks.add_pearl_ticket(chunk);
     }
 

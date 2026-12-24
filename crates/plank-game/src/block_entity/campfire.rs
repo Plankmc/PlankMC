@@ -201,6 +201,7 @@ pub fn drop_at_centre(
             pickup_delay: 0,
             thrower: None,
             owner: None,
+            motion_drawn: false,
         });
     }
 }

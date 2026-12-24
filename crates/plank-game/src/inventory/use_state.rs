@@ -190,12 +190,9 @@ impl UseState {
         self.item = stack;
         self.hand = hand;
         self.remaining = duration;
-        self.flags = FLAG_USING
-            | if hand == Hand::Off {
-                FLAG_OFF_HAND
-            } else {
-                self.flags & !FLAG_OFF_HAND
-            };
+        // `startUsingItem` sets the using and hand bits only: a Riptide spin's bit stays.
+        let hand_bit = if hand == Hand::Off { FLAG_OFF_HAND } else { 0 };
+        self.flags = (self.flags & !FLAG_OFF_HAND) | FLAG_USING | hand_bit;
     }
 
     /// `stopUsingItem`: the using bit cleared (the off-hand bit stays), the stack dropped.

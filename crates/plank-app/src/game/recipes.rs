@@ -70,7 +70,7 @@ const PLACE_RECIPE_MAX_RATE: f64 = 5.0;
 /// Paper's `spam-limiter.recipe-spam-limit` (increment 1).
 const RECIPE_SPAM_LIMIT: i32 = 20;
 /// Standing eye height.
-const EYE_HEIGHT: f64 = 1.62;
+const EYE_HEIGHT: f64 = 1.62_f32 as f64;
 /// `block_interaction_range` and the creative bonus.
 const BLOCK_INTERACTION_RANGE: f64 = 4.5;
 const CREATIVE_RANGE_BONUS: f64 = 0.5;
@@ -450,7 +450,10 @@ pub(crate) fn take(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
 /// (the click handler calls this right after a click; the tick catches whatever is left): one
 /// packet for all of them, like vanilla's `awardRecipes` of one take's list (a crafting result
 /// awards its recipe, a furnace result every recipe of `RecipesUsed`, M9b D26).
-pub(crate) fn flush_crafted(player: &mut Player) -> Vec<(plank_game::stat::StatKey, i32)> {
+pub(crate) fn flush_crafted(
+    player: &mut Player,
+    announce: bool,
+) -> Vec<(plank_game::stat::StatKey, i32)> {
     let pending = player.recipes().ctx.lock().book.take_pending();
     let crafted = player.recipes().ctx.lock().book.take_pending_results();
     send_added(player, &pending);
@@ -475,7 +478,7 @@ pub(crate) fn flush_crafted(player: &mut Player) -> Vec<(plank_game::stat::StatK
             super::advancements::trigger(
                 player,
                 None,
-                true,
+                announce,
                 super::advancements::TriggerEvent::RecipeCrafted {
                     recipe: id,
                     ingredients,
@@ -488,7 +491,7 @@ pub(crate) fn flush_crafted(player: &mut Player) -> Vec<(plank_game::stat::StatK
             super::advancements::trigger(
                 player,
                 None,
-                true,
+                announce,
                 super::advancements::TriggerEvent::RecipeUnlocked(id),
             );
         }
@@ -584,12 +587,12 @@ pub(crate) fn tick(state: &mut ServerState) {
             if !table_open {
                 recipes.table = None;
             }
-            let awards = flush_crafted(player);
+            let awards = flush_crafted(player, announce);
             inventory_changed(player, announce);
             super::advancements::trigger(
                 player,
                 None,
-                true,
+                announce,
                 super::advancements::TriggerEvent::Tick,
             );
             awards

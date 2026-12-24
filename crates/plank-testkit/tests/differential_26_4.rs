@@ -1561,7 +1561,7 @@ impl AllowedDifferences {
         level: &[],
         saved_data_skips: &[],
         records: true,
-        fluids_may_flow: true,
+        fluids_may_flow: false,
         strip_component_sounds: false,
         normalize_tick_delays: false,
         normalize_light: false,
@@ -1604,6 +1604,8 @@ const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
 /// A world opened and saved again by the same server version: only what ticking changes.
 const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
     chunk: RUNTIME_CHUNK_DIFFERENCES,
+    // Both sides of an open-and-save are written by a server that ticks, so fluids flow.
+    fluids_may_flow: true,
     normalize_tick_delays: true,
     normalize_light: true,
     normalize_counters: true,
@@ -1669,6 +1671,8 @@ const EXACT_ALLOWED: AllowedDifferences = AllowedDifferences {
 const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     allow_missing: true,
     chunk: RUNTIME_CHUNK_DIFFERENCES,
+    // Both sides are saved by servers that ticked before the oracle froze the level.
+    fluids_may_flow: true,
     normalize_tick_delays: true,
     normalize_light: true,
     light_must_match: true,
@@ -2117,6 +2121,23 @@ fn normalized_tag(tag: &plank_nbt::Tag, allowed: &AllowedDifferences) -> plank_n
         }
     }
     tag
+}
+
+/// Fluids may only differ where a server ticked between the two states compared: an offline
+/// upgrade (by the official data fixer or by Plank) must keep every fluid as it is.
+#[test]
+fn fluids_may_differ_only_where_a_server_ticks() {
+    for (name, allowed) in [("content", CONTENT_ALLOWED), ("exact", EXACT_ALLOWED)] {
+        assert!(!allowed.fluids_may_flow, "{name}: no server runs");
+    }
+    for (name, allowed) in [
+        ("open", OPEN_ALLOWED),
+        ("open proof", OPEN_PROOF_ALLOWED),
+        ("upgrade", UPGRADE_ALLOWED),
+        ("proof upgrade", PROOF_UPGRADE_ALLOWED),
+    ] {
+        assert!(allowed.fluids_may_flow, "{name}: servers tick");
+    }
 }
 
 /// Whether a block state is a fluid, whose spread differs between two ticking runs.
@@ -4000,6 +4021,9 @@ fn wait_for_loaded_chunk(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos
     }
 }
 
+/// The random ticks off, and the reply that says so.
+const STOP_RANDOM_TICKS: (&str, &str) = ("gamerule random_tick_speed 0", "set to");
+
 /// Runs `(command, expected reply fragment)` pairs: each command must succeed with the
 /// documented text, so a refused command is never mistaken for content.
 fn rcon_all(server: &ThrowawayPaper, commands: &[(&str, &str)]) {
@@ -4194,13 +4218,13 @@ fn rich_26_3_world(dest: &Path) {
     });
     // Stop the random ticks first: from here only scheduled ticks (the placed fluids and the
     // repeater) may change blocks.
-    let _ = server.rcon("gamerule random_tick_speed 0");
+    rcon_all(&server, &[STOP_RANDOM_TICKS]);
     // Let the world come to rest before it becomes the input of two runs: fluids that still
     // flow break blocks and push entities, and the two runs would then differ by their tick
     // counts. Two saves in a row with the same block states are the witness, not a fixed wait.
     wait_for_block_states_to_rest(&server);
     // Freeze before the final save so the authored world is stored without ticking on.
-    let _ = server.rcon("tick freeze");
+    freeze_until_confirmed(|command| server.rcon(command));
     runtime.block_on(session.disconnect()).unwrap();
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
@@ -4280,8 +4304,8 @@ fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     // Stop the clock and the random ticks: the runs then differ by as little as possible.
-    let _ = server.rcon("tick freeze");
-    let _ = server.rcon("gamerule random_tick_speed 0");
+    freeze_until_confirmed(|command| server.rcon(command));
+    rcon_all(&server, &[STOP_RANDOM_TICKS]);
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
         .expect("join the 26.4 oracle");
@@ -5695,10 +5719,12 @@ fn proof_26_3_world(dest: &Path) {
             }
         }
     }
-    let _ = server.rcon("forceload remove all");
-    let _ = server.rcon("gamerule random_tick_speed 0");
+    rcon_all(
+        &server,
+        &[("forceload remove all", "Unmarked"), STOP_RANDOM_TICKS],
+    );
     wait_for_block_states_to_rest(&server);
-    let _ = server.rcon("tick freeze");
+    freeze_until_confirmed(|command| server.rcon(command));
     runtime.block_on(session.disconnect()).unwrap();
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
@@ -5794,7 +5820,9 @@ fn start_plank_26_4_frozen(source: &Path, view: u8) -> (PlankUnderTest, Rcon) {
     let server = start_plank_launch(world, launch).expect("Plank starts in 26.4 mode");
     let target = RconTarget::new(server.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD);
     let mut rcon = target.wait_ready(Duration::from_secs(60)).unwrap();
-    let _ = rcon.command("gamerule random_tick_speed 0").unwrap();
+    let (command, expected) = STOP_RANDOM_TICKS;
+    let reply = rcon.command(command).unwrap();
+    assert!(reply.contains(expected), "{command}: {reply:?}");
     let reply = freeze_until_confirmed(|command| rcon.command(command));
     println!("Plank 26.4 frozen: {reply}");
     (server, rcon)
@@ -5824,7 +5852,7 @@ fn official_26_4_run(
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the official 26.4");
     let reply = freeze_until_confirmed(|command| server.rcon(command));
     println!("official 26.4 frozen: {reply}");
-    let _ = server.rcon("gamerule random_tick_speed 0");
+    rcon_all(&server, &[STOP_RANDOM_TICKS]);
     let chunks = join_26_4_for(server.addr(), Duration::from_secs(2));
     println!("official 26.4 (view {view}): {chunks} chunks arrived");
     for &pos in wait_chunks {

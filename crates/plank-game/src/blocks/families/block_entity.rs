@@ -218,7 +218,9 @@ pub fn fill_defaults(entity: &mut BlockEntity) {
 
 /// Block entity types whose `block_entity_data` only creative ops may place
 /// (`BlockEntityType.onlyOpCanSetNbt`).
-const OP_ONLY: [&str; 8] = [
+const OP_ONLY: [&str; 10] = [
+    "minecraft:sign",
+    "minecraft:hanging_sign",
     "minecraft:mob_spawner",
     "minecraft:command_block",
     "minecraft:lectern",
@@ -308,6 +310,15 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 | "minecraft:command_block"
                 | "minecraft:skull"
         );
+    // The containers that can fill from a loot table (`RandomizableContainerBlockEntity`):
+    // every one but the furnaces and the brewing stand.
+    let randomizable = container && !FURNACES.contains(&kind) && kind != "minecraft:brewing_stand";
+    let pot = kind == "minecraft:decorated_pot";
+    if pot {
+        // The pot's item and sherds come from the components alone.
+        entity.nbt.remove("item");
+        entity.nbt.remove("sherds");
+    }
     let mut kept = Compound::new();
     for (key, value) in components.iter() {
         if key.starts_with('!') {
@@ -316,7 +327,7 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
         let taken = match key {
             "minecraft:block_entity_data" | "minecraft:block_state" => true,
             "minecraft:custom_name" if nameable => {
-                entity.nbt.insert("CustomName", value.clone());
+                entity.nbt.insert(name_key(kind), value.clone());
                 true
             }
             "minecraft:lock" if container || kind == "minecraft:beacon" => {
@@ -333,17 +344,12 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 entity.nbt.insert("Items", container_items(stack));
                 true
             }
-            "minecraft:container_loot" if container => {
-                if let Tag::Compound(loot) = value {
-                    if let Some(table) = loot.get("loot_table") {
-                        entity.nbt.insert("LootTable", table.clone());
-                    }
-                    if let Some(seed) = loot.get("seed")
-                        && *seed != Tag::Long(0)
-                    {
-                        entity.nbt.insert("LootTableSeed", seed.clone());
-                    }
-                }
+            "minecraft:container" if pot => {
+                apply_pot_item(entity, stack);
+                true
+            }
+            "minecraft:container_loot" if randomizable => {
+                apply_loot_table(entity, value);
                 true
             }
             "minecraft:banner_patterns" if kind == "minecraft:banner" => {
@@ -365,7 +371,7 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 entity.nbt.insert("bees", value.clone());
                 true
             }
-            "minecraft:pot_decorations" if kind == "minecraft:decorated_pot" => {
+            "minecraft:pot_decorations" if pot => {
                 entity.nbt.insert("sherds", value.clone());
                 true
             }
@@ -377,6 +383,40 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
     }
     if !kept.is_empty() {
         entity.nbt.insert("components", Tag::Compound(kept));
+    }
+}
+
+/// The key a nameable block entity saves its name under: a skull's is its component's.
+fn name_key(kind: &str) -> &'static str {
+    if kind == "minecraft:skull" {
+        "custom_name"
+    } else {
+        "CustomName"
+    }
+}
+
+/// `DecoratedPotBlockEntity.applyImplicitComponents`: the item is slot 0 of `container`.
+fn apply_pot_item(entity: &mut BlockEntity, stack: &ItemStack) {
+    if let Some(ComponentValue::Container(contents)) = stack.get(ComponentType::CONTAINER)
+        && let Some(Some(first)) = contents.items.first()
+        && let Ok(nbt) = first.create().to_nbt()
+    {
+        entity.nbt.insert("item", Tag::Compound(nbt));
+    }
+}
+
+/// The `LootTable` and `LootTableSeed` of a stored `container_loot` component.
+fn apply_loot_table(entity: &mut BlockEntity, value: &Tag) {
+    let Tag::Compound(loot) = value else {
+        return;
+    };
+    if let Some(table) = loot.get("loot_table") {
+        entity.nbt.insert("LootTable", table.clone());
+    }
+    if let Some(seed) = loot.get("seed")
+        && *seed != Tag::Long(0)
+    {
+        entity.nbt.insert("LootTableSeed", seed.clone());
     }
 }
 

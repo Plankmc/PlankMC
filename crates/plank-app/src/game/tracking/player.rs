@@ -12,6 +12,7 @@
 use super::*;
 use crate::game::chunks::ChunkManager;
 use plank_protocol::packets::play::SetPassengers;
+use plank_types::TextComponent;
 
 // =============================================================================================
 // Synched data and attributes
@@ -23,6 +24,8 @@ use plank_protocol::packets::play::SetPassengers;
 pub(in crate::game) struct LivingData {
     /// Arrows stuck in the player (index 12, M10b B16).
     pub arrow_count: i32,
+    /// Bee stingers in the player (index 13).
+    pub stinger_count: i32,
     /// Health.
     pub health: f32,
     /// Absorption.
@@ -41,10 +44,17 @@ pub(in crate::game) struct LivingData {
     pub score: i32,
 }
 
+/// `Entity.DATA_CUSTOM_NAME`, `DATA_CUSTOM_NAME_VISIBLE`, `DATA_SILENT`, `DATA_NO_GRAVITY`.
+const CUSTOM_NAME: u8 = 2;
+const CUSTOM_NAME_VISIBLE: u8 = 3;
+const SILENT: u8 = 4;
+const NO_GRAVITY: u8 = 5;
 /// `Entity.DATA_TICKS_FROZEN` (int).
 const TICKS_FROZEN: u8 = 7;
 /// `LivingEntity.DATA_ARROW_COUNT_ID` (int, M10b B16).
 const ARROW_COUNT: u8 = 12;
+/// `LivingEntity.DATA_STINGER_COUNT_ID` (int).
+const STINGER_COUNT: u8 = 13;
 /// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
 const FLAG_ON_FIRE: u8 = 1;
 /// Shared flags bit of invisibility (`Entity.FLAG_INVISIBLE` = 5).
@@ -60,8 +70,13 @@ const SPIN_FLAG: u8 = plank_game::interaction::shoot::SPIN_FLAG;
 
 /// The synched data values of a player that Plank changes (every other index keeps its
 /// default and is never sent).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct AvatarData {
+    /// `CustomName` (index 2), its visibility, `Silent` and `NoGravity` (3 to 5).
+    pub(super) custom_name: Option<TextComponent>,
+    pub(super) custom_name_visible: bool,
+    pub(super) silent: bool,
+    pub(super) no_gravity: bool,
     /// Index 0: shared flags.
     pub(super) flags: u8,
     /// Index 1: air supply (M10 D33).
@@ -74,6 +89,8 @@ pub(super) struct AvatarData {
     pub(super) health: f32,
     /// Index 12: stuck arrows (M10b B16).
     pub(super) arrow_count: i32,
+    /// Index 13: bee stingers.
+    pub(super) stinger_count: i32,
     /// Index 14: the bed the player sleeps in.
     pub(super) sleeping_pos: Option<BlockPos>,
     /// Index 15: main hand (0 left, 1 right).
@@ -93,12 +110,17 @@ pub(super) struct AvatarData {
 impl AvatarData {
     /// The defaults of `defineSynchedData` (health 1.0, right-handed, standing).
     pub(super) const DEFAULT: Self = Self {
+        custom_name: None,
+        custom_name_visible: false,
+        silent: false,
+        no_gravity: false,
         flags: 0,
         air: 300,
         pose: pose::STANDING,
         ticks_frozen: 0,
         health: 1.0,
         arrow_count: 0,
+        stinger_count: 0,
         sleeping_pos: None,
         main_hand: 1,
         skin_parts: 0,
@@ -109,13 +131,18 @@ impl AvatarData {
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 13] = [
+    pub(super) const INDICES: [u8; 18] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
+        CUSTOM_NAME,
+        CUSTOM_NAME_VISIBLE,
+        SILENT,
+        NO_GRAVITY,
         player_data::POSE,
         TICKS_FROZEN,
         player_data::HEALTH,
         ARROW_COUNT,
+        STINGER_COUNT,
         player_data::SLEEPING_POS,
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
@@ -129,10 +156,15 @@ impl AvatarData {
         match index {
             player_data::SHARED_FLAGS => EntityDataValue::Byte(self.flags),
             player_data::AIR_SUPPLY => EntityDataValue::Int(self.air),
+            CUSTOM_NAME => EntityDataValue::OptionalComponent(self.custom_name.clone()),
+            CUSTOM_NAME_VISIBLE => EntityDataValue::Boolean(self.custom_name_visible),
+            SILENT => EntityDataValue::Boolean(self.silent),
+            NO_GRAVITY => EntityDataValue::Boolean(self.no_gravity),
             player_data::POSE => EntityDataValue::Pose(self.pose),
             TICKS_FROZEN => EntityDataValue::Int(self.ticks_frozen),
             player_data::HEALTH => EntityDataValue::Float(self.health),
             ARROW_COUNT => EntityDataValue::Int(self.arrow_count),
+            STINGER_COUNT => EntityDataValue::Int(self.stinger_count),
             player_data::SLEEPING_POS => EntityDataValue::OptionalBlockPos(self.sleeping_pos),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
             player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
@@ -176,14 +208,21 @@ impl SynchedData {
     /// non-default ones start dirty and the first change pass sends them to viewers and self.
     pub(super) fn placed(player: &Player) -> Self {
         let living = player.living_data();
+        let entity = player.flags();
         let values = AvatarData {
+            custom_name: entity.custom_name.clone(),
+            custom_name_visible: entity.custom_name_visible,
+            silent: entity.silent,
+            no_gravity: entity.no_gravity,
             flags: (u8::from(living.on_fire) * FLAG_ON_FIRE)
+                | (u8::from(player.sprinting_kept()) * FLAG_SPRINTING)
                 | (u8::from(living.invisible) * FLAG_INVISIBLE)
                 | (u8::from(living.glowing) * FLAG_GLOWING),
             air: living.air,
             ticks_frozen: living.ticks_frozen,
             health: living.health,
             arrow_count: living.arrow_count,
+            stinger_count: living.stinger_count,
             absorption: living.absorption,
             score: living.score,
             // A player restored while sleeping starts with its pose and bed position set,
@@ -999,6 +1038,9 @@ impl Tracking {
             .set(ARROW_COUNT, |v| v.arrow_count = data.arrow_count);
         tracked
             .data
+            .set(STINGER_COUNT, |v| v.stinger_count = data.stinger_count);
+        tracked
+            .data
             .set(player_data::SCORE, |v| v.score = data.score);
         tracked.data.set_flag(FLAG_ON_FIRE, data.on_fire);
         tracked.data.set_flag(FLAG_INVISIBLE, data.invisible);
@@ -1042,6 +1084,14 @@ impl Tracking {
     pub(in crate::game) fn sync_arrow_count(&mut self, connection: ConnectionId, count: i32) {
         if let Some(tracked) = self.tracked.get_mut(&connection) {
             tracked.data.set(ARROW_COUNT, |v| v.arrow_count = count);
+        }
+    }
+
+    /// The synched stinger count (index 13) when a bee stings the player
+    /// (`setStingerCount`): it goes out with the hurt's health in the next data sync.
+    pub(in crate::game) fn sync_stinger_count(&mut self, connection: ConnectionId, count: i32) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set(STINGER_COUNT, |v| v.stinger_count = count);
         }
     }
 
@@ -1119,7 +1169,8 @@ impl Tracking {
             .is_some_and(|t| t.data.values.flags & FLAG_SPRINTING != 0)
     }
 
-    /// `Entity.isShiftKeyDown`: the shift key of the last input packet, whatever the pose.
+    /// `Entity.isShiftKeyDown`: the shared shift flag, the key of the last input packet,
+    /// whatever the pose and flying or not.
     pub(in crate::game) fn is_holding_shift(&self, connection: ConnectionId) -> bool {
         self.tracked
             .get(&connection)

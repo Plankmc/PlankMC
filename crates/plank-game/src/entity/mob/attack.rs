@@ -39,6 +39,10 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     if let Some(hurt) = super::kinds::iron_golem::do_hurt_target(cx, target) {
         return hurt;
     }
+    // `Bee.doHurtTarget` is its own attack too: the sting.
+    if let Some(hurt) = super::kinds::bee::do_hurt_target(cx, target) {
+        return hurt;
+    }
     // `Creeper.doHurtTarget`: succeeds and deals nothing (M11b CS).
     if !super::kinds::creeper::hurts_target(cx.mob()) {
         return true;
@@ -105,8 +109,6 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     super::kinds::frostbite::after_hurt_target(cx, target);
     super::kinds::cave_spider::after_hurt_target(cx, target);
     super::kinds::wither_skeleton::after_hurt_target(cx, target);
-    // M11d BE: the bee's sting (poison by difficulty, the stung flag, the anger dropped).
-    super::kinds::bee::after_hurt_target(cx, target);
     true
 }
 
@@ -207,7 +209,7 @@ pub(crate) fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, 
         }
         EntityRef::Stored(id) => {
             living::with_living(&mut *cx.world, id, |state, ctx| {
-                apply_knockback(state, ctx, strength, x, z)
+                apply_knockback(state, ctx, strength, x, z);
             });
         }
     }
@@ -999,5 +1001,60 @@ mod tests {
             plank_items::ComponentValue::Ref(magic),
         );
         assert_eq!(causes(Some(sword)), ["minecraft:magic"]);
+    }
+
+    /// `playAttackSound`: the panda bites and the killer bunny attacks audibly (the pitch
+    /// from the entity random); another rabbit is quiet, and so is a silent panda.
+    #[test]
+    fn pandas_and_killer_bunnies_have_an_attack_sound() {
+        use super::super::kinds::rabbit::RabbitVariant;
+        use crate::entity::events::EntityEvent;
+        use crate::world::events::SoundSource;
+
+        let bite = super::super::sounds::sound_id("minecraft:entity.panda.bite").unwrap();
+        let rabbit = super::super::sounds::sound_id("minecraft:entity.rabbit.attack").unwrap();
+        let heard = |kind: &str, variant: Option<RabbitVariant>, silent: bool| {
+            let (mut world, a, v) = arena(kind, "minecraft:cow");
+            if let Some(variant) = variant
+                && let super::super::species::Species::Rabbit(data) =
+                    &mut mob_mut(&mut world, a).species
+            {
+                data.variant = variant;
+            }
+            world.context().entities.get_mut(a).unwrap().base.silent = silent;
+            mob_mut(&mut world, a)
+                .living
+                .attributes
+                .set_base("minecraft:attack_damage", 2.0);
+            world.context().events.entities.take();
+            assert!(hit(&mut world, a, EntityRef::Stored(v)), "{kind}");
+            world
+                .context()
+                .events
+                .entities
+                .take()
+                .into_iter()
+                .filter_map(|event| match event {
+                    EntityEvent::Sound {
+                        sound,
+                        source,
+                        volume,
+                        pitch,
+                        ..
+                    } if sound == bite || sound == rabbit => Some((sound, source, volume, pitch)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            heard("minecraft:panda", None, false),
+            [(bite, SoundSource::Neutral, 1.0, 1.0)]
+        );
+        let killer = heard("minecraft:rabbit", Some(RabbitVariant::Evil), false);
+        assert_eq!(killer.len(), 1, "{killer:?}");
+        assert_eq!((killer[0].0, killer[0].1), (rabbit, SoundSource::Hostile));
+        assert!((0.8..=1.2).contains(&killer[0].3));
+        assert!(heard("minecraft:rabbit", Some(RabbitVariant::Brown), false).is_empty());
+        assert!(heard("minecraft:panda", None, true).is_empty());
     }
 }

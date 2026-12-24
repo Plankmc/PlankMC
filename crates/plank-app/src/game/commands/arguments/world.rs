@@ -25,8 +25,8 @@ use super::selector::Aabb;
 pub const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// A standing player's bounding box height.
 pub const PLAYER_HEIGHT: f64 = 1.8;
-/// A standing player's eye height.
-pub const PLAYER_EYE_HEIGHT: f64 = 1.62;
+/// A standing player's eye height (the float 1.62 widened).
+pub const PLAYER_EYE_HEIGHT: f64 = 1.62_f32 as f64;
 
 /// An online player as argument evaluation sees it (a snapshot).
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +67,8 @@ pub struct PlayerView {
     pub scores: BTreeMap<String, i32>,
     /// Advancement progress by id (only advancements with progress), for `advancements=`.
     pub advancements: BTreeMap<Identifier, AdvancementProgressView>,
-    /// The player's saved NBT without the id (with `SelectedItem`), for `nbt=`.
+    /// The player's saved NBT without the id (with `SelectedItem`) when the world holds it
+    /// already; read it through [`CommandWorld::player_nbt`].
     pub nbt: Option<plank_nbt::Compound>,
 }
 
@@ -141,12 +142,27 @@ pub trait CommandWorld {
     /// The online players in join order (vanilla's player list order).
     fn players(&self) -> Vec<PlayerView>;
 
+    /// The saved data of `player` with its held stack, for `nbt=` and `nbt` text
+    /// components. A world with live players builds it here, when asked; a fixed one holds it
+    /// in [`PlayerView::nbt`].
+    fn player_nbt(&self, player: &PlayerView) -> Option<plank_nbt::Compound> {
+        player.nbt.clone()
+    }
+
     /// The non-player entities of the level being worked on, in entity id order (the stored
     /// entities selectors and score holders resolve against; empty where a command world has
     /// none). `StateWorld` reads the current level only; callers that need every level pass
     /// `ServerState::command_entities` instead.
     fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
         Vec::new()
+    }
+
+    /// The saved NBT without the id of the non-player entity `entity`.
+    fn entity_nbt(
+        &self,
+        entity: &crate::game::entities::EntityTargetView,
+    ) -> Option<plank_nbt::Compound> {
+        entity.nbt.clone()
     }
 
     /// Every tracked score holder (`Scoreboard.getTrackedPlayers`): the names with a score

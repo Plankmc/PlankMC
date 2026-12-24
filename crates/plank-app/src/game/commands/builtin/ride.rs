@@ -222,7 +222,8 @@ fn current_vehicle(state: &ServerState, target: &SelectorTarget) -> Option<i32> 
 /// The display name of an entity id (a player or a stored entity).
 fn display_of(state: &mut ServerState, id: i32) -> TextComponent {
     if let Some(player) = state.players.values().find(|p| p.entity_id() == id) {
-        return crate::game::chat::display_name(player.name(), player.uuid());
+        let board = &state.scoreboard.board;
+        return crate::game::scoreboard::player_display_name(board, player.name(), player.uuid());
     }
     state
         .command_entities()

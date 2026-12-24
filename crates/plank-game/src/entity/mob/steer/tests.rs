@@ -308,3 +308,19 @@ fn m11d_rd_steer_player_controls_needs_the_saddle_and_the_item() {
         .set(EquipmentSlot::Saddle, ItemStack::EMPTY);
     assert!(!player_controls(mob_of(&world, pig), &hands));
 }
+
+#[test]
+fn a_strider_boost_wears_the_fungus_stick_by_one() {
+    let stick = item("minecraft:warped_fungus_on_a_stick");
+    let (mut world, _mob) = ridden_world("minecraft:strider", stick);
+    let mut stack = ItemStack::of(stick, 1);
+    let mut players = world.memory_players().clone();
+    assert!(use_on_a_stick(
+        &mut world,
+        &mut players,
+        PLAYER,
+        &mut stack,
+        false
+    ));
+    assert_eq!(stack.damage(), 1);
+}

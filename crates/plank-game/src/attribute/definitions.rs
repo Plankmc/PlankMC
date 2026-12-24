@@ -10,6 +10,8 @@ pub mod names {
     pub const MAX_ABSORPTION: &str = "minecraft:max_absorption";
     /// `minecraft:movement_speed`.
     pub const MOVEMENT_SPEED: &str = "minecraft:movement_speed";
+    /// The locator bar's transmit range.
+    pub const WAYPOINT_TRANSMIT_RANGE: &str = "minecraft:waypoint_transmit_range";
     /// `minecraft:attack_damage`.
     pub const ATTACK_DAMAGE: &str = "minecraft:attack_damage";
     /// `minecraft:attack_speed`.

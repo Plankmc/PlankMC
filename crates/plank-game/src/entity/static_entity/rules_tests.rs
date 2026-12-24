@@ -487,7 +487,8 @@ fn fixed_frames_resist_survival_hits() {
 fn unsupported_frame_drops_on_the_periodic_check() {
     let mut w = world();
     let id = frame(&mut w, BlockPos::new(0, 64, 0), 3);
-    w.context().entities.get_mut(id).unwrap().base.tick_count = 101;
+    // The first check: 101 ticks less the id's offset.
+    w.context().entities.get_mut(id).unwrap().base.tick_count = 101 - id % 100;
     hanging::tick(&mut w, id);
     assert!(!exists(&w, id));
     assert!(items(&w).contains(&"minecraft:item_frame".to_owned()));
@@ -719,4 +720,49 @@ fn mv_b2_down_facing_frame_drops_items_lower_in_26_4() {
         ys.iter().all(|y| (*y - frame_y).abs() < 1e-9),
         "26.4, south: {ys:?}"
     );
+}
+
+/// The first support check of a frame or painting comes `101 - id % 100` ticks after it is
+/// added (Paper offsets the checks by the entity id).
+#[test]
+fn the_first_support_check_is_offset_by_the_id() {
+    for name in ["minecraft:item_frame", "minecraft:painting"] {
+        let mut w = world();
+        stone(&mut w, 0, 64, 0);
+        stone(&mut w, 0, 65, 0);
+        for _ in 0..37 {
+            w.context().entity_ids.next();
+        }
+        let mut stack = item(name, 1);
+        let hit = Hit {
+            pos: BlockPos::new(0, 64, 0),
+            face: Direction::South,
+            location: Vec3::new(0.5, 64.5, 1.0),
+            inside: false,
+        };
+        let who = placer(GameMode::Survival);
+        let out = place::use_on(&mut w, &who, Hand::Main, &mut stack, hit).unwrap();
+        assert!(out.result.consumes_action(), "{name}");
+        let id = w
+            .context_ref()
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, EntityKind::Static(_)))
+            .expect("placed")
+            .base
+            .id;
+        for y in [64, 65] {
+            w.put(
+                BlockPos::new(0, y, 0),
+                plank_data::blocks::default_state("minecraft:air").unwrap(),
+            );
+        }
+        let removed_at = (1..=101).find(|&tick| {
+            w.context().entities.get_mut(id).unwrap().base.tick_count = tick;
+            crate::entity::static_entity::tick(&mut w, id);
+            w.context_ref().entities.get(id).is_none()
+        });
+        assert_ne!(id % 100, 0, "an id that shows the offset");
+        assert_eq!(removed_at, Some(101 - id % 100), "{name} {id}");
+    }
 }

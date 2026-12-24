@@ -741,3 +741,42 @@ fn a_rider_of_an_inactive_vehicle_runs_its_inactive_tick() {
     run(&mut world, 1);
     assert!(world.context_ref().entities.get(rocket).is_none());
 }
+
+/// Displays, interactions and cushions are misc entities of the activation range: outside it
+/// one that rests on the ground runs one tick in 20, and so does what rides it. One that does
+/// not stand on the ground is immune for 100 ticks from its next check.
+#[test]
+fn a_rider_of_a_resting_display_interaction_or_cushion_waits_outside_the_range() {
+    for vehicle in [
+        "minecraft:block_display",
+        "minecraft:item_display",
+        "minecraft:text_display",
+        "minecraft:interaction",
+        "minecraft:cushion",
+    ] {
+        // 40 server ticks with checks at the 16th and 36th: two ticks, or the last 25.
+        for (on_ground, ticked) in [(true, 2), (false, 25)] {
+            let mut world = level();
+            let pos = Vec3::new(0.5, 64.0, 0.5);
+            let vehicle_id = add(&mut world, vehicle, pos);
+            let tnt = add_record(
+                &mut world,
+                Compound::new()
+                    .with("id", "minecraft:tnt")
+                    .with("fuse", 80_i16),
+                pos,
+            );
+            assert!(crate::entity::mount::mount_force(
+                &mut world, tnt, vehicle_id
+            ));
+            outside(&mut world, vehicle_id);
+            entity(&mut world, vehicle_id).base.on_ground = on_ground;
+            between_checks(&mut world);
+            run(&mut world, 40);
+            let EntityKind::PrimedTnt(state) = &entity(&mut world, tnt).kind else {
+                panic!("tnt");
+            };
+            assert_eq!(state.fuse, 80 - ticked, "{vehicle} on_ground {on_ground}");
+        }
+    }
+}

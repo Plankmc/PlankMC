@@ -109,6 +109,8 @@ pub struct MemoryWorld {
     /// The nearest eye-located structure a test plants for an ender-eye throw
     /// (`find_nearest_eye_structure`); `None` by default, as a level without one.
     eye_structure: Option<BlockPos>,
+    /// The nearest dolphin-located structure a test plants for a fed dolphin.
+    dolphin_structure: Option<BlockPos>,
 }
 
 impl Default for MemoryWorld {
@@ -156,6 +158,7 @@ impl MemoryWorld {
             border: super::border::WorldBorder::new(),
             exploration_maps: None,
             eye_structure: None,
+            dolphin_structure: None,
         }
     }
 
@@ -174,6 +177,11 @@ impl MemoryWorld {
     /// answers with, for ender-eye throw tests.
     pub fn set_eye_structure(&mut self, pos: Option<BlockPos>) {
         self.eye_structure = pos;
+    }
+
+    /// Plants (or clears) the structure `find_nearest_dolphin_structure` answers with.
+    pub fn set_dolphin_structure(&mut self, pos: Option<BlockPos>) {
+        self.dolphin_structure = pos;
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -938,6 +946,31 @@ impl PlayerPort for MemoryPlayers {
         self.hurt_with(world, player, &hit.source, hit.amount, hit.knockback)
     }
 
+    fn apply_item_blocking(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> f32 {
+        let Some(target) = self.players.get_mut(&player) else {
+            return 0.0;
+        };
+        let mut ctx = MemoryLivingCtx {
+            world,
+            id: player,
+            uuid: target.uuid,
+            facts: target.facts,
+            yaw: target.yaw,
+            pitch: target.pitch,
+            motion: &mut target.motion,
+            knockback: HitKnockback::FromSource,
+            events: &mut target.events,
+        };
+        crate::combat::shield::apply_item_blocking(&mut target.state, &mut ctx, source, amount)
+            .unwrap_or(0.0)
+    }
+
     fn set_last_hurt_mob(
         &mut self,
         world: &mut dyn BlockWorld,
@@ -960,6 +993,7 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per player change")]
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         let Some(target) = self.players.get_mut(&player) else {
             return;
@@ -970,9 +1004,10 @@ impl PlayerPort for MemoryPlayers {
                 // `igniteForSeconds`: `seconds × 20` ticks, truncated.
                 #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
                 let ticks = (seconds * 20.0) as i32;
-                crate::living::tick::ignite_for_ticks(&mut target.state, ticks);
+                crate::living::tick::ignite_for_ticks(&mut target.state, ticks, false);
             }
             PlayerChange::AddArrow => target.state.arrow_count += 1,
+            PlayerChange::AddStinger => target.state.stinger_count += 1,
             PlayerChange::AddEffect { effect, source } => {
                 add_effect_to(target, world, player, effect, source);
             }
@@ -1505,6 +1540,7 @@ impl BlockWorld for MemoryWorld {
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.context.block_entities.note_removed(pos);
         self.context.block_entities.invalidate(pos);
         self.context.game_events.unregister_block_entities_at(pos);
         self.context.tickers.remove(pos);
@@ -1557,6 +1593,10 @@ impl BlockWorld for MemoryWorld {
 
     fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
         self.eye_structure
+    }
+
+    fn find_nearest_dolphin_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        self.dolphin_structure
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {

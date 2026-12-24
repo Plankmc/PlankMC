@@ -862,6 +862,10 @@ pub struct PlayerFacts {
     pub alive: bool,
     /// `Entity.invulnerableTime` (the temporary invulnerability window; `isInvulnerable`).
     pub invulnerable_time: i32,
+    /// The permanent `Invulnerable` flag.
+    pub invulnerable: bool,
+    /// `isSilent()`.
+    pub silent: bool,
     /// Sneaking (the shift key is down).
     pub sneaking: bool,
     /// Flying in creative (`abilities.flying`).
@@ -945,6 +949,8 @@ impl PlayerFacts {
             game_mode: plank_types::GameMode::Survival,
             alive: true,
             invulnerable_time: 0,
+            invulnerable: false,
+            silent: false,
             sneaking: false,
             creative_flying: false,
             spectator: false,
@@ -1062,6 +1068,11 @@ pub trait BlockWorld {
     /// false)`: the reference position of the nearest stronghold start within 100 chunks
     /// of `pos`, when this level can locate structures. The default locates none.
     fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        None
+    }
+    /// `ServerLevel.findNearestMapStructure(#minecraft:dolphin_located, pos, 50, false)`:
+    /// the treasure a fed dolphin leads to, when this level can locate structures.
+    fn find_nearest_dolphin_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
         None
     }
     /// The per-block behaviour (normally [`blocks::vanilla`]).
@@ -1463,6 +1474,11 @@ fn place_in_chunk(
         if !flags.contains(UpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
             && let Some(entity) = world.block_entity(pos).cloned()
         {
+            // The drops would leave out a locked stack: the block stays.
+            if crate::loot::drops::holds_locked_stack(&entity) {
+                world.write_state(pos, old);
+                return false;
+            }
             behaviour.pre_remove_side_effects(world, pos, old, &entity);
         }
         if let Some(removed) = world.take_block_entity(pos) {
@@ -1590,7 +1606,9 @@ pub fn destroy_block(
     limit: i32,
 ) -> bool {
     let state = world.state(pos);
-    if plank_data::blocks::is_air(state) {
+    if plank_data::blocks::is_air(state)
+        || crate::loot::drops::keeps_locked_stack(world.as_dyn(), pos)
+    {
         return false;
     }
     if crate::fire::place::spawns_destroy_particles(state) {
