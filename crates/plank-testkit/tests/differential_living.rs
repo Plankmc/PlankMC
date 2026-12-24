@@ -215,7 +215,8 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         "(server ticks) eat player_position @Alpha (chorus_fruit)",
         Has("0"),
         Has("0"),
-        "the optional second position packet (see the row above)",
+        "sometimes equal: the optional second position packet (see the row above), which most \
+         runs have on both servers or on neither",
     ),
     pin(
         "food_and_eating",
