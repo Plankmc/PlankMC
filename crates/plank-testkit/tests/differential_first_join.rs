@@ -80,13 +80,21 @@ impl Side {
         answer
     }
 
+    /// Keeps the chunks of the box in `level` loaded. A search over columns nothing else holds
+    /// can be answered by the reference from an unloaded one (measured once: a nether join at
+    /// y 1), so the places compared are always read from loaded terrain.
+    fn load(&mut self, level: &str, from: (i32, i32), to: (i32, i32)) {
+        self.run(&format!(
+            "execute in {level} run forceload add {} {} {} {}",
+            from.0, from.1, to.0, to.1
+        ));
+        std::thread::sleep(Duration::from_secs(5));
+    }
+
     /// Fills the box with `block`, once its chunks are loaded.
     fn fill(&mut self, from: (i32, i32, i32), to: (i32, i32, i32), block: &str) {
         // The overworld by name: the console's own level follows the world spawn's on Plank.
-        self.run(&format!(
-            "execute in minecraft:overworld run forceload add {} {} {} {}",
-            from.0, from.2, to.0, to.2
-        ));
+        self.load(OVERWORLD, (from.0, from.2), (to.0, to.2));
         let command = format!(
             "execute in minecraft:overworld run fill {} {} {} {} {} {} {block}",
             from.0, from.1, from.2, to.0, to.1, to.2
@@ -216,6 +224,7 @@ fn survival(side: &mut Side) -> Survival {
     side.spawn(OVERWORLD, 0, (1000, -59, 1000));
     let buried = side.join();
 
+    side.load(OVERWORLD, (1100, 1100), (1100, 1100));
     side.spawn(OVERWORLD, 0, (1100, -30, 1100));
     let air = side.join();
 
@@ -227,6 +236,7 @@ fn survival(side: &mut Side) -> Survival {
     side.spawn(OVERWORLD, 3, (1300, -60, 1300));
     let ocean = side.join();
 
+    side.load(NETHER, (90, 90), (110, 110));
     side.spawn(NETHER, 0, (100, 70, 100));
     let nether = side.join();
     side.spawn(NETHER, 10, (100, 70, 100));
