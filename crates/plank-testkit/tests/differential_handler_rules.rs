@@ -92,6 +92,11 @@ async fn guarded_block_script(server: &TickServer) -> Result<Report> {
     let broken = s.command("execute if block 2 -60 0 air").await?;
     ensure!(broken.contains("passed"), "the block stands: {broken}");
     let after = s.command(ANGER).await?;
+    if s.kind() == Kind::Paper {
+        // The scene shows nothing if Paper's piglin was not angered by the break.
+        ensure!(!before.contains("entity data"), "already angry: {before}");
+        ensure!(after.contains("entity data"), "not angry: {after}");
+    }
     report.put("angry after", after.contains("entity data").to_string());
     Ok(report)
 }
@@ -129,6 +134,15 @@ async fn dead_player_script(server: &TickServer) -> Result<Report> {
         .skip(mark)
         .filter(|p| p.state == plank_protocol::State::Play && p.id == cb::BLOCK_CHANGED_ACK)
         .count();
+    let health = s.command("data get entity Alpha Health").await?;
+    if s.kind() == Kind::Paper {
+        ensure!(health.ends_with(": 0.0f"), "Alpha is not dead: {health}");
+        ensure!(
+            acks == 0,
+            "a dead player's dig was acknowledged {acks} times"
+        );
+    }
+    report.put("health", health);
     report.put("acknowledgements", acks.to_string());
     for (label, command) in [
         ("block", "execute if block 2 -60 0 stone"),
@@ -136,6 +150,12 @@ async fn dead_player_script(server: &TickServer) -> Result<Report> {
         ("position", "data get entity Alpha Pos"),
     ] {
         let answer = s.command(command).await?;
+        if s.kind() == Kind::Paper {
+            ensure!(
+                answer.contains("passed") || answer.contains("entity data"),
+                "{label}: {answer}"
+            );
+        }
         report.put(label, answer);
     }
     Ok(report)
