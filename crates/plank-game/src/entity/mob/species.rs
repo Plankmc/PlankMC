@@ -662,6 +662,22 @@ impl Species {
             )
     }
 
+    /// [`is_enemy`](Self::is_enemy) by entity type id (`target instanceof Enemy` of a type that
+    /// only its id is known of). The table is built once: target scans ask per candidate.
+    pub fn type_is_enemy(type_id: i32) -> bool {
+        static ENEMIES: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+        let enemies = ENEMIES.get_or_init(|| {
+            (0..)
+                .map_while(|id| crate::entity::types::type_name(id).map(|_| id))
+                .map(|id| Self::for_type(id).is_enemy())
+                .collect()
+        });
+        usize::try_from(type_id)
+            .ok()
+            .and_then(|id| enemies.get(id))
+            .is_some_and(|&enemy| enemy)
+    }
+
     /// Whether the type is removed on peaceful (`EntityType.Builder.notInPeaceful`): the
     /// monsters but the piglin, plus the slime, the magma cube, the ghast, the hoglin and the
     /// phantom.

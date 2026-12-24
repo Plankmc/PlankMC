@@ -628,3 +628,75 @@ fn monsters_and_enemies_are_the_official_classes() {
         assert_eq!(EntityClass::Monster.matches(ty), monster, "{name}");
     }
 }
+
+/// `implements Enemy` by type id, over every type, in both versions.
+#[test]
+fn the_enemy_types_are_the_official_ones() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut enemies = 0;
+            for ty in 0.. {
+                let Some(full) = crate::entity::types::type_name(ty) else {
+                    break;
+                };
+                let name = full.trim_start_matches("minecraft:");
+                let expected = MONSTERS.contains(&name) || OTHER_ENEMIES.contains(&name);
+                assert_eq!(Species::type_is_enemy(ty), expected, "{version} {name}");
+                enemies += usize::from(expected);
+            }
+            assert_eq!(enemies, MONSTERS.len() + OTHER_ENEMIES.len(), "{version}");
+        });
+    }
+}
+
+/// The rules that read the mob's state: the tame and trusting ones, the converting and the
+/// trading zombie villager, the bucketed fish and axolotl, the tamed nautilus.
+#[test]
+fn the_state_of_a_mob_changes_its_removal() {
+    let species = |name: &str| {
+        Species::for_type(crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap())
+    };
+    let far = |species: &Species| remove_when_far_away(species, false, 100_000);
+    let mut cat = species("cat");
+    assert!(far(&cat));
+    if let Species::Cat(data) = &mut cat {
+        data.tame.tame = true;
+    }
+    assert!(!far(&cat));
+    let mut ocelot = species("ocelot");
+    assert!(far(&ocelot));
+    if let Species::Ocelot(data) = &mut ocelot {
+        data.trusting = true;
+    }
+    assert!(!far(&ocelot));
+    let mut converting = species("zombie_villager");
+    let mut trading = converting.clone();
+    if let Species::ZombieVillager(data) = &mut converting {
+        data.cure.conversion_time = 200;
+    }
+    assert!(!far(&converting));
+    if let Species::ZombieVillager(data) = &mut trading {
+        data.xp = 1;
+    }
+    assert!(!far(&trading));
+    let mut cod = species("cod");
+    if let Species::Cod(data) = &mut cod {
+        data.from_bucket = true;
+    }
+    assert!(!far(&cod) && requires_custom_persistence(&cod));
+    let mut axolotl = species("axolotl");
+    if let Species::Axolotl(data) = &mut axolotl {
+        data.from_bucket = true;
+    }
+    assert!(!far(&axolotl) && requires_custom_persistence(&axolotl));
+    // `AbstractNautilus`: far removal stays allowed, the tamed one is persistent.
+    let mut nautilus = species("nautilus");
+    assert!(far(&nautilus) && !requires_custom_persistence(&nautilus));
+    if let Species::Nautilus(data) = &mut nautilus {
+        data.base.tame.tame = true;
+    }
+    assert!(far(&nautilus) && requires_custom_persistence(&nautilus));
+}
