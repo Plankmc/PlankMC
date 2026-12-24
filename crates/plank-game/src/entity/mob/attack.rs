@@ -220,8 +220,8 @@ pub(crate) fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, 
     }
 }
 
-/// An armor stand is a living entity without a living state in the port: its knockback
-/// (resistance 0) on the record. Whether `id` is a stand.
+/// An armor stand is a living entity without a living state in the port: its knockback,
+/// with its own resistance, on the record. Whether `id` is a stand.
 fn knock_back_stand(world: &mut dyn BlockWorld, id: i32, strength: f64, x: f64, z: f64) -> bool {
     let context = world.context();
     let Some(entity) = context.entities.get_mut(id) else {
@@ -230,6 +230,7 @@ fn knock_back_stand(world: &mut dyn BlockWorld, id: i32, strength: f64, x: f64, 
     if !armor_stand::is_armor_stand(entity) {
         return false;
     }
+    let resistance = armor_stand::resistance(entity, names::KNOCKBACK_RESISTANCE);
     let motion = entity.base.motion;
     let pushed = crate::living::knockback::knockback(
         motion,
@@ -237,7 +238,7 @@ fn knock_back_stand(world: &mut dyn BlockWorld, id: i32, strength: f64, x: f64, 
         strength,
         x,
         z,
-        0.0,
+        resistance,
         &mut context.entity_random,
     );
     if pushed != motion {

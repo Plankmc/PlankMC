@@ -290,14 +290,17 @@ impl ServerState {
         };
         let motion = entity.base.motion;
         if living {
-            // A stand's knockback resistance is 0.
+            let resistance = armor_stand::resistance(
+                entity,
+                plank_game::attribute::definitions::names::KNOCKBACK_RESISTANCE,
+            );
             let pushed = plank_game::living::knockback::knockback(
                 motion,
                 entity.base.on_ground,
                 strength,
                 x,
                 z,
-                0.0,
+                resistance,
                 &mut context.entity_random,
             );
             if pushed != motion {

@@ -578,33 +578,34 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
                 .context_ref()
                 .entities
                 .get(id)
-                .is_some_and(|entity| match &entity.kind {
-                    // `EnderDragon.isPickable` is false: only its parts are hit.
-                    EntityKind::Mob(mob) => {
-                        entity.base.is_alive() && !matches!(mob.species, Species::EnderDragon(_))
-                    }
-                    EntityKind::PrimedTnt(_)
-                    | EntityKind::FallingBlock(_)
-                    | EntityKind::Vehicle(_)
-                    | EntityKind::Interaction(_) => entity.base.is_alive(),
-                    EntityKind::Static(stored) => {
-                        entity.base.is_alive()
-                            && match StaticKind::of_type(entity.base.type_id) {
-                                Some(StaticKind::ArmorStand) => {
-                                    !armor_stand::is_marker(&stored.raw)
-                                }
-                                Some(_) => true,
-                                None => false,
-                            }
-                    }
-                    // M11c1 GS: shulker bullets are pickable too.
-                    EntityKind::Projectile(projectile) => {
-                        projectile.kind.is_redirectable()
-                            || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_))
-                    }
-                    _ => false,
-                })
+                .is_some_and(is_pickable_record)
         }
+    }
+}
+
+/// [`is_pickable`] of a stored record (a child hitbox is not one, and is pickable).
+pub fn is_pickable_record(entity: &Entity) -> bool {
+    if !entity.base.is_alive() {
+        return false;
+    }
+    match &entity.kind {
+        // `EnderDragon.isPickable` is false: only its parts are hit.
+        EntityKind::Mob(mob) => !matches!(mob.species, Species::EnderDragon(_)),
+        EntityKind::PrimedTnt(_)
+        | EntityKind::FallingBlock(_)
+        | EntityKind::Vehicle(_)
+        | EntityKind::Interaction(_) => true,
+        EntityKind::Static(stored) => match StaticKind::of_type(entity.base.type_id) {
+            Some(StaticKind::ArmorStand) => !armor_stand::is_marker(&stored.raw),
+            Some(_) => true,
+            None => false,
+        },
+        // M11c1 GS: shulker bullets are pickable too.
+        EntityKind::Projectile(projectile) => {
+            projectile.kind.is_redirectable()
+                || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_))
+        }
+        _ => false,
     }
 }
 

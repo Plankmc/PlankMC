@@ -53,7 +53,7 @@ const DISABLE_PUTTING: i32 = 16;
 /// The stand's gravity (`minecraft:gravity` of a living entity).
 const GRAVITY: f64 = 0.08;
 /// The stand's vertical drag.
-const AIR_DRAG: f64 = 0.98;
+const AIR_DRAG: f64 = 0.98_f32 as f64;
 /// `LivingEntity.aiStep`'s threshold below which a motion component is zeroed.
 const NEGLIGIBLE_MOTION: f64 = 0.003;
 
@@ -70,6 +70,17 @@ pub fn is_small(raw: &Compound) -> bool {
 /// Whether the stored stand is a `Marker`.
 pub fn is_marker(raw: &Compound) -> bool {
     raw.boolean("Marker").unwrap_or(false)
+}
+
+/// The stand's own value of `attribute` (a resistance: its saved attributes and equipment),
+/// 0 for an entity that is no stand. A stand is a living entity.
+pub fn resistance(entity: &Entity, attribute: &str) -> f64 {
+    match &entity.kind {
+        EntityKind::Static(stored) if stored.kind() == Some(StaticKind::ArmorStand) => stored
+            .attributes(entity.base.type_id)
+            .map_or(0.0, |attributes| attributes.value(attribute)),
+        _ => 0.0,
+    }
 }
 
 /// Whether the stored stand has arms.

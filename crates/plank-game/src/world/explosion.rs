@@ -1042,7 +1042,9 @@ fn explosion_knockback_resistance(world: &dyn BlockWorld, entity: EntityRef) -> 
                     .living
                     .attributes
                     .value("minecraft:explosion_knockback_resistance"),
-                _ => 0.0,
+                _ => store.get(record).map_or(0.0, |entity| {
+                    armor_stand::resistance(entity, "minecraft:explosion_knockback_resistance")
+                }),
             }
         }
     }

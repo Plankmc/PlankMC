@@ -163,6 +163,15 @@ pub(super) fn alive(world: &dyn BlockWorld, id: i32) -> bool {
     parts(world, id).is_some()
 }
 
+/// Whether the record `id`, of any kind, is still in the level.
+fn record_alive(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.base.is_alive())
+}
+
 /// Whether record `id` is a trident.
 fn is_trident(world: &dyn BlockWorld, id: i32) -> bool {
     parts(world, id).is_some_and(|(_, p, _)| matches!(p.kind, ProjectileKind::Trident(_)))
@@ -1374,7 +1383,7 @@ fn on_hit_entity(
         // living victim, accumulated over a piercing arrow's hits.
         if living && let Some(EntityRef::Player(owner)) = resolved {
             let died = target_died(world.as_dyn(), &*players, target)
-                || (stand && !alive(world.as_dyn(), target.id()));
+                || (stand && !record_alive(world.as_dyn(), target.id()));
             let mut victims: Vec<crate::award::EntityFact> = Vec::new();
             let mut fire = false;
             if pierce > 0 {
