@@ -300,8 +300,9 @@ impl ServerState {
                 raw_radius,
                 border.distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
             );
+            let ceiling = state.world.spawn_ceiling();
             let world = state.level_blocks();
-            (radius == 0).then(|| world_spawn_position(&world, suggestion, 0, |_| 0))
+            (radius == 0).then(|| world_spawn_position(&world, suggestion, 0, ceiling, |_| 0))
         });
         if let Some(Some(pos)) = found {
             spawn.pos = pos;
@@ -361,7 +362,7 @@ impl ServerState {
             }
         }
         if let Some(feet) =
-            plank_game::living::respawn::spawn_candidate(&column, column_x, column_z)
+            plank_game::living::respawn::spawn_candidate(&column, column_x, column_z, None)
         {
             spawn.pos = feet;
         }
@@ -469,8 +470,9 @@ impl ServerState {
                     let first = first.unwrap_or_else(|| {
                         state.block_changes.context.random.next_int_bounded(count)
                     });
+                    let ceiling = state.world.spawn_ceiling();
                     let world = state.level_blocks();
-                    world_spawn_position(&world, spawn.pos, radius, |_| first)
+                    world_spawn_position(&world, spawn.pos, radius, ceiling, |_| first)
                 })
                 .unwrap_or(bottom_centre),
         };

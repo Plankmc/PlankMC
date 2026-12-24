@@ -182,6 +182,19 @@ impl World {
         self.dimension
     }
 
+    /// The height the spawn search starts its column scan at in a level with a ceiling
+    /// (`ChunkGenerator.getSpawnHeight`: a flat source's layers, 64 otherwise); `None` in a
+    /// level without one.
+    pub fn spawn_ceiling(&self) -> Option<i32> {
+        self.dimension.has_ceiling.then(|| {
+            if self.generator.is_flat() {
+                self.generator.spawn_height(self.dimension)
+            } else {
+                64
+            }
+        })
+    }
+
     /// The generator.
     pub fn generator(&self) -> &dyn ChunkGenerator {
         self.generator.as_ref()

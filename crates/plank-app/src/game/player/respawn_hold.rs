@@ -150,9 +150,10 @@ impl ServerState {
                 // `RandomSource.create()`: a fresh, unseeded start.
                 state.block_changes.context.random.next_int_bounded(count)
             });
+            let ceiling = state.world.spawn_ceiling();
             let missing = {
                 let world = state.level_blocks();
-                world_spawn_unloaded_chunk(&world, spawn, radius, first)
+                world_spawn_unloaded_chunk(&world, spawn, radius, ceiling, first)
             };
             if let Some(chunk) = missing {
                 state.world.chunks.add_travel_ticket(chunk);

@@ -230,12 +230,12 @@ fn respawn_world_spawn_radius() {
     // Radius 0: the spawn column's surface.
     let spawn = BlockPos::new(0, -50, 0);
     assert_eq!(
-        world_spawn_position(&world, spawn, 0, |_| 0),
+        world_spawn_position(&world, spawn, 0, None, |_| 0),
         Vec3::new(0.5, -60.0, 0.5)
     );
     // Radius 10: 441 columns, a stride of 17 from the random start.
     let mut counted = 0;
-    let pos = world_spawn_position(&world, spawn, 10, |count| {
+    let pos = world_spawn_position(&world, spawn, 10, None, |count| {
         counted = count;
         5
     });
@@ -247,12 +247,12 @@ fn respawn_world_spawn_radius() {
         BlockPos::new(-5, -60, -10),
         default_state("minecraft:water").unwrap(),
     );
-    let pos = world_spawn_position(&world, spawn, 10, |_| 5);
+    let pos = world_spawn_position(&world, spawn, 10, None, |_| 5);
     assert_eq!(pos, Vec3::new(-8.5, -60.0, -8.5));
     // No surface at all: `fixupSpawnHeight` at the spawn (down to the world floor here).
     let empty = MemoryWorld::new();
     assert_eq!(
-        world_spawn_position(&empty, spawn, 2, |_| 0),
+        world_spawn_position(&empty, spawn, 2, None, |_| 0),
         Vec3::new(0.5, -63.0, 0.5)
     );
 }
@@ -275,10 +275,13 @@ fn an_exhausted_walk_reads_the_spawn_chunk() {
     let mut world = MemoryWorld::new();
     let spawn = BlockPos::new(0, -50, 0);
     // Radius 100 from start 0: 1024 attempts stay more than 10 blocks north of the spawn.
-    assert_eq!(world_spawn_unloaded_chunk(&world, spawn, 100, 0), None);
+    assert_eq!(
+        world_spawn_unloaded_chunk(&world, spawn, 100, None, 0),
+        None
+    );
     world.unload(spawn.chunk());
     assert_eq!(
-        world_spawn_unloaded_chunk(&world, spawn, 100, 0),
+        world_spawn_unloaded_chunk(&world, spawn, 100, None, 0),
         Some(spawn.chunk())
     );
 }
@@ -437,6 +440,73 @@ fn dimension_rules_follow_both_version_data_sets() {
 
 fn put(world: &mut MemoryWorld, y: i32, name: &str) {
     world.put(BlockPos::new(0, y, 0), default_state(name).unwrap());
+}
+
+/// In a level with a ceiling the column is scanned from the generator's spawn height down,
+/// never from the roof.
+#[test]
+fn a_ceiling_column_is_scanned_from_the_spawn_height() {
+    let mut world = floored();
+    put(&mut world, 127, "minecraft:bedrock");
+    assert_eq!(
+        spawn_candidate(&world, 0, 0, None),
+        Some(Vec3::new(0.5, 128.0, 0.5))
+    );
+    assert_eq!(
+        spawn_candidate(&world, 0, 0, Some(64)),
+        Some(Vec3::new(0.5, -60.0, 0.5))
+    );
+}
+
+/// Liquid covering a column rejects it; a column without a motion-blocking block too.
+#[test]
+fn covered_and_empty_columns_give_no_candidate() {
+    let mut world = floored();
+    put(&mut world, -60, "minecraft:water");
+    assert_eq!(spawn_candidate(&world, 0, 0, None), None);
+    assert_eq!(spawn_candidate(&MemoryWorld::new(), 0, 0, None), None);
+}
+
+/// The fit: a water block in the box refuses the place, a water plant does not (only liquid
+/// blocks are whole cubes to the official test).
+#[test]
+fn only_liquid_blocks_count_as_liquid() {
+    let start = BlockPos::new(0, -60, 0);
+    let mut world = floored();
+    put(&mut world, -59, "minecraft:kelp_plant");
+    assert_eq!(
+        fixup_spawn_height(&world, start),
+        Vec3::new(0.5, -60.0, 0.5)
+    );
+    let mut world = floored();
+    put(&mut world, -59, "minecraft:lava");
+    assert_eq!(
+        fixup_spawn_height(&world, start),
+        Vec3::new(0.5, -58.0, 0.5)
+    );
+}
+
+/// The world border takes no part in the fit, as the official call names no entity.
+#[test]
+fn the_border_does_not_refuse_a_place() {
+    let mut world = floored();
+    let mut border = crate::world::border::WorldBorder::new();
+    border.set_center(1000.0, 1000.0);
+    border.set_size(2.0);
+    world.set_border(border);
+    assert_eq!(
+        fixup_spawn_height(&world, BlockPos::new(0, -60, 0)),
+        Vec3::new(0.5, -60.0, 0.5)
+    );
+}
+
+/// A live shulker (like a boat) refuses a place.
+#[test]
+fn a_collidable_entity_refuses_a_place() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut world = floored();
+    world.add_mob("minecraft:shulker", Vec3::new(0.5, -60.0, 0.5));
+    assert_eq!(spawn_candidate(&world, 0, 0, None), None);
 }
 
 /// Solid from the start to above the build height: the way up of the height fix-up ends at
