@@ -527,7 +527,7 @@ pub(crate) fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn Ran
     brightness <= test
 }
 
-fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bool {
+pub(crate) fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bool {
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
     crate::blocks::families::state::in_tag(below, "minecraft:animals_spawnable_on")
         // `isBrightEnoughToSpawn`: the raw brightness without the sky darkening.

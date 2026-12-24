@@ -615,3 +615,20 @@ fn gates_monsters_do_not_spawn_on_brittle_ice() {
         }
     });
 }
+
+/// `Camel.checkCamelSpawnRules` and the cat's `Animal.checkAnimalSpawnRules`: the block
+/// below is in the kind's tag and the light is above 8.
+#[test]
+fn camels_and_cats_have_their_spawn_rules() {
+    let at = BlockPos::new(8, 0, 8);
+    let mut random = LegacyRandom::new(0);
+    let mut rule = |name: &str, floor: &str| {
+        let mut world = floor_world();
+        world.put(BlockPos::new(8, -1, 8), state(floor));
+        check_type_rule(&world, ty(name), SpawnReason::Natural, at, &mut random)
+    };
+    assert!(rule("camel", "sand"));
+    assert!(!rule("camel", "stone"));
+    assert!(rule("cat", "grass_block"));
+    assert!(!rule("cat", "stone"));
+}
