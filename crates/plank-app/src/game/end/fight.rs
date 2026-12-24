@@ -13,9 +13,11 @@
 //! * **Dragon.** While none was killed, a missing dragon is made at `(0, 128, 0)` after 1200
 //!   ticks without seeing one (`findOrCreateDragon`), the crystals are counted every 100
 //!   ticks, and the boss bar follows the dragon's health.
-//! * **Death.** The dragon's death tick posts [`plank_game::world::EndFightEvent::DragonKilled`];
-//!   the fight activates the exit portal, spawns the egg on the first kill and the next
-//!   gateway, and saves the flags.
+//! * **Death.** The dragon's death tick (and `/kill`) posts
+//!   [`plank_game::world::EndFightEvent::DragonKilled`]; the fight takes it in the same tick,
+//!   players near or not (the dragon calls the official fight directly): it activates the exit
+//!   portal, spawns the egg on the first kill and the next gateway, and saves the flags. The
+//!   chunks those blocks go into are loaded first.
 //! * **Respawn.** Four end crystals around the exit portal (placed by the end crystal item)
 //!   start the five-stage ritual, which re-summons the dragon and regenerates the spikes.
 //!
@@ -129,6 +131,12 @@ impl EndFight {
         &self.state
     }
 
+    /// Makes the player scan due at the next tick.
+    #[cfg(test)]
+    pub(crate) fn expire_player_scan(&mut self) {
+        self.ticks_since_player_scan = TIME_BETWEEN_PLAYER_SCANS;
+    }
+
     /// The boss bar (tests read its viewers and progress).
     #[cfg(test)]
     pub(crate) fn boss(&self) -> &ServerBossEvent {
@@ -150,6 +158,7 @@ impl ServerState {
     /// One tick of the end's fight, when the level worked on is the end (vanilla's
     /// `dragonFight.tick()` while the tick rate runs normally). See the module documentation.
     pub(in crate::game) fn tick_end_fight(&mut self) {
+        self.apply_dragon_kills();
         if self.world.level != LevelId::END
             || self.world.is_debug()
             || !self.tick_rate.runs_normally()
@@ -197,17 +206,13 @@ impl ServerState {
             fight.mark_dirty();
         }
 
-        // The dragon's death from the entity rules (the dragon is removed after its 200-tick
-        // animation; the event says which one), and the crystals the entity rules destroyed
-        // (an explosion): the fight reacts as `onDestroyedBy` does.
+        // The crystals the entity rules destroyed (an explosion): the fight reacts as
+        // `onDestroyedBy` does. The dragon's deaths were taken before
+        // ([`Self::apply_dragon_kills`]).
         let events = std::mem::take(&mut self.block_changes.context.end_fight_events);
         for event in events {
             match event {
-                EndFightEvent::DragonKilled { uuid, .. } => {
-                    if fight.state.dragon_uuid == Some(Uuid::from_u128(uuid)) {
-                        self.set_dragon_killed(fight);
-                    }
-                }
+                EndFightEvent::DragonKilled { .. } => {}
                 EndFightEvent::CrystalDestroyed {
                     id,
                     uuid,
@@ -249,6 +254,60 @@ impl ServerState {
             fight.ticks_since_crystal_scan += 1;
             if fight.ticks_since_crystal_scan >= TIME_BETWEEN_CRYSTAL_SCANS {
                 self.update_crystal_count(fight);
+            }
+        }
+    }
+
+    /// `setDragonKilled` for the queued dragon deaths of the level worked on, when it is the
+    /// end: the fight's own dragon counts, others do not. Run right after whatever can kill a
+    /// dragon, so nothing of a death is left queued when the level is saved.
+    pub(in crate::game) fn apply_dragon_kills(&mut self) {
+        let dead = |event: &EndFightEvent| matches!(event, EndFightEvent::DragonKilled { .. });
+        if self.world.level != LevelId::END
+            || !self.block_changes.context.end_fight_events.iter().any(dead)
+        {
+            return;
+        }
+        let Some(mut fight) = self.world.end_fight.take() else {
+            return;
+        };
+        let mut own = false;
+        self.block_changes.context.end_fight_events.retain(|event| {
+            if let EndFightEvent::DragonKilled { uuid, .. } = event {
+                own |= fight.state.dragon_uuid == Some(Uuid::from_u128(*uuid));
+            }
+            !dead(event)
+        });
+        if own {
+            self.load_for_dragon_death(&fight.state);
+            self.set_dragon_killed(&mut fight);
+        }
+        self.world.end_fight = Some(fight);
+    }
+
+    /// Loads or generates the chunks `setDragonKilled` reads and writes, as the official
+    /// block calls do: around the podium (and a stored exit portal elsewhere) and around the
+    /// next gateway.
+    fn load_for_dragon_death(&mut self, state: &EndFightState) {
+        let podium = BlockPos::new(0, 0, 0);
+        let gateway = state.gateways.last().map(|&gateway| {
+            let (x, z) = gateway_offset(gateway);
+            BlockPos::new(x, GATEWAY_Y, z)
+        });
+        let storage = std::sync::Arc::clone(&self.storage);
+        let generator = std::sync::Arc::clone(&self.world.generator);
+        let now = self.tick_count;
+        let mut world = self.level_blocks();
+        for centre in [Some(podium), state.exit_portal_location, gateway]
+            .into_iter()
+            .flatten()
+        {
+            // The podium reaches 4 blocks around its centre, the gateway 1.
+            for dx in [-4, 4] {
+                for dz in [-4, 4] {
+                    let chunk = BlockPos::new(centre.x + dx, centre.y, centre.z + dz).chunk();
+                    world.ensure_chunk(chunk, &*storage, &*generator, now);
+                }
             }
         }
     }

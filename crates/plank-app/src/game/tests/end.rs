@@ -3,6 +3,9 @@
 //! inactive podium, the exit portal's position), the saved state, and nothing rebuilt when
 //! the stored state says the scan is done.
 
+use plank_game::entity::EntityKind;
+use plank_game::entity::mob::kinds::ender_dragon::death::DEATH_TICKS;
+use plank_game::entity::mob::kinds::ender_dragon::record;
 use plank_game::world::BlockWorld;
 use plank_game::world::EndFightEvent;
 use plank_game::world::features::{FeaturePlacer, FeatureRandom};
@@ -456,6 +459,105 @@ fn the_first_kill_activates_the_portal_spawns_the_egg_and_a_gateway() {
         .in_level(LevelId::END, true, |state| {
             let world = state.level_blocks();
             world.state(BlockPos::new(0, FLOOR_TOP + 1, 0))
+        })
+        .unwrap();
+    assert_eq!(
+        egg,
+        plank_data::blocks::default_state("minecraft:dragon_egg").unwrap()
+    );
+}
+
+/// The dragon tells the fight in the tick it dies (`EnderDragon.tickDeath` calls
+/// `setDragonKilled`), with no player near either: the kill is stored by the next save and no
+/// second dragon comes after the load.
+#[test]
+fn a_dragon_dying_without_players_near_is_stored_as_killed() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run_until_scanned(&mut state, &storage, &rx);
+    let (id, _uuid) = dragon(&mut state).expect("the fight started its dragon");
+    state.in_level(LevelId::END, true, |state| {
+        let mut world = state.level_blocks();
+        record::of_mut(&mut world, id).unwrap().death_time = DEATH_TICKS - 1;
+        let entity = world.context().entities.get_mut(id).expect("the dragon");
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("the dragon is a mob");
+        };
+        mob.living.health = 0.0;
+    });
+    state.handle(Inbound::Leave { connection: 1 }, frozen_now());
+    state.in_level(LevelId::END, true, |state| {
+        let fight = state.world.end_fight.as_mut().unwrap();
+        fight.expire_player_scan();
+    });
+    run_frozen(&mut state, &storage, &rx, 1);
+    assert!(dragon(&mut state).is_none(), "the dragon died");
+    assert!(
+        state
+            .in_level(LevelId::END, true, |state| state
+                .block_changes
+                .context
+                .end_fight_events
+                .is_empty())
+            .unwrap(),
+        "nothing stays queued"
+    );
+
+    storage.clear_requests();
+    state.save_level();
+    storage.complete_all();
+    let stored = storage
+        .level()
+        .unwrap()
+        .end_fight
+        .expect("the fight is saved");
+    assert!(
+        stored.dragon_killed && stored.previously_killed,
+        "{stored:?}"
+    );
+
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), true);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    run_frozen(&mut state, &storage, &rx, 40);
+    assert!(fight(&state).dragon_killed);
+    assert!(dragon(&mut state).is_none(), "no second dragon");
+}
+
+/// A command kills the dragon of an end that nobody is in and that does not tick: the portal,
+/// the egg and the gateway go into chunks that the death loads itself.
+#[test]
+fn a_death_in_an_unloaded_end_places_the_portal_the_egg_and_a_gateway() {
+    let uuid = 0x1234_u128;
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_uuid: Some(Uuid::from_u128(uuid)),
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: expected_gateways(5),
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, recording) = end_state(end_world(Some(&stored)), false);
+    run_frozen(&mut state, &storage, &rx, 1);
+    state.in_level(LevelId::END, true, |state| {
+        state
+            .block_changes
+            .context
+            .end_fight_events
+            .push(EndFightEvent::DragonKilled { id: 7, uuid });
+        state.apply_dragon_kills();
+    });
+    let killed = fight(&state);
+    assert!(killed.dragon_killed && killed.previously_killed);
+    let features: Vec<String> = built(&recording).into_iter().map(|(id, _)| id).collect();
+    assert!(features.contains(&"minecraft:end_podium_active".to_owned()));
+    assert!(features.contains(&"minecraft:end_gateway_delayed".to_owned()));
+    let egg = state
+        .in_level(LevelId::END, true, |state| {
+            state
+                .level_blocks()
+                .state(BlockPos::new(0, FLOOR_TOP + 1, 0))
         })
         .unwrap();
     assert_eq!(
