@@ -244,7 +244,7 @@ fn a_key_is_filled_with_the_versions_and_the_build() {
             let inputs = memory.inputs(&env, 5, 7);
             assert_eq!(inputs.format, FILE_FORMAT);
             assert_eq!(inputs.plank_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(inputs.game_version, version.name());
+            assert_eq!(inputs.game_version, version.family());
             assert_eq!(inputs.build, env!("PLANK_RING_SOURCE_HASH"));
             assert_eq!(inputs.build.len(), 16);
             assert_eq!((inputs.rings_seed, inputs.set_index), (5, 7));

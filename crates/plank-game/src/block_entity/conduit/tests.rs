@@ -302,3 +302,23 @@ fn the_destroy_target_is_kept_only_while_hunting_alive_and_close() {
         None
     );
 }
+
+/// `input instanceof Enemy`: not the other mobs of the monster category.
+#[test]
+fn a_conduit_hunts_enemies_not_the_monster_category() {
+    use plank_types::Vec3;
+    for (name, hunted) in [
+        ("zombie_horse", false),
+        ("zombie_nautilus", false),
+        ("sulfur_cube", false),
+        ("camel_husk", false),
+        ("slime", true),
+    ] {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(8.5, 64.0, 10.5));
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.physics.in_water = true;
+        let found = target_candidates(world.as_dyn(), BlockPos::new(8, 64, 8));
+        assert_eq!(!found.is_empty(), hunted, "{name}");
+    }
+}

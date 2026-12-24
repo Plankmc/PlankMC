@@ -831,7 +831,15 @@ impl Run<'_> {
     }
 
     /// What one hit of a fixed amount takes from the respawned player.
+    ///
+    /// No freeze damage in this scene (see the rules): the hit must not land in one's window.
     async fn hit_probe(&mut self, session: &mut Session, scene: &str, name: &str) {
+        let hurt_time = self.cmd(&format!("data get entity {name} HurtTime"));
+        assert!(
+            hurt_time.ends_with(" 0s"),
+            "{:?} {scene}: still in a hit's window: {hurt_time}",
+            self.kind
+        );
         let before = self.hit_points(name);
         self.cmd(&format!("damage {name} 10 minecraft:cactus"));
         let after = self.hit_points(name);
@@ -1218,7 +1226,13 @@ fn run_server(kind: Kind, version: GameVersion) -> Rows {
         before: BTreeMap::new(),
         observer: None,
     };
+    // The edited player files keep the players frozen (`TicksFrozen`, still compared), and a
+    // frozen player takes 1 every 40 ticks. A hit of 1 or less in that hit's window is
+    // refused, a larger one only takes what exceeds it, and which hit lands there depends on
+    // each server's timing. Seen: the arrow dropped to the floor unhurt on one server
+    // ("own data 12"), the hit of 10 took 9. `differential_living` compares freeze damage.
     for rule in [
+        "freeze_damage false",
         "natural_health_regeneration false",
         "spawn_mobs false",
         "spawn_monsters false",

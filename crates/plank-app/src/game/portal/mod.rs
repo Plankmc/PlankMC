@@ -631,15 +631,21 @@ impl ServerState {
                 .unwrap_or(Step::Done)
             }
             Route::EndInto => {
-                let pitch = match journey.traveller {
-                    Traveller::Player(connection) => self
-                        .players
-                        .get(&connection)
-                        .map(super::player::Player::pitch),
-                    Traveller::Entity(_) => None,
+                let (pitch, spectator) = match journey.traveller {
+                    Traveller::Player(connection) => {
+                        let player = self.players.get(&connection);
+                        (
+                            player.map(super::player::Player::pitch),
+                            player.is_some_and(super::player::Player::is_spectator),
+                        )
+                    }
+                    Traveller::Entity(_) => (None, false),
                 };
+                // 26.4 `EndPortalBlock.getPortalDestination`: no platform for a spectator.
+                let builds = !(spectator
+                    && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4));
                 self.in_level(LevelId::END, false, |state| {
-                    state.end_into_step(player, pitch)
+                    state.end_into_step(player, pitch, builds)
                 })
                 .unwrap_or(Step::Done)
             }
@@ -831,7 +837,8 @@ impl ServerState {
     /// A player's arrival (`pitch` is its own) is Paper's: the portal event folds the rotation
     /// flags into absolute angles (the yaw west, the pitch kept), so only the motion stays
     /// relative. Another traveller keeps vanilla's relative pitch, which lands the same.
-    fn end_into_step(&mut self, player: bool, pitch: Option<f32>) -> Step {
+    /// `builds`: whether the arrival places the platform.
+    fn end_into_step(&mut self, player: bool, pitch: Option<f32>, builds: bool) -> Step {
         let spawn = end::END_SPAWN_POINT;
         let platform = BlockPos::new(spawn.x, spawn.y - 1, spawn.z);
         self.world.chunks.add_portal_ticket(platform.chunk());
@@ -844,8 +851,9 @@ impl ServerState {
         if !self.chunks_ready(chunks, false) {
             return Step::Wait;
         }
-        let mut view = self.level_blocks();
-        end::place_end_platform(&mut view, platform);
+        if builds {
+            end::place_end_platform(&mut self.level_blocks(), platform);
+        }
         let lower = if player { 1.0 } else { 0.0 };
         Step::Arrive(Arrival {
             level: LevelId::END,

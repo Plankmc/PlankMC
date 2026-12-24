@@ -103,7 +103,7 @@ impl SavedDoc {
 
     /// An accepted document. The texts of some saved data can show an item, the one part of
     /// them later versions changed: an item in a form older than 26.3's refuses the file, and
-    /// in 26.4 mode the sounds 26.4 requires are added.
+    /// in 26.4 mode a document from before 26.4 gets the sounds 26.4 requires.
     fn accept(mut root: Compound, id: &'static str) -> Self {
         if ![SCOREBOARD, CUSTOM_BOSS_EVENTS, MAPS].contains(&id) {
             return Self::Accepted(root);
@@ -111,7 +111,6 @@ impl SavedDoc {
         let Some(version) = gate::data_version(&root) else {
             return Self::Accepted(root);
         };
-        let current = gate::current_data_version();
         if id == MAPS
             && root
                 .compound("data")
@@ -124,7 +123,9 @@ impl SavedDoc {
         {
             return Self::Refused(Some(version));
         }
-        if version < current && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        if version < gate::FIRST_26_4_DATA_VERSION
+            && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        {
             upgrade::fix_items_tree(&mut root);
         }
         Self::Accepted(root)

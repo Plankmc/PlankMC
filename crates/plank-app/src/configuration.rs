@@ -4,7 +4,7 @@ use bytes::Bytes;
 use plank_data::GameVersion;
 use plank_data::registry::{registry_data_tables, synced_registries};
 use plank_data::tags::network_tags;
-use plank_ports::ConfigurationPlan;
+use plank_ports::{ConfigurationPlan, PackOffer};
 use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
     ResourcePackPush, SelectKnownPacksRequest, ServerLinkEntry, ServerLinkType, ServerLinks,
@@ -17,12 +17,12 @@ use tracing::warn;
 
 use crate::settings::ServerResourcePack;
 
-/// The vanilla core data pack, which every vanilla client of the same version knows.
-pub fn core_pack(game_version: GameVersion) -> KnownPack {
+/// The vanilla core data pack of `release`, which every vanilla client of that release knows.
+pub fn core_pack(release: &str) -> KnownPack {
     KnownPack {
         namespace: "minecraft".into(),
         id: "core".into(),
-        version: game_version.name().into(),
+        version: release.into(),
     }
 }
 
@@ -50,7 +50,26 @@ pub fn build_plan(
     let mut brand_data = Vec::new();
     brand.encode(&mut brand_data)?;
 
-    let known_packs = vec![core_pack(game_version)];
+    let known_packs = vec![core_pack(game_version.release_name())];
+    // A client of another accepted release knows the core pack under its own release name, so
+    // it is offered that one and still skips the registry contents.
+    let mut alternate_offers = Vec::new();
+    for &protocol in game_version.accepted_protocols() {
+        let Some(release) = game_version.release_of_protocol(protocol) else {
+            continue;
+        };
+        if protocol == game_version.protocol() {
+            continue;
+        }
+        let packs = vec![core_pack(release)];
+        alternate_offers.push(PackOffer {
+            protocol,
+            request: encode(&SelectKnownPacksRequest {
+                packs: packs.clone(),
+            })?,
+            known_packs: packs,
+        });
+    }
     let mut initial = vec![encode(&CustomPayload {
         channel: id("minecraft:brand"),
         data: RawBytes(brand_data),
@@ -122,6 +141,7 @@ pub fn build_plan(
     Ok(ConfigurationPlan {
         initial,
         known_packs,
+        alternate_offers,
         registries,
         registries_with_data,
         resource_pack_push,
@@ -378,6 +398,33 @@ mod tests {
         assert_eq!(links.entries.len(), 1);
         assert_eq!(links.entries[0].link, "https://example.com/bugs");
         assert_eq!(links.entries[0].link_type, ServerLinkType::Known(VarInt(0)));
+    }
+
+    #[test]
+    fn each_26_4_client_is_offered_the_core_pack_of_its_own_release() {
+        let plan = build_plan("Plank", GameVersion::V26_4, None, None).unwrap();
+        let offered = |packet: &Bytes| {
+            let (id, body) = split_packet_id(packet).unwrap();
+            assert_eq!(id, cb::SELECT_KNOWN_PACKS);
+            decode_exact::<SelectKnownPacksRequest>(body).unwrap().packs
+        };
+        // A 26.4.1 client (779) and a 26.4 one (778) each skip the registry contents because
+        // the pack they are offered is the one they know.
+        let (new, new_packs) = plan.opening(779);
+        assert_eq!(offered(new.last().unwrap()), vec![core_pack("26.4.1")]);
+        assert_eq!(new_packs, [core_pack("26.4.1")]);
+        let (old, old_packs) = plan.opening(778);
+        assert_eq!(offered(old.last().unwrap()), vec![core_pack("26.4")]);
+        assert_eq!(old_packs, [core_pack("26.4")]);
+        // Everything before the request is the same packets.
+        assert_eq!(new.len(), old.len());
+        assert_eq!(new[..new.len() - 1], old[..old.len() - 1]);
+        // A protocol the mode does not accept never gets here; it falls back to the canonical.
+        assert_eq!(plan.opening(1).1, [core_pack("26.4.1")]);
+        // 26.3 has one release and no other offer.
+        let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
+        assert!(plan.alternate_offers.is_empty());
+        assert_eq!(plan.opening(777).1, [core_pack("26.3")]);
     }
 
     #[test]

@@ -60,6 +60,7 @@
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, GameMode, Vec3};
 
+use super::arrow;
 use super::deflect::{self, Deflection, Deflector};
 use super::hit::{self, MoveHit};
 use super::motion::{FIREBALL_INERTIA, FIREBALL_LIQUID_INERTIA, add, hurting_motion};
@@ -68,7 +69,7 @@ use super::{ProjectileKind, begin_tick, can_hit_entity, end_tick, get, get_mut, 
 use crate::blocks::ProjectileFacts;
 use crate::blocks::families::state::is_air;
 use crate::entity::physics::{fluid, inside};
-use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
+use crate::entity::players::{HitKnockback, PlayerHit, PlayerPort};
 use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::interaction::clip::{ColliderHit, view_vector};
 use crate::living::damage::DamageSource;
@@ -143,17 +144,10 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
             redirect_if_redirectable(world, &*players, id, entity.entity);
             let owner = owner(world.as_dyn(), &*players, id);
             let source = fireball_source(id, owner);
-            let mut before = None;
-            if let EntityRef::Player(player) = entity.entity {
-                before = players.living(player).map(|living| living.fire_ticks);
-                players.apply(
-                    world,
-                    player,
-                    PlayerChange::Ignite {
-                        seconds: SMALL_FIREBALL_FIRE_SECONDS,
-                    },
-                );
-            }
+            // `SmallFireball.onHitEntity`: the victim burns, and a refused hurt puts its
+            // fire back.
+            let before = arrow::fire_ticks(world.as_dyn(), &*players, entity.entity);
+            arrow::ignite(world, players, entity.entity, SMALL_FIREBALL_FIRE_SECONDS);
             let hurt = hurt_entity(
                 world,
                 players,
@@ -164,12 +158,10 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
             );
             if hurt {
                 // `SmallFireball.onHitEntity`: the victim's post-attack effects.
-                super::arrow::post_attack_effects(world, players, None, entity.entity, &source);
-            } else if let (EntityRef::Player(player), Some(ticks)) = (entity.entity, before) {
-                players.apply(world, player, PlayerChange::SetFireTicks(ticks));
+                arrow::post_attack_effects(world, players, None, entity.entity, &source);
+            } else {
+                arrow::set_fire_ticks(world, players, entity.entity, before);
             }
-            // A record's hurt never succeeds (TNT, falling blocks, redirectable
-            // projectiles), so its ignition is undone at once (never applied above).
         }
         MoveHit::Block(block) => {
             hit_block(world, &*players, id, block);
@@ -225,7 +217,7 @@ fn large_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
             );
             // `LargeFireball.onHitEntity` runs the victim's post-attack effects
             // either way, refused hurt or not.
-            super::arrow::post_attack_effects(world, players, None, entity.entity, &source);
+            arrow::post_attack_effects(world, players, None, entity.entity, &source);
         }
         MoveHit::Block(block) => hit_block(world, &*players, id, block),
     }
@@ -713,8 +705,8 @@ pub(super) fn projectile_facts(
 
 /// `hurtServer` of the entity a hurting projectile or a firework hit: a player through the
 /// port with the projectile's knockback direction ([`super::hurt_knockback`]: minus the
-/// lateral motion; fireworks the source's default); a record never takes the hurt (TNT,
-/// redirectable projectiles), a falling block only marks its motion for a sync (`markHurt`).
+/// lateral motion; fireworks the source's default); a record takes it by its own rules, a
+/// falling block only marks its motion for a sync (`markHurt`).
 /// Returns whether the hurt went through.
 pub(super) fn hurt_entity(
     world: &mut dyn BlockWorld,
@@ -749,13 +741,10 @@ pub(super) fn hurt_entity(
             {
                 entity.base.sync_velocity = true;
             }
-            // `hurtOrSimulate`: a mob takes the living pipeline (a ghast hit by a fireball a
-            // player returned dies), the other records their own rules.
-            let is_mob = matches!(
-                world.context_ref().entities.get(other).map(|e| &e.kind),
-                Some(EntityKind::Mob(_))
-            );
-            is_mob && inside::hurt_stored_with_players(world, players, other, &source, amount)
+            // `hurtOrSimulate`: every record takes the hurt by its own rules (a mob's living
+            // pipeline, a boat or minecart, a frame, painting, knot, cushion, armor stand or
+            // crystal, a shulker bullet). Another projectile or a falling block refuses.
+            inside::hurt_stored_with_players(world, players, other, &source, amount)
         }
     }
 }

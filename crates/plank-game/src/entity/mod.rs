@@ -872,16 +872,19 @@ fn sync_parts(world: &mut dyn BlockWorld, id: i32) {
 /// and a fired portal goes to the entity outbox ([`events::EntityEvent::Portal`]).
 fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
     use crate::fire::portal::process::{dimension_changing_delay, handle_portal};
-    let Some(entity) = world.context().entities.get_mut(id) else {
+    let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
     if !portal_alive(entity) || (entity.base.portal.is_none() && entity.base.portal_cooldown <= 0) {
         return;
     }
-    let projectile = matches!(entity.kind, EntityKind::Projectile(_));
+    // Asked while the riders are still on (`handlePortal` restarts it before the travel).
+    let delay = dimension_changing_delay(world.as_dyn(), entity);
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
     let can_use = can_use_portal(entity);
     let base = &mut entity.base;
-    let delay = dimension_changing_delay(projectile);
     if let Some(fired) = handle_portal(
         &mut base.portal_cooldown,
         &mut base.portal,

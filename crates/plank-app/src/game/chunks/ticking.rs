@@ -1038,4 +1038,230 @@ mod tests {
                 .contains(&ChunkPos::new(7, 7))
         );
     }
+
+    /// The inhabited fixture with a stone floor at y 63 under all its chunks and `homes`
+    /// claimed beds (occupied home points) just above it around (8, 64, 8).
+    fn village_fixture(homes: i32) -> ChunkManager {
+        use plank_game::village::poi::PoiKind;
+
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let mut chunks = inhabited_fixture();
+        for pos in square(ChunkPos::new(0, 0), 4) {
+            let chunk = chunks.get_mut(pos).unwrap();
+            for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                chunk.set_block_state(x, 63, z, stone);
+            }
+        }
+        for i in 0..homes {
+            let pos = plank_types::BlockPos::new(6 + i, 64, 6);
+            let manager = chunks.poi.manager_mut();
+            manager.add(pos, PoiKind::Home);
+            let taken = manager.take(|kind| kind == PoiKind::Home, |_, at| at == pos, pos, 1, 0);
+            assert!(taken.is_some(), "the bed at {pos:?} is claimed");
+        }
+        chunks
+    }
+
+    /// Runs `ticks` spawn phases of the level as the server runs them, the custom spawners set
+    /// up by `prepare`, at `day_time` with the sky darkened by `dark`: the entities of type
+    /// `name` it holds then, and the spawners.
+    fn custom_spawns(
+        chunks: &mut ChunkManager,
+        name: &str,
+        seed: i64,
+        (day_time, dark): (i64, u8),
+        prepare: impl FnOnce(
+            &mut crate::game::spawning::SpawnScheduler,
+            &mut plank_game::world::WorldContext,
+        ),
+        ticks: u32,
+    ) -> (usize, crate::game::spawning::SpawnScheduler) {
+        use plank_game::loot::random::LegacyRandom;
+
+        use crate::game::block_world::BlockChanges;
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let type_id = plank_game::entity::types::type_id(name).unwrap();
+        let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        let mut changes = BlockChanges::default();
+        changes.context.random = LegacyRandom::new(seed);
+        changes.context.environment.day_time = day_time;
+        changes.context.environment.sky_darken = dark.into();
+        changes.context.environment.difficulty = 2;
+        changes.context.rules.spawn_mobs = true;
+        changes.context.rules.spawn_monsters = true;
+        prepare(&mut scheduler, &mut changes.context);
+        for game_time in 1..=i64::from(ticks) {
+            scheduler.tick(
+                chunks,
+                &mut changes.context,
+                &[standing(7, 8.0, 8.0)],
+                2,
+                Some(plank_types::BlockPos::new(0, 64, 0)),
+                game_time,
+            );
+        }
+        let count = changes
+            .context
+            .entities
+            .iter()
+            .filter(|entity| entity.base.type_id == type_id)
+            .count();
+        (count, scheduler)
+    }
+
+    /// The cat spawner of the running level sees the claimed beds: five give a cat, four none.
+    #[test]
+    fn the_levels_cat_spawner_counts_the_claimed_beds() {
+        let cats = |homes: i32| -> usize {
+            (0..20)
+                .map(|seed| {
+                    let mut chunks = village_fixture(homes);
+                    custom_spawns(&mut chunks, "minecraft:cat", seed, (1000, 0), |_, _| {}, 1).0
+                })
+                .sum()
+        };
+        assert_eq!(cats(4), 0, "four claimed beds are not a village for cats");
+        assert!(cats(5) > 0, "five claimed beds bring a cat");
+    }
+
+    /// The siege of the running level finds the village: a selected siege sets up and spawns
+    /// (its own count, since monsters also spawn naturally at night).
+    #[test]
+    fn the_levels_siege_finds_the_village() {
+        use plank_game::village::siege::{Siege, SiegeState};
+
+        let tonight = |scheduler: &mut crate::game::spawning::SpawnScheduler,
+                       _: &mut plank_game::world::WorldContext| {
+            scheduler.custom.siege.siege = Siege {
+                state: SiegeState::Tonight,
+                ..Siege::default()
+            };
+        };
+        let spawned: i32 = (0..5)
+            .map(|seed| {
+                // Claimed beds every 16 blocks, so that every spawn position is in the village.
+                let mut chunks = village_fixture(0);
+                for (x, z) in (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))) {
+                    let pos = plank_types::BlockPos::new(8 + 16 * x, 64, 8 + 16 * z);
+                    let manager = chunks.poi.manager_mut();
+                    manager.add(pos, plank_game::village::poi::PoiKind::Home);
+                    let taken = manager.take(|_| true, |_, at| at == pos, pos, 1, 0);
+                    assert!(taken.is_some());
+                }
+                let (_, scheduler) = custom_spawns(
+                    &mut chunks,
+                    "minecraft:zombie",
+                    seed,
+                    (20_000, 11),
+                    tonight,
+                    9,
+                );
+                let siege = scheduler.custom.siege.siege;
+                if siege.has_setup {
+                    plank_game::village::siege::ZOMBIES_TO_SPAWN - siege.zombies_to_spawn
+                } else {
+                    0
+                }
+            })
+            .sum();
+        assert!(spawned > 0, "the siege found no village to set up in");
+    }
+
+    /// The patrol spawner of the running level leaves a village alone.
+    #[test]
+    fn the_levels_patrol_stays_out_of_a_village() {
+        let pillagers = |homes: i32| -> usize {
+            (0..60)
+                .map(|seed| {
+                    let mut chunks = village_fixture(homes);
+                    custom_spawns(
+                        &mut chunks,
+                        "minecraft:pillager",
+                        seed,
+                        // The sixth day at noon.
+                        (6 * 24_000 + 6_000, 0),
+                        |scheduler, _| scheduler.custom.patrol.next_tick = 1,
+                        1,
+                    )
+                    .0
+                })
+                .sum()
+        };
+        assert!(
+            pillagers(0) > 0,
+            "the control: a patrol comes without a village"
+        );
+        assert_eq!(pillagers(1), 0, "no patrol next to a claimed bed");
+    }
+
+    /// The spawn phase reads the level's stored monster flag, not the game rules of the
+    /// moment, and the difficulty is no part of it.
+    #[test]
+    fn the_levels_spawn_phase_reads_the_stored_monster_flag() {
+        use plank_game::village::siege::{Siege, SiegeState};
+
+        let siege_after = |flag: bool, rule: bool| {
+            let mut chunks = village_fixture(0);
+            custom_spawns(
+                &mut chunks,
+                "minecraft:zombie",
+                1,
+                (20_000, 11),
+                |scheduler, context| {
+                    scheduler.custom.siege.siege = Siege {
+                        state: SiegeState::Tonight,
+                        ..Siege::default()
+                    };
+                    context.spawning_monsters = flag;
+                    context.rules.spawn_monsters = rule;
+                },
+                1,
+            )
+            .1
+            .custom
+            .siege
+            .siege
+            .state
+        };
+        // A siege without the flag is over at once; with it, it keeps waiting for a village.
+        assert_eq!(siege_after(false, true), SiegeState::Done);
+        assert_eq!(siege_after(true, false), SiegeState::Tonight);
+    }
+
+    /// The natural spawner's Monster category reads the level's stored flag too. Outside the
+    /// overworld no custom spawner runs, so the level random shows the category's draws alone.
+    #[test]
+    fn the_levels_natural_spawner_reads_the_stored_monster_flag() {
+        use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+        use crate::game::block_world::BlockChanges;
+
+        let draw_after = |flag: bool, rule: bool| -> i64 {
+            let mut chunks = inhabited_fixture();
+            let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+            let mut changes = BlockChanges::default();
+            changes.context.environment.dimension = "minecraft:the_nether";
+            changes.context.random = LegacyRandom::new(42);
+            changes.context.rules.spawn_mobs = true;
+            changes.context.spawning_monsters = flag;
+            changes.context.rules.spawn_monsters = rule;
+            scheduler.tick(
+                &mut chunks,
+                &mut changes.context,
+                &[standing(7, 8.0, 8.0)],
+                2,
+                Some(plank_types::BlockPos::new(0, 64, 0)),
+                401,
+            );
+            changes.context.random.next_long()
+        };
+        let off = draw_after(false, false);
+        assert_ne!(
+            draw_after(true, false),
+            off,
+            "the flag alone runs the category"
+        );
+        assert_eq!(draw_after(false, true), off, "the live rule is not read");
+    }
 }

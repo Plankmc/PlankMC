@@ -17,8 +17,10 @@
 
 use bytes::Bytes;
 use plank_data::entities::DataDefault;
-use plank_game::entity::data::{DataValue, slot};
+use plank_game::entity::data::{DataValue, index as entity_index, slot};
 use plank_game::entity::mob::Mob;
+use plank_game::entity::mob::kinds::warden::WardenPose;
+use plank_game::entity::mob::species::Species;
 use plank_game::entity::{Entity, EntityKind};
 use plank_game::living::effects::EffectParticle;
 use plank_items::ItemStack;
@@ -100,6 +102,13 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
     }
     // Tracking review 1: the pairing ends with the leash link when the mob is leashed; the
     // tracker resolves the holder to its entity id at pairing time.
+    // `Warden.getAddEntityPacket`: 1 while it emerges, asked at each pairing of the synched
+    // pose, which a death replaces.
+    if matches!(mob.species, Species::Warden(_)) {
+        let emerging = entity_index(base.type_id, "DATA_POSE").and_then(|slot| base.data.get(slot))
+            == Some(&DataValue::Int(WardenPose::Emerging.id()));
+        pairing.spawn_data = Some(i32::from(emerging));
+    }
     pairing.leash_holder = mob
         .mob
         .leash

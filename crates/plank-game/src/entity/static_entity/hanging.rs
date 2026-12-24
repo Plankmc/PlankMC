@@ -21,6 +21,7 @@
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
+use plank_items::components::{ComponentType, ComponentValue};
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
@@ -28,6 +29,7 @@ use super::{
     StaticEntity, StaticKind, air_block, is_creative_player, item_named_like, play_sound,
     post_event,
 };
+use crate::entity::events::EntityEvent;
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, RANDOM_MOTION, SpawnSpec};
 use crate::entity::physics::collide::{no_block_collision, no_border_collision, no_collision};
 use crate::entity::physics::shapes::CollisionContext;
@@ -429,6 +431,19 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
 /// `BlockAttachedEntity.kill`: the entity is removed (a frame's map aside) and tells the game
 /// it died, attributed to `by` or itself.
 pub fn kill(world: &mut dyn BlockWorld, id: i32, by: Option<EntityRef>) {
+    // `ItemFrame.onKilled`: the map's marker goes first.
+    let framed = world.context_ref().entities.get(id).and_then(|entity| {
+        let EntityKind::Static(stored) = &entity.kind else {
+            return None;
+        };
+        stored
+            .kind()
+            .is_some_and(StaticKind::is_item_frame)
+            .then(|| Some((stored.block_pos()?, stored.frame_item())))?
+    });
+    if let Some((pos, item)) = framed {
+        remove_framed_map(world, id, pos, &item);
+    }
     super::kill_entity(world, id, by);
 }
 
@@ -522,6 +537,18 @@ pub fn drop_item(world: &mut dyn BlockWorld, snapshot: &Entity, caused_by: Optio
     post_event(world, GameEvent::BLOCK_CHANGE, pos, caused_by);
 }
 
+/// `ItemFrame.removeFramedMap`: tells the application when `item` is a map.
+fn remove_framed_map(world: &mut dyn BlockWorld, entity: i32, pos: BlockPos, item: &ItemStack) {
+    if let Some(ComponentValue::Int(map)) = item.get(ComponentType::MAP_ID) {
+        let map = *map;
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::FramedMapRemoved { map, pos, entity });
+    }
+}
+
 /// `ItemFrame.dropItem(level, causedBy, withFrame)`: the item leaves the frame (the comparator
 /// next to it is told) and, with `entity_drops` and unless a creative player caused it, drops
 /// beside the frame item when `with_frame`; the drop chance of the frame decides the item.
@@ -541,6 +568,11 @@ fn drop_frame_item(
         return;
     }
     let item = stored.frame_item();
+    let entity_drops = world.context_ref().rules.entity_drops;
+    // Without `entity_drops` only a removal nobody caused takes the marker along.
+    if entity_drops || caused_by.is_none() {
+        remove_framed_map(world, snapshot.base.id, spec.block, &item);
+    }
     // `setItem(EMPTY)`: a live frame loses its item, and the comparator is told either way.
     if let Some(live) = world.context().entities.get_mut(snapshot.base.id)
         && let EntityKind::Static(live) = &mut live.kind
@@ -548,7 +580,7 @@ fn drop_frame_item(
         live.set_frame_item(&ItemStack::default());
     }
     crate::redstone::signal::update_neighbour_for_output_signal(world, spec.block, air_block());
-    if !world.context_ref().rules.entity_drops || is_creative_player(world.as_dyn(), caused_by) {
+    if !entity_drops || is_creative_player(world.as_dyn(), caused_by) {
         return;
     }
     if with_frame {

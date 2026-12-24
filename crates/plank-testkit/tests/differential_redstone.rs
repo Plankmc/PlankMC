@@ -491,9 +491,15 @@ async fn wires_script(server: &TickServer) -> Result<Outcome> {
         ],
     )
     .await?;
-    use_on(&mut s, "flip: lever on", FLIP_LEVER, direction::EAST).await?;
+    // Each click's row ends at a game tick (the click and one stepped tick): the block
+    // update the next server tick broadcasts would otherwise fall into this row or the next
+    // one, as the wall clock has it.
+    let east = direction::EAST;
+    s.use_run("flip: lever on", "Alpha", FLIP_LEVER, east, 1)
+        .await?;
     s.steps("flip on", 4).await?;
-    use_on(&mut s, "flip: lever off", FLIP_LEVER, direction::EAST).await?;
+    s.use_run("flip: lever off", "Alpha", FLIP_LEVER, east, 1)
+        .await?;
     s.steps("flip off", 4).await?;
 
     // 2. Lines watched by observers, at the origin and at negative coordinates: each wire's

@@ -315,6 +315,53 @@ fn the_time_statistics_stand_still_while_the_player_is_out_of_the_level() {
     }
 }
 
+/// `Entity.commonTick` (`tickCount`, the invulnerable time) runs only for entities of the
+/// level: `ServerLevel.tickNonPassenger` and `tickPassenger` call it, `ServerPlayer.doTick`
+/// does not. So both stand still for a player in the end credits or whose dead body is
+/// removed. Freeze damage is `tickCount % 40` in `LivingEntity.aiStep`, which Paper's
+/// `doTick` does not reach for such a player: none comes while the count stands, and after
+/// the return the next one is at the next multiple of 40 of the resumed count.
+#[test]
+fn the_tick_count_stands_still_while_the_player_is_out_of_the_level() {
+    for case in ["living", "sleeping", "riding", "credits", "removed body"] {
+        let mut game = game();
+        let player = game.0.players.get_mut(&1).unwrap();
+        match case {
+            "sleeping" => {
+                let pos = plank_types::BlockPos::new(0, -60, 0);
+                let sleep = plank_game::entity::players::SleepInfo { pos, timer: 0 };
+                player.set_sleeping(Some(sleep));
+            }
+            "riding" => player.set_vehicle(Some(999)),
+            "credits" => player.start_credits(),
+            "removed body" => {
+                player.living_mut().health = 0.0;
+                player.living_mut().dead = true;
+                player.living_mut().death_time = 20;
+            }
+            _ => {}
+        }
+        player.living_mut().invulnerable_time = 10;
+        player.living_mut().damage_cooldown = 10;
+        let count = player.tick_count();
+        for _ in 0..3 {
+            game.0.players_common_tick();
+        }
+        let player = &game.0.players[&1];
+        let ran = if matches!(case, "credits" | "removed body") {
+            0
+        } else {
+            3
+        };
+        assert_eq!(player.tick_count(), count + ran, "{case}");
+        let left = (
+            player.living().invulnerable_time,
+            player.living().damage_cooldown,
+        );
+        assert_eq!(left, (10 - ran, 10 - ran), "{case}");
+    }
+}
+
 #[test]
 fn a_death_removes_the_powder_snow_slowdown() {
     let mut game = game();

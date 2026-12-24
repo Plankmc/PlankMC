@@ -1402,7 +1402,7 @@ mod tests {
             actual,
             expected,
             "{} template block entity kinds differ from the official probe",
-            version.name()
+            version.family()
         );
     }
 

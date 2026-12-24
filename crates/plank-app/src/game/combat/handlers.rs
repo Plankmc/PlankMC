@@ -63,7 +63,7 @@ use plank_data::entities::entity_type_id;
 use plank_data::shapes::Aabb;
 use plank_game::attribute::definitions::names;
 use plank_game::blocks::families::state as block_state;
-use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot, sounds};
+use plank_game::combat::attack::{self, AttackerSnapshot, TargetSnapshot, sounds};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
 use plank_game::entity::mob::held::{HeldUse, Refused};
 use plank_game::entity::mob::{MobCtx, kinds, tame};
@@ -317,10 +317,9 @@ impl ServerState {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
-        let creative = player.game_mode() == GameMode::Creative;
         let attack_speed = player.living().attributes.value(names::ATTACK_SPEED);
         let ticker = self.tracking.attack_strength(connection);
-        self.perform_attack(connection, &target, ticker, attack_speed, creative);
+        self.perform_attack(connection, &target, ticker, attack_speed);
     }
 
     /// The checks of `attack` after the self kick, then the attack itself.
@@ -361,7 +360,7 @@ impl ServerState {
         {
             return;
         }
-        self.perform_attack(connection, &target, ticker, attack_speed, creative);
+        self.perform_attack(connection, &target, ticker, attack_speed);
     }
 
     /// `Player.attack(target)` after the handler's checks.
@@ -375,7 +374,6 @@ impl ServerState {
         target: &Target,
         ticker: AttackStrength,
         attack_speed: f64,
-        creative: bool,
     ) {
         let strength = ticker.scale(attack_speed, 0.5);
         match target.kind {
@@ -404,22 +402,14 @@ impl ServerState {
                     .strength_event(connection, StrengthEvent::Attack);
                 self.apply_attack(connection, effects);
             }
-            // v1.0: `ArmorStand.hurtServer` with the player's attack: a first hit wobbles it,
-            // a second one (or a creative player's) breaks it.
-            TargetKind::ArmorStand { .. } => {
-                self.tracking
-                    .strength_event(connection, StrengthEvent::Attack);
-                if !self.hurt_static(connection, target.entity.id()) {
-                    return;
-                }
-                let name = if strength > STRONG_ATTACK {
-                    "minecraft:entity.player.attack.strong"
-                } else {
-                    "minecraft:entity.player.attack.weak"
-                };
-                if let Some(sound) = sound_id(name) {
-                    self.apply_attack(connection, vec![AttackEffect::Sound { sound }]);
-                }
+            // What takes the attack itself and is no mob: the armor stand's wobble and
+            // break, the vehicle damage rules, the crystal's explosion, the bullet.
+            TargetKind::ArmorStand { .. }
+            | TargetKind::Vehicle
+            | TargetKind::EndCrystal
+            | TargetKind::ShulkerBullet => {
+                let id = target.entity.id();
+                self.attack_record(connection, id, target.bounding_box, strength);
             }
             // v1.0: `skipAttackInteraction`: where the player may interact, the hit hurts
             // the frame, painting or cushion and the attack ends (no cooldown is spent); one
@@ -432,30 +422,14 @@ impl ServerState {
                     self.attack_harmless(connection, target, strength);
                 }
             }
-            // M11d SK-V: the vehicle damage rules (`VehicleEntity.hurtServer`); the item
-            // drop and the removal are the game's.
-            TargetKind::Vehicle => {
-                self.tracking
-                    .strength_event(connection, StrengthEvent::Attack);
-                let Some(attacker) = self.attacker_snapshot(connection, strength) else {
-                    return;
-                };
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "vanilla's (float) attack damage"
-                )]
-                let damage = (attacker.attack_damage * f64::from(attacker.strength)) as f32;
+            // A leash knot is block-attached too: the same `skipAttackInteraction`.
+            TargetKind::Inert if self.is_block_attached(target.entity.id()) => {
+                let id = target.entity.id();
+                if self.may_interact_with_static(connection, id)
+                    && !self.hurt_static(connection, id)
                 {
-                    let mut world = self.level_blocks();
-                    plank_game::entity::vehicle::tick::hurt(
-                        &mut world,
-                        target.entity.id(),
-                        &plank_game::living::damage::DamageSource::of("minecraft:player_attack"),
-                        damage,
-                        creative,
-                    );
+                    self.attack_harmless(connection, target, strength);
                 }
-                self.drain_entity_events();
             }
             TargetKind::Inert => {
                 self.tracking
@@ -464,42 +438,32 @@ impl ServerState {
             TargetKind::Unpickable | TargetKind::Interaction => {
                 self.attack_harmless(connection, target, strength);
             }
-            // M11c2 DF: `EndCrystal.hurtServer`: the crystal explodes; an invulnerable one
-            // refuses and nothing happens.
-            TargetKind::EndCrystal => {
-                self.tracking
-                    .strength_event(connection, StrengthEvent::Attack);
-                let id = target.entity.id();
-                let player = self.players.get(&connection).map(Player::entity_id);
-                self.hurt_end_crystal(id, player);
-            }
             // M10b (B48): AIM_DEFLECT along the attacker's look (SM).
             TargetKind::Redirectable => {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
                 self.redirect_projectile(connection, target.entity.id());
             }
-            // M11c1 GS: the hurt destroys the bullet (`ShulkerBullet.hurtServer`).
-            TargetKind::ShulkerBullet => {
-                self.tracking
-                    .strength_event(connection, StrengthEvent::Attack);
-                let facts = self.player_facts();
-                {
-                    let mut world = self.level_blocks().with_players(facts);
-                    plank_game::entity::projectile::shulker_bullet::hurt_server(
-                        &mut world,
-                        target.entity.id(),
-                    );
-                }
-                self.drain_entity_events();
-            }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
     }
 
+    /// Whether the record `id` is a `BlockAttachedEntity` (frame, painting, knot, cushion).
+    pub(super) fn is_block_attached(&self, id: i32) -> bool {
+        self.block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|entity| {
+                matches!(entity.kind, EntityKind::Static(_))
+                    && StaticKind::of_type(entity.base.type_id)
+                        .is_some_and(StaticKind::is_block_attached)
+            })
+    }
+
     /// `ServerLevel.mayInteract` of the block the static entity `id` belongs to; `false` for a
     /// record that names no block, which no rule can hurt.
-    fn may_interact_with_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+    pub(super) fn may_interact_with_static(&mut self, connection: ConnectionId, id: i32) -> bool {
         let Some(block) = self
             .block_changes
             .context
@@ -624,27 +588,28 @@ impl ServerState {
 
     /// Hurts the static entity `id` with `player_attack` caused by the player of `connection`
     /// (amount 0: the rules read only the source); whether the hurt counted.
-    fn hurt_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+    pub(super) fn hurt_static(&mut self, connection: ConnectionId, id: i32) -> bool {
         let Some(player) = self.players.get(&connection).map(Player::entity_id) else {
             return false;
         };
         let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
         source.direct = Some(EntityRef::Player(player));
         source.causing = Some(EntityRef::Player(player));
-        // A framed map whose item the hit knocks out (or whose frame it breaks) drops its
-        // marker from the map's saved data.
-        let framed = self.frame_map_id(id);
+        self.hurt_static_with(id, &source)
+    }
+
+    /// The hurt of the static entity `id` with `source`, its events sent at once.
+    pub(super) fn hurt_static_with(
+        &mut self,
+        id: i32,
+        source: &plank_game::living::damage::DamageSource,
+    ) -> bool {
         let facts = self.player_facts();
         let hurt = {
             let mut world = self.level_blocks().with_players(facts);
-            static_entity::hurt(&mut world, id, &source)
+            static_entity::hurt(&mut world, id, source)
         };
         self.drain_entity_events();
-        if let Some((map_id, pos)) = framed
-            && self.frame_map_id(id).is_none_or(|(now, _)| now != map_id)
-        {
-            self.map_removed_from_frame(map_id, pos, id);
-        }
         hurt
     }
 

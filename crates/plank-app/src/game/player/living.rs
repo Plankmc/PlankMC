@@ -743,7 +743,8 @@ const USE_FINISHED_EVENT: i8 = 9;
 
 impl ServerState {
     /// D8 (a): every player's `commonTick` part (`invulnerable_time − 1`,
-    /// `damage_cooldown − 1`, `++tickCount`), at the start of the entity phase.
+    /// `damage_cooldown − 1`, `++tickCount`) for the players in the level, at the start of
+    /// the entity phase.
     pub(in crate::game) fn players_common_tick(&mut self) {
         // M10b FX2: the players' motion marks and synched data as Paper's tracker pass sends
         // them, before the entity phase.
@@ -758,13 +759,14 @@ impl ServerState {
             if player.camera().is_some() {
                 watchers.push(*connection);
             }
-            tick::common_tick(&mut player.living);
-            tick::common_tick_body(&mut player.movement.vitals.body);
-            // Paper does not run `doTick` for a player out of its level: a removed body or
-            // the end credits.
+            // A player out of its level (a removed body, the end credits) has no
+            // `commonTick` (`ServerLevel` calls it for the level's entities only) and, in
+            // Paper, no `doTick`: its tick count, invulnerable time and statistics stand.
             if (player.living.dead && player.body_removed()) || player.won_game() {
                 continue;
             }
+            tick::common_tick(&mut player.living);
+            tick::common_tick_body(&mut player.movement.vitals.body);
             changes.push((
                 *connection,
                 StatKey::custom(custom::PLAY_TIME),
@@ -1145,8 +1147,6 @@ impl ServerState {
             let report = tick::player_tick(state, body, ctx, &input);
             // M10b (B29): the impulse grace. The Riptide spin runs after the server travel.
             state.impulse.tick();
-            // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
-            plank_game::combat::mace::explode_pending(state, ctx);
             report
         });
         let Some((report, events)) = outcome else {

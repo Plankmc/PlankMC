@@ -228,7 +228,10 @@ impl MoveControl {
         let out = self.step(&input, &mut |cell| {
             nav.walkable_at(mob, cell.x, cell.y, cell.z)
         });
-        if let Some(yaw) = out.yaw {
+        // 26.4: `MOVE_TO` does not turn a mob whose look control is switched off.
+        if let Some(yaw) = out.yaw
+            && !mob.mob().mob.body.override_look_control
+        {
             mob.base_mut().yaw = yaw;
         }
         let body = &mut mob.mob_mut().mob.body;

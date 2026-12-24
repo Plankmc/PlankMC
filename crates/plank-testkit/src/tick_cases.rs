@@ -2815,7 +2815,12 @@ impl<'a> TickScript<'a> {
     /// [`TickScript::run_ticks`] for a record that began at `marks`, so packets sent between
     /// the marks and the tick command (a use started by [`TickScript::use_run`]) stay in the
     /// same record as the ticks.
-    async fn run_ticks_since(&mut self, label: &str, n: u32, marks: &Marks) -> Result<&StepRecord> {
+    pub async fn run_ticks_since(
+        &mut self,
+        label: &str,
+        n: u32,
+        marks: &Marks,
+    ) -> Result<&StepRecord> {
         let start = self.game_time_pumped().await?;
         let answer = self.rcon_command(&format!("tick step {n}")).await?;
         if answer.to_ascii_lowercase().contains("unable") {
@@ -2835,6 +2840,41 @@ impl<'a> TickScript<'a> {
         }
         self.steps_run += n;
         self.end(label, marks).await
+    }
+
+    /// Waits until the server has handled everything `name` (a gamemaster) has sent: a
+    /// `block_entity_tag_query` and its `tag_query`, which the server answers on its own
+    /// thread in the order of the connection's packets. Without it a step can end, and an
+    /// RCON command can run, before the server has even read the packet sent before them:
+    /// RCON is another connection, and a settled quiet proves nothing about a packet that is
+    /// still on its way. What the server sent while handling the earlier packets is in the
+    /// trace when this returns.
+    /// Chat and chat commands are the exception: the official server hands them to another
+    /// queue, so this says nothing about them.
+    pub async fn handled(&mut self, name: &str) -> Result<()> {
+        self.queries += 1;
+        let id = i32::try_from(self.queries)?;
+        let session = self.session(name)?;
+        let mark = session.mark();
+        session
+            .send(&plank_protocol::packets::play::BlockEntityTagQuery {
+                transaction_id: VarInt(id),
+                pos: BlockPos::new(0, -64, 0),
+            })
+            .await?;
+        let version = session.trace().version;
+        let answered = session
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                t.packets.get(mark..).unwrap_or_default().iter().any(|p| {
+                    p.name_for(version) == "minecraft:tag_query"
+                        && VarInt::decode(&mut p.body.as_slice()).is_ok_and(|answer| answer.0 == id)
+                })
+            })
+            .await?;
+        if !answered {
+            bail!("{name} got no tag_query {id} within {DELIMITER_TIMEOUT:?}");
+        }
+        Ok(())
     }
 
     /// `name` uses its main hand on the centre of face `face` of `pos`, then the game runs
@@ -3199,6 +3239,39 @@ impl TickScript<'_> {
     ) -> Result<&StepRecord> {
         let marks = self.begin();
         self.session(name)?.click(click).await?;
+        self.end(label, &marks).await
+    }
+
+    /// [`TickScript::click_step`] that records only once the server has handled the click
+    /// ([`TickScript::handled`]; `name` must be a gamemaster). A click sent after an
+    /// unhandled one carries a stale menu state id, and the server answers it with a full
+    /// resync.
+    pub async fn click_step_handled(
+        &mut self,
+        label: &str,
+        name: &str,
+        click: &crate::interaction::Click,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?.click(click).await?;
+        self.handled(name).await?;
+        self.end(label, &marks).await
+    }
+
+    /// [`TickScript::use_on_step`] that records only once the server has handled the use
+    /// ([`TickScript::handled`]; `name` must be a gamemaster).
+    pub async fn use_on_step_handled(
+        &mut self,
+        label: &str,
+        name: &str,
+        pos: BlockPos,
+        face: u8,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?
+            .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+            .await?;
+        self.handled(name).await?;
         self.end(label, &marks).await
     }
 

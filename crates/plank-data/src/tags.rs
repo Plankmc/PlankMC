@@ -192,7 +192,7 @@ pub fn installed_tags(version: crate::GameVersion) -> Option<&'static InstalledT
 pub fn other_tags(version: crate::GameVersion) -> &'static [RegistryNamedTags] {
     installed_tags(version)
         .unwrap_or_else(|| {
-            crate::registry::panic_not_installed(&format!("the tags of {}", version.name()))
+            crate::registry::panic_not_installed(&format!("the tags of {}", version.family()))
         })
         .other
 }
@@ -216,7 +216,7 @@ pub fn other_tag(
 /// The installed tags of `version`, failing loudly when they have not been installed yet.
 fn required_tags(version: crate::GameVersion) -> &'static InstalledTags {
     installed_tags(version).unwrap_or_else(|| {
-        crate::registry::panic_not_installed(&format!("the tags of {}", version.name()))
+        crate::registry::panic_not_installed(&format!("the tags of {}", version.family()))
     })
 }
 
@@ -339,7 +339,7 @@ pub fn canonical_network_tags(version: crate::GameVersion) -> &'static [Registry
     if !canonical_ready(version) {
         crate::registry::panic_not_installed(&format!(
             "the canonical network tags of {}",
-            version.name()
+            version.family()
         ));
     }
     let ready = match version {
@@ -581,7 +581,8 @@ mod tests {
     /// local).
     fn install() {
         for version in crate::game_version::ALL {
-            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let release =
+                plank_mojang::game_version(version.release_name()).expect("a listed release");
             let loaded = plank_mojang::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()

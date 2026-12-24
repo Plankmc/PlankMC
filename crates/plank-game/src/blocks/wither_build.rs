@@ -98,17 +98,6 @@ pub fn make_invulnerable_record(entity: &mut crate::entity::Entity) {
     };
     data.invulnerable_ticks = crate::entity::mob::kinds::wither::INVULNERABLE_TICKS;
     data.boss.set_progress(0.0);
-    for (head, key) in ["DATA_TARGET_A", "DATA_TARGET_B", "DATA_TARGET_C"]
-        .iter()
-        .enumerate()
-    {
-        if let Some(slot) = crate::entity::data::index(type_id, key) {
-            entity.base.data.set(
-                slot,
-                crate::entity::data::DataValue::Int(data.head_targets[head]),
-            );
-        }
-    }
     if let Some(slot) = crate::entity::data::index(type_id, "DATA_ID_INV") {
         entity.base.data.set(
             slot,
@@ -370,5 +359,38 @@ mod tests {
             }),
             "the far player got no summoned trigger: {recorded:?}"
         );
+    }
+
+    /// A built wither's update sends its health and its charge ticks, and no head target: the
+    /// targets are never set, so they stay at their defaults.
+    #[test]
+    fn a_built_wither_sends_no_default_head_target() {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 2;
+        let skull = block("minecraft:wither_skeleton_skull");
+        for x in 7..=9 {
+            world.put(BlockPos::new(x, 66, 8), skull);
+            world.put(BlockPos::new(x, 65, 8), block("minecraft:soul_sand"));
+        }
+        world.put(BlockPos::new(8, 64, 8), block("minecraft:soul_sand"));
+        check_spawn(&mut world, skull, BlockPos::new(7, 66, 8));
+        let base = &world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
+            })
+            .expect("the wither spawned")
+            .base;
+        let slot = |name| crate::entity::data::index(base.type_id, name).unwrap();
+        let sent: Vec<u8> = base
+            .data
+            .clone()
+            .pack_dirty_typed(base.type_id)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(sent, [slot("DATA_HEALTH_ID"), slot("DATA_ID_INV")]);
     }
 }

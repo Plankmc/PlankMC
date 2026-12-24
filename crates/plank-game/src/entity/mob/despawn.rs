@@ -112,7 +112,7 @@ pub(super) fn paper_spawn_reason(entity: &crate::entity::Entity) -> crate::hooks
     }
     if let EntityKind::Mob(mob) = &entity.kind
         && !mob.mob.persistence_required
-        && (is_animal(&mob.species) || super::kinds::fish::is_fish(&mob.species))
+        && (is_animal(&mob.species) || super::kinds::fish::travels_like_fish(&mob.species))
         && !remove_when_far_away(
             &mob.species,
             entity.base.custom_name.is_some(),
@@ -167,6 +167,8 @@ fn requires_custom_persistence(species: &Species) -> bool {
         // FI: a fish from a bucket.
         // AX: an axolotl from a bucket.
         Species::Axolotl(data) => data.from_bucket,
+        // `Tadpole.fromBucket` is always true.
+        Species::Tadpole(_) => true,
         // NT: a tamed nautilus (`super.requiresCustomPersistence() || isTame()`).
         Species::Nautilus(_) | Species::ZombieNautilus(_) => {
             species.nautilus_base().is_some_and(|base| base.tame.tame)
@@ -176,8 +178,9 @@ fn requires_custom_persistence(species: &Species) -> bool {
 }
 
 /// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b). A fish stays when
-/// it came from a bucket or carries a custom name (`named`); a kind's own rule (the cat and
-/// ocelot's 2400-tick grace, `tick_count`) wins next.
+/// it came from a bucket or carries a custom name (`named`), and a tadpole always (it counts as
+/// from a bucket); a kind's own rule (the cat and ocelot's 2400-tick grace, `tick_count`) wins
+/// next.
 pub(super) fn remove_when_far_away(species: &Species, named: bool, tick_count: i32) -> bool {
     if let Some(remove) = super::kinds::fish::remove_when_far_away(species, named) {
         return remove;
@@ -193,8 +196,13 @@ pub(super) fn remove_when_far_away(species: &Species, named: bool, tick_count: i
     match species {
         Species::Chicken(data) => data.jockey,
         // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default (so
-        // do the magma cube and the sulfur cube).
-        Species::Slime(_) | Species::MagmaCube(_) | Species::SulfurCube(_) => true,
+        // do the magma cube and the sulfur cube). The dolphin is an `AgeableWaterCreature`,
+        // ageable without being an `Animal` too.
+        Species::Slime(_)
+        | Species::MagmaCube(_)
+        | Species::SulfurCube(_)
+        | Species::Dolphin(_) => true,
+        Species::Tadpole(_) => false,
         _ => !species.is_ageable(),
     }
 }

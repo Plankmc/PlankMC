@@ -716,7 +716,10 @@ pub fn hurt_stored(
         world.context_ref().entities.get(id).map(|e| &e.kind),
         Some(EntityKind::Vehicle(_))
     ) {
-        return crate::entity::vehicle::tick::hurt(world, id, source, amount, false);
+        // `source.getEntity()` is a player with `instabuild`: a creative player's arrow too.
+        let creative =
+            crate::entity::static_entity::is_creative_player(world.as_dyn(), source.causing);
+        return crate::entity::vehicle::tick::hurt(world, id, source, amount, creative);
     }
     // Items have their own damage rules (IT: damage_resistant tags, spilling containers).
     if matches!(
@@ -986,9 +989,17 @@ fn check_body_support(
 /// Writes the fields a pass may change back into the stored entity (`before`: the body as
 /// read, so the frozen ticks' synched data is set only when they changed).
 pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &ContactBody) {
+    use crate::fire::portal::process::dimension_changing_delay;
     let EntityRef::Stored(id) = body.entity else {
         return;
     };
+    // The delay a portal restarts the cooldown with (`setAsInsidePortal`), riders and all.
+    let portal_delay = world
+        .context_ref()
+        .entities
+        .get(id)
+        .filter(|_| !body.portals.is_empty())
+        .map(|entity| dimension_changing_delay(world.as_dyn(), entity));
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
@@ -1005,9 +1016,8 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
     base.physics.stuck_speed_multiplier = body.stuck_speed_multiplier;
     base.physics.in_water = body.in_water;
     base.extinguish_sound_cooldown = body.extinguish_sound_cooldown;
-    if !body.portals.is_empty() {
-        use crate::fire::portal::process::{dimension_changing_delay, set_as_inside_portal};
-        let delay = dimension_changing_delay(matches!(entity.kind, EntityKind::Projectile(_)));
+    if let Some(delay) = portal_delay {
+        use crate::fire::portal::process::set_as_inside_portal;
         for &(kind, pos) in &body.portals {
             set_as_inside_portal(
                 &mut base.portal_cooldown,

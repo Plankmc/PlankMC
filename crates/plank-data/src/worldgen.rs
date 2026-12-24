@@ -86,7 +86,10 @@ pub struct Tables {
 /// Panics when `version`'s worldgen data has not been installed yet.
 pub fn tables(version: GameVersion) -> &'static Tables {
     installed_worldgen(version).unwrap_or_else(|| {
-        crate::registry::panic_not_installed(&format!("the worldgen tables of {}", version.name()))
+        crate::registry::panic_not_installed(&format!(
+            "the worldgen tables of {}",
+            version.family()
+        ))
     })
 }
 
@@ -354,7 +357,8 @@ mod tests {
     /// copy's type; take them field by field.
     fn install() {
         for version in crate::game_version::ALL {
-            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let release =
+                plank_mojang::game_version(version.release_name()).expect("a listed release");
             let loaded = plank_mojang::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()

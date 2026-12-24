@@ -30,7 +30,7 @@ use plank_types::BlockPos;
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, differential_with, preamble};
 use plank_testkit::harness::{TempWorld, ensure_paper_26_4};
 use plank_testkit::inventory_cases::side_by_side;
-use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
+use plank_testkit::tick_cases::{DELIMITER_TIMEOUT, Kind, TickScript, TickServer, TickSetup};
 
 /// The lines a command-block scenario compares: block updates (the blocks themselves,
 /// the button, the comparator), block entity data, level events and sounds.
@@ -347,7 +347,7 @@ async fn chain_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("press the button", ALPHA, BlockPos::new(0, -59, 10), 1)
+        .use_on_step_handled("press the button", ALPHA, BlockPos::new(0, -59, 10), 1)
         .await?;
     lab.s.run_ticks("the chain", 6).await?;
     lab.window("impulse and chain", from, Style::QUIET, &cb_line);
@@ -708,13 +708,16 @@ async fn edit_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     let open_mark = lab.s.session(ALPHA)?.mark();
-    lab.s.use_on_step("open the block", ALPHA, pos, 1).await?;
+    lab.s
+        .use_on_step_handled("open the block", ALPHA, pos, 1)
+        .await?;
     ensure!(
         wait_block_data(lab, ALPHA, open_mark, pos).await?,
         "no block data on opening"
     );
 
     let mark = lab.s.session(ALPHA)?.mark();
+    let marks = lab.s.begin();
     send_set_block(
         lab,
         ALPHA,
@@ -728,7 +731,10 @@ async fn edit_body(lab: &mut Lab<'_>) -> Result<()> {
         ),
     )
     .await?;
-    lab.s.run_ticks("the repeating edit", 2).await?;
+    lab.s.handled(ALPHA).await?;
+    lab.s
+        .run_ticks_since("the repeating edit", 2, &marks)
+        .await?;
     let chats = record_chats(lab, ALPHA, mark).await?;
     ensure!(
         chats.iter().any(|c| c.contains("222")),
@@ -740,6 +746,7 @@ async fn edit_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("execute if block 0 -60 10 minecraft:repeating_command_block[conditional=true] run scoreboard players set #st cbp 1").await?;
     get_score(lab, "cbp", "#st").await?;
 
+    let marks = lab.s.begin();
     send_set_block(
         lab,
         ALPHA,
@@ -753,7 +760,8 @@ async fn edit_body(lab: &mut Lab<'_>) -> Result<()> {
         ),
     )
     .await?;
-    lab.s.run_ticks("the impulse edit", 2).await?;
+    lab.s.handled(ALPHA).await?;
+    lab.s.run_ticks_since("the impulse edit", 2, &marks).await?;
     get_field(lab, pos, "Command").await?;
     get_field(lab, pos, "TrackOutput").await?;
     get_field(lab, pos, "auto").await?;
@@ -771,13 +779,15 @@ async fn edit_body(lab: &mut Lab<'_>) -> Result<()> {
 
     // An empty command is stored and answered with nothing.
     let mark = lab.s.session(ALPHA)?.mark();
+    let marks = lab.s.begin();
     send_set_block(
         lab,
         ALPHA,
         &edit_packet(pos, "", CommandBlockMode::Sequence, true, false, false),
     )
     .await?;
-    lab.s.run_ticks("the empty edit", 2).await?;
+    lab.s.handled(ALPHA).await?;
+    lab.s.run_ticks_since("the empty edit", 2, &marks).await?;
     let chats = record_chats(lab, ALPHA, mark).await?;
     ensure!(
         chats.iter().all(|c| !c.contains("Command set")),
@@ -854,6 +864,7 @@ async fn minecart_body(lab: &mut Lab<'_>) -> Result<()> {
         .with_context(|| "settle after summon")?;
     let id = cart_id(lab)?;
     let mark = lab.s.session(ALPHA)?.mark();
+    let marks = lab.s.begin();
     lab.s
         .session(ALPHA)?
         .send(&plank_protocol::packets::play::SetCommandMinecart {
@@ -864,8 +875,9 @@ async fn minecart_body(lab: &mut Lab<'_>) -> Result<()> {
             track_output: true,
         })
         .await?;
+    lab.s.handled(ALPHA).await?;
     lab.s
-        .run_ticks("the minecart edit", 2)
+        .run_ticks_since("the minecart edit", 2, &marks)
         .await
         .with_context(|| "ticks after the cart edit")?;
     let chats = record_chats(lab, ALPHA, mark).await?;
@@ -979,13 +991,23 @@ async fn refusal_body_inner(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
 
     let mark = lab.s.session(BETA)?.mark();
+    let marks = lab.s.begin();
     send_set_block(
         lab,
         BETA,
         &edit_packet(pos, "say hacked", CommandBlockMode::Auto, true, true, false),
     )
     .await?;
-    lab.s.run_ticks("the refused edit", 2).await?;
+    // Beta may not query data, so the refusal itself is what the script waits for.
+    lab.s
+        .session(BETA)?
+        .pump_until(DELIMITER_TIMEOUT, &mut |trace| {
+            trace
+                .system_chats_since(mark)
+                .is_ok_and(|chats| !chats.is_empty())
+        })
+        .await?;
+    lab.s.run_ticks_since("the refused edit", 2, &marks).await?;
     record_chats(lab, BETA, mark).await?;
     get_field(lab, pos, "Command").await?;
 
@@ -1000,7 +1022,9 @@ async fn refusal_body_inner(lab: &mut Lab<'_>) -> Result<()> {
 
     let from = lab.s.records().len();
     let alpha_mark = lab.s.session(ALPHA)?.mark();
-    lab.s.use_on_step("alpha opens", ALPHA, pos, 1).await?;
+    lab.s
+        .use_on_step_handled("alpha opens", ALPHA, pos, 1)
+        .await?;
     ensure!(
         wait_block_data(lab, ALPHA, alpha_mark, pos).await?,
         "Alpha received no block data"

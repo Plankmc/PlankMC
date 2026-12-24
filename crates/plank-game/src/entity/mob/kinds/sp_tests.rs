@@ -402,7 +402,8 @@ fn skeleton_turns_into_a_stray() {
 }
 
 /// Runs the inside pass over the mob's current box (a still mob: one zero-length move), the
-/// pass that sets `isInPowderSnow` for any touched powder snow.
+/// pass that sets `isInPowderSnow` for any touched powder snow, for a mob that stood there the
+/// tick before too: the flag the base tick keeps as `wasInPowderSnow` is the same.
 fn powder_pass(h: &mut Harness) {
     let pos = h.world.context_ref().entities.get(h.id).unwrap().base.pos;
     crate::entity::physics::inside::apply_effects_from_blocks(
@@ -410,6 +411,8 @@ fn powder_pass(h: &mut Harness) {
         crate::entity::EntityRef::Stored(h.id),
         &[(pos, pos)],
     );
+    let base = &mut h.world.context().entities.get_mut(h.id).unwrap().base;
+    base.was_in_powder_snow = base.in_powder_snow;
 }
 
 /// A skeleton waist-deep in powder snow over a step turns into a stray: the tracker reads
@@ -1002,4 +1005,38 @@ fn pearl_endermite() {
     h.world.context().rules.spawn_monsters = false;
     endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
     assert_eq!(count_of(&h.world, "minecraft:endermite"), 1);
+}
+
+/// Paper's pearl endermite asks `isSpawningMonsters`: `spawn_mobs` and `spawn_monsters`, as
+/// they are now.
+#[test]
+fn a_pearl_makes_no_endermite_with_mob_spawning_off() {
+    let mut h = Harness::new("minecraft:pig", AT);
+    h.world.context().environment.difficulty = 2;
+    h.world.context().rules.spawn_monsters = true;
+    h.world.context().rules.spawn_mobs = false;
+    endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
+    assert_eq!(count_of(&h.world, "minecraft:endermite"), 0);
+    h.world.context().rules.spawn_mobs = true;
+    endermite::spawn_from_pearl(&mut h.world, AT, 0.0, 0.0);
+    assert_eq!(count_of(&h.world, "minecraft:endermite"), 1);
+}
+
+/// `Mob.convertTo` asks `EntityType.create`, which makes nothing that peaceful refuses: the
+/// piglin stays.
+#[test]
+fn a_piglin_is_not_zombified_in_peaceful() {
+    let mut h = Harness::new("minecraft:piglin", AT);
+    h.world.context().environment.difficulty = 0;
+    let zombified = crate::entity::types::type_id("minecraft:zombified_piglin").unwrap();
+    let converted = h.mob(|cx| {
+        crate::entity::mob::convert::convert_to(
+            cx,
+            zombified,
+            crate::hooks::TransformReason::PiglinZombified,
+        )
+    });
+    assert_eq!(converted, None);
+    assert!(h.world.context_ref().entities.get(h.id).is_some());
+    assert_eq!(count_of(&h.world, "minecraft:zombified_piglin"), 0);
 }

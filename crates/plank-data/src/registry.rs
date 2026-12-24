@@ -268,7 +268,7 @@ pub fn synced_registries(version: crate::GameVersion) -> &'static [Registry] {
     installed_synced_registries(version).unwrap_or_else(|| {
         panic_not_installed(&format!(
             "the synchronized registries of {}",
-            version.name()
+            version.family()
         ))
     })
 }
@@ -284,7 +284,7 @@ pub fn registry_data_tables(
     installed_registry_data(version).unwrap_or_else(|| {
         panic_not_installed(&format!(
             "the synchronized registry data of {}",
-            version.name()
+            version.family()
         ))
     })
 }
@@ -401,7 +401,8 @@ mod tests {
     /// different one, as in the lang tests).
     fn install() {
         for version in crate::game_version::ALL {
-            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let release =
+                plank_mojang::game_version(version.release_name()).expect("a listed release");
             let loaded = plank_mojang::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()

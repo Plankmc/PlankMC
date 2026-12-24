@@ -196,6 +196,11 @@ impl AwayPlayer {
 /// What the rules keep for as long as the level lives (M9 design D37).
 #[derive(Debug)]
 pub struct WorldContext {
+    /// The level's monster spawning flag (the chunk source's `spawnEnemies`): the rules
+    /// `spawn_mobs` and `spawn_monsters` as they were at the last refresh (the level's load, a
+    /// change of its difficulty, a change of `spawn_monsters`), not as they are now. The
+    /// natural monsters and the custom spawners read it.
+    pub spawning_monsters: bool,
     /// The outbox.
     pub events: WorldEvents,
     /// The neighbour updater.
@@ -461,6 +466,7 @@ impl WorldContext {
     pub fn new(max_chained_neighbor_updates: i32, seed: i64) -> Self {
         let mut seeder = LegacyRandom::new(seed);
         Self {
+            spawning_monsters: true,
             events: WorldEvents::new(),
             updater: NeighborUpdater::new(max_chained_neighbor_updates),
             sub_tick: 0,

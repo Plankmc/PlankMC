@@ -1230,9 +1230,9 @@ pub struct DelimitedItem {
     pub item: i32,
     /// Count (above zero).
     pub count: i32,
-    /// Added components, in wire order.
+    /// Added components, in wire order; each type at most once.
     pub added: Vec<DelimitedComponent>,
-    /// Removed component type ids, in wire order.
+    /// Removed component type ids, in wire order; each at most once and none also in `added`.
     pub removed: Vec<i32>,
 }
 
@@ -1312,6 +1312,24 @@ impl Encode for DelimitedStack {
     }
 }
 
+/// How many data component types exist: the larger count of the supported releases.
+fn component_type_count() -> Result<usize, DecodeError> {
+    [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ]
+    .into_iter()
+    .filter_map(|version| {
+        plank_data::registry::static_registry_for(version, "minecraft:data_component_type")
+    })
+    .map(plank_data::registry::Registry::len)
+    .max()
+    .ok_or(DecodeError::InvalidValue {
+        what: "data component type registry",
+        value: 0,
+    })
+}
+
 impl Decode for DelimitedStack {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         let count = VarInt::decode(input)?.0;
@@ -1319,22 +1337,34 @@ impl Decode for DelimitedStack {
             return Ok(Self::Empty);
         }
         let item = VarInt::decode(input)?.0;
-        let added_count = read_length(input)?;
-        let removed_count = read_length(input)?;
-        // Reserve like vanilla's patch map (its initial capacity is the count capped at
-        // 65536): a forged count grows the vectors only as entries actually arrive.
-        let mut added = Vec::with_capacity(added_count.min(65_536));
+        // The official patch is one map keyed by component type, so neither count can
+        // usefully exceed the number of types: both are checked before anything is kept.
+        let types = component_type_count()?;
+        let added_count = read_bounded_count(input, types)?;
+        let removed_count = read_bounded_count(input, types)?;
+        let mut added: Vec<DelimitedComponent> = Vec::with_capacity(added_count);
         for _ in 0..added_count {
             let component_type = VarInt::decode(input)?.0;
             let len = read_length(input)?;
-            added.push(DelimitedComponent {
-                component_type,
-                value: Bytes::copy_from_slice(take(input, len)?),
-            });
+            let value = Bytes::copy_from_slice(take(input, len)?);
+            match added
+                .iter_mut()
+                .find(|component| component.component_type == component_type)
+            {
+                Some(component) => component.value = value,
+                None => added.push(DelimitedComponent {
+                    component_type,
+                    value,
+                }),
+            }
         }
-        let mut removed = Vec::with_capacity(removed_count.min(65_536));
+        let mut removed = Vec::with_capacity(removed_count);
         for _ in 0..removed_count {
-            removed.push(VarInt::decode(input)?.0);
+            let component_type = VarInt::decode(input)?.0;
+            added.retain(|component| component.component_type != component_type);
+            if !removed.contains(&component_type) {
+                removed.push(component_type);
+            }
         }
         Ok(Self::Item(DelimitedItem {
             item,
@@ -1793,9 +1823,13 @@ mod tests {
         fn delimited_and_encoded_stacks_agree(
             item in 0..1700i32,
             count in 1..100i32,
-            values in proptest::collection::vec(arb_component(), 0..4),
-            removed in proptest::collection::vec(3..122i32, 0..4),
+            mut values in proptest::collection::vec(arb_component(), 0..4),
+            removed in proptest::collection::btree_set(3..122i32, 0..4),
         ) {
+            // A decoded stack lists each type once, added or removed.
+            let mut seen = removed.clone();
+            values.retain(|(component_type, _)| seen.insert(*component_type));
+            let removed: Vec<i32> = removed.into_iter().collect();
             let stack = DelimitedStack::Item(DelimitedItem {
                 item,
                 count,
@@ -1834,5 +1868,69 @@ mod tests {
         fn string_roundtrip(s in "\\PC{0,64}") {
             prop_assert_eq!(decode_exact::<String>(&enc(&s)).unwrap(), s);
         }
+    }
+}
+
+#[cfg(test)]
+mod delimited_bounds_tests {
+    use super::*;
+    use crate::decode_exact;
+
+    fn types() -> i32 {
+        let registry = plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_4,
+            "minecraft:data_component_type",
+        )
+        .expect("component types");
+        i32::try_from(registry.len()).expect("count")
+    }
+
+    fn body(added: &[(i32, u8)], removed: &[i32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for value in [1, 1, added.len(), removed.len()] {
+            VarInt(i32::try_from(value).expect("count"))
+                .encode(&mut out)
+                .expect("varint");
+        }
+        for &(component_type, value) in added {
+            VarInt(component_type).encode(&mut out).expect("type");
+            VarInt(1).encode(&mut out).expect("length");
+            out.push(value);
+        }
+        for &component_type in removed {
+            VarInt(component_type).encode(&mut out).expect("removed");
+        }
+        out
+    }
+
+    /// The official patch is a map keyed by component type, so a stack never lists more
+    /// types than exist.
+    #[test]
+    fn a_delimited_stack_lists_at_most_every_component_type_once() {
+        let types = usize::try_from(types()).expect("count");
+        let all: Vec<(i32, u8)> = (0..types).map(|t| (i32::try_from(t).unwrap(), 7)).collect();
+        assert!(decode_exact::<DelimitedStack>(&body(&all, &[])).is_ok());
+        let ids: Vec<i32> = all.iter().map(|&(t, _)| t).collect();
+        assert!(decode_exact::<DelimitedStack>(&body(&[], &ids)).is_ok());
+        let more = vec![(0, 7); types + 1];
+        assert!(decode_exact::<DelimitedStack>(&body(&more, &[])).is_err());
+        assert!(decode_exact::<DelimitedStack>(&body(&[], &vec![0; types + 1])).is_err());
+    }
+
+    /// A type that comes twice keeps one entry, the last one.
+    #[test]
+    fn a_repeated_component_type_keeps_its_last_entry() {
+        let Ok(DelimitedStack::Item(stack)) =
+            decode_exact::<DelimitedStack>(&body(&[(1, 10), (2, 20), (1, 11)], &[3, 2, 3]))
+        else {
+            panic!("a stack");
+        };
+        let added: Vec<(i32, u8)> = stack
+            .added
+            .iter()
+            .map(|c| (c.component_type, c.value[0]))
+            .collect();
+        assert_eq!(added, [(1, 11)]);
+        assert_eq!(stack.removed, [3, 2]);
     }
 }

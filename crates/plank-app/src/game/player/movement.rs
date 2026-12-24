@@ -45,6 +45,7 @@ use tracing::{debug, info, warn};
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
 use super::super::ServerState;
 use super::super::chunks::ChunkManager;
+use super::super::inventory::player_state;
 use super::{Player, chunk_of};
 use crate::ServerSettings;
 
@@ -395,25 +396,9 @@ impl Player {
             self.movement.received_position_this_tick = true;
         }
         // M12 Q3: a player watching the end credits does not move, nor does one whose exit
-        // from the end waits for chunks.
-        if self.won_game || self.awaiting_exit() {
-            return;
-        }
-        // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are
-        // ignored, except that a move of more than one block is teleported back.
-        if self.sleeping.is_some() {
-            let (yaw, pitch) = rot.unwrap_or((self.yaw, self.pitch));
-            if let Some(target) = pos {
-                let (dx, dy, dz) = (
-                    target.x - self.pos.x,
-                    target.y - self.pos.y,
-                    target.z - self.pos.z,
-                );
-                if dx * dx + dy * dy + dz * dz > 1.0 {
-                    let at = self.pos;
-                    self.teleport_to(at, yaw, pitch);
-                }
-            }
+        // from the end waits for chunks. Paper's immobile (dead or sleeping) player does not
+        // either: its packets change neither the position nor the rotation.
+        if self.awaiting_exit() || player_state(self).immobile {
             return;
         }
         if self.movement.tick_count == 0 {
@@ -1039,6 +1024,12 @@ impl Player {
     /// to the last accepted position afterwards (`tickPlayer`): the position stays, but the
     /// move's step sounds (`emit`) are played where the move ended (M10b FX2).
     fn travel_once(&mut self, chunks: &ChunkManager, emit: bool) -> Vec3 {
+        // `Player.tick`: a spectator is not on the ground when its tick starts, and a move
+        // with no physics never puts it there. A passenger's flag is cleared by `ride_tick`.
+        if self.is_spectator() {
+            self.on_ground = false;
+            self.movement.travel_on_ground = None;
+        }
         // `LivingEntity.aiStep` before the travel: a player's lateral motion under 0.003
         // (squared length under 9e-6) and a vertical one under 0.003 become 0 (M10b FX2).
         let body = &mut self.movement.vitals.body;
@@ -1940,7 +1931,8 @@ impl Player {
             ));
             return;
         }
-        if self.movement.awaiting.is_some() || !self.client_loaded() {
+        if self.movement.awaiting.is_some() || !self.client_loaded() || player_state(self).immobile
+        {
             return;
         }
         let Some(ridden) = self.vehicle else {

@@ -357,30 +357,86 @@ fn m11d_dm_mooshroom_brown_flower_stores_its_effect() {
     assert_eq!(stew_effects_of(&h), None);
 }
 
+/// Every block that holds a suspicious effect in the official registrations: the flower
+/// blocks, the wither rose and both eyeblossoms, with the seconds in ticks.
+const FLOWERS: &[(&str, &str, i32)] = &[
+    ("dandelion", "saturation", 7),
+    ("golden_dandelion", "saturation", 7),
+    ("torchflower", "night_vision", 100),
+    ("poppy", "night_vision", 100),
+    ("blue_orchid", "saturation", 7),
+    ("allium", "fire_resistance", 60),
+    ("azure_bluet", "blindness", 220),
+    ("red_tulip", "weakness", 140),
+    ("orange_tulip", "weakness", 140),
+    ("white_tulip", "weakness", 140),
+    ("pink_tulip", "weakness", 140),
+    ("oxeye_daisy", "regeneration", 140),
+    ("cornflower", "jump_boost", 100),
+    ("wither_rose", "wither", 140),
+    ("lily_of_the_valley", "poison", 220),
+    ("open_eyeblossom", "blindness", 220),
+    ("closed_eyeblossom", "nausea", 140),
+];
+
 #[test]
 fn m11d_dm_mooshroom_flower_table_matches_the_vanilla_registrations() {
-    let item = |name: &str| ItemId::from_name(name).unwrap();
-    for (flower, effect_name) in [
-        ("minecraft:dandelion", "minecraft:saturation"),
-        ("minecraft:golden_dandelion", "minecraft:saturation"),
-        ("minecraft:poppy", "minecraft:night_vision"),
-        ("minecraft:blue_orchid", "minecraft:saturation"),
-        ("minecraft:allium", "minecraft:fire_resistance"),
-        ("minecraft:azure_bluet", "minecraft:blindness"),
-        ("minecraft:red_tulip", "minecraft:weakness"),
-        ("minecraft:orange_tulip", "minecraft:weakness"),
-        ("minecraft:white_tulip", "minecraft:weakness"),
-        ("minecraft:pink_tulip", "minecraft:weakness"),
-        ("minecraft:oxeye_daisy", "minecraft:regeneration"),
-        ("minecraft:cornflower", "minecraft:jump_boost"),
-        ("minecraft:lily_of_the_valley", "minecraft:poison"),
-        ("minecraft:torchflower", "minecraft:night_vision"),
-    ] {
-        let found = flower_effect(item(flower)).unwrap_or_else(|| panic!("{flower}"));
-        assert_eq!(found.effect.name(), effect_name, "{flower}");
+    let item = |name: &str| ItemId::from_name(&format!("minecraft:{name}")).unwrap();
+    for &(flower, name, duration) in FLOWERS {
+        assert_eq!(
+            flower_effect(item(flower)),
+            Some(effect(&format!("minecraft:{name}"), duration)),
+            "{flower}"
+        );
     }
-    assert_eq!(flower_effect(item("minecraft:oak_sapling")), None);
-    assert_eq!(flower_effect(item("minecraft:wheat")), None);
+    for other in ["oak_sapling", "wheat", "chorus_flower", "spore_blossom"] {
+        assert_eq!(flower_effect(item(other)), None, "{other}");
+    }
+}
+
+/// The suspicious stew recipes of the official data give each flower the effect that the
+/// mooshroom stores for it.
+#[test]
+fn the_flower_effects_are_the_ones_of_the_stew_recipes() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        let release = plank_mojang::game_version(version.release_name()).unwrap();
+        let recipes = plank_mojang::testing::assets_for(release)
+            .expect("official server jar")
+            .registry_data()
+            .expect("registry data")
+            .recipes;
+        let mut seen = 0;
+        for (id, json) in recipes {
+            let recipe: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let result = &recipe["result"];
+            if result["id"] != "minecraft:suspicious_stew" {
+                continue;
+            }
+            let stored = &result["components"]["minecraft:suspicious_stew_effects"][0];
+            let flower = recipe["ingredients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|ingredient| ingredient.as_str())
+                // The other ingredients are the bowl and the mushrooms (a tag).
+                .find(|name| !name.starts_with('#') && !name.ends_with("mushroom") && *name != "minecraft:bowl")
+                .unwrap();
+            let duration = stored["duration"].as_i64().unwrap_or(160);
+            assert_eq!(
+                flower_effect(ItemId::from_name(flower).unwrap()),
+                Some(effect(
+                    stored["id"].as_str().unwrap(),
+                    i32::try_from(duration).unwrap()
+                )),
+                "{id}"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, FLOWERS.len(), "{version}");
+    }
 }
 
 #[test]
@@ -925,4 +981,24 @@ fn a_cancelled_shear_leaves_the_mooshroom() {
     assert_eq!(hooks.calls_of(HookId::ShearEntity).len(), 1);
     assert!(matches!(mob(&mut h).species, Species::Mooshroom(_)));
     assert_eq!(h.world.context_ref().entities.iter().count(), 1);
+}
+
+/// The shearing's explosion particle is at `getY(0.5)`, half the mooshroom's height.
+#[test]
+fn shear_particle_is_at_half_height() {
+    let mut h = harness();
+    give(&mut h, "minecraft:shears");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let y: Vec<f64> = h
+        .world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::Particles { pos, .. } => Some(pos[1]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(y, vec![64.0 + f64::from(1.4_f32) * 0.5]);
 }

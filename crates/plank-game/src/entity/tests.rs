@@ -1287,3 +1287,51 @@ fn explosions_push_them_without_harm() {
         assert!(record.base.needs_sync, "{name}");
     }
 }
+
+/// `getDimensionChangingDelay`, as a portal restarts the cooldown with it: a projectile 2, a
+/// vehicle 10 whoever sits in it, any other entity 10 while its first passenger is a player,
+/// else 300.
+#[test]
+fn a_portal_restarts_the_cooldown_of_each_kind_and_rider() {
+    enum Rider {
+        Nobody,
+        Player,
+        Pig,
+    }
+    for (name, rider, delay) in [
+        ("minecraft:oak_boat", Rider::Nobody, 10),
+        ("minecraft:minecart", Rider::Pig, 10),
+        ("minecraft:horse", Rider::Player, 10),
+        ("minecraft:horse", Rider::Pig, 300),
+        ("minecraft:zombie", Rider::Nobody, 300),
+        ("minecraft:arrow", Rider::Nobody, 2),
+    ] {
+        let mut world = MemoryWorld::new();
+        let portal = default_state("minecraft:nether_portal").unwrap();
+        for x in -1..=1 {
+            for y in 62..=67 {
+                for z in -1..=1 {
+                    world.put(BlockPos::new(x, y, z), portal);
+                }
+            }
+        }
+        let cooling = Compound::new().with("PortalCooldown", 5);
+        let id = add_stored(&mut world, name, at(0.5, 64.0, 0.5), &cooling);
+        match rider {
+            Rider::Nobody => {}
+            Rider::Player => {
+                let facts = crate::world::PlayerFacts::standing(100_000, at(0.5, 65.0, 0.5));
+                world.add_player(facts);
+                let entity = world.context().entities.get_mut(id).unwrap();
+                entity.base.passenger_ids.push(100_000);
+            }
+            Rider::Pig => {
+                let pig = world.add_mob("minecraft:pig", at(0.5, 64.0, 0.5));
+                assert!(crate::entity::mount::mount(&mut world, pig, id), "{name}");
+            }
+        }
+        world.step(1);
+        let base = &world.context_ref().entities.get(id).unwrap().base;
+        assert_eq!(base.portal_cooldown, delay - 1, "{name}");
+    }
+}

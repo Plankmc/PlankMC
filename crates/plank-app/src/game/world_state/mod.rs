@@ -116,6 +116,10 @@ impl ServerState {
     ) {
         // The block rules read the change at once, also through views that do not refresh it.
         self.refresh_rules();
+        // The rules are the server's, so every level recomputes its flag.
+        if rule.name == "spawn_monsters" {
+            self.update_mob_spawning_flags();
+        }
         match (rule.name, value) {
             ("reduced_debug_info", RuleValue::Bool(on)) => {
                 let event = if on {
@@ -268,8 +272,24 @@ impl ServerState {
         else {
             return false;
         };
+        // The difficulty is the level's (Paper), and so is the flag it refreshes.
+        self.block_changes.context.spawning_monsters = self.spawning_monsters_by_the_rules();
         broadcast(&mut self.players, &packet);
         true
+    }
+
+    /// `ServerLevel.isSpawningMonsters`: both spawning rules, as they are now.
+    fn spawning_monsters_by_the_rules(&self) -> bool {
+        self.game_rule_bool("spawn_mobs") && self.game_rule_bool("spawn_monsters")
+    }
+
+    /// `MinecraftServer.updateMobSpawningFlags`: stores the answer of the moment in every
+    /// level, which keeps it until the next refresh.
+    pub(crate) fn update_mob_spawning_flags(&mut self) {
+        let spawning = self.spawning_monsters_by_the_rules();
+        for changes in self.all_block_changes_mut() {
+            changes.context.spawning_monsters = spawning;
+        }
     }
 
     /// `MinecraftServer.setDifficultyLocked`: every level takes the lock, and every player

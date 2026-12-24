@@ -276,6 +276,38 @@ impl ServerState {
         self.sync_experience(connection);
     }
 
+    /// The first position of a player without a stored one when the walk has a single column
+    /// (`respawn_radius` 0, once its chunk is loaded): the column's surface when a player
+    /// fits there, else the height fix-up from the spawn block. A spawn block inside terrain
+    /// or in the air thus does not place the player there.
+    pub(in crate::game) fn stand_new_player_on_surface(
+        &mut self,
+        spawn: &mut super::super::player_data::PlayerSpawn,
+    ) {
+        if !spawn.search_spawn || self.spawn_walk() != SpawnWalk::Walk {
+            return;
+        }
+        let suggestion = self.world.level_state.spawn().pos;
+        let raw_radius = self
+            .world
+            .level_state
+            .rules()
+            .get_int("respawn_radius")
+            .unwrap_or(10);
+        let found = self.in_level(spawn.level, true, |state| {
+            let border = state.world.border();
+            let radius = spawn_radius_for_border(
+                raw_radius,
+                border.distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
+            );
+            let world = state.level_blocks();
+            (radius == 0).then(|| world_spawn_position(&world, suggestion, 0, |_| 0))
+        });
+        if let Some(Some(pos)) = found {
+            spawn.pos = pos;
+        }
+    }
+
     /// `PrepareSpawnTask`'s first position for a player without a stored one
     /// (`PlayerSpawnFinder.findSpawn` with Paper's MC-302446 change): the first candidate of
     /// the coprime walk over the `(2r + 1)²` columns around the world spawn (`r` is

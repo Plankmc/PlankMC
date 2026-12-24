@@ -205,7 +205,7 @@ mod corpus {
             "packet corpus: {} {} packets in {}; {} packets dropped, {} about entries the version \
              does not have",
             corpus.packets,
-            version.name(),
+            version.family(),
             path.display(),
             corpus.dropped.values().sum::<usize>(),
             corpus.absent

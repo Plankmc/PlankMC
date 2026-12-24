@@ -965,7 +965,8 @@ mod tests {
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             assert!(write(Some(5023)).is_some());
             assert!(write(Some(5136)).is_some());
-            assert!(write(Some(5137)).is_none());
+            assert!(write(Some(5141)).is_some());
+            assert!(write(Some(5142)).is_none());
         });
     }
 

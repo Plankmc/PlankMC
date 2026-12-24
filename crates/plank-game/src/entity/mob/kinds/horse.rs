@@ -343,25 +343,14 @@ pub fn convert_legacy_equipment(mob: &mut Mob, nbt: &Compound) {
     }
 }
 
-/// `Animal.checkAnimalSpawnRules`: the block below is in `#minecraft:animals_spawnable_on`
-/// and the position is bright enough (a trial spawner ignores the light).
+/// `Animal.checkAnimalSpawnRules`, the rule of the horse, donkey and mule: a spawner gets no
+/// waiver of the ground.
 pub fn check_spawn_rules(
     world: &dyn crate::world::BlockWorld,
     reason: crate::hooks::SpawnReason,
     pos: plank_types::BlockPos,
 ) -> bool {
-    let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    let spawner = matches!(
-        reason,
-        crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
-    );
-    let ground = crate::blocks::families::state::in_tag(
-        world.state(below),
-        "minecraft:animals_spawnable_on",
-    );
-    let light = matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
-        || crate::world::light::raw_brightness(world, pos, 0) > 8;
-    (spawner || ground) && light
+    crate::entity::mob::placement::animal_rule(world, reason, pos)
 }
 
 /// `Horse.mobInteract` (the donkey and mule reach it through `AbstractChestedHorse`'s copy,

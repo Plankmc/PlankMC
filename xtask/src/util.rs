@@ -126,3 +126,21 @@ pub fn write_if_changed(path: &Path, contents: &str) -> Result<bool> {
     fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
     Ok(true)
 }
+
+/// The family key of a Minecraft version name: the folder `data/<family>/` and the per-family
+/// tables. `26.4.1` belongs to the `26.4` family; any other name is its own family.
+pub fn family_of(version: &str) -> &str {
+    match version {
+        "26.4.1" => "26.4",
+        other => other,
+    }
+}
+
+/// The release id of a Minecraft version name: the id the Mojang manifest and the official
+/// server jar use. The `26.4` family is served by the `26.4.1` release.
+pub fn release_of(version: &str) -> &str {
+    match version {
+        "26.4" => "26.4.1",
+        other => other,
+    }
+}

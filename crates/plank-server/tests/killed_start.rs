@@ -38,7 +38,7 @@ fn server_dir(version: plank_data::GameVersion) -> tempfile::TempDir {
 /// Copies the test host's verified official server jar into the server folder's `cache/`.
 fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
     let cache = plank_mojang::testing::cache_dir();
-    let version = plank_mojang::version::game_version(version.name()).unwrap();
+    let version = plank_mojang::version::game_version(version.release_name()).unwrap();
     plank_mojang::cache::Assets::ensure(version, &cache).expect("official server jar");
     let target = into.join("cache");
     fs::create_dir_all(&target).unwrap();
@@ -61,7 +61,7 @@ struct Server {
 impl Server {
     fn start(dir: &Path, version: plank_data::GameVersion) -> Self {
         let mut child = Command::new(BIN)
-            .args(["--nogui", "--game-version", version.name(), "--dir"])
+            .args(["--nogui", "--game-version", version.family(), "--dir"])
             .arg(dir)
             .current_dir(dir)
             .stdin(Stdio::piped())

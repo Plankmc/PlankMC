@@ -977,6 +977,64 @@ fn projectiles_and_clouds_are_victims() {
     assert_eq!(projectile(&world, other).common.owner, Some(42));
 }
 
+/// The victim list holds only entities that are alive (`Entity::isAlive`: not removed, and a
+/// living entity's health above 0): a corpse is neither pushed nor hurt, while the mob the
+/// blast itself kills was alive when listed and is pushed.
+#[test]
+fn a_dead_mob_or_stand_is_no_explosion_victim() {
+    let at = Vec3::new(C.x + 1.5, C.y, C.z);
+    let mut world = seeded(3);
+    let id = world.add_mob("minecraft:zombie", at);
+    let health = |world: &mut MemoryWorld, value: f32| match &mut world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .kind
+    {
+        EntityKind::Mob(mob) => mob.living.health = value,
+        _ => panic!("not a mob"),
+    };
+    health(&mut world, 1.0);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert_ne!(
+        stored_motion(&world, id),
+        Vec3::ZERO,
+        "the killing blast pushes"
+    );
+    let base = &mut world.context().entities.get_mut(id).unwrap().base;
+    base.motion = Vec3::ZERO;
+    base.sync_velocity = false;
+    explode(&mut world, wind(C));
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert_eq!(stored_motion(&world, id), Vec3::ZERO);
+
+    let stand = |health: f32| {
+        let mut world = seeded(3);
+        let type_id = crate::entity::types::type_id("minecraft:armor_stand").unwrap();
+        let info = crate::entity::types::info(type_id).unwrap();
+        let id = world.context().entity_ids.next();
+        let base = crate::entity::EntityBase::new(id, 8, type_id, at, info.width, info.height);
+        let entity = crate::entity::Entity {
+            base,
+            kind: EntityKind::Static(crate::entity::static_entity::StaticEntity {
+                raw: plank_nbt::Compound::new()
+                    .with("id", "minecraft:armor_stand")
+                    .with("Health", health),
+            }),
+        };
+        crate::entity::add_fresh_entity(&mut world, entity);
+        explode(&mut world, params(C, 4.0, BlockInteraction::Destroy));
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(|e| e.base.is_alive())
+    };
+    assert!(!stand(20.0), "a living stand is broken");
+    assert!(stand(0.0), "a stand without health is left alone");
+}
+
 /// `ShulkerBullet.hurtServer` through `ServerExplosion.hurtEntities`: a damaging blast
 /// destroys the bullet with its hurt sound instead of only marking its velocity for a sync.
 #[test]

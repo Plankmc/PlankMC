@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use plank_game::interaction::dig::{DigAction, DigOutcome, DigReply, DigState};
+use plank_game::interaction::dig::{DigAction, DigOutcome, DigReply, DigState, TickWork};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{BlockChangedAck, BlockUpdate, SystemChat};
 use plank_protocol::types::VarInt;
@@ -13,8 +13,8 @@ use tracing::debug;
 
 use super::super::ServerState;
 use super::super::broadcast::block_entity_packet;
-use super::blocks;
 use super::limits::check_sequence;
+use super::{crack_blocks, dig_blocks};
 
 impl ServerState {
     /// One digging packet: Paper's `handlePlayerAction` for actions 0–3.
@@ -38,22 +38,14 @@ impl ServerState {
         let Some(digger) = self.digger_of(connection, &main_hand) else {
             return;
         };
-        let game_time = self.game_time();
         let mut dig = self
             .interaction
             .digs
             .remove(&connection)
             .unwrap_or_else(|| DigState::new(now_tick));
         let outcome = {
-            let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
-            dig.handle(
-                &mut view,
-                &mut self.interaction.random,
-                &digger,
-                action,
-                pos,
-                face,
-            )
+            let (mut view, random) = dig_blocks(self);
+            dig.handle(&mut view, random, &digger, action, pos, face)
         };
         self.interaction.digs.insert(connection, dig);
         self.apply_debug_stick(
@@ -79,6 +71,15 @@ impl ServerState {
 
     /// One player's digging tick.
     pub(super) fn tick_dig(&mut self, connection: ConnectionId, now_tick: i32) {
+        let Some(state) = self.interaction.digs.get_mut(&connection) else {
+            return;
+        };
+        let work = state.tick_work();
+        // Most players who ever dug are idle: their tick reads no world.
+        if work == TickWork::Idle {
+            state.tick_idle(now_tick);
+            return;
+        }
         let Some(mut dig) = self.interaction.digs.remove(&connection) else {
             return;
         };
@@ -86,10 +87,13 @@ impl ServerState {
         let Some(digger) = self.digger_of(connection, &main_hand) else {
             return;
         };
-        let game_time = self.game_time();
         let outcome = {
-            let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
-            dig.tick(&mut view, &mut self.interaction.random, &digger, now_tick)
+            let (mut view, random) = if work == TickWork::Delayed {
+                dig_blocks(self)
+            } else {
+                crack_blocks(self)
+            };
+            dig.tick(&mut view, random, &digger, now_tick)
         };
         self.interaction.digs.insert(connection, dig);
         self.apply_debug_stick(
