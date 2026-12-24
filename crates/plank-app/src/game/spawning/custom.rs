@@ -1,6 +1,7 @@
 //! The level's custom spawners (M11c1 design 3.7): `ServerLevel.tickCustomSpawners`, ticked once
 //! per level tick after the chunk pass, in the overworld only, while `spawn_mobs` is on, with
-//! the "spawn enemies" flag (the difficulty is not peaceful and `spawn_monsters` is on).
+//! the "spawn enemies" flag the level stored at its last refresh
+//! ([`plank_game::world::WorldContext::spawning_monsters`]).
 //!
 //! Vanilla's order is kept ([`ORDER`]): the phantom, patrol, cat, village siege and wandering
 //! trader spawners, the list `MinecraftServer.createLevels` builds for the overworld. The cat,

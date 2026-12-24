@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave, SideFiles, StoredAbilities,
@@ -326,11 +327,12 @@ fn accept(root: Compound, file: &PlayerFile, request: &PlayerLoadRequest) -> Pla
         Gate::Refuse { found } => {
             warn!(
                 "Player data of {} ({}) in {} has DataVersion {}; it is ignored this session and \
-                 will not be overwritten. Log in once on Paper 26.3 to upgrade it",
+                 will not be overwritten. {}",
                 request.name,
                 request.uuid,
                 file.path.display(),
-                found.map_or_else(|| "none".to_owned(), |v| v.to_string())
+                found.map_or_else(|| "none".to_owned(), |v| v.to_string()),
+                refused_advice(plank_data::game_data::current(), found, &file.path)
             );
             PlayerLoadResult::Refused {
                 data_version: found,
@@ -348,6 +350,32 @@ fn accept(root: Compound, file: &PlayerFile, request: &PlayerLoadRequest) -> Pla
             }))
         }
     }
+}
+
+/// What the operator can do about the player file at `path`, which the gate refused.
+///
+/// In 26.4 mode a 26.3 `.dat` file is what the start-up survey looks for, so the upgraded
+/// copy can be had by asking for a new survey (the survey does not count a `.dat_old`).
+fn refused_advice(version: GameVersion, found: Option<i32>, path: &Path) -> String {
+    if found.is_some_and(|found| found > gate::ceiling_for(version)) {
+        return "It was saved by a newer Minecraft version, and this server never downgrades"
+            .to_owned();
+    }
+    let mut advice = format!(
+        "Log in once on Paper {} to upgrade it",
+        version.release_name()
+    );
+    let surveyed = version == GameVersion::V26_4
+        && found.and_then(crate::upgrade::source_version) == Some(GameVersion::V26_3)
+        && path.extension().is_some_and(|extension| extension == "dat");
+    if surveyed {
+        advice = format!(
+            "{advice}, or stop the server, delete {} in the world folder and start it again to \
+             be offered an upgraded copy of the world",
+            crate::upgrade::RECORDS_MARKER
+        );
+    }
+    advice
 }
 
 /// Copies a damaged file aside (vanilla `PlayerDataStorage.backup`). `Err` carries the
@@ -628,6 +656,26 @@ mod tests {
     use plank_ports::{LevelId, PlayerFields, PlayerItems};
 
     use super::*;
+
+    #[test]
+    fn refused_advice_names_the_survey_only_where_it_finds_the_file() {
+        let data = Path::new("players/data/a.dat");
+        let old = Path::new("players/data/a.dat_old");
+        let advice = |version, found, path| refused_advice(version, found, path);
+        let text = advice(GameVersion::V26_4, Some(5023), data);
+        assert!(text.contains(".plank-records"), "{text}");
+        assert!(text.contains("Paper 26.4.1"), "{text}");
+        for text in [
+            advice(GameVersion::V26_4, Some(5023), old),
+            advice(GameVersion::V26_4, Some(4903), data),
+            advice(GameVersion::V26_4, None, data),
+            advice(GameVersion::V26_3, Some(4903), data),
+        ] {
+            assert!(!text.contains(".plank-records"), "{text}");
+        }
+        let newer = advice(GameVersion::V26_3, Some(5141), data);
+        assert!(newer.contains("newer"), "{newer}");
+    }
 
     const OVERWORLD: &str = "minecraft:overworld";
 

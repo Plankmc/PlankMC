@@ -41,6 +41,7 @@ use super::hurting::{
 use super::motion::{WIND_CHARGE_INERTIA, add, scale};
 use super::{ProjectileKind, owner};
 use crate::entity::players::PlayerPort;
+use crate::entity::static_entity::end_crystal;
 use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
@@ -104,8 +105,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     on_hit(world, players, id, &found, breeze);
 }
 
-/// `AbstractWindCharge.canHitEntity`'s own refusals: other wind charges and end crystals (no
-/// end crystal is simulated in M10b).
+/// `AbstractWindCharge.canHitEntity`'s own refusals: other wind charges and end crystals.
 fn refuses(world: &dyn BlockWorld, target: EntityRef) -> bool {
     let EntityRef::Stored(id) = target else {
         return false;
@@ -114,7 +114,11 @@ fn refuses(world: &dyn BlockWorld, target: EntityRef) -> bool {
         Some(EntityKind::Projectile(projectile)) => {
             matches!(projectile.kind, ProjectileKind::WindCharge(_))
         }
-        _ => false,
+        _ => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(end_crystal::is_end_crystal),
     }
 }
 

@@ -1024,6 +1024,12 @@ impl Player {
     /// to the last accepted position afterwards (`tickPlayer`): the position stays, but the
     /// move's step sounds (`emit`) are played where the move ended (M10b FX2).
     fn travel_once(&mut self, chunks: &ChunkManager, emit: bool) -> Vec3 {
+        // `Player.tick`: a spectator is not on the ground when its tick starts, and a move
+        // with no physics never puts it there. A passenger's flag is cleared by `ride_tick`.
+        if self.is_spectator() {
+            self.on_ground = false;
+            self.movement.travel_on_ground = None;
+        }
         // `LivingEntity.aiStep` before the travel: a player's lateral motion under 0.003
         // (squared length under 9e-6) and a vertical one under 0.003 become 0 (M10b FX2).
         let body = &mut self.movement.vitals.body;

@@ -188,6 +188,11 @@ pub fn convert_to_gated(
     let from_uuid = cx.base().uuid;
     let from_team = captured_team(cx.world, from_uuid);
     let pos = cx.base().pos;
+    // `Mob.convertTo`: `create` answers nothing for a type peaceful refuses, and the old mob
+    // stays.
+    if spawn::refused_in_peaceful(cx.world.as_dyn(), to_type) {
+        return None;
+    }
     let mut converted = spawn::create(cx.world, to_type, pos);
     let simulated = Species::for_type(to_type).has_runtime_codec();
     if !simulated {

@@ -102,10 +102,14 @@ fn main() -> Result<ExitCode> {
 
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
-    if let Err(e) = world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
-        error!("{e:#}");
-        return Err(e);
-    }
+    let records_marker =
+        match world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
+            Ok(world) => world,
+            Err(e) => {
+                error!("{e:#}");
+                return Err(e);
+            }
+        };
 
     // The stop handlers are installed before the world is opened, so Ctrl-C or `stop` during
     // pregeneration cancels it (R83) instead of being lost. A stop request sent while
@@ -151,6 +155,10 @@ fn main() -> Result<ExitCode> {
     info!("Stopping the server ({reason})");
     // Returns once the game loop ended and storage wrote everything.
     server.shutdown();
+    // The stop saved `level.dat`: what the guard found about the records still holds.
+    if let Some(world) = records_marker {
+        world_copy::refresh_records_marker(&world);
+    }
     if failed.load(Ordering::SeqCst) {
         error!("The server stopped after an internal error");
         return Ok(ExitCode::FAILURE);

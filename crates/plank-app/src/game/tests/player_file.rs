@@ -527,3 +527,69 @@ fn a_held_stack_alone_writes_an_empty_equipment() {
         Some(&Compound::new())
     );
 }
+
+/// The ground flag of a player who never sent a move is what the server's own travel found
+/// (`Entity.move` writes the same `onGround` a client's move does), for a command's data and
+/// for the save.
+#[test]
+fn a_still_player_on_a_floor_is_on_the_ground() {
+    let (mut state, storage, rx) = state(2);
+    join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
+    // The player's chunks arrive before the floor can be placed.
+    for _ in 0..5 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    console(&mut state, "fill 99 69 -32 102 69 -29 minecraft:stone");
+    // The stored player of the test stands on the ground already: clear the flag, so that
+    // only the server's travel can set it.
+    state.players.get_mut(&1).unwrap().ride_tick();
+    assert!(!state.players[&1].on_ground());
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    console(
+        &mut state,
+        "execute as @a[nbt={OnGround:1b}] run tag @s add grounded",
+    );
+    assert_eq!(state.players[&1].tags(), ["grounded"]);
+    assert_eq!(saved(&state, 1, "Alex").boolean("OnGround"), Some(true));
+}
+
+/// `Player.tick` clears the ground flag of a spectator at the start of every tick, and a
+/// travel with no physics never sets it again, so what the travel found before the change of
+/// game mode does not stay.
+#[test]
+fn a_spectator_over_a_floor_is_not_on_the_ground() {
+    let (mut state, storage, rx) = state(2);
+    join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
+    for _ in 0..5 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    console(&mut state, "fill 99 69 -32 102 69 -29 minecraft:stone");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    assert!(state.players[&1].facts_on_ground());
+
+    console(&mut state, "gamemode spectator Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    console(
+        &mut state,
+        "execute as @a[nbt={OnGround:1b}] run tag @s add grounded",
+    );
+    assert!(!state.players[&1].facts_on_ground());
+    assert!(state.players[&1].tags().is_empty());
+    assert_eq!(saved(&state, 1, "Alex").boolean("OnGround"), Some(false));
+
+    console(&mut state, "gamemode survival Alex");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    assert!(state.players[&1].facts_on_ground());
+}

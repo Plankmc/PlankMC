@@ -843,9 +843,8 @@ impl Player {
         self.ticket_chunk
     }
 
-    /// Whether the player's data may be saved (inspected by tests; saving goes through
+    /// Whether the player's data may be saved (saving goes through
     /// [`Player::save_request`]).
-    #[cfg(test)]
     pub fn persistence(&self) -> PlayerPersistence {
         self.persistence
     }
@@ -943,7 +942,9 @@ impl Player {
                     self.movement.vitals.body.motion.z,
                 ],
                 fall_distance: self.living.fall_distance,
-                on_ground: self.on_ground,
+                // `Entity.onGround`: a client's move and the server's travel write the
+                // same flag.
+                on_ground: self.facts_on_ground(),
                 game_type: i32::from(self.game_mode.id()),
                 previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),
                 abilities: self.abilities,

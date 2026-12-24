@@ -729,11 +729,14 @@ fn move_facts(no_gravity: bool) -> MoveFacts {
 pub fn tick(cx: &mut VehicleCtx<'_>) {
     status_step(cx);
     if riding::controlling_player(cx.world, &*cx.players, cx.id).is_some() {
-        // `Entity.baseTick`'s fluid interaction still runs (in `super.tick()`).
-        crate::entity::physics::fluid::update_fluid_state(
+        // `Entity.baseTick`'s fluid interaction and fire still run (in `super.tick()`).
+        let heights = crate::entity::physics::fluid::update_fluid_state(
             cx.world,
             crate::entity::EntityRef::Stored(cx.id),
         );
+        if !base_tick(cx.world, cx.id, heights.in_lava) {
+            return;
+        }
         if let Some(base) = cx
             .world
             .context()
@@ -768,7 +771,9 @@ pub fn tick(cx: &mut VehicleCtx<'_>) {
         }
     } else {
         read_rider_input(cx);
-        fluid_and_float(cx);
+        if !fluid_base_tick_and_float(cx) {
+            return;
+        }
         control_boat(cx.world, cx.id);
         move_step(cx);
     }
@@ -823,9 +828,9 @@ fn read_rider_input(cx: &mut VehicleCtx<'_>) {
     }
 }
 
-/// `AbstractBoat.tick`'s fluid interaction and float: the paddles cleared without a player
+/// `AbstractBoat.tick`'s fluid interaction, base tick and float: the paddles cleared without a player
 /// first passenger, the water push, then [`float_boat`].
-pub(crate) fn fluid_and_float(cx: &mut VehicleCtx<'_>) {
+pub(crate) fn fluid_base_tick_and_float(cx: &mut VehicleCtx<'_>) -> bool {
     let id = cx.id;
     let player_controls = riding::controlling_player(cx.world, &*cx.players, id).is_some();
     if !player_controls {
@@ -839,12 +844,32 @@ pub(crate) fn fluid_and_float(cx: &mut VehicleCtx<'_>) {
             entity.base.needs_sync = true;
         }
     }
-    // `Entity.baseTick`'s fluid interaction: the water push, "in water" and the fall reset.
-    crate::entity::physics::fluid::update_fluid_state(
+    // `Entity.baseTick`'s fluid interaction: the water push, "in water" and the fall reset;
+    // then the rest of it.
+    let heights = crate::entity::physics::fluid::update_fluid_state(
         cx.world,
         crate::entity::EntityRef::Stored(id),
     );
+    if !base_tick(cx.world, id, heights.in_lava) {
+        return false;
+    }
     float_boat(cx.world, id, player_controls);
+    true
+}
+
+/// The rest of `Entity.baseTick` for a boat (`AbstractBoat.tick` calls `super.tick`; a
+/// minecart does not): fire damage and fire ticks, the void, the on-fire flag. Whether the
+/// boat is still there.
+fn base_tick(world: &mut dyn BlockWorld, id: i32, in_lava: bool) -> bool {
+    inside::base_tick_stored(world, id, in_lava);
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return false;
+    };
+    let burning = entity.base.remaining_fire_ticks > 0 || super::tick::shows_fire(&entity.base);
+    if burning && let crate::entity::EntityKind::Vehicle(vehicle) = &mut entity.kind {
+        vehicle.wobbled = true;
+    }
+    true
 }
 
 /// `AbstractBoat.tick`'s `move(MoverType.SELF, motion)` and the block contact pass.

@@ -143,6 +143,7 @@ pub(crate) fn load_live(
     mob.mob.body.body_yaw = yaw;
     mob.mob.body.old_body_yaw = yaw;
     load(mob, stored, type_id, e);
+    super::kinds::wolf::after_load(mob);
     // Paper reads a sleeping position only within 16 blocks of the loaded position. The bed
     // is checked by the first tick, or at once by a later load
     // ([`crate::entity::nbt::load_into`]).

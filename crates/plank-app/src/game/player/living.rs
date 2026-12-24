@@ -1145,8 +1145,6 @@ impl ServerState {
             let report = tick::player_tick(state, body, ctx, &input);
             // M10b (B29): the impulse grace. The Riptide spin runs after the server travel.
             state.impulse.tick();
-            // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
-            plank_game::combat::mace::explode_pending(state, ctx);
             report
         });
         let Some((report, events)) = outcome else {

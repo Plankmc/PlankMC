@@ -924,6 +924,22 @@ fn kicked_with(recorder: &Recorder, reason: TextComponent) -> bool {
         && messages[messages.len() - 1] == Outbound::Close
 }
 
+/// Whether the recorder holds a system message with exactly `text`.
+fn was_told(recorder: &Recorder, text: &str) -> bool {
+    let expected = Bytes::from(
+        encode_packet(&play::SystemChat {
+            content: TextComponent::text(text),
+            overlay: false,
+        })
+        .unwrap(),
+    );
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .contains(&Outbound::Packet(expected))
+}
+
 fn uuid_of(name: &str) -> Uuid {
     GameProfile::offline(name).id
 }
@@ -1770,11 +1786,16 @@ fn a_refused_file_is_never_saved() {
             side_files: SideFiles::default(),
         },
     );
-    join(&mut state, &storage, &rx, 1, "Alex");
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
     join(&mut state, &storage, &rx, 2, "Steve");
     assert_eq!(
         state.players[&1].persistence(),
         player_data::PlayerPersistence::ReadOnly
+    );
+    // The player is told: they are not silently a new character.
+    assert!(
+        was_told(&alex, super::DATA_REFUSED_MESSAGE),
+        "a refused file is announced to its player"
     );
     // Rolling saves skip them, the quit path skips them, and so does the shutdown.
     for _ in 0..12 {

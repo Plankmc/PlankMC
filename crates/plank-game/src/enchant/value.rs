@@ -6,9 +6,11 @@
 //! ([`JavaRandom`]) and, through [`SourceRandom`], by any loot [`RandomSource`] (the level
 //! random Unbreaking draws from).
 
+use std::cell::RefCell;
+
 use serde_json::{Map, Value};
 
-use crate::loot::random::RandomSource;
+use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::util::java_random::JavaRandom;
 
 /// A decoding failure, with the path of the offending element.
@@ -66,6 +68,25 @@ impl EffectRandom for SourceRandom<'_> {
 
     fn next_int_bounded(&mut self, bound: i32) -> i32 {
         self.0.next_int_bounded(bound)
+    }
+}
+
+/// The level random of an enchantment run whose effects draw from it too (Unbreaking on the
+/// wear of a Thorns piece): the requirements draw through this, and each effect is applied
+/// with the stream moved to its user and back.
+pub struct SharedRandom<'a>(pub &'a RefCell<LegacyRandom>);
+
+impl EffectRandom for SharedRandom<'_> {
+    fn next_float(&mut self) -> f32 {
+        self.0.borrow_mut().next_float()
+    }
+
+    fn next_double(&mut self) -> f64 {
+        self.0.borrow_mut().next_double()
+    }
+
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        self.0.borrow_mut().next_int_bounded(bound)
     }
 }
 

@@ -149,11 +149,31 @@ fn damage_formula_cases() {
     assert_eq!(source.kind, "minecraft:player_attack");
     assert_eq!(source.direct, Some(EntityRef::Player(1)));
     assert_eq!(source.causing, Some(EntityRef::Player(1)));
-    // D38: static and non-living targets do nothing.
+    // A target that is not living is hurt and takes the post-attack effects and the
+    // exhaustion, but costs the weapon no durability (`postHurtEnemy` is for the living).
     let mut target = victim();
     target.target = EntityRef::Stored(9);
     target.living = false;
-    assert!(attack(&attacker(), &target, &mut JavaRandom::new(1)).is_empty());
+    let effects = attack(&attacker(), &target, &mut JavaRandom::new(1));
+    assert!(matches!(
+        effects
+            .iter()
+            .find(|e| matches!(e, AttackEffect::Hurt { .. })),
+        Some(AttackEffect::Hurt {
+            target: EntityRef::Stored(9),
+            ..
+        })
+    ));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, AttackEffect::PostAttack { .. }))
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, AttackEffect::WeaponDamage { .. }))
+    );
     // M11a: a living stored target (a mob) is hurt like a player.
     target.living = true;
     let effects = attack(&attacker(), &target, &mut JavaRandom::new(1));

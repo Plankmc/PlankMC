@@ -27,7 +27,7 @@ use crate::blocks::families::state::get_bool;
 use crate::entity::physics::inside;
 use crate::entity::physics::movement::{MoveFacts, MovementEmissionFacts, MoverType, move_with};
 use crate::entity::physics::support;
-use crate::entity::{EntityBase, EntityKind, EntityRef};
+use crate::entity::{EntityBase, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::fluids::state::fluid_at;
 use crate::rail::state::{RailShape, shape};
 use crate::world::{BlockWorld, relative};
@@ -71,6 +71,11 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
         world.context_ref().entities.get(id).map(|e| &e.kind),
         Some(EntityKind::Vehicle(_))
     ) {
+        return;
+    }
+    // `AbstractMinecart.tick`: `checkBelowWorld` discards a cart that fell out of the level.
+    if position(world, id).y < f64::from(world.min_y() - 64) {
+        remove_entity(world, id, RemovalReason::Discarded);
         return;
     }
     // Gravity first, then the rail cell under the cart decides how it travels: along
@@ -523,6 +528,7 @@ pub fn spawn(
         kind: super::record::VehicleKind::Minecart(kind),
         damage: 0.0,
         hurt_time: 0,
+        wobbled: false,
         hurt_dir: 1,
         data: super::record::VehicleData::Minecart(data),
         leash: None,
@@ -1109,6 +1115,7 @@ fn set_hurt_time(world: &mut dyn BlockWorld, id: i32, time: i32) {
         && let EntityKind::Vehicle(vehicle) = &mut entity.kind
     {
         vehicle.hurt_time = time;
+        vehicle.wobbled = true;
     }
 }
 

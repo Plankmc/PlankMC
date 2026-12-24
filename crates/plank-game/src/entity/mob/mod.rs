@@ -34,6 +34,8 @@ pub mod inventory;
 pub mod kinds;
 pub mod leash;
 pub mod living;
+#[cfg(test)]
+mod look_override_tests;
 pub mod natural;
 pub mod nbt;
 pub mod pickup;
@@ -155,17 +157,7 @@ impl Mob {
         // `Mob.getSoundSource`: every `Enemy` is hostile, the ones that are not `Monster`s
         // too (the hoglin, the cubes, the ghast, the phantom and the shulker); the ender
         // dragon overrides it to hostile as well.
-        if self.species.is_monster()
-            || matches!(
-                self.species,
-                Species::Hoglin(_)
-                    | Species::MagmaCube(_)
-                    | Species::Ghast(_)
-                    | Species::Phantom(_)
-                    | Species::Shulker(_)
-                    | Species::EnderDragon(_)
-            )
-        {
+        if self.species.is_enemy() {
             SoundSource::Hostile
         } else {
             SoundSource::Neutral

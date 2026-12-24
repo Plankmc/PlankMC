@@ -377,9 +377,28 @@ pub fn random_tick(
     {
         mob.mob.aware = false;
     }
-    // `entity.setPortalCooldown()`: a mob's dimension changing delay.
-    entity.base.portal_cooldown = process::dimension_changing_delay(false);
+    restart_spawn_cooldown(world, &mut entity);
     crate::entity::mob::spawn::add_mob(world, entity, crate::hooks::SpawnReason::NetherPortal);
+}
+
+/// `NetherPortalBlock.randomTick`: `setPortalCooldown()` of the spawned piglin and of the
+/// vehicle it came with (a jockey's chicken).
+fn restart_spawn_cooldown(world: &mut dyn BlockWorld, piglin: &mut crate::entity::Entity) {
+    piglin.base.portal_cooldown = process::dimension_changing_delay(world.as_dyn(), piglin);
+    let Some(vehicle) = piglin.base.vehicle else {
+        return;
+    };
+    let Some(delay) = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|entity| process::dimension_changing_delay(world.as_dyn(), entity))
+    else {
+        return;
+    };
+    if let Some(entity) = world.context().entities.get_mut(vehicle) {
+        entity.base.portal_cooldown = delay;
+    }
 }
 
 /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`: a non-spectator player whose horizontal
@@ -395,4 +414,24 @@ fn any_player_close_enough_for_spawning(world: &dyn BlockWorld, pos: BlockPos) -
         let dz = centre_z - player.feet.z;
         dx * dx + dz * dz < 16384.0
     })
+}
+
+#[cfg(test)]
+mod spawn_cooldown_tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+
+    #[test]
+    fn a_portal_spawned_jockey_cools_down_with_its_chicken() {
+        let mut world = MemoryWorld::new();
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let chicken = world.add_mob("minecraft:chicken", at);
+        let ty = crate::entity::types::type_id("minecraft:zombified_piglin").unwrap();
+        let mut piglin = crate::entity::mob::spawn::create(&mut world, ty, at);
+        piglin.base.vehicle = Some(chicken);
+        restart_spawn_cooldown(&mut world, &mut piglin);
+        assert_eq!(piglin.base.portal_cooldown, 300);
+        let chicken = world.context_ref().entities.get(chicken).unwrap();
+        assert_eq!(chicken.base.portal_cooldown, 300);
+    }
 }

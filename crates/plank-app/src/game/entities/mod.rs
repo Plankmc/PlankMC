@@ -2350,6 +2350,9 @@ impl ServerState {
             EntityEvent::SoundEntity { .. } | EntityEvent::GameEventTo { .. } => {
                 self.send_projectile_event(event);
             }
+            EntityEvent::FramedMapRemoved { map, pos, entity } => {
+                self.map_removed_from_frame(*map, *pos, *entity);
+            }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
             EntityEvent::PetDied {

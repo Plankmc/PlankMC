@@ -405,6 +405,7 @@ impl ChunkManager {
         // The chunk reaches `SPAWN`: it is stored FULL from now on.
         if let HolderState::Ready { chunk, .. } = &mut holder.state {
             chunk.set_creature_pass_pending(false);
+            retrogen::creature_pass_done(chunk);
         }
         true
     }
@@ -1421,7 +1422,9 @@ impl ChunkManager {
         }
         retrogen::step_done(&mut chunk);
         chunk.mark_unsaved();
-        self.finish_generation(pos, persistence, intent, None, chunk, now, false);
+        // A chunk stored at `light` still owes its creature pass.
+        let creature_pass = chunk.creature_pass_pending();
+        self.finish_generation(pos, persistence, intent, None, chunk, now, creature_pass);
         self.retrogen_checks.push_back(pos);
         self.run_retrogen_checks();
     }
@@ -1566,7 +1569,7 @@ impl ChunkManager {
         self.portals.scan(&chunk);
         // Vanilla's `SPAWN` status runs for generated chunks only, and for a stored chunk that
         // never reached it; until it runs the chunk is stored at `light`, as vanilla does (R25).
-        // A retrogen chunk was already full and runs no step after the biomes.
+        // A retrogen chunk runs no step after the biomes but a pass it still owed.
         chunk.set_creature_pass_pending(creature_pass);
         holder.generation_spawn_pending = creature_pass;
         holder.state = HolderState::Ready {

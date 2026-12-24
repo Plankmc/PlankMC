@@ -18,8 +18,10 @@
 
 use uuid::Uuid;
 
+use plank_game::entity::static_entity::StaticValue;
+use plank_game::entity::vehicle::tick::shows_fire;
 use plank_game::entity::vehicle::{MinecartKind, Vehicle, VehicleKind};
-use plank_game::entity::{Entity, EntityKind};
+use plank_game::entity::{Entity, EntityBase, EntityKind};
 use plank_protocol::packets::play::SetPassengers;
 use plank_protocol::types::VarInt;
 
@@ -46,7 +48,7 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         vertical_collision: base.vertical_collision,
         horizontal_collision: base.horizontal_collision,
         needs_sync: base.needs_sync,
-        data: data_items(vehicle, base.type_id),
+        data: data_items(vehicle, base),
         // A hit changes the record's synched values and marks the base: the update then
         // repeats them.
         data_dirty: base.needs_sync,
@@ -55,17 +57,19 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         pairing: Pairing::default(),
     };
     view.pairing.dirty_on_add = true;
-    // A command cart's command and last output are synched fields the editor and the
-    // output capture set (often back to their empty defaults): give the tracker the full
-    // indexed list so a cleared field diffs against the last update and goes out, while
-    // the pairing above still sends only the non-default values.
-    if matches!(
-        vehicle.kind,
-        VehicleKind::Minecart(MinecartKind::CommandBlock)
-    ) {
+    // Synched fields that change on their own, often back to their defaults: a command
+    // cart's command and last output (the editor and the output capture set them), and the
+    // wobble and damage of a vehicle that was hit (they decay every tick). Give the tracker
+    // the full indexed list so each change diffs against the last update and goes out,
+    // while the pairing above still sends only the non-default values.
+    if vehicle.wobbled
+        || matches!(
+            vehicle.kind,
+            VehicleKind::Minecart(MinecartKind::CommandBlock)
+        )
+    {
         view.pairing.kind_values = Some(
-            vehicle
-                .indexed_values(base.type_id)
+            with_fire(vehicle.indexed_values(base.type_id), base)
                 .into_iter()
                 .filter_map(|(index, value)| {
                     Some(plank_protocol::packets::play::EntityDataItem {
@@ -105,10 +109,9 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
 /// The synched values of a vehicle on the wire, in index order.
 fn data_items(
     vehicle: &Vehicle,
-    type_id: i32,
+    base: &EntityBase,
 ) -> Vec<plank_protocol::packets::play::EntityDataItem> {
-    vehicle
-        .synched_values(type_id)
+    with_fire(vehicle.synched_values(base.type_id), base)
         .into_iter()
         .filter_map(|(index, value)| {
             Some(plank_protocol::packets::play::EntityDataItem {
@@ -117,6 +120,19 @@ fn data_items(
             })
         })
         .collect()
+}
+
+/// `values` with the on-fire bit the base tick set in the shared flags (the first entry; a
+/// list that leaves the flags out as default gets them).
+fn with_fire(mut values: Vec<(u8, StaticValue)>, base: &EntityBase) -> Vec<(u8, StaticValue)> {
+    if !shows_fire(base) {
+        return values;
+    }
+    match values.first_mut() {
+        Some((0, StaticValue::Byte(flags))) => *flags |= 1,
+        _ => values.insert(0, (0, StaticValue::Byte(1))),
+    }
+    values
 }
 
 #[cfg(test)]

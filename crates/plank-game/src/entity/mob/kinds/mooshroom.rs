@@ -445,15 +445,16 @@ fn shear_with(cx: &mut MobCtx<'_>, source: SoundSource, drops: &[plank_items::It
         particle,
         override_limiter: false,
         always_show: false,
-        pos: [pos.x, pos.y + 0.5, pos.z],
+        pos: [pos.x, pos.y + height * 0.5, pos.z],
         dist: [0.0; 3],
         max_speed: [0.0; 3],
         count: 1,
     });
 }
 
-/// The `SuspiciousStewEffects` of a flower item (`FlowerBlock.getSuspiciousEffects`), if it
-/// is one. The effect and seconds are the vanilla flower registrations.
+/// The `SuspiciousStewEffects` of a flower item (`SuspiciousEffectHolder.tryGet`: the flower
+/// blocks, the wither rose and both eyeblossoms), if it is one. The effect and seconds are the
+/// vanilla block registrations, the same as the official suspicious stew recipes.
 pub fn flower_effect(item: ItemId) -> Option<StewEffect> {
     let (effect, seconds): (&str, f32) = match item.name() {
         "minecraft:dandelion" | "minecraft:golden_dandelion" | "minecraft:blue_orchid" => {
@@ -461,7 +462,9 @@ pub fn flower_effect(item: ItemId) -> Option<StewEffect> {
         }
         "minecraft:torchflower" | "minecraft:poppy" => ("minecraft:night_vision", 5.0),
         "minecraft:allium" => ("minecraft:fire_resistance", 3.0),
-        "minecraft:azure_bluet" => ("minecraft:blindness", 11.0),
+        "minecraft:azure_bluet" | "minecraft:open_eyeblossom" => ("minecraft:blindness", 11.0),
+        "minecraft:closed_eyeblossom" => ("minecraft:nausea", 7.0),
+        "minecraft:wither_rose" => ("minecraft:wither", 7.0),
         "minecraft:red_tulip"
         | "minecraft:orange_tulip"
         | "minecraft:white_tulip"
