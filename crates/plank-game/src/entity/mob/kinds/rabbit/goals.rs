@@ -436,17 +436,12 @@ impl RaidGardenGoal {
 
     /// `start`: walks to the block and rolls the stay cap.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let block = self.block_pos;
-        cx.nav.move_to_pos(
-            cx.mob,
-            f64::from(block.x) + 0.5,
-            f64::from(block.y) + 1.0,
-            f64::from(block.z) + 0.5,
-            self.speed,
-        );
+        let BlockPos { x, y, z } = self.block_pos;
+        // The rabbit heads for the middle of the cell on top of the block.
+        let (east, up, south) = (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5);
+        cx.nav.move_to_pos(cx.mob, east, up, south, self.speed);
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200);
-        self.max_stay_ticks = cx.mob.e().next_int(inner + 1200) + 1200;
+        self.max_stay_ticks = crate::entity::ai::goal::block::stay_ticks(cx.mob.e());
     }
 
     /// `stop`: nothing.
