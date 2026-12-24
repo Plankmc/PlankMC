@@ -292,6 +292,184 @@ fn arrow_count_end_in_the_pickups(rows: &mut Vec<Row>) {
     }
 }
 
+/// The two rows of a Riptide spin in water, one pair per viewer.
+const SPIN_ROWS: [&str; 2] = ["riptide in water ", "after the spin "];
+
+/// The row of docs/known-differences.md of [`PAPER_RELEASE_AIR`].
+#[cfg(test)]
+const RELEASE_AIR_ROW: &str = "Air on the first tick of a Riptide spin";
+
+/// An open difference: the living tick after the release still has the standing eyes on
+/// Paper, lifted out of the water, so the air rises once in the packet of the spin pose.
+/// Plank has the spin's eyes by then, under water.
+const PAPER_RELEASE_AIR: &str = "entity_data @Alpha [1=+4, 6=pose 4]";
+
+/// `line` with its air (index 1) replaced by the step from `last`, and that step. `None`: not
+/// a line of Alpha's synched data with an air value.
+fn air_step(line: &str, last: &mut Option<i32>) -> Option<(String, String)> {
+    let items = line
+        .strip_prefix("entity_data @Alpha [")?
+        .strip_suffix(']')?;
+    let mut step = None;
+    let items: Vec<String> = items
+        .split(", ")
+        .map(|item| {
+            let Some(air) = item.strip_prefix("1=").and_then(|v| v.parse::<i32>().ok()) else {
+                return item.to_owned();
+            };
+            let text = match last.replace(air) {
+                None => "start".to_owned(),
+                // Up to the maximum of 300.
+                Some(before) if air == 300 && (1..4).contains(&(air - before)) => "+4".to_owned(),
+                Some(before) => format!("{:+}", air - before),
+            };
+            step = Some(text.clone());
+            format!("1={text}")
+        })
+        .collect();
+    step.map(|step| (format!("entity_data @Alpha [{}]", items.join(", ")), step))
+}
+
+/// Compares Alpha's air in the rows of the spin in water by its rule, not its value: players
+/// tick while the game is frozen, so the value it has when the rows begin, and how far it
+/// gets by their end, are the wall clock's. Each update is written as its step (-1 under
+/// water, +4 above), and an update of the air alone that goes on as the one before is
+/// dropped: a change of direction stays where it is among the other lines, as does any other
+/// step. The updates from the spin pose to the standing pose are the player's own ticks, so
+/// their number is a row of its own. Returns the pins that no longer hold.
+fn air_by_its_rule(rows: &mut Vec<Row>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let viewers: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.label.strip_prefix(SPIN_ROWS[0]).map(str::to_owned))
+        .collect();
+    for viewer in viewers {
+        let mut ticks = [String::new(), String::new()];
+        for (side, ticks) in ticks.iter_mut().enumerate() {
+            let mut last = None;
+            let mut direction = None;
+            let mut spinning = false;
+            let mut updates = 0;
+            for name in SPIN_ROWS {
+                let label = format!("{name}{viewer}");
+                let Some(row) = rows.iter_mut().find(|r| r.label == label) else {
+                    problems.push(format!("no row {label}"));
+                    continue;
+                };
+                let value = if side == 0 {
+                    &mut row.paper
+                } else {
+                    &mut row.plank
+                };
+                let mut released = false;
+                let mut kept = Vec::new();
+                for line in value.split(" | ") {
+                    let Some((mut line, mut step)) = air_step(line, &mut last) else {
+                        kept.push(line.to_owned());
+                        continue;
+                    };
+                    updates += usize::from(spinning);
+                    if line.contains("6=pose 4") {
+                        spinning = true;
+                    } else if line.contains("6=pose 0") {
+                        spinning = false;
+                        *ticks = updates.to_string();
+                    }
+                    if side == 0 && name == SPIN_ROWS[0] && line == PAPER_RELEASE_AIR {
+                        released = true;
+                        line = line.replace("1=+4", "1=-1");
+                        "-1".clone_into(&mut step);
+                    }
+                    let alone = line == format!("entity_data @Alpha [1={step}]");
+                    let goes_on = direction.as_ref() == Some(&step);
+                    if !(alone && goes_on && (step == "-1" || step == "+4")) {
+                        kept.push(line);
+                    }
+                    direction = Some(step);
+                }
+                *value = kept.join(" | ");
+                if side == 0 && name == SPIN_ROWS[0] && !released {
+                    problems.push(format!(
+                        "pin no longer needed or changed: Paper has no `{PAPER_RELEASE_AIR}` in \
+                         {label}"
+                    ));
+                }
+            }
+        }
+        let [paper, plank] = ticks;
+        rows.push(Row::new(
+            format!("air updates of the spin {viewer}"),
+            paper,
+            plank,
+        ));
+    }
+    problems
+}
+
+#[test]
+fn the_air_of_a_spin_is_compared_by_its_rule() {
+    let air = |values: &[i32]| -> Vec<String> {
+        values
+            .iter()
+            .map(|v| format!("entity_data @Alpha [1={v}]"))
+            .collect()
+    };
+    // The rows of one server: the air at `start`, the release's line, and `tail` updates of
+    // the air at the end of the second row.
+    let rows_of = |start: i32, release: i32, tail: usize| -> [String; 2] {
+        let mut water = vec![format!("entity_data @Alpha [1={start}, 8=b1]")];
+        water.extend(air(&[start - 1]));
+        water.push("sound x".to_owned());
+        let spin = start - 1 + release;
+        water.push(format!("entity_data @Alpha [1={spin}, 6=pose 4]"));
+        water.extend(air(&[spin - 1, spin - 2]));
+        let mut after = air(&[spin - 3]);
+        after.push(format!(
+            "entity_data @Alpha [1={}, 6=pose 0, 8=b0]",
+            spin - 4
+        ));
+        for k in 0..tail {
+            after.extend(air(&[spin - 4 + 4 * (i32::try_from(k).unwrap() + 1)]));
+        }
+        [water.join(" | "), after.join(" | ")]
+    };
+    let run = |paper: [String; 2], plank: [String; 2]| {
+        let mut rows: Vec<Row> = SPIN_ROWS
+            .iter()
+            .zip(paper.into_iter().zip(plank))
+            .map(|(name, (paper, plank))| Row::new(format!("{name}@Bravo"), paper, plank))
+            .collect();
+        let stale = air_by_its_rule(&mut rows);
+        let differ: Vec<String> = rows
+            .into_iter()
+            .filter(|r| r.paper != r.plank)
+            .map(|r| r.label)
+            .collect();
+        (stale, differ)
+    };
+    let paper = || rows_of(268, 4, 3);
+    let plank = || rows_of(272, -1, 5);
+    assert_eq!(run(paper(), plank()), (Vec::new(), Vec::new()));
+    // A wrong step, a missing pose, one update less in the spin.
+    for (from, to) in [
+        ("[1=268]", "[1=267]"),
+        (", 6=pose 0", ""),
+        (" | entity_data @Alpha [1=269]", ""),
+    ] {
+        let broken = plank().map(|row| row.replace(from, to));
+        assert_ne!(broken, plank(), "{from}");
+        assert!(!run(paper(), broken).1.is_empty(), "{from}");
+    }
+    // Paper without the rise at the release: the pin is stale.
+    assert!(!run(rows_of(268, -1, 3), plank()).0.is_empty());
+    let docs = include_str!("../../../docs/known-differences.md");
+    let start = format!("| {RELEASE_AIR_ROW} |");
+    assert!(
+        docs.lines()
+            .any(|l| l.starts_with(&start) && l.ends_with("| Open |"))
+    );
+}
+
 #[test]
 fn the_end_of_a_stuck_arrow_count_is_taken_from_the_pickup_steps() {
     let end = |p: &str| format!("entity_data @{p} [12=0]");
@@ -467,6 +645,9 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
     }
     if test == "projectiles_players" {
         arrow_count_end_in_the_pickups(&mut rows);
+    }
+    if test == "projectiles_tridents" {
+        stale.extend(air_by_its_rule(&mut rows));
     }
     for row in &rows {
         let mark = if row.paper == row.plank { " " } else { "!" };
