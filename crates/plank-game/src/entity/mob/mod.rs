@@ -34,6 +34,8 @@ pub mod inventory;
 pub mod kinds;
 pub mod leash;
 pub mod living;
+#[cfg(test)]
+mod look_override_tests;
 pub mod natural;
 pub mod nbt;
 pub mod pickup;

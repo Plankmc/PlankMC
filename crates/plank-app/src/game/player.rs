@@ -942,7 +942,9 @@ impl Player {
                     self.movement.vitals.body.motion.z,
                 ],
                 fall_distance: self.living.fall_distance,
-                on_ground: self.on_ground,
+                // `Entity.onGround`: a client's move and the server's travel write the
+                // same flag.
+                on_ground: self.facts_on_ground(),
                 game_type: i32::from(self.game_mode.id()),
                 previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),
                 abilities: self.abilities,

@@ -643,6 +643,10 @@ impl ServerState {
         base.pitch = clamp_pitch(pitch, base.pitch);
         base.old_yaw = base.yaw;
         base.old_pitch = base.pitch;
+        // `LookAt.perform` of a mob (26.4).
+        if let EntityKind::Mob(mob) = kind {
+            mob.mob.body.disable_look_control_this_tick();
+        }
         if let EntityKind::Static(stored) = kind {
             let block = stored.block_pos();
             stored.write_base(base, block);
