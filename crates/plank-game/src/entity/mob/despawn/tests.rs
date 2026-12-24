@@ -389,3 +389,167 @@ fn a_far_chicken_jockey_despawns_and_its_rider_stays() {
         None
     );
 }
+
+/// The `removeWhenFarAway` a species inherits, as the answers for a fresh unnamed mob, an
+/// old unnamed one and an old named one (no raid, not tamed, not a jockey, not from a bucket).
+type Removal = [bool; 3];
+
+/// `Mob`'s default, which the patrolling, raiding, converting and trading-up rules also
+/// give a fresh mob.
+const ALWAYS: Removal = [true, true, true];
+/// `Animal`, `AbstractGolem`, `Allay`, `Warden`, the villagers, and the bucket-born tadpole.
+/// The ender dragon and the wither too: their `checkDespawn` overrides never look at the
+/// distance.
+const NEVER: Removal = [false, false, false];
+/// `AbstractFish` and `Axolotl`: not when named.
+const UNNAMED: Removal = [true, true, false];
+/// `Cat`: after 2400 ticks.
+const AGED: Removal = [false, true, true];
+/// `Ocelot` with Paper's patch: after 2400 ticks and not when named.
+const AGED_UNNAMED: Removal = [false, true, false];
+
+/// Every mob type with the official rule of its class chain.
+const REMOVAL: &[(&str, Removal)] = &[
+    ("allay", NEVER),
+    ("armadillo", NEVER),
+    ("axolotl", UNNAMED),
+    ("bat", ALWAYS),
+    ("bee", NEVER),
+    ("blaze", ALWAYS),
+    ("bogged", ALWAYS),
+    ("breeze", ALWAYS),
+    ("camel", NEVER),
+    ("camel_husk", ALWAYS),
+    ("cat", AGED),
+    ("cave_spider", ALWAYS),
+    ("chicken", NEVER),
+    ("cod", UNNAMED),
+    ("copper_golem", NEVER),
+    ("cow", NEVER),
+    ("creaking", ALWAYS),
+    ("creeper", ALWAYS),
+    ("dolphin", ALWAYS),
+    ("donkey", NEVER),
+    ("drowned", ALWAYS),
+    ("elder_guardian", ALWAYS),
+    ("ender_dragon", NEVER),
+    ("enderman", ALWAYS),
+    ("endermite", ALWAYS),
+    ("evoker", ALWAYS),
+    ("fox", NEVER),
+    ("frog", NEVER),
+    ("frostbite", ALWAYS),
+    ("ghast", ALWAYS),
+    ("giant", ALWAYS),
+    ("glow_squid", ALWAYS),
+    ("goat", NEVER),
+    ("guardian", ALWAYS),
+    ("happy_ghast", NEVER),
+    ("hoglin", ALWAYS),
+    ("horse", NEVER),
+    ("husk", ALWAYS),
+    ("illusioner", ALWAYS),
+    ("iron_golem", NEVER),
+    ("llama", NEVER),
+    ("magma_cube", ALWAYS),
+    ("mooshroom", NEVER),
+    ("mule", NEVER),
+    ("nautilus", ALWAYS),
+    ("ocelot", AGED_UNNAMED),
+    ("panda", NEVER),
+    ("parched", ALWAYS),
+    ("parrot", NEVER),
+    ("phantom", ALWAYS),
+    ("pig", NEVER),
+    ("piglin", ALWAYS),
+    ("piglin_brute", ALWAYS),
+    ("pillager", ALWAYS),
+    ("polar_bear", NEVER),
+    ("pufferfish", UNNAMED),
+    ("rabbit", NEVER),
+    ("ravager", ALWAYS),
+    ("salmon", UNNAMED),
+    ("sheep", NEVER),
+    ("shulker", NEVER),
+    ("silverfish", ALWAYS),
+    ("skeleton", ALWAYS),
+    ("skeleton_horse", NEVER),
+    ("slime", ALWAYS),
+    ("sniffer", NEVER),
+    ("snow_golem", NEVER),
+    ("spider", ALWAYS),
+    ("squid", ALWAYS),
+    ("stray", ALWAYS),
+    ("strider", NEVER),
+    ("sulfur_cube", ALWAYS),
+    ("tadpole", NEVER),
+    ("trader_llama", NEVER),
+    ("tropical_fish", UNNAMED),
+    ("turtle", NEVER),
+    ("vex", ALWAYS),
+    ("villager", NEVER),
+    ("vindicator", ALWAYS),
+    ("wandering_trader", NEVER),
+    ("warden", NEVER),
+    ("witch", ALWAYS),
+    ("wither", NEVER),
+    ("wither_skeleton", ALWAYS),
+    ("wolf", NEVER),
+    ("zoglin", ALWAYS),
+    ("zombie", ALWAYS),
+    ("zombie_horse", ALWAYS),
+    ("zombie_nautilus", ALWAYS),
+    ("zombie_villager", ALWAYS),
+    ("zombified_piglin", ALWAYS),
+];
+
+#[test]
+fn every_species_follows_its_class_chain_when_far_away() {
+    let mut wrong = Vec::new();
+    for &(name, expected) in REMOVAL {
+        let ty = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        let species = Species::for_type(ty);
+        assert!(species != Species::Generic, "{name}");
+        let got = [
+            remove_when_far_away(&species, false, 0),
+            remove_when_far_away(&species, false, 100_000),
+            remove_when_far_away(&species, true, 100_000),
+        ];
+        if got != expected {
+            wrong.push((name, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // A type with species fields that the table does not list.
+    for ty in 0.. {
+        let Some(full) = crate::entity::types::type_name(ty) else {
+            break;
+        };
+        let name = full.trim_start_matches("minecraft:");
+        assert!(
+            Species::for_type(ty) == Species::Generic
+                || REMOVAL.iter().any(|(listed, _)| *listed == name),
+            "{name} is not listed"
+        );
+    }
+}
+
+/// A dolphin is an `AgeableWaterCreature`, not an `Animal`: it leaves beyond the hard range.
+#[test]
+fn a_far_dolphin_despawns() {
+    let mut world = MemoryWorld::new();
+    player_at_origin(&mut world);
+    let dolphin = world.add_mob("minecraft:dolphin", Vec3::new(129.0, 64.0, 0.0));
+    check_despawn(&mut world, dolphin);
+    assert!(!exists(&world, dolphin));
+}
+
+/// A tadpole counts as from a bucket (`Tadpole.fromBucket` is always true): persistent.
+#[test]
+fn a_far_tadpole_stays() {
+    let mut world = MemoryWorld::new();
+    player_at_origin(&mut world);
+    let tadpole = world.add_mob("minecraft:tadpole", Vec3::new(129.0, 64.0, 0.0));
+    check_despawn(&mut world, tadpole);
+    assert!(exists(&world, tadpole));
+}
