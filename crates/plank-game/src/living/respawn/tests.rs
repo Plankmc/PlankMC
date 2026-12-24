@@ -434,3 +434,22 @@ fn dimension_rules_follow_both_version_data_sets() {
     assert_eq!(rules[0][0].0, BedRule::CAN_SLEEP_WHEN_DARK);
     assert!(rules[0][1].2);
 }
+
+fn put(world: &mut MemoryWorld, y: i32, name: &str) {
+    world.put(BlockPos::new(0, y, 0), default_state(name).unwrap());
+}
+
+/// Solid from the start to above the build height: the way up of the height fix-up ends at
+/// the highest block layer.
+#[test]
+fn the_way_up_ends_at_the_highest_block_layer() {
+    let mut world = floored();
+    let top = world.min_y() + world.height() - 1;
+    for y in -60..=top + 1 {
+        put(&mut world, y, "minecraft:stone");
+    }
+    assert_eq!(
+        fixup_spawn_height(&world, BlockPos::new(0, -60, 0)),
+        Vec3::new(0.5, f64::from(top), 0.5)
+    );
+}

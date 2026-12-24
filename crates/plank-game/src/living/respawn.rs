@@ -861,10 +861,11 @@ pub fn spawn_radius_for_border(radius: i32, distance_to_border: f64) -> i32 {
 }
 
 /// `fixupSpawnHeight`: from `pos`, up out of collision and liquid, then down to the floor,
-/// as the bottom centre of the result.
+/// as the bottom centre of the result. The way up stops at the highest block layer
+/// (`LevelHeightAccessor.getMaxY`).
 pub fn fixup_spawn_height(world: &dyn BlockWorld, pos: BlockPos) -> Vec3 {
     let min_y = world.min_y();
-    let max_y = min_y + world.height();
+    let max_y = min_y + world.height() - 1;
     let mut y = pos.y;
     while !no_collision_no_liquid(world, pos.x, y, pos.z) && y < max_y {
         y += 1;
