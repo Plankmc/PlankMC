@@ -744,15 +744,16 @@ fn copy_target(world_dir: &Path) -> (PathBuf, String) {
     (parent.join(&name), name)
 }
 
-/// The `level-name` that points at the copy, keeping a folder prefix.
+/// The `level-name` that points at the copy. A folder prefix stays as the owner wrote it,
+/// with its own separators: `/`, and on Windows also `\`.
 fn renamed_level_name(level_name: &str, copy_name: &str) -> String {
-    let path = Path::new(level_name);
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            parent.join(copy_name).to_string_lossy().into_owned()
-        }
-        _ => copy_name.to_owned(),
-    }
+    let trimmed = level_name.trim_end_matches(std::path::is_separator);
+    let prefix = Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| trimmed.rfind(name))
+        .map_or("", |start| &trimmed[..start]);
+    format!("{prefix}{copy_name}")
 }
 
 #[cfg(test)]
@@ -1131,6 +1132,18 @@ mod tests {
             renamed_level_name("saves/world", "world_v2"),
             "saves/world_v2"
         );
+        for (level_name, renamed) in [
+            ("a/b/world", "a/b/world_v2"),
+            ("a//world", "a//world_v2"),
+            ("./world", "./world_v2"),
+            ("saves/world/", "saves/world_v2"),
+            #[cfg(windows)]
+            (r"saves\world", r"saves\world_v2"),
+            #[cfg(windows)]
+            (r"a\b/world\", r"a\b/world_v2"),
+        ] {
+            assert_eq!(renamed_level_name(level_name, "world_v2"), renamed);
+        }
         // The original world_v2 counts as v2 and the copy is v3.
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("world_v2")).unwrap();
