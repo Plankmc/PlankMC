@@ -435,6 +435,8 @@ fn serve(listener: &TcpListener, address: SocketAddr, state: &State) {
 }
 
 fn serve_connection(mut stream: TcpStream, fallback_host: &str, state: &State) {
+    // On Windows an accepted stream takes over the listener's non-blocking mode.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let _ = stream.set_nodelay(true);
