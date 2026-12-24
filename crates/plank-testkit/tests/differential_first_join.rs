@@ -271,7 +271,10 @@ fn first_join(version: GameVersion) {
     for (who, side) in [("Paper", &paper), ("Plank", &plank)] {
         assert!(
             in_square(&side.square, (1200.5, 1200.5), 10.0)
-                && side.square.iter().all(|p| p.1 == -57.0),
+                && side
+                    .square
+                    .iter()
+                    .all(|p| (p.1 + 57.0).abs() < f64::EPSILON),
             "{who}: on the platform inside the square: {:?}",
             side.square
         );
@@ -291,7 +294,7 @@ fn first_join(version: GameVersion) {
                 && side
                     .border
                     .iter()
-                    .all(|p| p.1 == -60.0 && (p.0, p.2) != (1400.5, 1400.5)),
+                    .all(|p| (p.1 + 60.0).abs() < f64::EPSILON && (p.0, p.2) != (1400.5, 1400.5)),
             "{who}: a neighbour of the fenced spawn column: {:?}",
             side.border
         );
