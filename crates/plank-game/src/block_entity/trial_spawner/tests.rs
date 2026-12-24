@@ -1265,3 +1265,23 @@ fn a_zero_item_seed_draws_from_the_table_sequence() {
         "the sequence moved"
     );
 }
+
+#[test]
+fn equipment_slot_resolution_never_falls_back_for_an_equippable() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let item =
+        |name: &str| plank_items::ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), 1);
+    let helmet = item("minecraft:diamond_helmet");
+    let stick = item("minecraft:stick");
+    let slot = |stack, taken: &[EquipmentSlot]| resolve_equipment_slot(stack, taken);
+    let empty = plank_items::ItemStack::EMPTY;
+    assert_eq!(slot(&empty, &[]), None);
+    assert_eq!(slot(&helmet, &[]), Some(EquipmentSlot::Head));
+    // Its own slot is taken: the free main hand is not a second choice.
+    assert_eq!(slot(&helmet, &[EquipmentSlot::Head]), None);
+    assert_eq!(
+        slot(&stick, &[EquipmentSlot::Head]),
+        Some(EquipmentSlot::Mainhand)
+    );
+    assert_eq!(slot(&stick, &[EquipmentSlot::Mainhand]), None);
+}

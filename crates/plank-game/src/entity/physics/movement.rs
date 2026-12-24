@@ -3033,4 +3033,28 @@ mod tests {
             });
         }
     }
+    #[test]
+    fn piston_movement_is_limited_per_axis_and_game_tick() {
+        let mut state = MoveState::default();
+        // A tiny push passes through and does not start a new tick's account.
+        let tiny = Vec3::new(1.0e-4, 0.0, 0.0);
+        assert_eq!(limit_piston_movement(5, &mut state, tiny), tiny);
+        assert_eq!(state.piston_deltas_game_time, 0);
+        // Only the first non-zero axis is pushed, and its share adds up within a tick.
+        let push = Vec3::new(0.3, 0.4, 0.5);
+        let first = limit_piston_movement(5, &mut state, push);
+        assert_eq!(first, Vec3::new(0.3, 0.0, 0.0));
+        let second = limit_piston_movement(5, &mut state, push);
+        assert_eq!(second, Vec3::new(0.51 - 0.3, 0.0, 0.0));
+        assert_eq!(limit_piston_movement(5, &mut state, push), Vec3::ZERO);
+        let down = limit_piston_movement(5, &mut state, Vec3::new(0.0, -1.0, 0.5));
+        assert_eq!(down, Vec3::new(0.0, -0.51, 0.0));
+        let south = limit_piston_movement(5, &mut state, Vec3::new(0.0, 0.0, 0.2));
+        assert_eq!(south, Vec3::new(0.0, 0.0, 0.2));
+        assert_eq!(state.piston_deltas, [0.51, -0.51, 0.2]);
+        // The next tick starts from nothing.
+        let next = limit_piston_movement(6, &mut state, push);
+        assert_eq!(next, Vec3::new(0.3, 0.0, 0.0));
+        assert_eq!(state.piston_deltas, [0.3, 0.0, 0.0]);
+    }
 }

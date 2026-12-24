@@ -561,4 +561,29 @@ mod tests {
         }
         assert_eq!(world.state(pos), eggs);
     }
+    #[test]
+    fn losing_one_egg_sounds_first_and_posts_the_old_clutch() {
+        use crate::world::events::WorldEvent;
+        use crate::world::game_event::GameEvent;
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 64, 0);
+        let eggs = sw("turtle_egg", &[("eggs", "2")]);
+        world.put(pos, eggs);
+        world.listen(pos, 16);
+        let mut replay = world.context_ref().random.clone();
+        decrease_eggs(&mut world, eggs, pos, false);
+        assert_eq!(get_int(world.state(pos), "eggs"), Some(1));
+        let pitch = 0.9 + replay.next_float() * 0.2;
+        assert_eq!(world.context_ref().random, replay);
+        let first = world.context_ref().events.events().first().cloned();
+        assert!(
+            matches!(first, Some(WorldEvent::Sound { pitch: p, .. }) if p.to_bits() == pitch.to_bits()),
+            "{first:?}"
+        );
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_DESTROY);
+        assert_eq!(posts[0].context.affected_state, Some(eggs));
+    }
 }

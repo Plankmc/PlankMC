@@ -1245,4 +1245,18 @@ mod tests {
             assert_eq!(world.context().block_entities.opener_count(pos), 1);
         }
     }
+    #[test]
+    fn barrel_state_is_written_only_when_the_open_value_changes() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        let closed = state("minecraft:barrel", &[("facing", "up"), ("open", "false")]);
+        let opened = state("minecraft:barrel", &[("facing", "up"), ("open", "true")]);
+        place(&mut world, pos, closed, "minecraft:barrel");
+        // The given state is already open: sound only, the block is left alone.
+        on_open_or_close(&mut world, ContainerKind::Barrel, pos, opened, true);
+        assert_eq!(world.state(pos), closed);
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.barrel.open"]);
+        on_open_or_close(&mut world, ContainerKind::Barrel, pos, closed, true);
+        assert_eq!(world.state(pos), opened);
+    }
 }
