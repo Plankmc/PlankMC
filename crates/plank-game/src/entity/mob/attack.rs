@@ -243,12 +243,13 @@ pub(crate) fn post_attack(
     // (its voice pitch) land between this effect's draws and the next one's.
     let mut entity_random =
         std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
-    let mut level_random = cx.world.context().random.clone();
+    let level_random = std::cell::RefCell::new(cx.world.context().random.clone());
     let mut apply_effect =
         |effect: PostAttackEffect,
          random: &mut JavaRandom,
          _world: &mut Option<&mut dyn crate::world::BlockWorld>| {
             cx.world.context().entity_random = std::mem::replace(random, JavaRandom::new(0));
+            cx.world.context().random = level_random.borrow().clone();
             let resolve = |who: PostAttackTarget| match who {
                 PostAttackTarget::Victim => target,
                 PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
@@ -306,6 +307,7 @@ pub(crate) fn post_attack(
                 PostAttackEffect::Explode { .. } => {}
             }
             *random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+            level_random.replace(cx.world.context().random.clone());
         };
     crate::enchant::post_attack_streaming(
         weapon,
@@ -313,12 +315,12 @@ pub(crate) fn post_attack(
         victim.as_ref(),
         attacker.as_ref(),
         source,
-        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut crate::enchant::value::SharedRandom(&level_random),
         None,
         &mut entity_random,
         &mut apply_effect,
     );
-    cx.world.context().random = level_random;
+    cx.world.context().random = level_random.into_inner();
     cx.world.context().entity_random = entity_random;
 }
 
@@ -968,6 +970,55 @@ mod tests {
             }
         }
         assert!(triggered, "Thorns III triggers within 200 seeds");
+    }
+
+    /// `Enchantment.doPostAttack`: the chance of a Thorns piece and the Unbreaking of its
+    /// wear draw from one level random, one after the other (the legs', then the chest's).
+    #[test]
+    fn thorns_wear_draws_from_the_random_of_its_chance() {
+        use crate::inventory::durability::hurt_and_break;
+        use crate::loot::random::{LegacyRandom, RandomSource};
+
+        let pieces = [
+            (EquipmentSlot::Legs, "minecraft:diamond_leggings"),
+            (EquipmentSlot::Chest, "minecraft:diamond_chestplate"),
+        ];
+        // The same hit with armor that has no Thorns leaves the random and the wear where the
+        // post-attack effects start.
+        let run = |seed: i64, thorns: bool| {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            world.seed_randoms(0, seed, 0);
+            for (slot, item) in pieces {
+                let enchantments: &[(&str, i32)] = if thorns {
+                    &[("thorns", 3), ("unbreaking", 3)]
+                } else {
+                    &[("unbreaking", 3)]
+                };
+                mob_mut(&mut world, v)
+                    .mob
+                    .equipment
+                    .set(slot, tool(item, enchantments));
+            }
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            let worn =
+                pieces.map(|(slot, _)| mob_mut(&mut world, v).mob.equipment.get(slot).clone());
+            (worn, world.context().random.clone())
+        };
+        for seed in 0..16 {
+            let (mut plain, mut expected): (_, LegacyRandom) = run(seed, false);
+            for piece in &mut plain {
+                if expected.next_float() < 0.45 {
+                    hurt_and_break(piece, 2, false, &mut expected);
+                }
+            }
+            let (worn, random) = run(seed, true);
+            assert_eq!(
+                worn.map(|piece| piece.damage()),
+                plain.map(|piece| piece.damage()),
+                "seed {seed}"
+            );
+            assert_eq!(random, expected, "seed {seed}");
+        }
     }
 
     /// `ItemStack.getDamageSource(mob)`: a weapon's `damage_type` names the hit; without it

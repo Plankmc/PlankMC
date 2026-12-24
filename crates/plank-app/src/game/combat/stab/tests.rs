@@ -444,30 +444,101 @@ fn mace_smash_in_the_game_loop_s11() {
     assert_eq!(living.impulse.grace, 40);
 }
 
+/// The index of the first packet `P` in `messages`.
+fn first<P: plank_protocol::Packet + Decode>(messages: &[Outbound]) -> usize {
+    messages
+        .iter()
+        .position(|m| !decoded::<P>(std::slice::from_ref(m)).is_empty())
+        .expect("the packet was sent")
+}
+
+/// `Player.itemAttackInteraction`: `doPostAttackEffectsWithItemSource` runs Wind Burst's
+/// explosion inside the attack, after the smash (`hurtEnemy`) and before `postHurtEnemy` and
+/// `damageStatsAndHearts`; the pushed motions go out at the next tracker pass, which comes
+/// before the players' server travel.
 #[test]
-fn wind_burst_next_tick_at_attacker() {
-    let mut arena = smash(stack("minecraft:mace", &[("minecraft:wind_burst", 1)]), 3.0);
-    // Nothing explodes at packet time.
-    assert!(decoded::<Explode>(&arena.take(ATTACKER)).is_empty());
-    assert_eq!(
-        arena.state.players[&ATTACKER]
-            .living()
-            .weapons
-            .pending_explosions
-            .len(),
-        1
-    );
+fn wind_burst_explodes_inside_the_attack() {
+    let weapon = stack("minecraft:mace", &[("minecraft:wind_burst", 1)]);
+    let mut arena = Arena::new(weapon, 2.5);
+    arena
+        .state
+        .players
+        .get_mut(&ATTACKER)
+        .unwrap()
+        .living_mut()
+        .fall_distance = 3.0;
+    let ids = [ATTACKER, VICTIM, OBSERVER].map(|c| arena.id(c));
+    let before = [ATTACKER, VICTIM, OBSERVER].map(|c| arena.state.players[&c].vitals().body.motion);
+    arena.attack(ids[1]);
+
+    // At packet time: one `explode` for everyone, with its own push.
+    let sent = [ATTACKER, VICTIM, OBSERVER].map(|c| arena.take(c));
+    let pushes = [0, 1, 2].map(|i| {
+        let explosions = decoded::<Explode>(&sent[i]);
+        assert_eq!(explosions.len(), 1);
+        assert_eq!(explosions[0].radius, 3.5);
+        explosions[0].player_knockback.unwrap()
+    });
+    let near = |a: Vec3, b: Vec3| {
+        assert!(a.distance_squared(b) < 1e-5, "{a:?} != {b:?}");
+    };
+    near(pushes[0], Vec3::new(0.0, 1.2, 0.0));
+    near(pushes[1], Vec3::new(0.666, 0.5395, 0.0));
+    assert!(pushes[2].z > 0.3, "{pushes:?}");
+    // The smash's level event, then the burst, then the damage indicator.
+    let burst = first::<Explode>(&sent[0]);
+    assert!(first::<LevelEvent>(&sent[0]) < burst);
+    assert!(burst < first::<play::LevelParticles>(&sent[0]));
+    // `onExplosionHit` of a burst without a source entity keeps the smash's impact and
+    // spends the grace; `postHurtEnemy` follows with the fall reset.
+    let living = arena.state.players[&ATTACKER].living();
+    assert_eq!(living.impulse.grace, 0);
+    assert!(living.impulse.impact.is_some());
+    assert_eq!(living.fall_distance, 0.0);
+
+    // The next tick sends the motions as the burst left them, and no second burst.
     arena.ticks(1);
-    let explosions = decoded::<Explode>(&arena.take(ATTACKER));
-    assert_eq!(explosions.len(), 1);
-    let explosion = &explosions[0];
-    assert_eq!(explosion.radius, 3.5);
-    assert!((explosion.center.x - 0.5).abs() < 1e-9 && (explosion.center.z - 0.5).abs() < 1e-9);
-    // X2 S11: the attacker is launched 1.2 up by its own burst.
-    let knockback = explosion.player_knockback.unwrap();
-    assert!(knockback.y > 1.0, "{knockback:?}");
-    // The victim took only the smash.
+    let attacker = arena.take(ATTACKER);
+    assert!(decoded::<Explode>(&attacker).is_empty());
+    let observer = arena.take(OBSERVER);
+    let add = |a: Vec3, b: Vec3| Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z);
+    // The attacker: the smash sets its y to 0.01, the burst adds 1.2.
+    near(
+        *Arena::motions(&observer, ids[0]).last().unwrap(),
+        add(
+            Vec3::new(before[0].x, f64::from(0.01_f32), before[0].z),
+            pushes[0],
+        ),
+    );
+    near(
+        *Arena::motions(&observer, ids[1]).last().unwrap(),
+        add(before[1], pushes[1]),
+    );
+    // The motion the official server sends for the victim of this smash.
+    near(
+        *Arena::motions(&observer, ids[1]).last().unwrap(),
+        Vec3::new(0.666, 0.461, 0.0),
+    );
+    // The bystander: the smash's area push (0, 0.7, 1.05), then the burst.
+    near(
+        *Arena::motions(&attacker, ids[2]).last().unwrap(),
+        add(
+            add(before[2], Vec3::new(0.0, f64::from(0.7_f32), 1.05)),
+            pushes[2],
+        ),
+    );
     assert_eq!(arena.health(VICTIM), 2.0);
+
+    // The bystander's server travel steps as it comes down, about half a second later: the
+    // Victim hears both steps, where the official server plays them (eighths of a block).
+    arena.ticks(30);
+    let heard: Vec<(i32, i32)> = decoded::<Sound>(&arena.take(VICTIM))
+        .iter()
+        .map(|sound| (sound.x, sound.z))
+        .collect();
+    for step in [(20, 22), (20, 21)] {
+        assert!(heard.contains(&step), "{step:?} in {heard:?}");
+    }
 }
 
 #[test]
@@ -735,5 +806,145 @@ fn a_stab_registers_on_an_interaction() {
         let attack = interaction.attack.expect("the stab is recorded");
         assert_eq!(attack.player, GameProfile::offline("Attacker").id.as_u128());
         assert_eq!(motion.x > 0.0, response, "{motion:?}");
+    }
+}
+
+/// Summons `kind` two blocks in front of the Attacker, who then has fallen 3 blocks.
+fn falling_on_record(arena: &mut Arena, kind: &str, nbt: Option<&plank_nbt::Compound>) -> i32 {
+    let id = arena
+        .state
+        .summon_entity(kind, Vec3::new(2.5, -60.0, 0.5), nbt)
+        .unwrap();
+    arena.ticks(2);
+    arena.take_all();
+    arena
+        .state
+        .players
+        .get_mut(&ATTACKER)
+        .unwrap()
+        .living_mut()
+        .fall_distance = 3.0;
+    id
+}
+
+/// The wind bursts (radius 3.5; a crystal's own explosion is larger) among `messages`.
+fn bursts(messages: &[Outbound]) -> usize {
+    decoded::<Explode>(messages)
+        .iter()
+        .filter(|explosion| explosion.radius == 3.5)
+        .count()
+}
+
+/// `Player.attack`: a hurt that returns true runs `itemAttackInteraction` for any entity: the
+/// post-attack effects (Wind Burst), and for a living one (an armor stand) the mace's smash
+/// before them and the wear and fall reset after them.
+#[test]
+fn a_mace_hit_on_a_record_that_took_it_bursts() {
+    for (kind, living) in [
+        ("minecraft:oak_boat", false),
+        ("minecraft:minecart", false),
+        ("minecraft:end_crystal", false),
+        ("minecraft:armor_stand", true),
+    ] {
+        let weapon = stack("minecraft:mace", &[("minecraft:wind_burst", 1)]);
+        let mut arena = Arena::new(weapon, 12.5);
+        // The crystal's own explosion must leave the Attacker alive.
+        arena.state.handle(
+            Inbound::Console {
+                line: "effect give Attacker minecraft:resistance 100 4".to_owned(),
+            },
+            Instant::now(),
+        );
+        let id = falling_on_record(&mut arena, kind, None);
+        arena.attack(id);
+        let sent = arena.take(ATTACKER);
+        assert_eq!(bursts(&sent), 1, "{kind}");
+        let smashed = decoded::<LevelEvent>(&sent)
+            .iter()
+            .any(|event| event.event == 2013);
+        assert_eq!(smashed, living, "{kind}");
+        let player = &arena.state.players[&ATTACKER];
+        assert_eq!(
+            player.main_hand_stack().damage(),
+            i32::from(living),
+            "{kind}"
+        );
+        if living {
+            assert_eq!(player.living().fall_distance, 0.0, "{kind}");
+        }
+        assert!(player.living().food.exhaustion > 0.0, "{kind}");
+    }
+}
+
+/// A hurt that returns false gives nothing but the `nodamage` sound.
+#[test]
+fn a_mace_hit_on_a_record_that_refused_it_does_nothing() {
+    for (kind, flag) in [
+        ("minecraft:oak_boat", "Invulnerable"),
+        ("minecraft:end_crystal", "Invulnerable"),
+        ("minecraft:armor_stand", "Invisible"),
+    ] {
+        let weapon = stack("minecraft:mace", &[("minecraft:wind_burst", 1)]);
+        let mut arena = Arena::new(weapon, 12.5);
+        let nbt = plank_nbt::Compound::new().with(flag, true);
+        let id = falling_on_record(&mut arena, kind, Some(&nbt));
+        arena.attack(id);
+        let sent = arena.take(ATTACKER);
+        assert!(decoded::<Explode>(&sent).is_empty(), "{kind}");
+        assert!(decoded::<LevelEvent>(&sent).is_empty(), "{kind}");
+        assert_eq!(
+            sound_names(&sent),
+            ["entity.player.attack.nodamage"],
+            "{kind}"
+        );
+        let player = &arena.state.players[&ATTACKER];
+        assert_eq!(player.main_hand_stack().damage(), 0, "{kind}");
+        assert_eq!(player.living().food.exhaustion, 0.0, "{kind}");
+    }
+}
+
+/// Fire Aspect burns what took the hit, a boat too.
+#[test]
+fn fire_aspect_burns_a_boat_hit() {
+    let weapon = stack("minecraft:stick", &[("minecraft:fire_aspect", 1)]);
+    let mut arena = Arena::new(weapon, 12.5);
+    let id = falling_on_record(&mut arena, "minecraft:oak_boat", None);
+    arena.attack(id);
+    let boat = arena.state.block_changes.context.entities.get(id).unwrap();
+    assert!(boat.base.remaining_fire_ticks > 0);
+}
+
+/// `stabAttack` on what takes a hurt: the hurt, then the post-attack effects, and the wear for
+/// a living target. The stab is applied directly: the ray does not pick these entities yet.
+#[test]
+fn a_stab_hurts_a_record_and_runs_what_follows() {
+    for (kind, living) in [
+        ("minecraft:oak_boat", false),
+        ("minecraft:armor_stand", true),
+    ] {
+        let weapon = stack("minecraft:iron_spear", &[("minecraft:fire_aspect", 1)]);
+        let mut arena = Arena::new(weapon, 12.5);
+        let id = falling_on_record(&mut arena, kind, None);
+        let attacker = EntityRef::Player(arena.id(ATTACKER));
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:spear");
+        source.direct = Some(attacker);
+        source.causing = Some(attacker);
+        let hit = StabHit {
+            target: EntityRef::Stored(id),
+            target_box: [2.0, -60.0, 0.0, 3.0, -59.0, 1.0],
+            source,
+            damage: Some(1.0),
+            knockback: Some(0.0),
+            dismount: false,
+            direction: (-1.0, 0.0),
+            magic: false,
+            slot: EquipmentSlot::Mainhand,
+            weapon_damage: Some(1),
+        };
+        assert!(arena.state.apply_stab_hit(ATTACKER, &hit), "{kind}");
+        let record = arena.state.block_changes.context.entities.get(id).unwrap();
+        assert!(record.base.remaining_fire_ticks > 0, "{kind}");
+        let worn = arena.state.players[&ATTACKER].main_hand_stack().damage();
+        assert_eq!(worn, i32::from(living), "{kind}");
     }
 }

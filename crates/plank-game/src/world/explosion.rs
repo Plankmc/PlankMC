@@ -838,7 +838,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                         Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
                     }
                 };
-                if !base.is_alive() {
+                if !is_alive_victim(entity) {
                     continue;
                 }
                 let falling = matches!(entity.kind, EntityKind::FallingBlock(_));
@@ -864,6 +864,8 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         let Some(entity) = entities.get(part.parent) else {
             continue;
         };
+        // A part is not a living entity: its `isAlive` is only "not removed", also while its
+        // dragon is dying.
         if !entity.base.is_alive() {
             continue;
         }
@@ -885,6 +887,20 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         });
     }
     out
+}
+
+/// Paper's filter of the victim list, `Entity::isAlive`: not removed, and for a living entity
+/// (a mob, an armor stand) health above 0. A dead one that has not been removed yet is no
+/// victim. Spectators are no victims either; only players can be spectators.
+fn is_alive_victim(entity: &crate::entity::Entity) -> bool {
+    entity.base.is_alive()
+        && match &entity.kind {
+            EntityKind::Mob(mob) => mob.living.health > 0.0,
+            EntityKind::Static(stored) if stored.kind() == Some(StaticKind::ArmorStand) => {
+                stored.raw.float("Health").is_none_or(|health| health > 0.0)
+            }
+            _ => true,
+        }
 }
 
 /// The entity id of a victim.
@@ -1044,6 +1060,8 @@ pub fn hurt_entities(
     let center = params.center;
     let source = damage_source(world.as_dyn(), params);
     for victim in victims(world.as_dyn(), params) {
+        // Only the removal is asked again: health is asked when the list is made (as in
+        // Paper), so a victim this blast kills is still pushed.
         if let EntityRef::Stored(id) = victim.entity {
             let store = &world.context_ref().entities;
             let alive = store
