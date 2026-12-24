@@ -398,7 +398,7 @@ impl Player {
         // M12 Q3: a player watching the end credits does not move, nor does one whose exit
         // from the end waits for chunks. Paper's immobile (dead or sleeping) player does not
         // either: its packets change neither the position nor the rotation.
-        if self.won_game || self.awaiting_exit() || player_state(self).immobile {
+        if self.awaiting_exit() || player_state(self).immobile {
             return;
         }
         if self.movement.tick_count == 0 {

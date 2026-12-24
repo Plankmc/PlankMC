@@ -908,3 +908,98 @@ fn the_dig_view_knows_the_digger() {
         "nothing primed"
     );
 }
+
+/// Every packet kind the immobile gate drops: a dead or sleeping player's packet does not
+/// even count as an action (`resetLastActionTime`), and the menu a close would end stays.
+#[test]
+fn every_gated_packet_of_an_immobile_player_is_dropped() {
+    use play::Serverbound as S;
+    let hand = play::InteractionHand::MainHand;
+    let pos = BlockPos::new(0, -60, 0);
+    let packets = || {
+        [
+            S::PlayerAction(PlayerAction {
+                action: PlayerActionKind::DropItem,
+                pos,
+                face: 1,
+                sequence: VarInt(1),
+            }),
+            S::UseItemOn(play::UseItemOn {
+                hand,
+                hit: plank_protocol::types::BlockHitResult {
+                    pos,
+                    face: 1,
+                    cursor: [0.5; 3],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(2),
+            }),
+            S::UseItem(play::UseItem {
+                hand,
+                sequence: VarInt(3),
+                yaw: 0.0,
+                pitch: 0.0,
+            }),
+            S::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+            S::Punch(play::Punch),
+            S::Attack(play::Attack {
+                entity_id: VarInt(999),
+            }),
+            S::Interact(play::Interact {
+                entity_id: VarInt(999),
+                hand,
+                location: plank_protocol::types::LpVec3::ZERO,
+                using_secondary_action: false,
+            }),
+            S::ContainerClick(play::ContainerClick {
+                container_id: VarInt(0),
+                state_id: VarInt(0),
+                slot: 0,
+                button: 0,
+                input: play::ClickType::Pickup,
+                changed_slots: Vec::new(),
+                carried: plank_protocol::types::HashedStack::EMPTY,
+            }),
+            S::ContainerButtonClick(play::ContainerButtonClick {
+                container_id: VarInt(0),
+                button_id: VarInt(0),
+            }),
+            S::SignUpdate(play::SignUpdate {
+                pos,
+                lines: Default::default(),
+                side: play::SignSide::Front,
+            }),
+            S::ContainerClose(play::ServerboundContainerClose {
+                container_id: VarInt(0),
+            }),
+        ]
+    };
+    for (asleep, credits) in [(false, false), (true, false), (false, true)] {
+        let (mut state, _storage, _channel, recorder, _target) = setup(|_| {});
+        if credits {
+            state.players.get_mut(&1).unwrap().start_credits();
+        } else {
+            immobilise(&mut state, asleep);
+        }
+        recorder.0.lock().unwrap().clear();
+        for packet in packets() {
+            let text = format!("{packet:?}");
+            assert!(super::super::ignored_when_immobile(&packet), "{text}");
+            state.players.get_mut(&1).unwrap().set_last_action_ms(1);
+            send(&mut state, packet);
+            assert_eq!(state.players[&1].last_action_ms(), 1, "{asleep} {text}");
+        }
+        assert!(ids_of(&recorder).is_empty(), "asleep {asleep}");
+        assert_eq!(state.players[&1].inventory().items.selected(), 0);
+    }
+    // The control: the same packet of a mobile player counts.
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    state.players.get_mut(&1).unwrap().set_last_action_ms(1);
+    send(
+        &mut state,
+        S::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+    );
+    assert_ne!(state.players[&1].last_action_ms(), 1);
+    assert_eq!(state.players[&1].inventory().items.selected(), 3);
+}

@@ -958,7 +958,7 @@ impl ServerState {
             return;
         }
         // Paper's `isImmobile` returns: a dead or sleeping player's packet of these kinds
-        // does nothing at all, with no acknowledgement and no action time.
+        // (or one of a player in the end credits) does nothing at all, with no acknowledgement and no action time.
         if ignored_when_immobile(&packet)
             && self
                 .players

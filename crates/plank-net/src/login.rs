@@ -2849,4 +2849,79 @@ mod tests {
         }
         server.stop();
     }
+
+    /// The 26.4 login steps refuse a packet out of turn too: here before `options_applied`
+    /// is awaited (the key exchange) and while the acknowledgement is awaited.
+    #[tokio::test]
+    async fn a_26_4_login_packet_out_of_turn_disconnects() {
+        let unexpected = "multiplayer.disconnect.unexpected_query_response";
+        // A readable 26.4 `key`: an empty client key and a 32 byte digest.
+        let mut key = [0u8; 34];
+        key[0] = 0x01;
+        let cases: [(&[u8], &str); 5] = [
+            (&[0x05], "Unexpected options applied packet"),
+            (&key, "Unexpected key packet"),
+            (&[0x02, 0x00, 0x00], unexpected),
+            (&[0x04, 0x01, b'a', 0x00], unexpected),
+            (
+                &[
+                    0x00, 0x01, b'a', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+                "Unexpected hello packet",
+            ),
+        ];
+        for (packet, reason) in cases {
+            let server = TestServer::start(
+                NetSettings {
+                    game_version: GameVersion::V26_4,
+                    ..settings(TIMEOUT)
+                },
+                TestLogin::new(false, false),
+                TestAuth::new(AuthOutcome::Unavailable),
+                Arc::new(TestForwarding::default()),
+            )
+            .await;
+            let mut client = TestClient::begin_version(
+                server.address,
+                Intent::Login,
+                "localhost",
+                "Alex",
+                GameVersion::V26_4,
+            )
+            .await;
+            let v26_4::Clientbound::LoginFinished(_) = client.read_login_26_4().await else {
+                panic!("expected login_finished");
+            };
+            client.send_packet(packet).await;
+            client.expect_disconnect_containing(reason).await;
+            server.stop();
+        }
+        // Waiting for the key: an early acknowledgement.
+        let server = TestServer::start(
+            NetSettings {
+                game_version: GameVersion::V26_4,
+                ..settings(TIMEOUT)
+            },
+            TestLogin::new(true, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::begin_version(
+            server.address,
+            Intent::Login,
+            "localhost",
+            "Alex",
+            GameVersion::V26_4,
+        )
+        .await;
+        let v26_4::Clientbound::Key(_) = client.read_login_26_4().await else {
+            panic!("expected a key request");
+        };
+        client.send_packet(&[0x03]).await;
+        client
+            .expect_disconnect_containing("Unexpected login acknowledgement packet")
+            .await;
+        server.stop();
+    }
 }
