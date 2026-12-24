@@ -215,8 +215,9 @@ impl AuthClient {
         Some(id)
     }
 
-    /// The profile document of `id` from the session server (`signed=true`
-    /// like the cached resolver's `fetchProfile(id, true)`).
+    /// The profile document of `id` from the session server, with signed
+    /// properties (`unsigned=false`, the cached resolver's secure
+    /// `fetchProfile(id, true)`).
     fn fetch_profile_document(&self, id: Uuid) -> Option<ResolvedProfile> {
         let discovery = self.discover()?;
         let base = discovery
@@ -226,7 +227,7 @@ impl AuthClient {
                 Some(index) => &discovery.verify[..index],
                 None => &discovery.verify,
             });
-        let url = format!("{base}/profile/{}?signed=true", id.simple());
+        let url = format!("{base}/profile/{}?unsigned=false", id.simple());
         let response = crate::http::get(&self.agent, &url).ok()?;
         if !(200..300).contains(&response.status) {
             return None;
