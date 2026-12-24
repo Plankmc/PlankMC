@@ -1013,6 +1013,7 @@ fn fire_next_to_a_hive_releases_the_bees() {
     }
 }
 
+/// Every occupant past its minimum of 10 leaves at once; one exactly at it stays this tick.
 #[test]
 fn every_due_occupant_leaves_in_the_same_tick() {
     let mut world = MemoryWorld::new();
@@ -1024,7 +1025,7 @@ fn every_due_occupant_leaves_in_the_same_tick() {
         let LiveState::Beehive(hive) = &mut live.state else {
             return;
         };
-        for counter in [11, 11, 0, 11] {
+        for counter in [11, 11, 10, 0, 11] {
             let mut data = Compound::new();
             data.insert("id", "minecraft:bee");
             data.insert("NoAI", true);
@@ -1042,5 +1043,5 @@ fn every_due_occupant_leaves_in_the_same_tick() {
         .iter()
         .map(|occupant| occupant.ticks_in_hive)
         .collect();
-    assert_eq!(left, [1]);
+    assert_eq!(left, [11, 1]);
 }

@@ -1121,6 +1121,11 @@ fn turtle_speed_slowdowns_stack() {
     assert_eq!(h.mob(|cx| cx.mob().mob.body.speed), expected);
     assert_eq!(h.mob(|cx| cx.mob().mob.body.zza), expected);
 
+    // Slow enough for the floors to tell the order: home's half comes before the baby's third.
+    h.mob(|cx| cx.mob_mut().mob.body.speed = 0.2);
+    h.mob(update_speed);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.speed), 0.06);
+
     h.mob(|cx| {
         cx.base_mut().physics.in_water = false;
         cx.base_mut().on_ground = false;

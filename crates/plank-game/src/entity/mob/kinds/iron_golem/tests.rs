@@ -45,7 +45,7 @@ fn mob_of(world: &dyn BlockWorld, id: i32) -> &crate::entity::mob::Mob {
     }
 }
 
-fn iron_of(world: &MemoryWorld, id: i32) -> IronGolemData {
+fn iron_of(world: &dyn BlockWorld, id: i32) -> IronGolemData {
     match &mob_of(world, id).species {
         Species::IronGolem(data) => data.clone(),
         _ => panic!("not an iron golem"),
@@ -1402,6 +1402,8 @@ fn m11e_ig_check_spawn_obstruction_wants_a_floor_and_three_free_blocks() {
     assert!(!check_spawn_obstruction(&world, &golem), "no floor");
 }
 
+/// Both counters stop at zero, and the anger update still follows them in the same step: an
+/// anger that ran out is forgotten.
 #[test]
 fn golem_counters_fall_only_while_positive() {
     let mut world = MemoryWorld::new();
@@ -1410,6 +1412,8 @@ fn golem_counters_fall_only_while_positive() {
     edit_iron(&mut world, id, |golem| {
         golem.attack_animation_tick = 2;
         golem.offer_flower_tick = 0;
+        golem.anger.angry_at = Some(u128::from(PLAYER.cast_unsigned()));
+        golem.anger.end_time = -1;
     });
     let mut cx = MobCtx {
         world: &mut world,
@@ -1417,6 +1421,12 @@ fn golem_counters_fall_only_while_positive() {
         id,
     };
     ai_step(&mut cx);
+    let golem = iron_of(cx.world, id);
+    assert_eq!(
+        (golem.attack_animation_tick, golem.offer_flower_tick),
+        (1, 0)
+    );
+    assert_eq!(golem.anger.angry_at, None);
     ai_step(&mut cx);
     ai_step(&mut cx);
     let golem = iron_of(&world, id);

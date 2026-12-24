@@ -1734,6 +1734,37 @@ fn grazing_clears_and_resends_the_flag() {
     assert_eq!(sent_flags(&mut world, id), Some(0));
 }
 
+/// A tick writes the synched flags only when the mouth shuts or the rear ends: a flag that
+/// changed without them waits.
+#[test]
+fn post_tick_refreshes_the_flags_only_when_a_pose_ends() {
+    for (mouth_counter, stand_counter, refreshed) in
+        [(0, 0, false), (29, 2, false), (30, 0, true), (0, 1, true)]
+    {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:horse", AT);
+        edit_horse(&mut world, id, |h| {
+            h.mouth_counter = mouth_counter;
+            h.open_mouth = mouth_counter > 0;
+            h.stand_counter = stand_counter;
+            h.tail_counter = 8;
+            h.eating = true;
+        });
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        post_tick(&mut cx);
+        assert_eq!(
+            sent_flags(&mut world, id),
+            refreshed.then_some(FLAG_EATING),
+            "mouth {mouth_counter}, stand {stand_counter}"
+        );
+    }
+}
+
 /// The open mouth closes on the 30th tick and the clear is resent.
 #[test]
 fn open_mouth_clears_and_resends_the_flag() {

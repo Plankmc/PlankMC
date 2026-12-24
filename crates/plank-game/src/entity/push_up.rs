@@ -584,6 +584,19 @@ mod tests {
             matches!(first, Some(WorldEvent::Sound { pitch: p, .. }) if p.to_bits() == pitch.to_bits()),
             "{first:?}"
         );
+        // The smaller clutch stands before the post, and only the particles follow it.
+        let events = world.context_ref().events.events();
+        assert!(
+            matches!(
+                events.last(),
+                Some(WorldEvent::LevelEvent { event: 2001, .. })
+            ),
+            "{events:?}"
+        );
+        assert_eq!(
+            world.game_event_moments(),
+            [(world.state(pos), events.len() - 1)]
+        );
         let posts = world.take_game_events();
         assert_eq!(posts.len(), 1, "{posts:?}");
         assert_eq!(posts[0].event, GameEvent::BLOCK_DESTROY);

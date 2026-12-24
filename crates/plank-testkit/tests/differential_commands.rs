@@ -1277,8 +1277,11 @@ enum Filter {
     /// The answer of a `/fetchprofile` lookup by `name` or `id`: the session service stamps
     /// each profile with the time it answered and signs it anew, so those two are masked
     /// ([`mask_answer_time`]). When only Paper's lookup failed, the service refused Paper:
-    /// the two answers are not compared.
-    Lookup(&'static str),
+    /// Plank's answer then has to be the signed profile of `id` ([`is_signed_profile`]).
+    Lookup {
+        kind: &'static str,
+        id: &'static str,
+    },
 }
 
 /// A narrow exception for one row: the rest of it is compared exactly.
@@ -1384,17 +1387,46 @@ fn unstamped_document(run: &str) -> Option<String> {
     Some(format!("{}#{}", &text[..start], &text[end..]))
 }
 
+/// Whether `line` holds a textures document of the profile `id` and every textures property
+/// in it is signed.
+fn is_signed_profile(line: &str, id: &str) -> bool {
+    let is_base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    let runs: Vec<&str> = line
+        .split(|c| !is_base64(c))
+        .filter(|run| !run.is_empty())
+        .collect();
+    let documents = runs
+        .iter()
+        .filter_map(|run| unstamped_document(run))
+        .collect::<Vec<_>>();
+    let signatures = runs
+        .windows(2)
+        .filter(|pair| pair[0] == "signature" && pair[1] != "value")
+        .count();
+    !documents.is_empty()
+        && signatures == documents.len()
+        && documents.iter().all(|document| {
+            serde_json::from_str::<serde_json::Value>(&document.replacen('#', "0", 1))
+                .is_ok_and(|document| document["profileId"] == id)
+        })
+}
+
 /// [`Filter::Lookup`] on the two sides' lines; prints whether the answers were compared.
-fn compare_lookup(kind: &str, paper: &mut Vec<String>, plank: &mut Vec<String>) {
+fn compare_lookup(kind: &str, id: &str, paper: &mut Vec<String>, plank: &mut Vec<String>) {
     let success = format!("translate: \"commands.fetchprofile.{kind}.success\"");
     let failure = format!("translate: \"commands.fetchprofile.{kind}.failure\"");
     let count = |lines: &[String], key: &str| lines.iter().filter(|l| l.contains(key)).count();
     let outcome = |lines: &[String]| (count(lines, &success), count(lines, &failure));
     let outcomes = (outcome(paper), outcome(plank));
-    if outcomes == ((0, 1), (1, 0)) {
+    let expected_profile = plank
+        .iter()
+        .any(|line| line.contains(&success) && is_signed_profile(line, id));
+    if outcomes == ((0, 1), (1, 0)) && expected_profile {
         paper.retain(|line| !line.contains(&failure));
         plank.retain(|line| !line.contains(&success));
-        println!("fetchprofile {kind}: NOT COMPARED, Mojang's service refused Paper");
+        println!(
+            "fetchprofile {kind}: NOT COMPARED, Mojang's service refused Paper; Plank has the signed profile"
+        );
     } else if outcomes == ((1, 0), (1, 0)) {
         println!("fetchprofile {kind}: both lookups succeeded, the profiles are compared");
     } else {
@@ -1466,7 +1498,7 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             }
             plank = split_lines(&joined.replacen(in_plank, in_paper, 1));
         }
-        Filter::Lookup(kind) => compare_lookup(kind, &mut paper, &mut plank),
+        Filter::Lookup { kind, id } => compare_lookup(kind, id, &mut paper, &mut plank),
         Filter::ArgsOf(key) => {
             for line in paper.iter_mut().chain(plank.iter_mut()) {
                 if line.contains(key)
@@ -3878,16 +3910,24 @@ const RULES_2: &[Rule] = &[
     },
     Rule {
         label: "Alpha: /fetchprofile name Notch @Alpha",
-        filter: Filter::Lookup("name"),
+        filter: Filter::Lookup {
+            kind: "name",
+            id: NOTCH_ID,
+        },
         why: LOOKUP_TIME,
     },
     Rule {
         label: "Alpha: /fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5 @Alpha",
-        filter: Filter::Lookup("id"),
+        filter: Filter::Lookup {
+            kind: "id",
+            id: NOTCH_ID,
+        },
         why: LOOKUP_TIME,
     },
 ];
 
+/// The profile both lookups ask for, as the session service writes its id.
+const NOTCH_ID: &str = "069a79f444e94726a5befca90e38aaf5";
 /// Why the lookup rows have a rule.
 const LOOKUP_TIME: &str = "the profile holds the time of the service's answer, which signs it";
 
@@ -5507,7 +5547,8 @@ fn the_open_rules_keep_everything_else_of_a_row() {
 /// and in the player object. An empty `signature` leaves the field out.
 fn invented_answer(timestamp: u64, url: &str, signature: &str) -> String {
     let value = base64::engine::general_purpose::STANDARD.encode(format!(
-        "{{\n  \"timestamp\" : {timestamp},\n  \"profileName\" : \"Invented\",\n  \
+        "{{\n  \"timestamp\" : {timestamp},\n  \"profileId\" : \"0a1b\",\n  \
+         \"profileName\" : \"Invented\",\n  \
          \"textures\" : {{ \"SKIN\" : {{ \"url\" : \"{url}\" }} }}\n}}"
     ));
     let (in_string, in_compound) = if signature.is_empty() {
@@ -5527,7 +5568,8 @@ fn invented_answer(timestamp: u64, url: &str, signature: &str) -> String {
 
 #[test]
 fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
-    let check = |paper: &str, plank: &str| with_rule(Filter::Lookup("name"), paper, plank).len();
+    let lookup = |id| Filter::Lookup { kind: "name", id };
+    let check = |paper: &str, plank: &str| with_rule(lookup("0a1b"), paper, plank).len();
     let paper = invented_answer(1_000_000, "http://invented/a", "AAAA+/aa==");
     let later = invented_answer(2_000_017, "http://invented/a", "BBBB/+bb==");
     assert_eq!(check(&paper, &later), 0);
@@ -5538,6 +5580,9 @@ fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
     assert_eq!(check(&paper, &other), 1);
     let failed = "system {translate: \"commands.fetchprofile.name.failure\"}";
     assert_eq!(check(failed, &later), 0);
+    // Without Paper's answer Plank's has to be signed and of the profile asked for.
+    assert_eq!(check(failed, &unsigned), 1);
+    assert_eq!(with_rule(lookup("0a1c"), failed, &later).len(), 1);
     assert_eq!(check(&paper, failed), 1);
     assert_eq!(check(failed, failed), 0);
     // Another line of the row is still compared when Paper was refused.
