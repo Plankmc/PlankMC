@@ -402,12 +402,19 @@ async fn poi_professions_body(lab: &mut Lab<'_>) -> Result<()> {
         ("far", "minecraft:farmer", 2, 0.5),
         ("uno", "minecraft:none", 1, 24.5),
     ] {
+        // `uno` starts on the ground: a scan by a villager still falling finds no path, each
+        // lectern then gets its own drawn retry time and a far one can be claimed first.
+        let grounded = if tag == "uno" {
+            "OnGround:1b,Motion:[0.0d,-0.0784d,0.0d],"
+        } else {
+            ""
+        };
         lab.summon(
             tag,
             "villager",
             [x, -60.0, 3.5],
             &format!(
-                "{{Tags:[\"{tag}\"],PersistenceRequired:1b,Silent:1b,VillagerData:{{type:\"minecraft:plains\",profession:\"{profession}\",level:{level}}},VillagerDataFinalized:1b}}"
+                "{{{grounded}Tags:[\"{tag}\"],PersistenceRequired:1b,Silent:1b,VillagerData:{{type:\"minecraft:plains\",profession:\"{profession}\",level:{level}}},VillagerDataFinalized:1b}}"
             ),
         )
         .await?;

@@ -32,7 +32,7 @@ fn status_ping_answers_like_vanilla() {
     assert!(status.pong_matches);
     let version = plank_data::GameVersion::default();
     assert_eq!(status.json["version"]["protocol"], version.protocol());
-    assert_eq!(status.json["version"]["name"], version.name());
+    assert_eq!(status.json["version"]["name"], version.release_name());
     assert_eq!(status.json["players"]["max"], 20);
     assert_eq!(status.json["players"]["online"], 0);
     assert_eq!(status.json["description"], "A Minecraft Server");
@@ -79,6 +79,160 @@ fn client_26_4_joins_plank() {
         .expect("play login");
     let login = decode_in::<Login>(trace.version, login_packet).unwrap();
     assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
+    server.shutdown();
+}
+
+/// The 26.4 mode serves a 26.4 client (protocol 778) and a 26.4.1 one (779) on the same server,
+/// each offered the core pack of its own release; a client of the neighbouring protocols
+/// (777, 780) is refused with the outdated client or server message.
+#[test]
+fn both_26_4_releases_join_one_server() {
+    let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
+    let addr = server.local_addr();
+    for (protocol, release) in [(778, "26.4"), (779, "26.4.1")] {
+        let login =
+            LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(protocol);
+        let trace = runtime()
+            .block_on(TestClient::join_with_login(
+                addr,
+                &format!("Both{protocol}"),
+                1,
+                KnownPacks::Echo,
+                &login,
+            ))
+            .unwrap_or_else(|error| panic!("protocol {protocol} must join: {error:#}"));
+        assert!(trace.chunks >= 1, "{protocol}");
+        let offer = trace
+            .in_state(State::Configuration)
+            .find(|packet| packet.name_for(trace.version) == "minecraft:select_known_packs")
+            .expect("the known packs request");
+        let offer: plank_protocol::packets::configuration::SelectKnownPacksRequest =
+            decode_in(trace.version, offer).unwrap();
+        assert_eq!(offer.packs.len(), 1, "{protocol}");
+        assert_eq!(offer.packs[0].id, "core");
+        assert_eq!(offer.packs[0].version, release, "protocol {protocol}");
+        // A client that knows the pack it was offered gets the registries without data.
+        for packet in trace.in_state(State::Configuration) {
+            if packet.name_for(trace.version) == "minecraft:registry_data" {
+                let data: plank_protocol::packets::configuration::RegistryData =
+                    decode_in(trace.version, packet).unwrap();
+                assert!(
+                    data.entries.iter().all(|entry| entry.data.is_none()),
+                    "{protocol} {}",
+                    data.registry
+                );
+            }
+        }
+    }
+    // Both releases play on the same server at once, and each client sees the other.
+    let login = |protocol| {
+        LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(protocol)
+    };
+    let (old, new) = runtime().block_on(async {
+        let first = tokio::spawn({
+            let login = login(778);
+            async move {
+                TestClient::join_idle_with_login(
+                    addr,
+                    "SeenOld",
+                    1,
+                    std::time::Duration::from_secs(30),
+                    &login,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let second = TestClient::join_idle_with_login(
+            addr,
+            "SeenNew",
+            1,
+            std::time::Duration::from_secs(5),
+            &login(779),
+        )
+        .await;
+        (first.await.unwrap(), second)
+    });
+    let (old, new) = (
+        old.expect("the 778 client plays"),
+        new.expect("the 779 client plays"),
+    );
+    let lists = |trace: &plank_testkit::client::JoinTrace, name: &str| {
+        trace
+            .play_since_name(0, "minecraft:player_info_update")
+            .any(|packet| {
+                packet
+                    .body
+                    .windows(name.len())
+                    .any(|w| w == name.as_bytes())
+            })
+    };
+    assert!(
+        lists(&old, "SeenNew"),
+        "the 26.4 client sees the 26.4.1 client"
+    );
+    assert!(
+        lists(&new, "SeenOld"),
+        "the 26.4.1 client sees the 26.4 client"
+    );
+    for (trace, own) in [(&old, 778), (&new, 779)] {
+        assert!(trace.own_entity_id().is_some(), "{own} reaches play");
+        assert!(trace.chunks >= 1, "{own}");
+    }
+    server.shutdown();
+}
+
+/// The protocols next to the two accepted ones get the usual outdated answers in 26.4 mode.
+#[test]
+fn the_neighbours_of_the_26_4_protocols_are_refused() {
+    let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
+    let addr = server.local_addr();
+    for (protocol, key) in [
+        (777, "multiplayer.disconnect.outdated_client"),
+        (780, "multiplayer.disconnect.outdated_server"),
+    ] {
+        let login =
+            LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(protocol);
+        let error = runtime()
+            .block_on(TestClient::join_with_login(
+                addr,
+                "Neighbour",
+                1,
+                KnownPacks::Echo,
+                &login,
+            ))
+            .expect_err("a neighbouring protocol cannot join");
+        let kicked = error
+            .downcast_ref::<Kicked>()
+            .unwrap_or_else(|| panic!("expected a login disconnect, got {error:#}"));
+        assert!(
+            kicked.reason.starts_with(key),
+            "{protocol}: {}",
+            kicked.reason
+        );
+    }
+    server.shutdown();
+}
+
+/// The status answer gives an accepted client its own protocol back, so its server list shows
+/// no mismatch; every other client gets the canonical one, with the release name.
+#[test]
+fn the_status_answers_each_clients_own_protocol() {
+    let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
+    let addr = server.local_addr();
+    for (client, expected) in [(778, 778), (779, 779), (777, 779), (780, 779)] {
+        let login =
+            LoginOptions::for_version(addr, plank_data::GameVersion::V26_4).with_protocol(client);
+        let status = runtime()
+            .block_on(TestClient::status_with(addr, &login))
+            .unwrap();
+        assert!(status.pong_matches);
+        assert_eq!(
+            status.json["version"]["protocol"], expected,
+            "client {client}"
+        );
+        assert_eq!(status.json["version"]["name"], "26.4.1");
+    }
     server.shutdown();
 }
 
@@ -191,10 +345,10 @@ fn wrong_version_clients_get_the_paper_disconnect() {
                 // An older client: Paper 26.4's first case.
                 assert_eq!(
                     kicked.reason,
-                    "multiplayer.disconnect.outdated_client[26.4]"
+                    "multiplayer.disconnect.outdated_client[26.4.1]"
                 );
                 assert_eq!(json["translate"], "multiplayer.disconnect.outdated_client");
-                assert_eq!(json["with"], serde_json::json!(["26.4"]));
+                assert_eq!(json["with"], serde_json::json!(["26.4.1"]));
             }
         }
         server.shutdown();

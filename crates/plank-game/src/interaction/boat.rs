@@ -26,8 +26,7 @@ use crate::entity::collider::collidable;
 use crate::entity::index::IndexEntry;
 use crate::entity::mob::push::record_pushable;
 use crate::entity::physics::shapes::CollisionContext;
-use crate::entity::projectile::ProjectileKind;
-use crate::entity::static_entity::{StaticKind, armor_stand};
+use crate::entity::projectile::is_pickable_record;
 use crate::entity::vehicle::record::VehicleKind;
 use crate::entity::{Entity, EntityKind};
 use crate::living::travel::on_climbable;
@@ -117,26 +116,11 @@ fn pickable_box(
     record: Option<&Entity>,
 ) -> Option<Aabb> {
     match (entry, record) {
-        (IndexEntry::Entity(_), Some(record)) if record.base.is_alive() => {
-            let radius = match &record.kind {
-                EntityKind::Mob(_)
-                | EntityKind::Vehicle(_)
-                | EntityKind::PrimedTnt(_)
-                | EntityKind::FallingBlock(_)
-                | EntityKind::Interaction(_) => 0.0,
-                EntityKind::Static(entity)
-                    if !(entity.kind() == Some(StaticKind::ArmorStand)
-                        && armor_stand::is_marker(&entity.raw)) =>
-                {
-                    0.0
-                }
-                EntityKind::Projectile(projectile)
-                    if projectile.kind.is_redirectable()
-                        || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_)) =>
-                {
-                    1.0
-                }
-                _ => return None,
+        (IndexEntry::Entity(_), Some(record)) if is_pickable_record(record) => {
+            // `getPickRadius`: 1 for a redirectable projectile and a shulker bullet.
+            let radius = match record.kind {
+                EntityKind::Projectile(_) => 1.0,
+                _ => 0.0,
             };
             let [x0, y0, z0, x1, y1, z1] = record.bounding_box();
             Some([
@@ -148,6 +132,12 @@ fn pickable_box(
                 z1 + radius,
             ])
         }
+        // A child hitbox of the dragon has no record of its own.
+        (IndexEntry::Entity(id), None) => world
+            .context_ref()
+            .entities
+            .part(id)
+            .map(|part| part.bounds),
         (IndexEntry::Player(id), _) => world
             .players()
             .iter()

@@ -557,10 +557,7 @@ fn apply_event(
     let (sound, volume, pitch) = match *event {
         LivingEvent::HealthChanged | LivingEvent::HealthSync => {
             if let Some(slot) = crate::entity::data::index(type_id, "DATA_HEALTH_ID") {
-                entity.base.data.set(
-                    slot,
-                    crate::entity::data::DataValue::Float(mob.living.health),
-                );
+                entity.base.data.set_float(type_id, slot, mob.living.health);
             }
             return None;
         }

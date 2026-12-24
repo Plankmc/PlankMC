@@ -1,6 +1,6 @@
 //! The mace (M10b design B43, B44; CB §1.12; X2 S11): the smash predicate and bonus (Density
-//! included), the smash's `hurtEnemy` effects (the attacker's motion, the impulse context, the
-//! sounds, level event 2013 and the area knockback) and Wind Burst's deferred burst.
+//! included) and the smash's `hurtEnemy` effects (the attacker's motion, the impulse context,
+//! the sounds, level event 2013 and the area knockback).
 //!
 //! * [`can_smash`]: fall distance strictly above 1.5 and not gliding (1.5 itself only crits,
 //!   X2 S11).
@@ -14,11 +14,11 @@
 //!   data 750 at the victim's on-position, then the area knockback of every living entity
 //!   within 3.5 blocks of the victim its predicate accepts (not the attacker, the victim,
 //!   spectators, allies, the victim's tamed animals, marker stands or creative fliers).
-//! * Wind Burst (B44): its `explode` post-attack effect is queued on the attacker
-//!   ([`super::attack::WeaponMemory::pending_explosions`]) and runs from the attacker's next
-//!   living tick ([`explode_pending`]; X2 S11 saw it one tick later), centred on the attacker,
-//!   radius 3.5, no damage, wind visuals. Following vanilla, the burst sets no impulse context
-//!   (its explosion has no source entity), unlike design B29's "Wind Burst grace 10".
+//! * Wind Burst (B44): its `explode` post-attack effect runs inside the attack, after
+//!   `hurtEnemy` and before `postHurtEnemy` ([`AttackEffect::PostAttack`]), centred on the
+//!   attacker, radius 3.5, no damage, wind visuals. Following vanilla, the burst sets no
+//!   impulse context (its explosion has no source entity), unlike design B29's "Wind Burst
+//!   grace 10".
 //!
 //! Breach (`armor_effectiveness`) needs nothing here: the damage pipeline already adds it to
 //! the armor's reduction fraction (`living::damage`).
@@ -32,10 +32,8 @@ use plank_types::{BlockPos, Vec3};
 use super::attack::{AttackEffect, Smash, sound_id};
 use crate::entity::EntityRef;
 use crate::living::damage::DamageSource;
-use crate::living::{LivingCtx, LivingState};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
-use crate::world::explosion;
 
 /// The smash's damage type (Paper 26.3's key, X2 S11).
 pub const SMASH_DAMAGE_TYPE: &str = "minecraft:mace_smash";
@@ -344,19 +342,6 @@ fn nearby(
 pub fn area_push(dx: f64, dz: f64, power: f64, knockback_resistance: f64) -> Option<Vec3> {
     let power = power * (1.0 - knockback_resistance);
     (power > 0.0).then(|| Vec3::new(dx * power, f64::from(AREA_FACTOR), dz * power))
-}
-
-/// Queues Wind Burst's explosion (B44): it runs from the attacker's next living tick.
-pub fn queue_explosion(state: &mut LivingState, params: explosion::ExplosionParams) {
-    state.weapons.pending_explosions.push(params);
-}
-
-/// Runs the explosions queued on the entity behind `ctx` (Wind Burst, B44, B52), in order,
-/// from its living tick.
-pub fn explode_pending(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
-    for params in std::mem::take(&mut state.weapons.pending_explosions) {
-        explosion::explode(ctx.world(), params);
-    }
 }
 
 #[cfg(test)]

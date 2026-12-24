@@ -133,6 +133,17 @@ pub enum WardenPose {
 }
 
 impl WardenPose {
+    /// The `Pose` id the synched value carries.
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::Standing => 0,
+            Self::Roaring => 11,
+            Self::Sniffing => 12,
+            Self::Emerging => 13,
+            Self::Digging => 14,
+        }
+    }
+
     /// Whether the warden is digging or emerging (`Warden.isDiggingOrEmerging`).
     pub const fn is_digging_or_emerging(self) -> bool {
         matches!(self, Self::Digging | Self::Emerging)
@@ -142,7 +153,7 @@ impl WardenPose {
 /// `Warden`'s own fields.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WardenData {
-    /// The pose (synched `DATA_POSE` in vanilla; kept here).
+    /// The pose as the server reads it; the synched `DATA_POSE` follows it.
     pub pose: WardenPose,
     /// `angerManagement`.
     pub anger: AngerManagement,
@@ -220,6 +231,16 @@ pub fn brain_mut(mob: &mut Mob) -> Option<&mut Brain> {
 pub fn set_pose(cx: &mut MobCtx<'_>, pose: WardenPose) {
     if let Some(data) = data_mut(cx.mob_mut()) {
         data.pose = pose;
+    }
+    let type_id = cx.base().type_id;
+    write_pose(type_id, pose, &mut cx.base_mut().data);
+}
+
+/// The synched `DATA_POSE` of `pose` (standing is the default, so it clears the slot and is
+/// sent again).
+fn write_pose(type_id: i32, pose: WardenPose, synched: &mut SynchedData) {
+    if let Some(slot) = crate::entity::data::index(type_id, "DATA_POSE") {
+        synched.set_typed(type_id, slot, DataValue::Int(pose.id()));
     }
 }
 
@@ -319,8 +340,12 @@ pub(crate) fn finalize(
     fin.generic(group);
 }
 
-/// The synched values the record decides: `CLIENT_ANGER_LEVEL`.
+/// The synched values the record decides: `CLIENT_ANGER_LEVEL` and the pose of a warden that
+/// is not standing (a standing one may hold the dying pose, which is not the record's).
 pub fn sync_data(type_id: i32, data: &WardenData, synched: &mut SynchedData) {
+    if data.pose != WardenPose::Standing {
+        write_pose(type_id, data.pose, synched);
+    }
     if let Some(slot) = crate::entity::data::index(type_id, "CLIENT_ANGER_LEVEL") {
         synched.set_typed(type_id, slot, DataValue::Int(data.client_anger_level));
     }

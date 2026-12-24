@@ -17,6 +17,7 @@ use crate::attribute::definitions::names;
 use crate::combat::attack::{AttackEffect, AttackerSnapshot, StabHit};
 use crate::combat::spear::{self, KineticAttacker, STAB_KNOCKBACK, StabAttacker, Wielder};
 use crate::entity::players::PlayerPort;
+use crate::entity::static_entity::armor_stand;
 use crate::entity::{EntityKind, EntityRef, mount, riding};
 use crate::interaction::clip::view_vector;
 use crate::world::BlockWorld;
@@ -157,15 +158,14 @@ fn stab(cx: &mut MobCtx<'_>, hit: &StabHit) -> bool {
     affected
 }
 
-/// Whether `target` is a player or a mob (`causeExtraKnockback` pushes the living only).
+/// Whether `target` is living: a player, a mob or an armor stand (`causeExtraKnockback`
+/// pushes the living only).
 fn is_living(world: &dyn BlockWorld, target: EntityRef) -> bool {
     match target {
         EntityRef::Player(_) => true,
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_))),
+        EntityRef::Stored(id) => world.context_ref().entities.get(id).is_some_and(|entity| {
+            matches!(entity.kind, EntityKind::Mob(_)) || armor_stand::is_armor_stand(entity)
+        }),
     }
 }
 

@@ -116,7 +116,8 @@ wind charges are in `plank_game::combat`. Elytra gliding follows Paper's player 
   resistance for projectile hits through the port, the simplified spin attack, the rocket boost
   on a glider's server motion, `FallFlying` not saved, spawn protection and the default game mode
   as parameters filled with defaults, small fireballs not redirectable (as vanilla), a Wind Burst
-  firing at the attacker's next tick.
+  firing at the attacker's next tick. (Note of 2026-12-23: the last one is closed; Wind Burst's
+  explosion runs inside the attack.)
 - The port makes the entity phase depend on the application for any rule that must answer
   immediately. New kinds that hurt players (mobs in M11) can use it, at the price of one drain per
   hit.

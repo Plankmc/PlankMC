@@ -4,8 +4,9 @@
 //!
 //! A wind-charge explosion that knocks a player sets the impact to the player's position with
 //! grace 40 ([`ImpulseContext::set`]); the mace's smash keeps the lower of the previous impact
-//! and the current position, grace 40 ([`ImpulseContext::set_lowest`], B43); Wind Burst's and
-//! Lunge's impulses grace 10. A fall with an impact counts at most `impact.y − y`
+//! and the current position, grace 40 ([`ImpulseContext::set_lowest`], B43); Lunge's impulse
+//! graces 10; Wind Burst's explosion has no source entity, so it keeps the smash's impact and
+//! ends the grace. A fall with an impact counts at most `impact.y − y`
 //! ([`ImpulseContext::effective_fall`]); landing at or above the impact resets the context,
 //! otherwise it resets once the grace, counted down in the living tick
 //! ([`ImpulseContext::tick`]), is 0 ([`ImpulseContext::on_landing`]); any fall damage resets

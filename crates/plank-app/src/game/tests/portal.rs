@@ -667,6 +667,47 @@ fn the_end_portal_builds_the_platform() {
     assert!(floor);
 }
 
+/// 26.4 `EndPortalBlock.getPortalDestination` builds no platform for a spectator; 26.3
+/// does. A spectator touches no block, so the mode changes after the portal was touched.
+#[test]
+fn only_26_3_rebuilds_the_end_platform_for_a_spectator() {
+    use plank_data::GameVersion;
+    use plank_game::fire::portal::process::PortalKind;
+
+    for (version, rebuilt) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER, LevelId::END]);
+            let built = BlockPos::new(101, 49, 0);
+            state.in_level(LevelId::END, false, |state| {
+                state.world.chunks.add_portal_ticket(built.chunk());
+            });
+            run(&mut state, &storage, &rx, 8);
+            state.in_level(LevelId::END, false, |state| {
+                state.level_blocks().set_block_default(
+                    built,
+                    block("minecraft:stone"),
+                    UpdateFlags(18),
+                );
+            });
+            assert!(state.set_player_game_mode(1, plank_types::GameMode::Spectator));
+            state.mark_player_portals(1, &[(PortalKind::End, BlockPos::new(0, -60, 0))]);
+            for _ in 0..40 {
+                run(&mut state, &storage, &rx, 1);
+                if state.player_level(1) == Some(LevelId::END) {
+                    break;
+                }
+            }
+            assert_eq!(state.player_level(1), Some(LevelId::END), "{version}");
+            let left = state
+                .in_level(LevelId::END, false, |state| {
+                    state.level_blocks().state(built)
+                })
+                .unwrap();
+            assert_eq!(left != block("minecraft:stone"), rebuilt, "{version}");
+        });
+    }
+}
+
 /// M12 Q3: the first exit through the end portal shows the credits (`game_event` 4) and takes
 /// the player out of the end until the client asks to respawn; the respawn keeps everything
 /// and goes to the respawn point. Later exits travel at once.

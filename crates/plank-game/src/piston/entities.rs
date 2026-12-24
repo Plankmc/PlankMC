@@ -5,8 +5,8 @@
 //! * **Collided entities.** The moving block's collision shape (the piston head for a
 //!   retracting base's own part) at the current progress, swept by the progress delta along
 //!   the movement direction, finds the entities in the index's order. Each entity whose push
-//!   reaction is not "ignore" (flying or spectating players, armor stands, end crystals,
-//!   fixed frames, displays, interactions, markers) is moved by the
+//!   reaction is not "ignore" (flying or spectating players, marker armor stands, area effect
+//!   clouds, ominous item spawners, displays, interactions, markers) is moved by the
 //!   largest overlap of its box with a swept box (at most the delta) plus 0.01; a moving slime
 //!   block first sets the entity's motion on the movement axis to the direction's step
 //!   (players skip slime: their client launches them). A retracting base's own part then pulls
@@ -15,7 +15,9 @@
 //!   standing on it (supported by the moving block, or with their position inside the box
 //!   above it, up to 1.5 blocks) by the progress delta.
 //! * **Block-attached entities** (cushions, frames, paintings, leash knots) do not move:
-//!   `BlockAttachedEntity.move` breaks them with their drop.
+//!   `BlockAttachedEntity.move` breaks them with their drop. A fixed frame stays.
+//! * **Stands without physics** (no gravity) are moved straight, with no collision and no
+//!   block effects (`noPhysics`).
 //! * **One move** (`moveEntityByPiston`): `Entity.move` with the piston mover (the ±0.51 clamp
 //!   per tick, [`crate::entity::physics::movement`]) while the moving pistons of the movement
 //!   direction lose their moved shape (vanilla's `NOCLIP`, read by
@@ -38,7 +40,7 @@ use crate::entity::index::IndexEntry;
 use crate::entity::physics::collide::strict_intersects;
 use crate::entity::physics::movement::{MoverType, move_entity};
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
-use crate::entity::static_entity::{self, StaticEntity, StaticKind, cushion, hanging};
+use crate::entity::static_entity::{self, StaticKind, armor_stand, cushion, hanging};
 use crate::entity::{EntityKind, EntityRef};
 use crate::world::events::SoundSource;
 use crate::world::{BlockWorld, Direction};
@@ -202,9 +204,9 @@ fn player_facts(world: &dyn BlockWorld, id: i32) -> Option<crate::world::PlayerF
     world.players().iter().find(|f| f.entity_id == id).copied()
 }
 
-/// `getPistonPushReaction() == IGNORE`: flying or spectating players, armor stands, end
-/// crystals, fixed frames, displays, interactions and markers; every other stored kind is
-/// pushed normally. A gone entity is ignored.
+/// `getPistonPushReaction() == IGNORE`: flying or spectating players, marker armor stands,
+/// area effect clouds, ominous item spawners, displays, interactions and markers; every other
+/// stored kind is pushed normally. A gone entity is ignored.
 pub fn ignores_push(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
     match entry {
         IndexEntry::Player(id) => {
@@ -212,8 +214,14 @@ pub fn ignores_push(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
         }
         IndexEntry::Entity(id) => world.context_ref().entities.get(id).is_none_or(|e| {
             let ignored = match &e.kind {
-                EntityKind::Static(stored) => !breaks_when_moved(stored),
-                EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker => true,
+                EntityKind::Static(stored) => {
+                    armor_stand::is_armor_stand(e) && armor_stand::is_marker(&stored.raw)
+                }
+                EntityKind::AreaEffectCloud(_)
+                | EntityKind::OminousItemSpawner(_)
+                | EntityKind::Display(_)
+                | EntityKind::Interaction(_)
+                | EntityKind::Marker => true,
                 _ => false,
             };
             ignored || !e.base.is_alive()
@@ -221,19 +229,17 @@ pub fn ignores_push(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
     }
 }
 
-/// The block-attached kinds, which `BlockAttachedEntity.move` breaks instead of moving; a
-/// fixed frame does not move either.
-fn breaks_when_moved(stored: &StaticEntity) -> bool {
-    match stored.kind() {
-        Some(StaticKind::Cushion | StaticKind::Painting | StaticKind::LeashKnot) => true,
-        Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame) => !stored.is_fixed(),
-        _ => false,
-    }
+/// Whether `id` is an armor stand without physics (`noPhysics`: without gravity or a marker).
+fn moves_through_blocks(world: &dyn BlockWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some_and(|e| {
+        matches!(&e.kind, EntityKind::Static(stored)
+            if armor_stand::is_armor_stand(e) && !armor_stand::has_physics(e, &stored.raw))
+    })
 }
 
 /// `BlockAttachedEntity.move` of the entity `id`: killed, then its drop (a leash knot only
-/// sounds; the mobs it held drop their leads with their own next tick). Whether `id` is
-/// block-attached.
+/// sounds; the mobs it held drop their leads with their own next tick). A fixed frame's `move`
+/// does nothing. Whether `id` is block-attached.
 fn break_attached(world: &mut dyn BlockWorld, id: i32) -> bool {
     let Some(snapshot) = world.context_ref().entities.get(id) else {
         return false;
@@ -241,10 +247,13 @@ fn break_attached(world: &mut dyn BlockWorld, id: i32) -> bool {
     let EntityKind::Static(stored) = &snapshot.kind else {
         return false;
     };
-    if !breaks_when_moved(stored) {
+    let kind = stored.kind();
+    if !kind.is_some_and(StaticKind::is_block_attached) {
         return false;
     }
-    let kind = stored.kind();
+    if stored.is_fixed() {
+        return true;
+    }
     let snapshot = snapshot.clone();
     hanging::kill(world, id, None);
     match kind {
@@ -291,6 +300,15 @@ pub fn move_entry(world: &mut dyn BlockWorld, entry: IndexEntry, mover: MoverTyp
             if mover == MoverType::Piston {
                 world.context().entities.activation.keep_alive(id);
             }
+            if moves_through_blocks(world.as_dyn(), id) {
+                let entities = &mut world.context().entities;
+                if let Some(entity) = entities.get_mut(id) {
+                    let pos = entity.base.pos;
+                    entity.base.pos = Vec3::new(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z);
+                }
+                entities.moved(id);
+                return;
+            }
             move_entity(world, id, mover, delta);
         }
         IndexEntry::Player(id) => {
@@ -324,8 +342,10 @@ fn move_entity_by_piston(
     );
     let previous = NO_CLIP.with(|cell| cell.replace(Some(direction)));
     let before = match entry {
-        IndexEntry::Entity(id) => world.context_ref().entities.get(id).map(|e| e.base.pos),
-        IndexEntry::Player(_) => None,
+        IndexEntry::Entity(id) if !moves_through_blocks(world.as_dyn(), id) => {
+            world.context_ref().entities.get(id).map(|e| e.base.pos)
+        }
+        _ => None,
     };
     move_entry(world, entry, MoverType::Piston, delta);
     if let (IndexEntry::Entity(id), Some(from)) = (entry, before)
@@ -566,6 +586,85 @@ mod tests {
         world.put(pos, s("moving_piston"));
         super::super::moving::create(world, pos, piston);
         (pos, piston)
+    }
+
+    /// Adds the record decoded from a stored `name` compound at `pos`.
+    fn stored_at(world: &mut MemoryWorld, name: &str, pos: Vec3, key: &str) -> i32 {
+        use crate::entity::nbt::{Decoded, decode};
+        let at = plank_nbt::Tag::List(vec![
+            plank_nbt::Tag::Double(pos.x),
+            plank_nbt::Tag::Double(pos.y),
+            plank_nbt::Tag::Double(pos.z),
+        ]);
+        let mut stored = plank_nbt::Compound::new().with("id", name).with("Pos", at);
+        if !key.is_empty() {
+            stored.insert(key, plank_nbt::Tag::Byte(1));
+        }
+        let Decoded::Record(mut record) = decode(&stored) else {
+            panic!("{name} decodes into a record");
+        };
+        record.base.id = world.context().entity_ids.next();
+        crate::entity::add_fresh_entity(world, *record)
+    }
+
+    /// The x of the saved `Pos` of the entity `id`.
+    fn saved_x(world: &MemoryWorld, id: i32) -> f64 {
+        let entity = world.context_ref().entities.get(id).unwrap();
+        let saved = crate::entity::nbt::encode(entity).unwrap();
+        match saved.get("Pos") {
+            Some(plank_nbt::Tag::List(list)) => match list.first() {
+                Some(plank_nbt::Tag::Double(x)) => *x,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Only the entities whose push reaction is "ignore" stay: an armor stand (with or without
+    /// gravity) and an end crystal are pushed and saved where they arrive.
+    #[test]
+    fn stands_and_crystals_are_pushed_and_the_ignoring_kinds_stay() {
+        for (name, key, pushed) in [
+            ("minecraft:armor_stand", "", true),
+            ("minecraft:armor_stand", "NoGravity", true),
+            ("minecraft:armor_stand", "Marker", false),
+            ("minecraft:end_crystal", "", true),
+            ("minecraft:area_effect_cloud", "", false),
+            ("minecraft:ominous_item_spawner", "", false),
+            ("minecraft:marker", "", false),
+            ("minecraft:interaction", "", false),
+            ("minecraft:item_display", "", false),
+        ] {
+            let mut world = MemoryWorld::new();
+            for x in -2..=6 {
+                world.put(p(x, 63, 0), s("stone"));
+            }
+            let (pos, piston) = moving(&mut world, s("stone"), Direction::East);
+            let start = Vec3::new(1.55, 64.0, 0.5);
+            let id = stored_at(&mut world, name, start, key);
+            move_collided_entities(&mut world, pos, 0.5, &piston);
+            let moved = pos_of(&world, id).x;
+            assert_eq!(moved > start.x, pushed, "{name} {key}: {moved}");
+            assert!((saved_x(&world, id) - moved).abs() < 1e-9, "{name} {key}");
+        }
+    }
+
+    /// A frame or painting that hangs breaks; a fixed frame neither breaks nor moves.
+    #[test]
+    fn a_fixed_frame_stays_where_it_hangs() {
+        let mut world = MemoryWorld::new();
+        let (pos, piston) = moving(&mut world, s("stone"), Direction::East);
+        let start = Vec3::new(1.5, 64.5, 0.5);
+        let id = stored_at(&mut world, "minecraft:item_frame", start, "Fixed");
+        let before = pos_of(&world, id);
+        move_entry(
+            &mut world,
+            IndexEntry::Entity(id),
+            MoverType::Piston,
+            Vec3::new(0.5, 0.0, 0.0),
+        );
+        move_collided_entities(&mut world, pos, 0.5, &piston);
+        assert_eq!(pos_of(&world, id), before);
     }
 
     /// D40: an extending piston pushes an item in the way by the delta plus 0.01 per half

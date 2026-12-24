@@ -21,8 +21,8 @@ use plank_items::ItemStack;
 use plank_types::Vec3;
 
 use super::arrow::{
-    alive, discard, do_knockback, hurt_target, parts, parts_mut, play_sound, post_attack_effects,
-    projectile_source, spawn_at_location, weapon_value,
+    alive, discard, do_knockback, facts_of, hurt_target, is_living_mob, parts, parts_mut,
+    play_sound, post_attack_effects_on, projectile_source, spawn_at_location, weapon_value,
 };
 use super::deflect::{Deflection, TRIDENT_REVERSE_POWERS, deflect};
 use super::motion::{add, normalize, scale, sub};
@@ -187,9 +187,16 @@ pub(super) fn on_hit_entity(
     let source = projectile_source("minecraft:trident", id, resolved);
     let damage = weapon_value(world, "damage", &stack, id, target, &source, damage);
     set_dealt(world, id, true);
+    // A boat or crystal the hit removes keeps its position for the effects (Channeling).
+    let before = match target {
+        EntityRef::Stored(record) if !is_living_mob(world.as_dyn(), record) => {
+            Some(facts_of(world.as_dyn(), target))
+        }
+        _ => None,
+    };
     let hurt = hurt_target(world, players, id, target, source.clone(), damage);
     if hurt {
-        post_attack_effects(world, players, Some(&stack), target, &source);
+        post_attack_effects_on(world, players, Some(&stack), target, before, &source);
         if alive(world.as_dyn(), id) {
             do_knockback(world, players, id, target, &source);
         }

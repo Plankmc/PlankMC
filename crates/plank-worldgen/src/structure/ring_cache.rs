@@ -265,7 +265,7 @@ impl RingMemory {
         KeyInputs {
             format: FILE_FORMAT,
             plank_version: env!("CARGO_PKG_VERSION"),
-            game_version: plank_data::game_data::current().name(),
+            game_version: plank_data::game_data::current().family(),
             build: BUILD,
             rings_seed,
             settings_id: &self.settings_id,

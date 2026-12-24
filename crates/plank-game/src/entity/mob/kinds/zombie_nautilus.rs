@@ -145,8 +145,7 @@ pub fn sync_data(type_id: i32, data: &ZombieNautilusData, synched: &mut SynchedD
     }
 }
 
-/// The type's spawn rule: no placement is registered for the zombie nautilus (it is a
-/// jockey), so a natural spawn is refused.
+/// `SpawnPlacements` registers no rule for the zombie nautilus: it passes.
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -155,7 +154,7 @@ pub fn check_spawn_rules(
     l: &mut dyn RandomSource,
 ) -> bool {
     let _ = (world, type_id, reason, pos, l);
-    false
+    true
 }
 
 /// `customServerAiStep`: the brain tick, then the activity update.

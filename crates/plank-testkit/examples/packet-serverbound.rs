@@ -59,7 +59,7 @@ fn read(adapter: &VersionAdapter, state: &str, packet: &[u8]) -> Result<String> 
         "login" => {
             // The connection picks the 26.4 login packets by name.
             let (id, body) = split_packet_id(packet)?;
-            let name = version_ids::table(adapter.session().name(), "login", "serverbound")
+            let name = version_ids::table(adapter.session().family(), "login", "serverbound")
                 .and_then(|table| table.name_of(id))
                 .context("login id")?;
             match name {

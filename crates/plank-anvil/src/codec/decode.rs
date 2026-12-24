@@ -115,29 +115,18 @@ pub(super) fn decode(
         }
     };
 
-    // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
-    // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
-    // Each version knows only its own key: 26.3 `below_zero_retrogen`, 26.4 `retrogen`.
-    // Readable or not, a chunk that still has one is protected on purpose, except
-    // 26.4's biomes-only record, which the app finishes from the stored noise biomes.
-    // Present but unreadable protects the chunk too.
-    let retrogen_key = retrogen_key(version);
-    let finishes_biomes = !full && version == GameVersion::V26_4 && finishes_biomes(&status, &root);
-    if !full && root.contains_key(retrogen_key) && !finishes_biomes {
-        return ChunkLoadResult::PendingUpgrade(match version {
-            GameVersion::V26_3 => PendingUpgrade::BelowZeroRetrogen,
-            GameVersion::V26_4 => PendingUpgrade::Retrogen,
-        });
-    }
-    // The same for a chunk from before 1.13 whose terrain was there but whose light was not
-    // finished. New chunks have no `UpgradeData`, and before `terrain` there are no blocks.
-    if matches!(
-        parse_identifier(&status).as_deref(),
-        Some("minecraft:terrain" | "minecraft:features" | "minecraft:initialize_light")
-    ) && root.contains_key(UPGRADE_DATA)
-    {
-        return ChunkLoadResult::PendingUpgrade(PendingUpgrade::UpgradeData);
-    }
+    let retrogen = match unfinished_upgrade(&status, full, &root, version) {
+        Ok(retrogen) => retrogen,
+        Err(why) => return ChunkLoadResult::PendingUpgrade(why),
+    };
+    // A record that only reruns the biomes of a chunk whose terrain and light were done
+    // is finished from the stored blocks; one of an earlier status is replaced like the
+    // proto chunk it was before the upgrade.
+    let finishes_biomes = matches!(retrogen, Some(Retrogen::FinishFromBlocks { .. }));
+    let creature_pass = match retrogen {
+        Some(Retrogen::FinishFromBlocks { creature_pass }) => creature_pass,
+        _ => creature_pass,
+    };
 
     // R12: the slot decides the position; `yPos` is never read.
     let stored = ChunkPos::new(root.int("xPos").unwrap_or(0), root.int("zPos").unwrap_or(0));
@@ -189,6 +178,40 @@ pub(super) fn decode(
         }
         Err(sections::SectionError::Corrupt(reason)) => ChunkLoadResult::Corrupt { reason },
     }
+}
+
+/// What is left of an old world's upgrade on a stored chunk: the reason it is kept
+/// untouched, or what its retrogen record gets it ([`Retrogen`]; never `Protected`).
+///
+/// Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
+/// chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
+/// Each version knows only its own key: 26.3 `below_zero_retrogen`, 26.4 `retrogen`.
+/// Readable or not, a chunk that still has one is protected on purpose, except for the 26.4
+/// biomes-only records ([`classify_retrogen`]). Present but unreadable protects too.
+fn unfinished_upgrade(
+    status: &str,
+    full: bool,
+    root: &Compound,
+    version: GameVersion,
+) -> Result<Option<Retrogen>, PendingUpgrade> {
+    let retrogen = (!full && root.contains_key(retrogen_key(version))).then(|| match version {
+        GameVersion::V26_3 => Retrogen::Protected(PendingUpgrade::BelowZeroRetrogen),
+        GameVersion::V26_4 => classify_retrogen(status, root),
+    });
+    if let Some(Retrogen::Protected(why)) = retrogen {
+        return Err(why);
+    }
+    // The same for a chunk from before 1.13 whose terrain was there but whose light was not
+    // finished. New chunks have no `UpgradeData`, and before `terrain` there are no blocks.
+    if matches!(
+        parse_identifier(status).as_deref(),
+        Some("minecraft:terrain" | "minecraft:features" | "minecraft:initialize_light")
+    ) && root.contains_key(UPGRADE_DATA)
+        && !matches!(retrogen, Some(Retrogen::FinishFromBlocks { .. }))
+    {
+        return Err(PendingUpgrade::UpgradeData);
+    }
+    Ok(retrogen)
 }
 
 /// Whether vanilla takes a chunk at `light` as still upgrading from 1.17 (`isUpgrading`), and so
@@ -264,28 +287,88 @@ fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
     }
 }
 
-/// Whether a chunk of 26.4 stored at `noise_biomes`, `biomes` or `features` carries a retrogen
-/// record that only reruns the biomes step (see [`supported_retrogen`]). `features` is the
-/// kept form Plank writes (and `biomes` the older form): the step ran, the block biomes are
-/// stored, and nothing reruns.
-fn finishes_biomes(status: &str, root: &Compound) -> bool {
-    matches!(
-        status,
-        "minecraft:noise_biomes" | "minecraft:biomes" | "minecraft:features"
-    ) && root
-        .compound(retrogen_key(GameVersion::V26_4))
-        .is_some_and(supported_retrogen)
+/// What a chunk below `full` with a 26.4 `retrogen` record gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retrogen {
+    /// Kept on disk untouched; Plank cannot run what the record asks for.
+    Protected(PendingUpgrade),
+    /// Read from its stored blocks; the app runs the biomes step.
+    FinishFromBlocks {
+        /// The chunk still owes its creature pass (it was stored at `light`).
+        creature_pass: bool,
+    },
+    /// The chunk never had its light: it is a proto chunk, generated anew and saved.
+    Replace,
 }
 
-/// Whether a readable 26.4 `retrogen` record only reruns the biomes step, which the app
-/// finishes from the stored noise biomes: target `full`, `biomes` the only status to rerun,
-/// no below-zero retrogen and no bedrock holes. Every other record stays protected.
-fn supported_retrogen(record: &Compound) -> bool {
-    if !retrogen_is_readable(record, GameVersion::V26_4) {
+/// Classifies the `retrogen` record of a chunk whose `status` is below `full`.
+///
+/// The 26.3 to 26.4 fix stores every chunk past the noise biomes at `noise_biomes` with a
+/// record whose `target_status` is the status it had, to rerun its biomes. Only that record
+/// is run: `biomes` the only status to rerun, no below-zero retrogen and no bedrock holes.
+/// What it gets then depends on the old status, as in 26.3 mode:
+///
+/// * `full`, `light` or `spawn`: the terrain is complete and may hold what players built
+///   (Plank itself stores a chunk at `light` until its creature pass ran), so it is read.
+/// * `terrain`, `features` or `initialize_light`: only world generation can have written
+///   such a chunk (every change in play goes through a full chunk, which is saved as full),
+///   so it is replaced, unless it still carries `UpgradeData`.
+fn classify_retrogen(status: &str, root: &Compound) -> Retrogen {
+    let protected = Retrogen::Protected(PendingUpgrade::Retrogen);
+    let Some(record) = root.compound(retrogen_key(GameVersion::V26_4)) else {
+        return protected;
+    };
+    if !is_biomes_only(record) {
+        return protected;
+    }
+    let status = parse_identifier(status);
+    let target = record.string("target_status").and_then(parse_identifier);
+    match target.as_deref() {
+        // `features` is the kept form Plank writes once the step ran, `biomes` the older one.
+        Some(target @ (FULL_STATUS | LIGHT_STATUS | SPAWN_STATUS))
+            if matches!(
+                status.as_deref(),
+                Some("minecraft:noise_biomes" | "minecraft:biomes" | "minecraft:features")
+            ) =>
+        {
+            Retrogen::FinishFromBlocks {
+                creature_pass: target == LIGHT_STATUS,
+            }
+        }
+        Some("minecraft:terrain" | "minecraft:features" | "minecraft:initialize_light") => {
+            if root.contains_key(UPGRADE_DATA) {
+                Retrogen::Protected(PendingUpgrade::UpgradeData)
+            } else {
+                Retrogen::Replace
+            }
+        }
+        _ => protected,
+    }
+}
+
+/// Whether the 26.4 mode replaces this stored chunk by a newly generated one: it is a proto
+/// chunk, with no record or `UpgradeData` that protects it.
+pub(super) fn generated_anew(root: &Compound) -> bool {
+    let Some(status) = root.string("status").and_then(parse_identifier) else {
+        return false;
+    };
+    if !PROTO_STATUSES_26_4.contains(&status.as_str()) || status == LIGHT_STATUS {
         return false;
     }
-    let target = record.string("target_status").and_then(parse_identifier);
-    if target.as_deref() != Some(FULL_STATUS) {
+    if root.contains_key(retrogen_key(GameVersion::V26_4)) {
+        return classify_retrogen(&status, root) == Retrogen::Replace;
+    }
+    !(root.contains_key(UPGRADE_DATA)
+        && matches!(
+            status.as_str(),
+            "minecraft:terrain" | "minecraft:features" | "minecraft:initialize_light"
+        ))
+}
+
+/// Whether a readable 26.4 `retrogen` record only reruns the biomes step: `biomes` the only
+/// status to rerun, no below-zero retrogen and no bedrock holes.
+fn is_biomes_only(record: &Compound) -> bool {
+    if !retrogen_is_readable(record, GameVersion::V26_4) {
         return false;
     }
     let Some(Tag::List(rerun)) = record.get("statuses_to_rerun") else {
@@ -361,6 +444,11 @@ fn decode_full(
     ctx: &CodecContext<'_>,
 ) -> Result<Chunk, sections::SectionError> {
     let dimension = ctx.dimension;
+    // A record from before 26.4.1's fix (5138) may hold final heightmaps computed wrongly: they
+    // are ignored and primed again from the blocks, on every load until the chunk is saved.
+    if gate::data_version(&root).is_some_and(|found| found < gate::HEIGHTMAPS_CLEARED_VERSION) {
+        crate::upgrade::clear_heightmaps(&mut root);
+    }
     let trusted = light::is_trusted(&root);
     let decoded = sections::read(root.remove(SECTIONS), pos, ctx, trusted)?;
     let height = dimension.section_count() * 16;

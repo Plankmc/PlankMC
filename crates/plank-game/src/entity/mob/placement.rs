@@ -182,6 +182,8 @@ pub fn check_type_rule(
         // ES: `Slime.checkSlimeSpawnRules`.
         Species::Slime(_) => super::kinds::slime::check_spawn_rules(world, reason, pos, l),
         Species::Generic => false,
+        // `Mob.checkMobSpawnRules`: the dragon has no hook table of its own to ask.
+        Species::EnderDragon(_) => super::kinds::blaze::mob_spawn_floor(world, reason, pos),
         Species::Cow(_)
         | Species::Chicken(_)
         | Species::Armadillo(_)
@@ -527,7 +529,7 @@ pub(crate) fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn Ran
     brightness <= test
 }
 
-fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bool {
+pub(crate) fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bool {
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
     crate::blocks::families::state::in_tag(below, "minecraft:animals_spawnable_on")
         // `isBrightEnoughToSpawn`: the raw brightness without the sky darkening.

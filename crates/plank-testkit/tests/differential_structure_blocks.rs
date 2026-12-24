@@ -71,8 +71,11 @@ async fn structure_packet(lab: &mut Lab<'_>, packet: &SetStructureBlock) -> Resu
         let _ = plank_mojang::testing::install_lang();
     });
     let mark = lab.s.session(ALPHA)?.mark();
+    let marks = lab.s.begin();
     lab.s.session(ALPHA)?.send(packet).await?;
-    lab.s.run_ticks("structure packet", 1).await?;
+    // The answer is waited for: the reads over RCON that follow are on another connection.
+    lab.s.handled(ALPHA).await?;
+    lab.s.run_ticks_since("structure packet", 1, &marks).await?;
     let chats = lab.s.session(ALPHA)?.trace().system_chats_since(mark)?;
     for chat in &chats {
         let Ok(component) = plank_items::components::text::decode_component(
@@ -273,7 +276,7 @@ async fn save_load_detect_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("at the loader", 1).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("power the loader", ALPHA, BlockPos::new(30, -61, 19), 1)
+        .use_on_step_handled("power the loader", ALPHA, BlockPos::new(30, -61, 19), 1)
         .await?;
     lab.s.run_ticks("the trigger", 4).await?;
     lab.window("redstone load", from, Style::QUIET, &sb_line);
@@ -333,8 +336,10 @@ async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
         placement_priority: 7,
     };
     let mark = lab.s.session(ALPHA)?.mark();
+    let marks = lab.s.begin();
     lab.s.session(ALPHA)?.send(&edit).await?;
-    lab.s.run_ticks("the jigsaw edit", 1).await?;
+    lab.s.handled(ALPHA).await?;
+    lab.s.run_ticks_since("the jigsaw edit", 1, &marks).await?;
     // The edit answers nothing (RCON echoes of earlier commands land here too; they
     // are recorded when they are not the admin echo, keeping the comparison honest).
     for chat in lab.s.session(ALPHA)?.trace().system_chats_since(mark)? {

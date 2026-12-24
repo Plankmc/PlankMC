@@ -25,22 +25,31 @@ the default everywhere:
 
 | Reference | How to select | Pin |
 |---|---|---|
-| Paper 26.4 | `PAPER_VERSION=26.4 PAPER_BUILD=67 docker compose -f docker/paper/compose.yml up -d` | build 67 (`paper-26.4-67.jar`, SHA-256 `ad51e20a08f65ba808db3a7d22e39c780a6e26c948232262a23ffcd7715e7215`), experimental |
-| Vanilla 26.4 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench and chunkgen scripts take it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
+| Paper 26.4.1 | `PAPER_VERSION=26.4.1 PAPER_BUILD=88 PAPER_HOST_PORT=25570 PAPER_CONTAINER_NAME=plank-paper-26-4-1 PAPER_COMPOSE_PROJECT=plank-reference-26-4-1 PAPER_DATA_VOLUME=plank-reference-26-4-1_paper-data docker compose -f docker/paper/compose.yml up -d` | build 88 (`paper-26.4.1-88.jar`, SHA-256 `063a920abf3c9ee50c1e17dae69cf6b15716790c3bd7c033f799d0e52052c06c`), BETA |
+| Vanilla 26.4.1 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` (or `26.4.1`) downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench and chunkgen scripts take it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
 | World lab | `--version 26.4` on the Paper side (`worldlab run --server paper --version 26.4`); the vanilla side uses `PLANK_VANILLA_JAR` | as above |
 
-Paper 26.4 builds are published on Paper's downloads API (`fill.papermc.io/v3`) as ALPHA
-builds. Build 67 is pinned because unpinned containers take the newest build at every start;
-moving to a newer build is a deliberate step with every 26.4 suite re-run. The 26.3 pins
-(Paper build 259, the compose defaults) are unchanged.
+Paper 26.4.1 builds are published on Paper's downloads API (`fill.papermc.io/v3`); build 88
+(2026-12-23) is the newest, on the BETA channel. It is pinned because unpinned containers take
+the newest build at every start; moving to a newer build is a deliberate step with every 26.4
+suite re-run. The 26.3 pins (Paper build 259, the compose defaults) are unchanged. The 26.4.1
+references have names of their own: containers `plank-paper-26-4-1` (port 25570) and
+`plank-paper-26-4-1-online` (port 25571), each with its own compose project and data volume.
+The 26.4 references that an older checkout started on the same host (ports 25568 and 25569)
+are not touched: they keep their world, and the 26.4.1 world is created by 26.4.1 and not
+converted from a 26.4 one. A later change of version or build recreates the containers; remove
+their data volumes then too.
 
-The 26.4 test client speaks protocol 778 with 26.4's login exchange (key, setup compression,
+The 26.4 mode serves two protocols: the test client speaks 778 (26.4) or 779 (26.4.1, the
+default of the mode) with `LoginOptions::with_protocol`, and both are covered in process by
+`plank_e2e::{both_26_4_releases_join_one_server, the_status_answers_each_clients_own_protocol}`.
+It uses 26.4's login exchange (key, setup compression,
 apply options) and 26.4 packet ids. Its reference-side tests are
 `differential_26_4::{paper_26_4_reference_join, paper_26_4_online_key_exchange_is_accepted,
 paper_26_4_reference_chat_and_disconnect, vanilla_26_4_reference_join}` in the Docker binary:
-Paper 26.4 build 67 joins offline, chats and disconnects, and accepts the key exchange in
+Paper 26.4.1 build 88 joins offline, chats and disconnects, and accepts the key exchange in
 online mode (the session check then fails because the sandbox cannot reach Mojang), and
-vanilla 26.4 joins offline from the cached official jar. The Plank side is covered by
+vanilla 26.4.1 joins offline from the cached official jar. The Plank side is covered by
 `plank_e2e::client_26_4_joins_plank` (offline 26.4 join with compression, configuration and
 play), `online_e2e::online_26_4_login_exchanges_x25519_and_uses_the_session_profile`
 (online-mode X25519 handshake against the fake session service) and

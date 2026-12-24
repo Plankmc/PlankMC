@@ -412,3 +412,22 @@ fn a_frozen_creaking_is_not_pushed_by_a_hurt() {
         assert_eq!(motion(&world) != before, can_move);
     }
 }
+
+/// A creaking's health is its default: nothing to send. Without a protecting heart
+/// `Creaking.tick` calls `setHealth(0)`, a synched value.
+#[test]
+fn creaking_health_is_synched_only_when_it_changes() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:creaking", Vec3::new(0.5, 64.0, 0.5));
+    let health = |world: &MemoryWorld| {
+        let base = &world.context_ref().entities.get(id).unwrap().base;
+        let slot = crate::entity::data::index(base.type_id, "DATA_HEALTH_ID").unwrap();
+        base.data.get(slot).cloned()
+    };
+    assert_eq!(health(&world), None);
+    if let Species::Creaking(data) = &mut mob_mut(&mut world, id).species {
+        data.home_pos = Some(BlockPos::new(3, 64, 3));
+    }
+    world.step(1);
+    assert_eq!(health(&world), Some(DataValue::Float(0.0)));
+}

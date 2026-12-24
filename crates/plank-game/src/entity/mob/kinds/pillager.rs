@@ -547,6 +547,9 @@ pub fn spawn_patrol_member(world: &mut dyn BlockWorld, pos: BlockPos, leader: bo
     let Some(type_id) = crate::entity::types::type_id("minecraft:pillager") else {
         return false;
     };
+    if crate::entity::mob::spawn::refused_in_peaceful(world.as_dyn(), type_id) {
+        return false;
+    }
     let mut entity = crate::entity::mob::spawn::create(world, type_id, Vec3::ZERO);
     if leader {
         let origin = entity.base.block_pos();

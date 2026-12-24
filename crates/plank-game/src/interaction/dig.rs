@@ -160,6 +160,17 @@ pub struct DigState {
 
 const ORIGIN: BlockPos = BlockPos::new(0, 0, 0);
 
+/// What the next [`DigState::tick`] has to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickWork {
+    /// Nothing but the game mode's clock: no view of the world is needed.
+    Idle,
+    /// The crack stages of the block being dug: it reads that block and breaks nothing.
+    Cracks,
+    /// A delayed destroy, which may break its block in this tick.
+    Delayed,
+}
+
 impl DigState {
     /// A player who is not digging; `now_tick` is the current lag-compensation tick (Paper
     /// starts the game mode's clock there).
@@ -175,6 +186,23 @@ impl DigState {
             delayed_tick_start: 0,
             last_sent_state: -1,
         }
+    }
+
+    /// What the next tick does, so that its caller builds no more of a world view than it
+    /// reads.
+    pub const fn tick_work(&self) -> TickWork {
+        if self.has_delayed_destroy {
+            TickWork::Delayed
+        } else if self.is_destroying {
+            TickWork::Cracks
+        } else {
+            TickWork::Idle
+        }
+    }
+
+    /// The whole of an idle tick: the clock moves to `now_tick`.
+    pub const fn tick_idle(&mut self, now_tick: i32) {
+        self.game_ticks = now_tick;
     }
 
     /// Whether the player is digging a block (after START, before STOP/ABORT).

@@ -743,6 +743,18 @@ impl super::d1::Hooks for Hooks {
         interact(cx, player, hand)
     }
 
+    /// `Animal.checkAnimalSpawnRules` (swamp huts list the cat for natural spawning).
+    fn check_spawn_rules(
+        &self,
+        world: &dyn crate::world::BlockWorld,
+        _type_id: i32,
+        reason: crate::hooks::SpawnReason,
+        pos: plank_types::BlockPos,
+        _l: &mut dyn crate::loot::random::RandomSource,
+    ) -> bool {
+        super::super::placement::animal_rule(world, reason, pos)
+    }
+
     fn sounds(&self, mob: &Mob, type_id: i32) -> MobSoundSet {
         sounds(mob, type_id)
     }

@@ -840,3 +840,39 @@ fn m11c2_wd_no_extra_effect_immunity() {
         );
     }
 }
+
+/// `Warden.setPose` writes the synched `DATA_POSE`: every change reaches the clients, the
+/// return to standing included.
+#[test]
+fn a_wardens_pose_changes_are_synched() {
+    use crate::entity::data::DataValue;
+
+    let mut h = Harness::new("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    let type_id = h.world.context_ref().entities.get(id).unwrap().base.type_id;
+    let slot = crate::entity::data::index(type_id, "DATA_POSE").unwrap();
+    let mut change = |pose: WardenPose| {
+        let mut players = crate::entity::players::NoPlayers;
+        let mut cx = crate::entity::mob::MobCtx {
+            world: &mut h.world,
+            players: &mut players,
+            id,
+        };
+        super::set_pose(&mut cx, pose);
+        let entity = h.world.context().entities.get_mut(id).unwrap();
+        entity.base.data.pack_dirty_typed(type_id)
+    };
+    for (pose, value) in [
+        (WardenPose::Emerging, 13),
+        (WardenPose::Standing, 0),
+        (WardenPose::Roaring, 11),
+        (WardenPose::Sniffing, 12),
+        (WardenPose::Digging, 14),
+    ] {
+        let sent = change(pose);
+        assert!(
+            sent.contains(&(slot, DataValue::Int(value))),
+            "{pose:?}: {sent:?}"
+        );
+    }
+}

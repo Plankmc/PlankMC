@@ -16,7 +16,7 @@
 //! the age by a tenth of the remaining seconds (`ageUp(getSpeedUpSecondsWhenFeeding(ticksLeft))`).
 //!
 //! **Spawn** (`Hooks::finalize`): a fresh tadpole's age is 0 (it is always small: its own
-//! dimensions do not depend on the age); `check_spawn_rules` is the registered floor rule.
+//! dimensions do not depend on the age); no spawn rule is registered for it.
 //!
 //! Out of scope here: the bucket item (AX owns the bucket module).
 use plank_nbt::Compound;
@@ -112,15 +112,16 @@ impl super::d1::Hooks for Hooks {
         fin.generic(group);
     }
 
+    /// `SpawnPlacements` registers no rule for this type: it passes.
     fn check_spawn_rules(
         &self,
-        world: &dyn crate::world::BlockWorld,
+        _world: &dyn crate::world::BlockWorld,
         _type_id: i32,
         _reason: crate::hooks::SpawnReason,
-        pos: plank_types::BlockPos,
+        _pos: plank_types::BlockPos,
         _l: &mut dyn crate::loot::random::RandomSource,
     ) -> bool {
-        check_spawn_rules(world, pos)
+        true
     }
 
     fn ai_step(&self, cx: &mut MobCtx<'_>) {
@@ -262,13 +263,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     cx.consume_held();
     set_age(cx, age + seconds * 20);
     InteractionResult::Success(SwingSource::Server)
-}
-
-/// The registered spawn rule of the tadpole: `Mob.checkMobSpawnRules`, the block below is a
-/// valid spawn floor (the oracle's `R` line: true on grass, with no water rule).
-pub fn check_spawn_rules(world: &dyn crate::world::BlockWorld, pos: plank_types::BlockPos) -> bool {
-    let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    super::zombie::valid_spawn_floor(world.state(below))
 }
 
 /// The mob's sound events: the tadpole's hurt and death (its ambient is none).

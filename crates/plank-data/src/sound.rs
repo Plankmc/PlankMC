@@ -213,7 +213,7 @@ mod tests {
             >,
         > = std::collections::BTreeMap::new();
         for version in crate::game_version::ALL {
-            let dir = version.name();
+            let dir = version.family();
             let physics = data(dir, "block_physics.json");
             let sounds = data(dir, "sound_types.json");
             let sound_list = sounds.as_array().unwrap();
@@ -267,7 +267,7 @@ mod tests {
 
         // And Plank reads each version's own signatures, state by state.
         for version in crate::game_version::ALL {
-            let dir = version.name();
+            let dir = version.family();
             let physics = data(dir, "block_physics.json");
             let sound_list = data(dir, "sound_types.json");
             let sounds = sound_list.as_array().unwrap();

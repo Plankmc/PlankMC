@@ -77,7 +77,7 @@ which the roadmap already lists as v1.0 work.
 |---|---|---|---|---|---|
 | 203 | Spawn protection in projectile rules | Callers pass no protection and survival | rare | keep | Only projectiles inside spawn protection |
 | 204 | Projectile hits through the player port | Fireballs, skulls and bullets run no post-attack effects | rare | keep | Thorns against ghasts and blazes only |
-| 205 | Small fireballs and Wind Burst | Wind Burst push one travel tick late | rare | keep | Mace PvP only, pinned by a test |
+| 205 | Small fireballs and Wind Burst | Small fireballs not redirectable, as vanilla (Wind Burst runs inside the attack since 2026-12-23) | rare | keep | Same as vanilla |
 | 206 | Riptide, rockets and spin attack | Spin attack plain 8 damage; rocket boost not on server motion | rare | v1.1 | Riptide PvP notices the damage; gliding works |
 | 207 | Projectile details | Arrow custom names, bubble push on the first tick, sleeping owners | no | keep | Edge cases |
 | 211 | Static entities | Paper's hanging and armor stand events missing; display, marker and interaction entities not sent | rare | v1.1 | Display entities come from commands and data packs; ship with data packs |

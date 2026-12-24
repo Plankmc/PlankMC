@@ -159,6 +159,7 @@ fn kill_target(state: &mut ServerState, target: &SelectorTarget) {
                 .context
                 .end_fight_events
                 .push(EndFightEvent::DragonKilled { id, uuid });
+            state.apply_dragon_kills();
         }
         KillClass::Crystal => {
             // `EndCrystal.kill`: `onDestroyedBy` first, then `Entity.kill`.

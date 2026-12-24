@@ -84,6 +84,41 @@ fn a_prepared_join_waits_for_its_spawn_area_then_places_at_once() {
     assert_eq!(client.packet_ids().first(), Some(&cb::LOGIN));
 }
 
+/// `PlayerSpawnFinder` with `respawn_radius` 0: a new player stands on the surface of the
+/// spawn column, also when the spawn block is inside the ground.
+#[test]
+fn a_new_player_stands_on_the_surface_above_a_buried_world_spawn() {
+    let (mut state, storage, rx) = state(2);
+    // Another player keeps the spawn area loaded; the test chunks are empty until then.
+    join(&mut state, &storage, &rx, 2, "Steve");
+    run(&mut state, &storage, &rx, 20);
+    state.console_command("setblock 0 -63 0 minecraft:stone");
+    state.console_command("setblock 0 -61 0 minecraft:stone");
+    state.console_command("gamerule respawn_radius 0");
+    state.console_command("setworldspawn 0 -63 0");
+    let gate = request_prepare(&mut state, 1, "Alex");
+    let mut ticks = 0;
+    while gate.try_recv().is_err() {
+        assert!(ticks < 40, "the gate never opened");
+        pump(&mut state, &storage, &rx);
+        state.tick(Instant::now());
+        ticks += 1;
+    }
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 1,
+            profile: GameProfile::offline("Alex"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    let pos = state.players[&1].pos();
+    assert_eq!((pos.x, pos.y, pos.z), (0.5, -60.0, 0.5));
+}
+
 /// The gate waits for the spawn area to be *lit*, not only `Ready`: with one chunk lit per
 /// tick the 7×7 square is all `Ready` long before it is all lit, and the gate stays shut
 /// until every chunk of the square is lit (official `FULL`, which follows lighting).

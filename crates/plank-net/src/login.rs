@@ -181,7 +181,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
     struct TestConfiguration {
         initial: Vec<Bytes>,
         known_packs: Vec<plank_protocol::packets::configuration::KnownPack>,
@@ -192,17 +191,40 @@ mod tests {
         finish: Bytes,
     }
 
-    impl TestConfiguration {
-        fn empty() -> Arc<Self> {
-            Arc::new(Self {
+    impl Default for TestConfiguration {
+        fn default() -> Self {
+            Self {
                 initial: Vec::new(),
                 known_packs: Vec::new(),
                 registries: Vec::new(),
                 registries_with_data: Vec::new(),
                 resource_pack_push: None,
                 resource_pack_required: false,
-                finish: Bytes::new(),
-            })
+                finish: Bytes::from(
+                    encode_packet(&cfg::FinishConfiguration).expect("encode finish"),
+                ),
+            }
+        }
+    }
+
+    impl TestConfiguration {
+        fn empty() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+    }
+
+    /// Runs the known packs exchange up to the server's `finish_configuration`, which the
+    /// client may then answer.
+    async fn await_finish_configuration(client: &mut TestClient) {
+        client
+            .send(&cfg::SelectKnownPacksResponse { packs: Vec::new() })
+            .await;
+        loop {
+            let packet = client.read_packet().await;
+            let (id, _) = split_packet_id(&packet).expect("configuration packet");
+            if id == cfg::FinishConfiguration::ID {
+                break;
+            }
         }
     }
 
@@ -211,6 +233,7 @@ mod tests {
             Arc::new(ConfigurationPlan {
                 initial: self.initial.clone(),
                 known_packs: self.known_packs.clone(),
+                alternate_offers: Vec::new(),
                 registries: self.registries.clone(),
                 registries_with_data: self.registries_with_data.clone(),
                 resource_pack_push: self.resource_pack_push.clone(),
@@ -1781,6 +1804,7 @@ mod tests {
     ) -> login::LoginFinished {
         let finished = complete_online_login(client, request, secret).await;
         client.send(&login::LoginAcknowledged).await;
+        await_finish_configuration(client).await;
         client.send(&cfg::FinishConfigurationAck).await;
         finished
     }
@@ -2289,6 +2313,7 @@ mod tests {
         )
         .await;
         let mut client = offline_to_configuration(&server).await;
+        await_finish_configuration(&mut client).await;
 
         let info = encode_packet(&cfg::ClientInformationPacket(cfg::ClientInformation {
             language: BoundedString::from("en_us"),
@@ -2513,6 +2538,7 @@ mod tests {
             ))
             .await;
         client.enable_compression(256);
+        await_finish_configuration(&mut client).await;
         client.send(&cfg::FinishConfigurationAck).await;
         let packet = client.read_packet().await;
         let (id, body) = split_packet_id(&packet).expect("play packet");
@@ -2561,7 +2587,7 @@ mod tests {
         let keys = SessionKeys::derive(
             &shared,
             SessionCommonInfo {
-                protocol_version: 778,
+                protocol_version: GameVersion::V26_4.protocol(),
                 salt: request.salt,
                 authentication_requested: request.should_authenticate,
             },
@@ -2599,6 +2625,7 @@ mod tests {
                 login::LoginAcknowledged,
             ))
             .await;
+        await_finish_configuration(&mut client).await;
         client.send(&cfg::FinishConfigurationAck).await;
         let packet = client.read_packet().await;
         let (id, body) = split_packet_id(&packet).expect("play packet");
@@ -2745,5 +2772,156 @@ mod tests {
             }
             server.stop();
         }
+    }
+
+    /// Only the server's `finish_configuration` may be answered (`finishCurrentTask`).
+    #[tokio::test]
+    async fn an_early_finish_configuration_disconnects() {
+        let game = TestGame::new(false);
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        client
+            .expect_disconnect_containing("Unexpected request for task finish")
+            .await;
+        assert!(game.join_latencies().is_empty());
+        server.stop();
+    }
+
+    /// A second `login_acknowledged` is read by the configuration state, where its id is
+    /// `finish_configuration`'s.
+    #[tokio::test]
+    async fn a_second_login_acknowledgement_disconnects() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+        client.send(&login::LoginAcknowledged).await;
+        client
+            .expect_disconnect_containing("Unexpected request for task finish")
+            .await;
+        server.stop();
+    }
+
+    /// A login packet out of turn ends the login with the official listener's reason.
+    #[tokio::test]
+    async fn a_login_packet_out_of_turn_disconnects() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let unexpected = "multiplayer.disconnect.unexpected_query_response";
+        let cases: [(&[u8], &str); 4] = [
+            // A query answer and a cookie answer nobody asked for.
+            (&[0x02, 0x00, 0x00], unexpected),
+            (&[0x04, 0x01, b'a', 0x00], unexpected),
+            (
+                &[
+                    0x00, 0x01, b'a', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+                "Unexpected hello packet",
+            ),
+            (&[0x01, 0x00, 0x00], "Unexpected key packet"),
+        ];
+        for (packet, reason) in cases {
+            let mut client =
+                TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+            let login::Clientbound::LoginFinished(_) = client.read_login().await else {
+                panic!("expected login_finished");
+            };
+            client.send_packet(packet).await;
+            client.expect_disconnect_containing(reason).await;
+        }
+        server.stop();
+    }
+
+    /// The 26.4 login steps refuse a packet out of turn too: here before `options_applied`
+    /// is awaited (the key exchange) and while the acknowledgement is awaited.
+    #[tokio::test]
+    async fn a_26_4_login_packet_out_of_turn_disconnects() {
+        let unexpected = "multiplayer.disconnect.unexpected_query_response";
+        // A readable 26.4 `key`: an empty client key and a 32 byte digest.
+        let mut key = [0u8; 34];
+        key[0] = 0x01;
+        let cases: [(&[u8], &str); 5] = [
+            (&[0x05], "Unexpected options applied packet"),
+            (&key, "Unexpected key packet"),
+            (&[0x02, 0x00, 0x00], unexpected),
+            (&[0x04, 0x01, b'a', 0x00], unexpected),
+            (
+                &[
+                    0x00, 0x01, b'a', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+                "Unexpected hello packet",
+            ),
+        ];
+        for (packet, reason) in cases {
+            let server = TestServer::start(
+                NetSettings {
+                    game_version: GameVersion::V26_4,
+                    ..settings(TIMEOUT)
+                },
+                TestLogin::new(false, false),
+                TestAuth::new(AuthOutcome::Unavailable),
+                Arc::new(TestForwarding::default()),
+            )
+            .await;
+            let mut client = TestClient::begin_version(
+                server.address,
+                Intent::Login,
+                "localhost",
+                "Alex",
+                GameVersion::V26_4,
+            )
+            .await;
+            let v26_4::Clientbound::LoginFinished(_) = client.read_login_26_4().await else {
+                panic!("expected login_finished");
+            };
+            client.send_packet(packet).await;
+            client.expect_disconnect_containing(reason).await;
+            server.stop();
+        }
+        // Waiting for the key: an early acknowledgement.
+        let server = TestServer::start(
+            NetSettings {
+                game_version: GameVersion::V26_4,
+                ..settings(TIMEOUT)
+            },
+            TestLogin::new(true, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::begin_version(
+            server.address,
+            Intent::Login,
+            "localhost",
+            "Alex",
+            GameVersion::V26_4,
+        )
+        .await;
+        let v26_4::Clientbound::Key(_) = client.read_login_26_4().await else {
+            panic!("expected a key request");
+        };
+        client.send_packet(&[0x03]).await;
+        client
+            .expect_disconnect_containing("Unexpected login acknowledgement packet")
+            .await;
+        server.stop();
     }
 }

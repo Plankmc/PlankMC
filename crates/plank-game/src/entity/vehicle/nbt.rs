@@ -118,6 +118,7 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
         kind,
         damage: 0.0,
         hurt_time: 0,
+        wobbled: false,
         hurt_dir: 1,
         data,
         leash: LeashData::from_nbt(stored),

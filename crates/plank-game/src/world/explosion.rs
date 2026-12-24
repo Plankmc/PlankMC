@@ -99,7 +99,7 @@ use crate::entity::events::EntityEvent;
 use crate::entity::physics::inside;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::projectile::ProjectileKind;
-use crate::entity::static_entity::StaticKind;
+use crate::entity::static_entity::{StaticKind, armor_stand};
 use crate::entity::{EntityKind, EntityRef, index::IndexEntry};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
@@ -817,28 +817,25 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 let base = &entity.base;
                 let aim = match &entity.kind {
                     // `ignoreExplosion`: an end crystal is never ignored (it has no
-                    // override); block-like entities, and visible armor stands, are hit
-                    // when the explosion reaches block-like entities; the rest never.
+                    // override); block-attached entities (leash knots too), and visible armor
+                    // stands, are hit when the explosion reaches block-like entities.
                     EntityKind::Static(stored) => {
                         let hit = match stored.kind() {
                             Some(StaticKind::EndCrystal) => true,
-                            Some(kind) if kind.is_blocklike() => blocklike,
+                            Some(kind) if kind.is_block_attached() => blocklike,
                             Some(StaticKind::ArmorStand) => blocklike && !stored.is_invisible(),
                             _ => false,
                         };
                         if !hit {
                             continue;
                         }
-                        base.pos
+                        eyes(entity)
                     }
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
-                    _ => {
-                        let eye = crate::entity::mob::eye_height_of(entity);
-                        Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
-                    }
+                    _ => eyes(entity),
                 };
-                if !base.is_alive() {
+                if !is_alive_victim(entity) {
                     continue;
                 }
                 let falling = matches!(entity.kind, EntityKind::FallingBlock(_));
@@ -864,6 +861,8 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         let Some(entity) = entities.get(part.parent) else {
             continue;
         };
+        // A part is not a living entity: its `isAlive` is only "not removed", also while its
+        // dragon is dying.
         if !entity.base.is_alive() {
             continue;
         }
@@ -885,6 +884,27 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         });
     }
     out
+}
+
+/// `Entity.getEyePosition`, which the push of every victim but primed TNT aims at.
+fn eyes(entity: &crate::entity::Entity) -> Vec3 {
+    let pos = entity.base.pos;
+    let eye = crate::entity::mob::eye_height_of(entity);
+    Vec3::new(pos.x, pos.y + f64::from(eye), pos.z)
+}
+
+/// Paper's filter of the victim list, `Entity::isAlive`: not removed, and for a living entity
+/// (a mob, an armor stand) health above 0. A dead one that has not been removed yet is no
+/// victim. Spectators are no victims either; only players can be spectators.
+fn is_alive_victim(entity: &crate::entity::Entity) -> bool {
+    entity.base.is_alive()
+        && match &entity.kind {
+            EntityKind::Mob(mob) => mob.living.health > 0.0,
+            EntityKind::Static(stored) if stored.kind() == Some(StaticKind::ArmorStand) => {
+                stored.raw.float("Health").is_none_or(|health| health > 0.0)
+            }
+            _ => true,
+        }
 }
 
 /// The entity id of a victim.
@@ -1022,7 +1042,9 @@ fn explosion_knockback_resistance(world: &dyn BlockWorld, entity: EntityRef) -> 
                     .living
                     .attributes
                     .value("minecraft:explosion_knockback_resistance"),
-                _ => 0.0,
+                _ => store.get(record).map_or(0.0, |entity| {
+                    armor_stand::resistance(entity, "minecraft:explosion_knockback_resistance")
+                }),
             }
         }
     }
@@ -1044,6 +1066,8 @@ pub fn hurt_entities(
     let center = params.center;
     let source = damage_source(world.as_dyn(), params);
     for victim in victims(world.as_dyn(), params) {
+        // Only the removal is asked again: health is asked when the list is made (as in
+        // Paper), so a victim this blast kills is still pushed.
         if let EntityRef::Stored(id) = victim.entity {
             let store = &world.context_ref().entities;
             let alive = store
@@ -1203,8 +1227,9 @@ fn push_stored(world: &mut dyn BlockWorld, id: i32, push: Vec3) {
             ProjectileKind::WindCharge(_) => false,
             _ => true,
         },
-        // A frame or painting never moves; a stand that survives is not pushed either.
-        EntityKind::Static(_) => false,
+        // `BlockAttachedEntity.push` does nothing (Paper) and a crystal stays where it is; an
+        // armor stand is a living entity and is pushed.
+        EntityKind::Static(_) => armor_stand::is_armor_stand(entity),
         _ => true,
     };
     if pushable

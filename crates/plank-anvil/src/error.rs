@@ -23,7 +23,7 @@ pub enum OpenError {
          Minecraft {version} worlds (DataVersion {min}-{max}). Open the world once in Paper \
          {version} and stop it cleanly to upgrade it.",
         file.display(),
-        version = plank_data::game_data::current().name(),
+        version = plank_data::game_data::current().release_name(),
         min = gate::supported_range(DataKind::LevelDat).0,
         max = gate::supported_range(DataKind::LevelDat).1
     )]
@@ -57,7 +57,7 @@ pub enum OpenError {
          then stop it cleanly. Paper rewrites a saved data file only when its contents change: \
          if the file keeps this version, change what it holds in Paper and change it back.",
         file.display(),
-        version = plank_data::game_data::current().name()
+        version = plank_data::game_data::current().release_name()
     )]
     SavedDataNeedsConversion {
         /// The refused file.

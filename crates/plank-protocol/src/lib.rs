@@ -23,6 +23,7 @@ extern crate self as plank_protocol;
 mod codec;
 pub mod crypto;
 pub mod frame;
+pub mod game_rule_wire;
 pub mod packets;
 pub mod session_crypto;
 pub mod text;

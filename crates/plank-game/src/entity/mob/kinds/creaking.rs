@@ -531,14 +531,15 @@ pub fn heart_check(cx: &mut MobCtx<'_>) {
     let protected = creaking_heart::is_protector(cx.world, home, cx.id);
     if !protected {
         let id = cx.id;
-        if let Some(EntityKind::Mob(mob)) = cx
-            .world
-            .context()
-            .entities
-            .get_mut(id)
-            .map(|entity| &mut entity.kind)
+        if let Some(entity) = cx.world.context().entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
         {
+            // `setHealth(0)`: the field and the synched value.
             mob.living.health = 0.0;
+            let type_id = entity.base.type_id;
+            if let Some(slot) = crate::entity::data::index(type_id, "DATA_HEALTH_ID") {
+                entity.base.data.set_float(type_id, slot, 0.0);
+            }
         }
     }
 }

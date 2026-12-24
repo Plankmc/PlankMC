@@ -856,3 +856,54 @@ fn a_gamemaster_asking_gets_every_game_rule_with_its_current_value() {
     assert!(values.contains(&game_rule_entry("minecraft:keep_inventory", "true")));
     assert!(values.contains(&game_rule_entry("minecraft:random_tick_speed", "3")));
 }
+
+/// Each level's stored monster spawning flag, the parked levels first and the one worked on
+/// last.
+fn monster_flags(state: &mut ServerState) -> Vec<bool> {
+    state
+        .all_block_changes_mut()
+        .iter()
+        .map(|changes| changes.context.spawning_monsters)
+        .collect()
+}
+
+/// The official server recomputes a level's flag from `spawn_mobs` and `spawn_monsters` only
+/// when the level loads, its difficulty is set or `spawn_monsters` changes.
+#[test]
+fn the_monster_spawning_flag_is_refreshed_only_at_the_official_moments() {
+    let others = [LevelId::NETHER, LevelId::END];
+    let (mut state, _storage, _rx) =
+        super::levels::state_with_levels(super::levels::three_levels(), &others);
+    assert_eq!(monster_flags(&mut state), [true; 3], "loaded with both on");
+
+    state.console_command("gamerule spawn_mobs false");
+    assert_eq!(
+        monster_flags(&mut state),
+        [true; 3],
+        "spawn_mobs: no refresh"
+    );
+    state.console_command("gamerule spawn_monsters false");
+    assert_eq!(monster_flags(&mut state), [false; 3]);
+    state.console_command("gamerule spawn_monsters true");
+    assert_eq!(monster_flags(&mut state), [false; 3], "spawn_mobs is off");
+    state.console_command("gamerule spawn_mobs true");
+    assert_eq!(
+        monster_flags(&mut state),
+        [false; 3],
+        "spawn_mobs: no refresh"
+    );
+    // A difficulty change refreshes the flag of its own level.
+    state.console_command("difficulty hard");
+    assert_eq!(monster_flags(&mut state), [false, false, true]);
+}
+
+#[test]
+fn a_level_loaded_with_spawn_mobs_off_keeps_its_monster_flag_off() {
+    let mut world = super::levels::three_levels();
+    world.game_rules = vec![("spawn_mobs".to_owned(), GameRuleSetting::Bool(false))];
+    let (mut state, _storage, _rx) =
+        super::levels::state_with_levels(world, &[LevelId::NETHER, LevelId::END]);
+    assert_eq!(monster_flags(&mut state), [false; 3]);
+    state.console_command("gamerule spawn_mobs true");
+    assert_eq!(monster_flags(&mut state), [false; 3]);
+}

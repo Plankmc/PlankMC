@@ -29,9 +29,12 @@
 //! its own: the configuration keep-alives end a dead connection. A join that never went
 //! through configuration (in-memory clients) is placed as soon as its data loads.
 //!
-//! Known difference: a new player outside debug worlds starts at the world spawn's bottom
-//! centre; vanilla's `PlayerSpawnFinder` walk over the `respawn_radius` square is not run for
-//! first joins (see `player::respawn`).
+//! Once the area is loaded, a new player whose walk has no square (`respawn_radius` 0) is
+//! put where `PlayerSpawnFinder` puts it: on the surface of the spawn column.
+//!
+//! Known difference: with a larger radius a new player outside debug worlds starts in the
+//! spawn column; vanilla's walk over the `respawn_radius` square is not run for first joins
+//! (see `player::respawn`).
 
 use std::time::Instant;
 
@@ -136,6 +139,21 @@ impl ServerState {
         world.chunks.add_spawn_ticket(chunk);
         if ready || !world.chunks.spawn_area_ready(chunk) {
             return;
+        }
+        if let Some(mut spawn) = self
+            .pending
+            .get(&uuid)
+            .and_then(|pending| pending.spawn.as_ref())
+            .map(|prep| prep.spawn.clone())
+        {
+            self.stand_new_player_on_surface(&mut spawn);
+            if let Some(prep) = self
+                .pending
+                .get_mut(&uuid)
+                .and_then(|pending| pending.spawn.as_mut())
+            {
+                prep.spawn = spawn;
+            }
         }
         let Some(pending) = self.pending.get_mut(&uuid) else {
             return;

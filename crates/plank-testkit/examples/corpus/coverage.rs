@@ -61,7 +61,7 @@ pub fn run(corpus: &mut Corpus, dir: &std::path::Path) -> Result<()> {
 fn status(dir: &std::path::Path, version: plank_data::GameVersion) -> Result<()> {
     let status =
         |sample: Vec<(String, Uuid)>, favicon: Option<String>, secure: bool| ServerStatus {
-            version_name: version.name().to_owned(),
+            version_name: version.release_name().to_owned(),
             protocol: version.protocol(),
             max_players: 20,
             online_players: 1,

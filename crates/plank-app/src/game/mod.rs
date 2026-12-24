@@ -121,6 +121,10 @@ const PANIC_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const DATA_UNAVAILABLE_MESSAGE: &str =
     "Your player data could not be read; please try again later.";
 
+/// What a player is told when their data is at a version this server cannot read, or names none.
+const DATA_REFUSED_MESSAGE: &str = "This server cannot read your saved player data. Nothing \
+     you do in this session is saved; please tell an operator.";
+
 /// A message from the outside world to the game loop.
 #[derive(Debug)]
 pub enum Inbound {
@@ -794,6 +798,8 @@ impl ServerState {
         }
         let bar = self.world.level_state.rules().get_bool("locator_bar");
         self.tracking.set_locator_bar(bar, &mut self.players);
+        // Every level is loaded now: the load computes their monster flag.
+        self.update_mob_spawning_flags();
     }
 
     /// Applies the settings the world setup reads at load: the broadcast range
@@ -955,6 +961,17 @@ impl ServerState {
             if let Some(sequence) = predicted_sequence(&packet) {
                 self.block_changes.ack(connection, sequence);
             }
+            return;
+        }
+        // Paper's `isImmobile` returns: a packet of these kinds from a dead or sleeping
+        // player, or from one in the end credits, does nothing at all, with no
+        // acknowledgement and no action time.
+        if ignored_when_immobile(&packet)
+            && self
+                .players
+                .get(&connection)
+                .is_some_and(|player| inventory::player_state(player).immobile)
+        {
             return;
         }
         // Paper's all-packets limiter runs on the network readers (play and
@@ -1797,6 +1814,14 @@ impl ServerState {
             scope,
         );
         if let Some(player) = self.players.get_mut(&connection) {
+            // Only a refused file makes the data read-only: the player is not left to think
+            // this is a new character that will be kept.
+            if player.persistence() == player_data::PlayerPersistence::ReadOnly {
+                player.send(&play::SystemChat {
+                    content: TextComponent::text(DATA_REFUSED_MESSAGE),
+                    overlay: false,
+                });
+            }
             // Paper's second `initInventoryMenu` (window 0 again, state ids 3 and 4), after
             // the join message, the tab list and its second level-info burst (M7 W5).
             player.send_inventory_menu();
@@ -2283,6 +2308,8 @@ impl ServerState {
         // 6b. The entity phase (M10 D8): the players' `commonTick` part, the item entities
         // (M7 D7, D26: physics, despawn and pickup), the store's entities, then drain 2b.
         self.tick_entity_phase();
+        // A dragon that died in it tells the fight now (`EnderDragon.tickDeath`).
+        self.apply_dragon_kills();
 
         // 6. Chunk batches.
         for player in self.players.values_mut() {
@@ -2723,6 +2750,26 @@ fn passes_while_waiting(packet: &play::Serverbound) -> bool {
             | S::PlayerInput(_)
             | S::SetCarriedItem(_)
             | S::ContainerClose(_)
+    )
+}
+
+/// The packets whose handler Paper starts with `if (player.isImmobile()) return;`. Movement
+/// and vehicle movement check it further in (`player::movement`).
+fn ignored_when_immobile(packet: &play::Serverbound) -> bool {
+    use play::Serverbound as S;
+    matches!(
+        packet,
+        S::PlayerAction(_)
+            | S::UseItemOn(_)
+            | S::UseItem(_)
+            | S::SetCarriedItem(_)
+            | S::Punch(_)
+            | S::Attack(_)
+            | S::Interact(_)
+            | S::ContainerClose(_)
+            | S::ContainerClick(_)
+            | S::ContainerButtonClick(_)
+            | S::SignUpdate(_)
     )
 }
 

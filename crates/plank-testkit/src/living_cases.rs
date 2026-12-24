@@ -183,6 +183,8 @@ pub struct LivingPlayer {
     sequence: i32,
     position: Option<[f64; 3]>,
     on_ground: bool,
+    /// The next teleport goes into the air: its acceptance clears `on_ground`.
+    teleport_into_air: bool,
     yaw: f32,
     pitch: f32,
     confirmed_teleport: bool,
@@ -214,6 +216,7 @@ impl LivingPlayer {
             sequence: 0,
             position: None,
             on_ground: true,
+            teleport_into_air: false,
             yaw: 0.0,
             pitch: 0.0,
             confirmed_teleport: false,
@@ -486,6 +489,10 @@ impl LivingPlayer {
             cb::PLAYER_POSITION => {
                 let p: PlayerPosition = decode_exact(&body)?;
                 self.position = Some(teleported(self.position, &p));
+                // A position reminder from here on must not claim ground over air.
+                if std::mem::take(&mut self.teleport_into_air) {
+                    self.on_ground = false;
+                }
                 tokio::time::sleep(TELEPORT_CONFIRM_DELAY).await;
                 self.send(&AcceptTeleportation {
                     teleport_id: p.teleport_id,
@@ -766,6 +773,18 @@ impl LivingCrew {
     /// it (and stands there).
     /// A dead player is respawned first (a dead player never receives the teleport).
     pub async fn teleport(&mut self, name: &str, x: f64, y: f64, z: f64) -> Result<()> {
+        self.teleport_to(name, x, y, z, false).await
+    }
+
+    /// [`Self::teleport`], where with `into_air` the player does not stand at the target.
+    async fn teleport_to(
+        &mut self,
+        name: &str,
+        x: f64,
+        y: f64,
+        z: f64,
+        into_air: bool,
+    ) -> Result<()> {
         let index = self.index(name)?;
         if self.players[index].is_dead() {
             self.players[index].respawn().await?;
@@ -781,6 +800,7 @@ impl LivingCrew {
             self.ticks(4).await?;
         }
         let mark = self.get(name)?.mark();
+        self.players[index].teleport_into_air = into_air;
         self.rcon(&format!("tp {name} {x} {y} {z}")).await?;
         let arrived = self
             .pump_until(TELEPORT_TIMEOUT, &mut |players| {
@@ -802,7 +822,7 @@ impl LivingCrew {
         self.ticks(2).await?;
         let player = self.player(name)?;
         player.position = Some([x, y, z]);
-        player.on_ground = true;
+        player.on_ground = !into_air;
         Ok(())
     }
 
@@ -822,7 +842,7 @@ impl LivingCrew {
         step: f64,
         land_delta: bool,
     ) -> Result<()> {
-        self.teleport(name, x, top, z).await?;
+        self.teleport_to(name, x, top, z, true).await?;
         let mut y = top;
         loop {
             let next = (y - step).max(land_y);

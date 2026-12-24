@@ -38,11 +38,11 @@ mod generated;
 
 pub use generated::{PACKET_IDS_26_3, PACKET_IDS_26_4};
 
-/// The packet id table of `version` (`26.3` or `26.4`) for a state and direction.
+/// The packet id table of `version` (`26.3`, `26.4` or its release name `26.4.1`) for a state and direction.
 pub fn table(version: &str, state: &str, direction: &str) -> Option<&'static PacketIds> {
     let tables = match version {
         "26.3" => PACKET_IDS_26_3,
-        "26.4" => PACKET_IDS_26_4,
+        "26.4" | "26.4.1" => PACKET_IDS_26_4,
         _ => return None,
     };
     tables

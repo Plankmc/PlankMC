@@ -3248,6 +3248,29 @@ fn a_26_4_world_reads_the_older_saved_data_it_carries() {
     });
 }
 
+/// The sounds are added only to documents from before 26.4: one of 26.4 itself is read as it
+/// is stored, by 26.4.1 too.
+#[test]
+fn only_saved_data_from_before_26_4_gains_the_item_sounds() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for (version, gains) in [(5023, true), (5136, false), (5140, false), (5141, false)] {
+        let world = World::copy_of("flat");
+        let path = world.root_copy(saved_data::SCOREBOARD);
+        let apple = hovered("minecraft:apple", "minecraft:consumable", Compound::new());
+        put(&path, &at_version(version, scoreboard_with_hover(apple)));
+        let read = plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            saved_data::SavedDoc::read(&path, saved_data::SCOREBOARD)
+        });
+        assert!(read.data().is_some(), "{version} is read");
+        let text = format!("{:?}", read.data());
+        assert_eq!(
+            text.contains("minecraft:entity.generic.eat"),
+            gains,
+            "{version}: {text}"
+        );
+    }
+}
+
 #[test]
 fn a_save_repairs_a_level_dat_left_uninitialized_by_a_death_between_the_files() {
     plank_mojang::testing::install_registries().expect("official server jar");

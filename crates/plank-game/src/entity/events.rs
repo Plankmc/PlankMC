@@ -54,6 +54,16 @@ pub enum EntityEvent {
         /// The holder's entity id, 0 for none.
         holder: i32,
     },
+    /// A map left the frame that held it (`ItemFrame.removeFramedMap`): its marker goes from
+    /// the map's saved data.
+    FramedMapRemoved {
+        /// The map id.
+        map: i32,
+        /// The frame's block.
+        pos: BlockPos,
+        /// The frame's entity id.
+        entity: i32,
+    },
     /// `hurtMarked`: the motion goes to viewers (and to the player itself for a player).
     MotionSync {
         /// The entity id.

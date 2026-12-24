@@ -47,7 +47,9 @@ use crate::types::{
     ByteArray, DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack,
     HolderSet, StackForm, VarInt,
 };
-use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
+use crate::{
+    Decode, DecodeError, Encode, EncodeError, State, decode_exact, game_rule_wire, version_ids,
+};
 
 /// Why a packet could not be translated for a session.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -186,7 +188,7 @@ impl IdTranslator {
             return Err(TranslateError::NoTranslation {
                 registry,
                 id,
-                version: self.target().name(),
+                version: self.target().family(),
             });
         };
         let mapped = match self.direction {
@@ -204,7 +206,7 @@ impl IdTranslator {
                 Err(TranslateError::NoTranslation {
                     registry,
                     id,
-                    version: self.target().name(),
+                    version: self.target().family(),
                 })
             },
             |mapped| Ok(mapped.cast_signed()),
@@ -232,7 +234,7 @@ impl IdTranslator {
                 Err(TranslateError::NoTranslation {
                     registry: "minecraft:block_state",
                     id,
-                    version: self.target().name(),
+                    version: self.target().family(),
                 })
             },
             |mapped| Ok(mapped.cast_signed()),
@@ -263,6 +265,9 @@ pub struct VersionAdapter {
     session: GameVersion,
     /// Entity type names announced to the session, shared with every translator of the adapter.
     entities: Arc<Mutex<HashMap<i32, &'static str>>>,
+    /// The client writes the set game rule packet with registry ids (26.4.1 and later), not
+    /// identifiers: the packet is translated to the canonical form at the boundary.
+    game_rules_by_id: bool,
 }
 
 impl VersionAdapter {
@@ -284,7 +289,16 @@ impl VersionAdapter {
             canonical,
             session,
             entities: Arc::default(),
+            game_rules_by_id: false,
         }
+    }
+
+    /// The same adapter for a client that joined with `protocol`: a mode serves more than one
+    /// protocol, and the few packets whose wire form changed between them are rewritten here.
+    #[must_use]
+    pub fn with_client_protocol(mut self, protocol: i32) -> Self {
+        self.game_rules_by_id = self.is_identity() && game_rule_wire::uses_registry_ids(protocol);
+        self
     }
 
     /// The version whose tables the engine uses.
@@ -331,13 +345,13 @@ impl VersionAdapter {
     ) -> Result<i32, TranslateError> {
         let state = state_name(state);
         let name = Self::packet_name(self.canonical, state, direction, canonical_id)?;
-        version_ids::table(self.session.name(), state, direction)
+        version_ids::table(self.session.family(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
                 direction,
                 state,
                 name,
-                version: self.session.name(),
+                version: self.session.family(),
             })
     }
 
@@ -350,13 +364,13 @@ impl VersionAdapter {
     ) -> Result<i32, TranslateError> {
         let state = state_name(state);
         let name = Self::packet_name(self.session, state, direction, session_id)?;
-        version_ids::table(self.canonical.name(), state, direction)
+        version_ids::table(self.canonical.family(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
                 direction,
                 state,
                 name,
-                version: self.session.name(),
+                version: self.session.family(),
             })
     }
 
@@ -366,13 +380,13 @@ impl VersionAdapter {
         direction: &'static str,
         id: i32,
     ) -> Result<&'static str, TranslateError> {
-        version_ids::table(version.name(), state, direction)
+        version_ids::table(version.family(), state, direction)
             .and_then(|table| table.name_of(id))
             .ok_or(TranslateError::UnknownPacket {
                 direction,
                 state,
                 id,
-                version: version.name(),
+                version: version.family(),
             })
     }
 
@@ -403,7 +417,34 @@ impl VersionAdapter {
         state: State,
         packet: &'a [u8],
     ) -> Result<Cow<'a, [u8]>, TranslateError> {
-        self.rewrite_cow(state, "serverbound", packet, false)
+        let packet = self.rewrite_cow(state, "serverbound", packet, false)?;
+        self.game_rule_form(state, packet, false)
+    }
+
+    /// Rewrites the set game rule packet between its canonical form and the registry-id form
+    /// of a 26.4.1 client (`to_session`: canonical in, wire out).
+    fn game_rule_form<'a>(
+        &self,
+        state: State,
+        packet: Cow<'a, [u8]>,
+        to_session: bool,
+    ) -> Result<Cow<'a, [u8]>, TranslateError> {
+        if !self.game_rules_by_id || state != State::Play {
+            return Ok(packet);
+        }
+        let (id, body) = crate::frame::split_packet_id(&packet)?;
+        if id != crate::ids::play::serverbound::SET_GAME_RULE {
+            return Ok(packet);
+        }
+        let body = if to_session {
+            game_rule_wire::to_registry_ids(body)?
+        } else {
+            game_rule_wire::from_registry_ids(body)?
+        };
+        let mut out = Vec::with_capacity(VarInt::size(id) + body.len());
+        VarInt(id).encode(&mut out)?;
+        out.extend_from_slice(&body);
+        Ok(Cow::Owned(out))
     }
 
     /// The bytes a session sends for a canonical serverbound packet (the client side of the
@@ -423,7 +464,8 @@ impl VersionAdapter {
         state: State,
         packet: &'a [u8],
     ) -> Result<Cow<'a, [u8]>, TranslateError> {
-        self.rewrite_cow(state, "serverbound", packet, true)
+        let packet = self.rewrite_cow(state, "serverbound", packet, true)?;
+        self.game_rule_form(state, packet, true)
     }
 
     /// The canonical form of a clientbound packet the session received (the client side of the
@@ -475,14 +517,14 @@ impl VersionAdapter {
             direction,
             state: state_name,
             id,
-            version: source.name(),
+            version: source.family(),
         })?;
         if mapping.target_id < 0 {
             return Err(TranslateError::NoSuchPacket {
                 direction,
                 state: state_name,
                 name: mapping.name,
-                version: target.name(),
+                version: target.family(),
             });
         }
         let name = mapping.name;
@@ -596,11 +638,12 @@ fn build_packet_mappings() -> Vec<Vec<PacketMapping>> {
     for source in [GameVersion::V26_3, GameVersion::V26_4] {
         for target in [GameVersion::V26_3, GameVersion::V26_4] {
             for &(state, direction) in PACKET_ID_COMBINATIONS {
-                let Some(source_table) = version_ids::table(source.name(), state, direction) else {
+                let Some(source_table) = version_ids::table(source.family(), state, direction)
+                else {
                     mappings.push(Vec::new());
                     continue;
                 };
-                let target_table = version_ids::table(target.name(), state, direction);
+                let target_table = version_ids::table(target.family(), state, direction);
                 let mut entries = vec![
                     PacketMapping {
                         name: "",
@@ -1332,7 +1375,7 @@ fn translate_command_parser(
         TranslateError::NoTranslation {
             registry: ARGUMENT_TYPE_REGISTRY,
             id: parser.id,
-            version: source.name(),
+            version: source.family(),
         },
     )?;
     // A resource argument names its registry in its properties. 26.4 merged the parsers that
@@ -1420,7 +1463,7 @@ fn translate_command_parser(
         TranslateError::NoTranslation {
             registry: ARGUMENT_TYPE_REGISTRY,
             id: parser.id,
-            version: target.name(),
+            version: target.family(),
         },
     )?;
     parser.id = target_id;
@@ -1916,7 +1959,7 @@ mod tests {
             .unwrap()
             .name_of(P::ID)
             .unwrap();
-        let id = version_ids::table(version.name(), "play", "clientbound")
+        let id = version_ids::table(version.family(), "play", "clientbound")
             .unwrap()
             .id_of(canonical)
             .unwrap();
@@ -1950,7 +1993,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             id,
-            version_ids::table(adapter.session().name(), "play", "clientbound")
+            version_ids::table(adapter.session().family(), "play", "clientbound")
                 .unwrap()
                 .id_of(name)
                 .unwrap()
@@ -3209,7 +3252,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             id,
-            version_ids::table(adapter.session().name(), "play", "clientbound")
+            version_ids::table(adapter.session().family(), "play", "clientbound")
                 .unwrap()
                 .id_of(name)
                 .unwrap()
@@ -3411,21 +3454,21 @@ mod tests {
         direction: &'static str,
         id: i32,
     ) -> Result<(i32, bool), TranslateError> {
-        let name = version_ids::table(source.name(), state, direction)
+        let name = version_ids::table(source.family(), state, direction)
             .and_then(|table| table.name_of(id))
             .ok_or(TranslateError::UnknownPacket {
                 direction,
                 state,
                 id,
-                version: source.name(),
+                version: source.family(),
             })?;
-        let target_id = version_ids::table(target.name(), state, direction)
+        let target_id = version_ids::table(target.family(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
                 direction,
                 state,
                 name,
-                version: target.name(),
+                version: target.family(),
             })?;
         let needs_payload = if source == target {
             state == "play"
@@ -3455,7 +3498,7 @@ mod tests {
                 return Ok(packet.to_vec());
             }
             let (id, _) = crate::frame::split_packet_id(packet)?;
-            let name = version_ids::table(adapter.canonical().name(), "play", "clientbound")
+            let name = version_ids::table(adapter.canonical().family(), "play", "clientbound")
                 .and_then(|table| table.name_of(id));
             if !superset_payload(name) {
                 return Ok(packet.to_vec());
@@ -3469,13 +3512,13 @@ mod tests {
             (adapter.session(), adapter.canonical())
         };
         let name = VersionAdapter::packet_name(source, state_name, direction, id)?;
-        let target_id = version_ids::table(target.name(), state_name, direction)
+        let target_id = version_ids::table(target.family(), state_name, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
                 direction,
                 state: state_name,
                 name,
-                version: target.name(),
+                version: target.family(),
             })?;
         let translator = IdTranslator {
             canonical: adapter.canonical,
@@ -3563,7 +3606,7 @@ mod tests {
         for source in [GameVersion::V26_3, GameVersion::V26_4] {
             for target in [GameVersion::V26_3, GameVersion::V26_4] {
                 for &(state, direction) in STATE_DIRECTIONS {
-                    let source_table = version_ids::table(source.name(), state, direction);
+                    let source_table = version_ids::table(source.family(), state, direction);
                     let Some(source_table) = source_table else {
                         assert!(matches!(
                             reference_classification(source, target, state, direction, 0),
@@ -3582,7 +3625,7 @@ mod tests {
                                     && direction == "clientbound"
                                     && name == "minecraft:commands")
                         };
-                        let expected_target = version_ids::table(target.name(), state, direction)
+                        let expected_target = version_ids::table(target.family(), state, direction)
                             .and_then(|table| table.id_of(name));
                         let got = reference_classification(source, target, state, direction, id);
                         if let Some(target_id) = expected_target {
@@ -3622,7 +3665,7 @@ mod tests {
         for source in [GameVersion::V26_3, GameVersion::V26_4] {
             for target in [GameVersion::V26_3, GameVersion::V26_4] {
                 for &(state, direction) in STATE_DIRECTIONS {
-                    let len = version_ids::table(source.name(), state, direction)
+                    let len = version_ids::table(source.family(), state, direction)
                         .map_or(0, |table| table.packets.len());
                     let len = i32::try_from(len).unwrap();
                     for id in -1..=len {
@@ -3725,7 +3768,7 @@ mod tests {
         name: &str,
         body: &[u8],
     ) -> Vec<u8> {
-        let id = version_ids::table(version.name(), state, direction)
+        let id = version_ids::table(version.family(), state, direction)
             .unwrap()
             .id_of(name)
             .unwrap();
@@ -4340,7 +4383,7 @@ mod tests {
                     } else {
                         adapter.session()
                     };
-                    let Some(table) = version_ids::table(source.name(), state, direction) else {
+                    let Some(table) = version_ids::table(source.family(), state, direction) else {
                         continue;
                     };
                     if table.id_of(name).is_none() {
@@ -4371,7 +4414,7 @@ mod tests {
                     } else {
                         (adapter.session(), adapter.canonical())
                     };
-                    let Some(table) = version_ids::table(source.name(), state, direction) else {
+                    let Some(table) = version_ids::table(source.family(), state, direction) else {
                         continue;
                     };
                     for &(name, id) in table.packets {

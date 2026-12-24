@@ -267,11 +267,20 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     s.end("release pig", &marks).await?;
 
     // The range attribute at 1: the sand is out of reach, the brush never starts.
-    s.commands(&[
+    // The killed pig's porkchop is thrown at random (up to 0.1 a tick along x and z). The
+    // sand stops a throw straight at it, within Alpha's reach, but a diagonal one can pass
+    // beside the block and end out of reach, so one server's Alpha takes it and the other's
+    // does not: it keeps its hop and falls where the pig stood.
+    let answers = s.commands(&[
         "kill @e[type=minecraft:pig]",
+        "execute as @e[type=minecraft:item,nbt={Item:{id:\"minecraft:porkchop\"}}] run data merge entity @s {Motion:[0.0d,0.2d,0.0d]}",
         "attribute Alpha minecraft:block_interaction_range base set 1",
     ])
     .await?;
+    ensure!(
+        answers[1].starts_with("Modified entity data"),
+        "no porkchop to drop in place: {answers:?}"
+    );
     s.steps("settle range", 2).await?;
     s.use_on_step("brush out of range", ALPHA, SAND, SOUTH)
         .await?;
