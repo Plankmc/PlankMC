@@ -6,7 +6,7 @@
 
 use plank_brigadier::arguments::{bool_arg, integer};
 use plank_brigadier::{Requirement, argument, literal};
-use plank_game::loot::random::RandomSource as _;
+use plank_game::loot::random::RandomSource;
 use plank_types::text::TranslationArg;
 use plank_types::{Identifier, TextComponent};
 
@@ -127,17 +127,14 @@ fn sample(
     let min = range.min.unwrap_or(i32::MIN);
     let max = range.max.unwrap_or(i32::MAX);
     let span = i64::from(max) - i64::from(min);
-    let state = exec.state();
-    let context_world = &mut state.block_changes.context;
-    let value = if let Some(id) = sequence {
-        // Vanilla creates the sequence before the range checks.
-        let random = context_world.loot_sequences.get(&id.to_string());
-        check_span(span)?;
-        random.next_int_between_inclusive(min, max)
-    } else {
-        check_span(span)?;
-        context_world.random.next_int_between_inclusive(min, max)
+    let level = &mut exec.state().block_changes.context;
+    // Looking a named sequence up creates it, even when the range is refused below.
+    let source: &mut dyn RandomSource = match sequence {
+        Some(id) => level.loot_sequences.get(&id.to_string()),
+        None => &mut level.random,
     };
+    check_span(span)?;
+    let value = source.next_int_between_inclusive(min, max);
     if announce {
         let message = TextComponent::translatable_with(
             "commands.random.roll",
