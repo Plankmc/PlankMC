@@ -51,6 +51,7 @@ mod document;
 pub(in crate::game) use document::document_builds;
 mod experience;
 mod fall;
+pub(in crate::game) mod first_spawn;
 mod flags;
 mod gliding;
 pub(in crate::game) mod living;
