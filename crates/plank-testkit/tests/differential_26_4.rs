@@ -4053,23 +4053,26 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
 /// holds, and nothing is printed when it does not.
 fn wait_for_loaded_chunk(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos) {
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
-    loop {
-        let reply = server
-            .rcon(&format!(
-                "execute in {dimension} if loaded {} 0 {} run seed",
-                pos.x * 16,
-                pos.z * 16
-            ))
-            .unwrap();
-        if reply.contains("Seed") {
-            return;
-        }
+    while !chunk_is_loaded(server, dimension, pos) {
         assert!(
             std::time::Instant::now() < deadline,
-            "{dimension} {pos:?} was not loaded in time (last reply: {reply:?})"
+            "{dimension} {pos:?} was not loaded in time"
         );
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// Whether the chunk of `pos` in `dimension` is loaded, by the probe of
+/// [`wait_for_loaded_chunk`].
+fn chunk_is_loaded(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos) -> bool {
+    server
+        .rcon(&format!(
+            "execute in {dimension} if loaded {} 0 {} run seed",
+            pos.x * 16,
+            pos.z * 16
+        ))
+        .unwrap()
+        .contains("Seed")
 }
 
 /// The random ticks off, and the reply that says so.
@@ -5913,9 +5916,12 @@ fn plank_26_4_run(source: &Path, view: u8, idle: Duration) -> TempWorld {
     plank.shutdown()
 }
 
-/// Opens `source` with the official 26.4 server at `view`, joins a player, checks `markers`
-/// (each `execute if ...` must see its block or entity) after waiting for `wait_chunks`, saves
-/// and copies the world to `dest`.
+/// Opens `source` with the official 26.4 server at `view`, joins a player, waits for
+/// `wait_chunks` and checks `markers` (each `execute if ...` must see its block or entity)
+/// while the player is online, saves and copies the world to `dest`.
+///
+/// A far chunk is held by the player's view alone: one that was not full when the player left
+/// is never loaded (measured: a player leaving at once, chunk (4, 0) never loaded).
 #[allow(clippy::too_many_arguments, reason = "the oracle's path and checks")]
 fn official_26_4_run(
     source: &Path,
@@ -5931,19 +5937,36 @@ fn official_26_4_run(
     let reply = freeze_until_confirmed(|command| server.rcon(command));
     println!("official 26.4 frozen: {reply}");
     rcon_all(&server, &[STOP_RANDOM_TICKS]);
-    let chunks = join_26_4_for(server.addr(), Duration::from_secs(2));
+    let login = LoginOptions::for_version(server.addr(), plank_data::GameVersion::V26_4);
+    let chunks = runtime()
+        .block_on(async {
+            let mut session = Session::join_login(server.addr(), "Oracle", &login).await?;
+            session.wait_ready().await?;
+            session.pump_for(Duration::from_secs(2)).await?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(120);
+            for &pos in wait_chunks {
+                while !chunk_is_loaded(&server, "minecraft:overworld", pos) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{pos:?} was not loaded in time"
+                    );
+                    session.pump_for(Duration::from_millis(250)).await?;
+                }
+            }
+            for marker in markers {
+                let command = format!("{marker} run seed");
+                let reply = server.rcon(&command).unwrap();
+                assert!(
+                    reply.contains("Seed"),
+                    "{command}: expected the condition to hold, got {reply:?}"
+                );
+            }
+            let chunks = session.trace().chunks;
+            session.disconnect().await?;
+            Ok::<usize, anyhow::Error>(chunks)
+        })
+        .expect("join the official 26.4 server");
     println!("official 26.4 (view {view}): {chunks} chunks arrived");
-    for &pos in wait_chunks {
-        wait_for_loaded_chunk(&server, "minecraft:overworld", pos);
-    }
-    for marker in markers {
-        let command = format!("{marker} run seed");
-        let reply = server.rcon(&command).unwrap();
-        assert!(
-            reply.contains("Seed"),
-            "{command}: expected the condition to hold, got {reply:?}"
-        );
-    }
     assert_clean_oracle_log(&server, allow_datafix);
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
