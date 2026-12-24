@@ -1823,9 +1823,13 @@ mod tests {
         fn delimited_and_encoded_stacks_agree(
             item in 0..1700i32,
             count in 1..100i32,
-            values in proptest::collection::vec(arb_component(), 0..4),
-            removed in proptest::collection::vec(3..122i32, 0..4),
+            mut values in proptest::collection::vec(arb_component(), 0..4),
+            removed in proptest::collection::btree_set(3..122i32, 0..4),
         ) {
+            // A decoded stack lists each type once, added or removed.
+            let mut seen = removed.clone();
+            values.retain(|(component_type, _)| seen.insert(*component_type));
+            let removed: Vec<i32> = removed.into_iter().collect();
             let stack = DelimitedStack::Item(DelimitedItem {
                 item,
                 count,

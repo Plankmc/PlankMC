@@ -933,12 +933,18 @@ mod tests {
         fn delimited_stack_round_trip(
             item in 1..1700i32,
             count in 1..100i32,
-            added in proptest::collection::vec(
-                (0..122i32, proptest::collection::vec(any::<u8>(), 0..20)),
+            added in proptest::collection::btree_map(
+                0..122i32,
+                proptest::collection::vec(any::<u8>(), 0..20),
                 0..5,
             ),
-            removed in proptest::collection::vec(0..122i32, 0..5),
+            removed in proptest::collection::btree_set(0..122i32, 0..5),
         ) {
+            // A decoded stack lists each type once, added or removed.
+            let removed: Vec<i32> = removed
+                .into_iter()
+                .filter(|component_type| !added.contains_key(component_type))
+                .collect();
             let stack = DelimitedStack::Item(DelimitedItem {
                 item,
                 count,
