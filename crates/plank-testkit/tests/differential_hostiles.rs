@@ -253,7 +253,9 @@ async fn hits(lab: &mut Lab<'_>, victims: &[(&str, &str)]) -> Result<()> {
             lab.steps(&format!("death {i}"), 1).await?;
         }
         let seen = std::cell::RefCell::new(std::collections::HashSet::new());
-        lab.section(
+        // The kill's own packets and the first death tick's are one record: the action's
+        // settle ends after a quiet spell of real time, so where one stops is the clock's.
+        lab.section_joining_first(
             &format!("{kind}: killing hit and death"),
             from,
             Style::QUIET,
