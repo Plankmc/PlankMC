@@ -668,8 +668,10 @@ pub(crate) fn differential_with_players(setup: &TickSetup, test: &str, body: Bod
         |started| run_with_names(setup, Kind::Paper, body, Some(&|| started.now()), names),
         || run_with_names(setup, Kind::Plank, body, None, names),
     );
-    let (paper, plank) = (report_notes("Paper", paper), report_notes("Plank", plank));
-    let problems = diff(&paper, &plank);
+    let (mut paper, mut plank) = (report_notes("Paper", paper), report_notes("Plank", plank));
+    let stale = without_open_lines(test, OPEN_LINES, &mut paper, &mut plank);
+    let mut problems = diff(&paper, &plank);
+    problems.extend(stale);
     println!(
         "{test}: Paper {} lines, Plank {} lines, {} differences",
         paper.len(),
@@ -956,6 +958,312 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
     }
 }
 
+/// Lines of one section of one scene that differ by an open difference of Plank: each must be
+/// there, on its side and with its value, and is then left out. A line that is no longer there
+/// is a problem (the pin is stale); every other difference stays.
+#[derive(Clone, Copy)]
+pub(crate) struct OpenLines {
+    /// The scene.
+    test: &'static str,
+    /// The row of docs/known-differences.md.
+    row: &'static str,
+    /// The section's title.
+    section: &'static str,
+    /// The line only Paper sends.
+    paper: Option<&'static str>,
+    /// The line only Plank sends.
+    plank: Option<&'static str>,
+}
+
+const fn open_lines(
+    test: &'static str,
+    row: &'static str,
+    section: &'static str,
+    paper: Option<&'static str>,
+    plank: Option<&'static str>,
+) -> OpenLines {
+    OpenLines {
+        test,
+        row,
+        section,
+        paper,
+        plank,
+    }
+}
+
+/// Removes `test`'s lines of `open` from both sides and returns the pins that no longer hold.
+pub(crate) fn without_open_lines(
+    test: &str,
+    open: &[OpenLines],
+    paper: &mut Vec<String>,
+    plank: &mut Vec<String>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for pin in open.iter().filter(|pin| pin.test == test) {
+        for (side, lines, value) in [
+            ("Paper", &mut *paper, pin.paper),
+            ("Plank", &mut *plank, pin.plank),
+        ] {
+            let Some(value) = value else {
+                continue;
+            };
+            let header = format!("## {}", pin.section);
+            let wanted = format!("  {value}");
+            let found = lines.iter().position(|l| *l == header).and_then(|start| {
+                lines
+                    .iter()
+                    .skip(start + 1)
+                    .take_while(|l| !l.starts_with("## "))
+                    .position(|l| *l == wanted)
+                    .map(|i| start + 1 + i)
+            });
+            match found {
+                Some(at) => drop(lines.remove(at)),
+                None => problems.push(format!(
+                    "pin no longer needed ({}): {side} has no `{value}` in `{}`",
+                    pin.row, pin.section
+                )),
+            }
+        }
+    }
+    problems
+}
+
+const ARMOR_STAND: &str = "Armor stand head yaw in its spawn";
+const SHEAR_PARTICLE: &str = "Mooshroom shearing particle";
+const WOLF_HEALTH: &str = "Wild wolf loaded from NBT";
+const AXOLOTL_AIR: &str = "Air of a loaded axolotl or dolphin";
+const CART_FUEL: &str = "Furnace minecart fuel flag";
+const CREAKING_HEALTH: &str = "Creaking health sent to the client";
+const WITHER_DEFAULTS: &str = "Wither values sent at their default";
+const OLD_EQUIPMENT: &str = "Equipment of a summoned mob sent again";
+const STRAY_TIME: &str = "Skeleton freezing time";
+const WARDEN_POSES: &str = "Poses of the warden";
+const VILLAGES: &str = "Village cats, zombie sieges and patrols";
+
+const SHEARED: &str = "level_particles explosion at (2.5000, -59.3000, 2.5000) dist (0, 0, 0) \
+    speed (0, 0, 0) count 1";
+const SHEARED_LOW: &str = "level_particles explosion at (2.5000, -59.5000, 2.5000) dist (0, 0, 0) \
+    speed (0, 0, 0) count 1";
+const OLD_MOB_EQUIPMENT: &str = "equipment E1 0=1 iron_sword 5=1 iron_helmet";
+
+const fn old_equipment(test: &'static str) -> OpenLines {
+    open_lines(
+        test,
+        OLD_EQUIPMENT,
+        "conversion",
+        None,
+        Some(OLD_MOB_EQUIPMENT),
+    )
+}
+
+const fn stray_time(test: &'static str) -> OpenLines {
+    open_lines(
+        test,
+        STRAY_TIME,
+        "skeleton in powder_snow",
+        Some("stray appeared at tick 443"),
+        Some("stray appeared at tick 441"),
+    )
+}
+
+const fn no_village_cat(test: &'static str) -> OpenLines {
+    open_lines(
+        test,
+        VILLAGES,
+        "village cats",
+        Some("cats with five claimed beds: 1"),
+        Some("cats with five claimed beds: 0"),
+    )
+}
+
+/// Plank's siege brings no zombie at all: that any came, and that 12 to 20 did.
+const fn no_siege(test: &'static str) -> [OpenLines; 2] {
+    [
+        open_lines(
+            test,
+            VILLAGES,
+            "night siege",
+            Some("any zombie: true"),
+            Some("any zombie: false"),
+        ),
+        open_lines(
+            test,
+            VILLAGES,
+            "night siege",
+            Some("12 to 20 zombies: true"),
+            Some("12 to 20 zombies: false"),
+        ),
+    ]
+}
+
+/// The open differences of the scenes that compare lines.
+pub(crate) const OPEN_LINES: &[OpenLines] = &[
+    open_lines(
+        "statics_armor_stand",
+        ARMOR_STAND,
+        "stand placement",
+        Some("add_entity E1 armor_stand at (10.5, -60, 8.5) data 0 rot -180 0 head -180"),
+        Some("add_entity E1 armor_stand at (10.5, -60, 8.5) data 0 rot -180 0 head 0"),
+    ),
+    open_lines(
+        "animals_mooshroom",
+        SHEAR_PARTICLE,
+        "a mooshroom sheared",
+        Some(SHEARED),
+        Some(SHEARED_LOW),
+    ),
+    open_lines(
+        "animals_mooshroom",
+        SHEAR_PARTICLE,
+        "a bowl on a mooshroom",
+        Some(SHEARED),
+        Some(SHEARED_LOW),
+    ),
+    open_lines(
+        "pets_summons",
+        WOLF_HEALTH,
+        "pet nbt summons (no AI)",
+        Some("attributes E1 [max_health=8 []]"),
+        None,
+    ),
+    open_lines(
+        "pets_summons",
+        AXOLOTL_AIR,
+        "pet nbt summons (no AI)",
+        None,
+        Some("entity_data E14 [1=304]"),
+    ),
+    open_lines(
+        "vehicles_summons",
+        CART_FUEL,
+        "vehicle nbt summons",
+        Some("entity_data <e> [13=true]"),
+        None,
+    ),
+    open_lines(
+        "bosses_creaking_heart",
+        CREAKING_HEALTH,
+        "heart awake and spawning",
+        None,
+        Some("entity_data E1 [9=1f, 19=(4, -59, 2)]"),
+    ),
+    open_lines(
+        "bosses_creaking_heart",
+        CREAKING_HEALTH,
+        "heart removed",
+        Some("entity_data E1 [9=0f]"),
+        None,
+    ),
+    open_lines(
+        "bosses_wither_build",
+        WITHER_DEFAULTS,
+        "wither built and charging",
+        Some("entity_data E1 [19=219]"),
+        Some("entity_data E1 [5=false, 19=219]"),
+    ),
+    open_lines(
+        "bosses_wither_build",
+        WITHER_DEFAULTS,
+        "wither built and charging",
+        None,
+        Some("entity_data E1 [9=100f, 16=0, 17=0, 18=0, 19=220]"),
+    ),
+    open_lines(
+        "sculk_shrieker_warden",
+        WARDEN_POSES,
+        "shrieks and the warden",
+        Some("entity_data E1 [6=pose 13, 9=500f]"),
+        Some("entity_data E1 [9=500f]"),
+    ),
+    open_lines(
+        "sculk_shrieker_warden",
+        WARDEN_POSES,
+        "shrieks and the warden",
+        Some("entity_data E1 [6=pose 0]"),
+        None,
+    ),
+    old_equipment("conversions_zombie"),
+    old_equipment("conversions_zombie_26_4"),
+    old_equipment("conversions_husk"),
+    old_equipment("conversions_husk_26_4"),
+    old_equipment("conversions_skeleton"),
+    old_equipment("conversions_skeleton_26_4"),
+    stray_time("conversions_skeleton"),
+    stray_time("conversions_skeleton_26_4"),
+    no_village_cat("custom_spawners_cats"),
+    no_village_cat("custom_spawners_cats_26_4"),
+    no_siege("custom_spawners_siege")[0],
+    no_siege("custom_spawners_siege")[1],
+    no_siege("custom_spawners_siege_26_4")[0],
+    no_siege("custom_spawners_siege_26_4")[1],
+];
+
+#[test]
+fn an_open_line_is_left_out_only_with_its_value_in_its_section() {
+    let lines = |l: &[&str]| l.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    let open = [open_lines("t", "row", "a", Some("p"), Some("q"))];
+    let mut paper = lines(&["## a", "  p", "  x", "## b", "  p"]);
+    let mut plank = lines(&["## a", "  q", "  x", "## b", "  p"]);
+    assert!(without_open_lines("t", &open, &mut paper, &mut plank).is_empty());
+    assert_eq!(paper, plank);
+    // The line in another section, another value and another scene are not covered.
+    let mut paper = lines(&["## a", "  x", "## b", "  p"]);
+    let mut plank = lines(&["## a", "  q2"]);
+    assert_eq!(
+        without_open_lines("t", &open, &mut paper, &mut plank).len(),
+        2
+    );
+    assert_eq!(plank, lines(&["## a", "  q2"]));
+    assert!(without_open_lines("u", &open, &mut paper, &mut plank).is_empty());
+}
+
+/// Every pin's row is in docs/known-differences.md with the status Open.
+#[test]
+fn every_open_line_has_its_row() {
+    let docs = include_str!("../../../docs/known-differences.md");
+    for pin in OPEN_LINES {
+        let start = format!("| {} |", pin.row);
+        assert!(
+            docs.lines()
+                .any(|l| l.starts_with(&start) && l.ends_with("| Open |")),
+            "no Open row {}",
+            pin.row
+        );
+    }
+}
+
+/// A known gap (known-differences: `Mob tracker and trace details`): an NBT zombie's or
+/// husk's loaded movement speed (its `setBaby` creates the instance) goes out in its pairing
+/// on both servers; Paper sends it again with the armour's modifiers in the first update after
+/// the mob's first tick, where Plank's update after the pairing has already drained it. Drops
+/// that entry from the armour line of the first two summons. Used on Paper's lines only, which
+/// must have it ([`summons`]): a Plank that repeats the speed, or a Paper that stops, fails.
+pub(crate) fn without_repeated_speed(l: &str) -> String {
+    if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
+        && l.ends_with("; movement_speed=0.23000000417232513 []]")
+    {
+        return l.replace("; movement_speed=0.23000000417232513 []]", "]");
+    }
+    l.to_owned()
+}
+
+#[test]
+fn only_the_repeated_speed_of_the_first_two_armour_lines_is_dropped() {
+    let speed = "movement_speed=0.23000000417232513 []";
+    assert_eq!(
+        without_repeated_speed(&format!("attributes E1 [armor=0 []; {speed}]")),
+        "attributes E1 [armor=0 []]"
+    );
+    for kept in [
+        format!("attributes E3 [armor=0 []; {speed}]"),
+        format!("attributes E1 [{speed}]"),
+        "attributes E2 [armor=0 []; movement_speed=0.25 []]".to_owned(),
+    ] {
+        assert_eq!(without_repeated_speed(&kept), kept);
+    }
+}
+
 /// The standing preamble: Alpha in creative at the origin, a dark night, normal difficulty.
 pub(crate) async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
@@ -1056,9 +1364,26 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("nbt tick", 3).await?;
     // The spawn action and the ticks after it as one set.
+    let paper = lab.s.kind() == Kind::Paper;
+    let repeated = std::cell::RefCell::new(std::collections::BTreeSet::new());
     lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
-        Some(l.to_owned())
+        if !paper {
+            return Some(l.to_owned());
+        }
+        let without = without_repeated_speed(l);
+        if without != l {
+            repeated
+                .borrow_mut()
+                .insert(l.split(' ').nth(1).unwrap_or("").to_owned());
+        }
+        Some(without)
     });
+    let repeated = repeated.into_inner();
+    anyhow::ensure!(
+        !paper || repeated.len() == 2,
+        "pin no longer needed (Mob tracker and trace details): Paper repeats movement_speed \
+         only for {repeated:?}"
+    );
 
     // The same with AI: the packet kinds of the spawn only.
     lab.cmd("kill @e[tag=m]").await?;
@@ -1290,6 +1615,13 @@ pub(crate) async fn clear_victims(lab: &mut Lab<'_>) -> Result<()> {
     .await
 }
 
+/// Alpha's attributes once he picked up the golden sword a mob dropped. Whether he does so
+/// within the death's ticks is drawn: the motion of a dropped item (`ItemEntity`'s
+/// constructor) decides whether it comes within reach, like the pickup lines
+/// [`without_pickup`] drops.
+const PICKED_SWORD: &str = "attributes @Alpha [attack_speed=4 \
+    [minecraft:base_attack_speed:-2.4000000953674316:0]]";
+
 async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     for kind in SPECIES {
@@ -1318,7 +1650,7 @@ async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
             &format!("{kind}: killing hit and death"),
             from,
             Style::QUIET,
-            &|l| hit_line(l, &v, &seen),
+            &|l| hit_line(l, &v, &seen).filter(|l| l != PICKED_SWORD),
         );
         clear_victims(lab).await?;
         lab.steps("clear", 2).await?;

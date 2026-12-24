@@ -6,9 +6,10 @@
 //! copy of a golden fixture) with any settings, and [`PlankUnderTest::shutdown`] hands the
 //! world back after a clean stop so tests can inspect what was written or start again on it.
 
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -451,42 +452,113 @@ impl Drop for ContainerLock {
     }
 }
 
+/// Whether the reference accepts quick reconnects, from the file its version reads.
+#[derive(Debug, PartialEq, Eq)]
+enum Throttle {
+    Off,
+    /// `paper-global.yml` has the key with another value; this is the file with it off.
+    Stale(String),
+    /// The file has no such key and `bukkit.yml` does not switch the throttle off.
+    InBukkit,
+}
+
+/// The [`Throttle`] of a server with these two files. Paper 26.4 reads only
+/// `misc.connection-throttle` of `config/paper-global.yml`; 26.3 has no such key there and
+/// reads `settings.connection-throttle` of `bukkit.yml`.
+fn throttle(global: &str, bukkit: &str) -> Throttle {
+    match crate::paper::without_connection_throttle(global) {
+        Some(off) if off == global => Throttle::Off,
+        Some(off) => Throttle::Stale(off),
+        None if bukkit.contains("connection-throttle: -1") => Throttle::Off,
+        None => Throttle::InBukkit,
+    }
+}
+
+/// Checks that the running reference `container` has its connection throttle off: several
+/// tests share one reference and Paper's default 4 s throttle kicks quick reconnects. The
+/// compose file copies docker/paper/config/bukkit.yml into the reference at every start, but
+/// Paper 26.4 takes it over only when it first writes or upgrades `paper-global.yml`, so an
+/// older volume can keep the default. Such a file is corrected in place and the container is
+/// restarted once (`up` then waits until it is healthy again).
+fn ensure_unthrottled(container: &str, up: impl Fn() -> Result<()>) -> Result<()> {
+    let read = || -> Result<Throttle> {
+        let file = |path: &str| {
+            let script = format!("cat {path} 2>/dev/null || true");
+            crate::paper::docker(["exec", container, "sh", "-c", &script])
+                .with_context(|| format!("reading {path} of {container}"))
+        };
+        Ok(throttle(
+            &file("/data/config/paper-global.yml")?,
+            &file("/data/bukkit.yml")?,
+        ))
+    };
+    let mut state = read()?;
+    if let Throttle::Stale(off) = &state {
+        println!("[paper] {container} throttles connections: correcting and restarting it");
+        // Written through the existing file, so its owner stays the server's user.
+        overwrite_in_container(container, "/data/config/paper-global.yml", off)?;
+        // Long enough for the server to save its world before Docker kills it.
+        crate::paper::docker(["restart", "-t", "120", container])
+            .with_context(|| format!("restarting {container}"))?;
+        up()?;
+        state = read()?;
+    }
+    match state {
+        Throttle::Off => Ok(()),
+        Throttle::Stale(_) => bail!(
+            "{container} still throttles connections: misc.connection-throttle of \
+             /data/config/paper-global.yml is not -1 after a correction and a restart"
+        ),
+        Throttle::InBukkit => bail!(
+            "{container} still throttles connections: no `connection-throttle: -1` in \
+             /data/bukkit.yml, and /data/config/paper-global.yml has no such key"
+        ),
+    }
+}
+
+/// Replaces the contents of the file `path` (no quoting needed) of a running container.
+fn overwrite_in_container(container: &str, path: &str, contents: &str) -> Result<()> {
+    let mut child = Command::new("docker")
+        .args(["exec", "-i", container, "sh", "-c", &format!("cat > {path}")])
+        // As in `crate::paper::docker`: keeps `/data/...` as written under Git Bash.
+        .env("MSYS_NO_PATHCONV", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("running docker (is Docker installed and on PATH?)")?;
+    child
+        .stdin
+        .take()
+        .context("docker exec has no standard input")?
+        .write_all(contents.as_bytes())
+        .with_context(|| format!("writing {path} of {container}"))?;
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("writing {path} of {container} failed with {status}");
+    }
+    Ok(())
+}
+
 fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Result<SocketAddr> {
     let _lock = ContainerLock::acquire(container)?;
     let compose = fixtures::workspace_root()
         .join("docker")
         .join("paper")
         .join("compose.yml");
-    let status = Command::new("docker")
-        .envs(env.iter().copied())
-        .args(["compose", "-f"])
-        .arg(&compose)
-        .args(["up", "-d", "--wait", "--wait-timeout", "600"])
-        .status()
-        .context("running docker compose (is Docker running?)")?;
-    if !status.success() {
-        bail!("docker compose up failed with {status}");
-    }
-    // The compose file copies docker/paper/config/bukkit.yml into the reference
-    // (COPY_CONFIG_DEST): connection-throttle: -1, because several tests share one reference and
-    // Paper's default 4 s throttle kicks quick reconnects. 26.3 reads it from bukkit.yml; 26.4
-    // migrates bukkit.yml into config/paper-global.yml at startup (misc.connection-throttle).
-    // `docker compose up` recreates a container started from an older compose file, and the
-    // image copies the file again at every start.
-    let configs = crate::paper::docker([
-        "exec",
-        container,
-        "sh",
-        "-c",
-        "cat /data/bukkit.yml /data/config/paper-global.yml 2>/dev/null || true",
-    ])
-    .with_context(|| format!("reading the configs of {container}"))?;
-    if !configs.contains("connection-throttle: -1") {
-        bail!(
-            "{container} still throttles connections (no `connection-throttle: -1` in \
-             bukkit.yml or config/paper-global.yml):\n{configs}"
-        );
-    }
+    let up = || -> Result<()> {
+        let status = Command::new("docker")
+            .envs(env.iter().copied())
+            .args(["compose", "-f"])
+            .arg(&compose)
+            .args(["up", "-d", "--wait", "--wait-timeout", "600"])
+            .status()
+            .context("running docker compose (is Docker running?)")?;
+        if !status.success() {
+            bail!("docker compose up failed with {status}");
+        }
+        Ok(())
+    };
+    up()?;
+    ensure_unthrottled(container, up)?;
     let addr: SocketAddr = address.parse()?;
     let deadline = Instant::now() + Duration::from_secs(120);
     while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err() {
@@ -556,6 +628,20 @@ mod tests {
             1,
             "two threads held the container lock at once"
         );
+    }
+
+    #[test]
+    fn the_throttle_is_read_from_the_file_the_version_uses() {
+        let bukkit = "settings:\n  connection-throttle: -1\n";
+        let stale = "misc:\n  connection-throttle: 4000\n";
+        let off = "misc:\n  connection-throttle: -1\n";
+        // 26.4: `bukkit.yml` does not count.
+        assert_eq!(throttle(stale, bukkit), Throttle::Stale(off.to_owned()));
+        assert_eq!(throttle(off, ""), Throttle::Off);
+        // 26.3 has no such key.
+        let without = "misc:\n  enable-nether: true\n";
+        assert_eq!(throttle(without, bukkit), Throttle::Off);
+        assert_eq!(throttle(without, ""), Throttle::InBukkit);
     }
 
     #[test]

@@ -39,41 +39,24 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use plank_data::GameVersion;
-use plank_testkit::harness::{ensure_paper_26_4, reference_settings, reference_world};
+use plank_testkit::harness::ensure_paper_26_4;
 use plank_testkit::inventory_cases::side_by_side;
-use plank_testkit::tick_cases::{Kind, TickSetup};
+use plank_testkit::tick_cases::{Kind, TickSetup, create_flat_world};
 use tempfile::TempDir;
 
-use crate::differential_mobs::{ALPHA, Body, Lab, Style, diff, preamble, run_with_names, setup};
+use crate::differential_mobs::{
+    ALPHA, Body, Lab, OPEN_LINES, Style, diff, preamble, run_with_names, setup, without_open_lines,
+};
 
 /// The one biome of the scenes' worlds.
 const BIOME: &str = "minecraft:the_void";
 
-/// A new flat world of [`BIOME`] holding Alpha's statistics file, for Plank to start from
-/// (Paper creates its world itself and takes the file beforehand).
-fn plank_world(statistics: (&str, &str)) -> Result<TempDir> {
-    use plank_ports::ChunkGenerator as _;
-
+/// A new flat world of [`BIOME`] in `version`'s format holding Alpha's statistics file, for
+/// Plank to start from (Paper creates its world itself and takes the file beforehand).
+fn plank_world(version: GameVersion, statistics: (&str, &str)) -> Result<TempDir> {
     plank_mojang::testing::install_registries()?;
     let dir = tempfile::tempdir().context("creating a temporary world")?;
-    let overworld = plank_data::dimension::dimension_type("minecraft:overworld")
-        .context("the generated data lacks the overworld dimension type")?;
-    let settings = reference_settings();
-    let new_world = plank_anvil::NewWorldOptions {
-        seed: settings.seed,
-        game_mode: settings.game_mode,
-        difficulty: settings.difficulty,
-        hardcore: settings.hardcore,
-        preset: plank_anvil::WorldPreset::Flat(plank_ports::FlatSettings {
-            biome: BIOME.to_owned(),
-            ..plank_ports::FlatSettings::classic()
-        }),
-        generate_structures: false,
-        spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
-    };
-    let level_name = reference_world(dir.path()).level_name;
-    let options = plank_anvil::AnvilOptions::new(dir.path().to_path_buf(), level_name, new_world);
-    drop(plank_anvil::open_world(options).context("creating the flat world")?);
+    create_flat_world(dir.path(), BIOME, version)?;
     let (path, contents) = statistics;
     let path = dir.path().join(path);
     std::fs::create_dir_all(
@@ -109,7 +92,7 @@ fn void_differential(test: &str, version: GameVersion, rest: Option<i32>, body: 
     let mut template = None;
     if let Some(ticks) = rest {
         let (path, contents) = statistics(version, ticks);
-        let world = plank_world((&path, &contents)).expect("Plank's world");
+        let world = plank_world(version, (&path, &contents)).expect("Plank's world");
         paper_setup = paper_setup.with_paper_file(&format!("world/{path}"), contents);
         plank_setup = TickSetup {
             biome: None,
@@ -130,7 +113,10 @@ fn void_differential(test: &str, version: GameVersion, rest: Option<i32>, body: 
         || run_with_names(&plank_setup, Kind::Plank, body, None, &[ALPHA]),
     );
     drop(template);
-    let problems = diff(&paper, &plank);
+    let (mut paper, mut plank) = (paper, plank);
+    let stale = without_open_lines(test, OPEN_LINES, &mut paper, &mut plank);
+    let mut problems = diff(&paper, &plank);
+    problems.extend(stale);
     println!(
         "{test}: Paper {} lines, Plank {} lines, {} differences",
         paper.len(),
@@ -205,9 +191,17 @@ async fn insomnia_night(lab: &mut Lab<'_>) -> Result<usize> {
     ])
     .await?;
     let from = lab.s.records().len();
-    lab.cmds(&["gamerule spawn_monsters true", "gamerule spawn_mobs true"])
-        .await?;
+    start_spawners(lab).await?;
     Ok(from)
+}
+
+/// Turns both spawning rules on, `spawn_mobs` first: the official server refreshes a level's
+/// "monsters may spawn" flag only when `spawn_monsters` (or the difficulty) is set, from both
+/// rules as they stand then (`MinecraftServer.onGameRuleChanged`; Paper refreshes the level of
+/// the rule). In the other order the flag stays off and no hostile spawner ever acts.
+async fn start_spawners(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&["gamerule spawn_mobs true", "gamerule spawn_monsters true"])
+        .await
 }
 
 spawner_scene!(
@@ -349,8 +343,7 @@ async fn siege_body(lab: &mut Lab<'_>) -> Result<()> {
             claimed_bed(lab, &format!("v{i}{j}"), x + 2, z + 2).await?;
         }
     }
-    lab.cmds(&["gamerule spawn_monsters true", "gamerule spawn_mobs true"])
-        .await?;
+    start_spawners(lab).await?;
     let from = lab.s.records().len();
     let mut nights = 0;
     while nights < NIGHTS && spawns_of(lab, from, "zombie") == 0 {
@@ -370,6 +363,7 @@ async fn siege_body(lab: &mut Lab<'_>) -> Result<()> {
     );
     let within = (12..=20).contains(&zombies);
     lab.out.push("## night siege".to_owned());
+    lab.out.push(format!("  any zombie: {}", zombies > 0));
     lab.out.push(format!("  12 to 20 zombies: {within}"));
     ensure!(
         lab.s.kind() != Kind::Paper || within,

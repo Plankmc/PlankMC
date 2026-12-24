@@ -115,7 +115,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -356,10 +356,17 @@ pub fn flat_generator_settings(biome: &str) -> String {
     )
 }
 
-/// Creates a new flat world in `world` whose only biome is `biome` (the classic layers and the
+/// Creates a new flat world in `dir` whose only biome is `biome` (the classic layers and the
 /// settings Plank would store for a new world), so the server started on it generates that
-/// biome everywhere.
-fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
+/// biome everywhere. The world is stored in `version`'s format: this process has not yet
+/// installed the version of the server that will open it, and a 26.4 server refuses a world
+/// stored as 26.3.
+pub fn create_flat_world(dir: &Path, biome: &str, version: plank_data::GameVersion) -> Result<()> {
+    plank_data::game_data::with_version(version, || write_flat_world(dir, biome))
+}
+
+/// [`create_flat_world`] in the format of the thread's selected version.
+fn write_flat_world(dir: &Path, biome: &str) -> Result<()> {
     use plank_ports::ChunkGenerator as _;
 
     let overworld = plank_data::dimension::dimension_type("minecraft:overworld")
@@ -377,8 +384,8 @@ fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
         generate_structures: false,
         spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
     };
-    let level_name = reference_world(world.path()).level_name;
-    let options = plank_anvil::AnvilOptions::new(world.path().to_path_buf(), level_name, new_world);
+    let level_name = reference_world(dir).level_name;
+    let options = plank_anvil::AnvilOptions::new(dir.to_path_buf(), level_name, new_world);
     // Opening creates `level.dat`; dropping the opened world releases its lock.
     let opened = plank_anvil::open_world(options)
         .with_context(|| format!("creating a {biome} flat world"))?;
@@ -491,7 +498,7 @@ impl TickServer {
                 if let Some(source) = &setup.world {
                     crate::fixtures::copy_tree(source, world.path())?;
                 } else if let Some(biome) = &setup.biome {
-                    create_flat_world(&world, biome)?;
+                    create_flat_world(world.path(), biome, setup.version)?;
                 }
                 std::fs::write(world.server_dir().join("ops.json"), ops)
                     .context("writing ops.json")?;
@@ -2615,6 +2622,34 @@ impl<'a> TickScript<'a> {
         Ok(answer)
     }
 
+    /// [`TickScript::command_step`] for a command whose effect can reach a client after a
+    /// quiet window: the action ends only once `name` has received a clientbound play packet
+    /// `id` (the end of a burst both servers send), then settles as usual. Fails when none
+    /// arrives.
+    pub async fn command_step_awaiting(
+        &mut self,
+        label: &str,
+        command: &str,
+        name: &str,
+        id: i32,
+    ) -> Result<String> {
+        let marks = self.begin();
+        let session = self.session(name)?;
+        let mark = session.mark();
+        let answer = self.rcon_command(command).await?;
+        let arrived = self
+            .session(name)?
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                t.play_since(mark, id).next().is_some()
+            })
+            .await?;
+        if !arrived {
+            bail!("`{command}`: {name} received no packet {id} within {DELIMITER_TIMEOUT:?}");
+        }
+        self.end(label, &marks).await?;
+        Ok(answer)
+    }
+
     /// Where every player's trace stands: pass it to [`TickScript::end`] after an action.
     pub fn begin(&self) -> Marks {
         self.players.iter().map(|p| p.session.mark()).collect()
@@ -2648,6 +2683,14 @@ impl<'a> TickScript<'a> {
             })
             .collect();
         Ok(self.push(label, StepKind::Action, players))
+    }
+
+    /// Settles, then records what every player received since `marks` without reporting it:
+    /// for a stretch that is no behaviour of the scene, whose spawns must still name the
+    /// entities and be followed by the filters ([`EventFilter`]) of later records.
+    pub async fn end_unreported(&mut self, marks: &Marks) -> Result<()> {
+        self.end(SAVE_LABEL, marks).await?;
+        Ok(())
     }
 
     /// Sends `debug_subscription_request` for `name` with these registry ids (for example
@@ -3777,6 +3820,42 @@ mod tests {
     }
 
     #[test]
+    fn a_fuse_of_a_tnt_spawned_in_an_unreported_record_is_no_event_line() {
+        let record = |label: &str, lines: &[&str]| StepRecord {
+            label: label.to_owned(),
+            kind: StepKind::Action,
+            index: 0,
+            players: vec![PlayerStep {
+                name: "A".to_owned(),
+                start: 0,
+                delimiter: None,
+                end: 0,
+                early: Vec::new(),
+                lines: lines.iter().map(|&l| l.to_owned()).collect(),
+            }],
+        };
+        let spawn = record(
+            SAVE_LABEL,
+            &[
+                "bundle",
+                "add_entity E8 tnt at (140.5, -60, 136.5) data 0",
+                "entity_data E8 [8=31997]",
+                "bundle",
+            ],
+        );
+        let step = record("step", &["entity_data E8 [8=31996]"]);
+        let report = |records: &[StepRecord]| {
+            let mut filter = EventFilter::default();
+            report_records(records, &[], |_, lines| filter.event_lines(lines)).rows
+        };
+        let row = |value: &str| vec![("step @A".to_owned(), value.to_owned())];
+        assert_eq!(report(&[spawn, step]), row("-"));
+        // Without the spawn the filter cannot know the entity is primed TNT.
+        let step = record("step", &["entity_data #11 [8=31996]"]);
+        assert_eq!(report(&[step]), row("entity_data #11 [8=31996]"));
+    }
+
+    #[test]
     fn a_filter_sees_the_save_records_but_they_are_not_reported() {
         let record = |label: &str, line: &str| StepRecord {
             label: label.to_owned(),
@@ -4227,6 +4306,28 @@ mod tests {
                 (BlockPos::new(5, -60, 1), "air".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_flat_world_is_stored_in_the_format_of_the_server_that_opens_it() {
+        use plank_data::GameVersion;
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let dir = tempfile::tempdir().expect("a temporary folder");
+            create_flat_world(dir.path(), "minecraft:the_void", version).expect("a world");
+            let file = std::fs::File::open(dir.path().join("level.dat")).expect("level.dat");
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(file), &mut bytes)
+                .expect("gzip");
+            let (_, root) = plank_nbt::from_file_bytes(&bytes).expect("NBT");
+            let data = root.compound("Data").expect("a Data compound");
+            assert_eq!(
+                data.get("DataVersion"),
+                Some(&Tag::Int(version.data_version())),
+                "{version:?}"
+            );
+        }
     }
 
     #[test]

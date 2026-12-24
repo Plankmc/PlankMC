@@ -259,6 +259,9 @@ scene!(
 );
 
 async fn lily_pad_body(lab: &mut Lab<'_>) -> Result<()> {
+    // Both servers keep sending the boat's position while it floats, and the scene compares
+    // the blocks and the item only: movement does not keep a settle waiting.
+    lab.s.set_movement_quiet(true);
     preamble(lab).await?;
     lab.out.push("## boat on a lily pad".to_owned());
     lab.cmds(&[
