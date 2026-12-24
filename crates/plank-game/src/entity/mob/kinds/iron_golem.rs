@@ -315,18 +315,17 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 
 /// `IronGolem.aiStep`: the animation counters, then the persistent anger update on the server.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let Some(mut golem) = data(cx) else {
+    let Some(golem) = golem_mut(cx) else {
         return;
     };
-    if golem.attack_animation_tick > 0 {
-        golem.attack_animation_tick -= 1;
-    }
-    if golem.offer_flower_tick > 0 {
-        golem.offer_flower_tick -= 1;
-    }
-    if let Some(stored) = golem_mut(cx) {
-        stored.attack_animation_tick = golem.attack_animation_tick;
-        stored.offer_flower_tick = golem.offer_flower_tick;
+    // Both animations run down before the anger update of the same tick.
+    for ticks_left in [
+        &mut golem.attack_animation_tick,
+        &mut golem.offer_flower_tick,
+    ] {
+        if *ticks_left > 0 {
+            *ticks_left -= 1;
+        }
     }
     anger::update_persistent_anger(cx, true);
 }
