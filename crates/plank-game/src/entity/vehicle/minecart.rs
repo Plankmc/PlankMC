@@ -523,6 +523,7 @@ pub fn spawn(
         kind: super::record::VehicleKind::Minecart(kind),
         damage: 0.0,
         hurt_time: 0,
+        wobbled: false,
         hurt_dir: 1,
         data: super::record::VehicleData::Minecart(data),
         leash: None,
@@ -1109,6 +1110,7 @@ fn set_hurt_time(world: &mut dyn BlockWorld, id: i32, time: i32) {
         && let EntityKind::Vehicle(vehicle) = &mut entity.kind
     {
         vehicle.hurt_time = time;
+        vehicle.wobbled = true;
     }
 }
 

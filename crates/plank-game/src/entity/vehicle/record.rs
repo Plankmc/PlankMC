@@ -286,6 +286,7 @@ impl VehicleKind {
             kind: self,
             damage: 0.0,
             hurt_time: 0,
+            wobbled: false,
             hurt_dir: 1,
             data,
             leash: None,
@@ -503,6 +504,9 @@ pub struct Vehicle {
     /// `DATA_ID_HURTDIR` (the hurt wobble direction), synched and not saved; 1 by
     /// default.
     pub hurt_dir: i32,
+    /// Hit since the load: the wobble and the damage now change on their own (they decay),
+    /// which the tracker has to look for. Not saved.
+    pub wobbled: bool,
     /// The family data.
     pub data: VehicleData,
     /// The `leash` key as typed data (a holder UUID or a knot block, the saved forms of

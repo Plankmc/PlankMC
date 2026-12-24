@@ -126,6 +126,7 @@ pub fn hurt(
         };
         vehicle.hurt_dir = -vehicle.hurt_dir;
         vehicle.hurt_time = HURT_TIME;
+        vehicle.wobbled = true;
         vehicle.damage += amount * DAMAGE_SCALE;
         // `markHurt`: the tracker sends the changed motion; the synched values changed too.
         base.sync_velocity = true;

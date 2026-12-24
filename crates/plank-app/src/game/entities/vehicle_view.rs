@@ -55,14 +55,17 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         pairing: Pairing::default(),
     };
     view.pairing.dirty_on_add = true;
-    // A command cart's command and last output are synched fields the editor and the
-    // output capture set (often back to their empty defaults): give the tracker the full
-    // indexed list so a cleared field diffs against the last update and goes out, while
-    // the pairing above still sends only the non-default values.
-    if matches!(
-        vehicle.kind,
-        VehicleKind::Minecart(MinecartKind::CommandBlock)
-    ) {
+    // Synched fields that change on their own, often back to their defaults: a command
+    // cart's command and last output (the editor and the output capture set them), and the
+    // wobble and damage of a vehicle that was hit (they decay every tick). Give the tracker
+    // the full indexed list so each change diffs against the last update and goes out,
+    // while the pairing above still sends only the non-default values.
+    if vehicle.wobbled
+        || matches!(
+            vehicle.kind,
+            VehicleKind::Minecart(MinecartKind::CommandBlock)
+        )
+    {
         view.pairing.kind_values = Some(
             vehicle
                 .indexed_values(base.type_id)
