@@ -237,9 +237,11 @@ pub fn pop_resource(
     block_drops_rule: bool,
 ) -> Option<WorldEvent> {
     let half_height = ITEM_SIZE / 2.0;
-    let x = f64::from(pos.x) + 0.5 + random.next_double_between(-0.25, 0.25);
-    let y = f64::from(pos.y) + 0.5 + random.next_double_between(-0.25, 0.25) - half_height;
-    let z = f64::from(pos.z) + 0.5 + random.next_double_between(-0.25, 0.25);
+    // All three axes are drawn (x, y, z) before anything decides whether an item spawns.
+    let mut jittered = |cell: i32| f64::from(cell) + 0.5 + random.next_double_between(-0.25, 0.25);
+    let x = jittered(pos.x);
+    let y = jittered(pos.y) - half_height;
+    let z = jittered(pos.z);
     (!stack.is_empty() && block_drops_rule).then_some(WorldEvent::SpawnItem {
         pos: [x, y, z],
         stack,
