@@ -1003,3 +1003,24 @@ fn every_gated_packet_of_an_immobile_player_is_dropped() {
     assert_ne!(state.players[&1].last_action_ms(), 1);
     assert_eq!(state.players[&1].inventory().items.selected(), 3);
 }
+
+/// The digging tick builds a world view only while a dig is on: the one with the players when
+/// a block can break, the bare one for the cracks, none for a player who is not digging.
+#[test]
+fn an_idle_digger_builds_no_view() {
+    let (mut state, _storage, _channel, _recorder, target) = setup(|_| {});
+    let tick = |state: &mut ServerState| {
+        for _ in 0..3 {
+            state.tick(Instant::now());
+        }
+    };
+    dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
+    let (full, bare) = state.interaction.dig_views;
+    tick(&mut state);
+    assert_eq!(state.interaction.dig_views, (full, bare + 3), "cracks");
+    dig(&mut state, PlayerActionKind::AbortDestroyBlock, target, 2);
+    let views = state.interaction.dig_views;
+    tick(&mut state);
+    assert_eq!(state.interaction.dig_views, views, "idle");
+    assert!(state.interaction.digs.contains_key(&1), "the state is kept");
+}

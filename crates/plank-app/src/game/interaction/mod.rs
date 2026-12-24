@@ -60,6 +60,9 @@ pub(crate) struct InteractionState {
     place_limits: FxHashMap<ConnectionId, limits::PlaceLimiter>,
     /// Who may edit which sign (M7 W4-L).
     signs: plank_game::blocks::sign::SignEditors,
+    /// The digging views built, `(with players, bare)`: the tests of the idle tick read it.
+    #[cfg(test)]
+    dig_views: (u32, u32),
 }
 
 impl InteractionState {
@@ -72,6 +75,8 @@ impl InteractionState {
             random: DropRandom::new(level_seed),
             place_limits: FxHashMap::default(),
             signs: plank_game::blocks::sign::SignEditors::new(),
+            #[cfg(test)]
+            dig_views: (0, 0),
         }
     }
 
@@ -97,6 +102,10 @@ fn blocks<'a>(
 /// structure search and map store (a loot chest broken unopened rolls its maps). The level
 /// random comes beside it.
 fn dig_blocks(state: &mut ServerState) -> (LevelBlocks<'_>, &mut DropRandom) {
+    #[cfg(test)]
+    {
+        state.interaction.dig_views.0 += 1;
+    }
     let players = state.player_facts();
     let game_time = state.game_time();
     let generator = Arc::clone(&state.world.generator);
@@ -111,6 +120,18 @@ fn dig_blocks(state: &mut ServerState) -> (LevelBlocks<'_>, &mut DropRandom) {
         .with_players(players)
         .with_maps(maps)
         .with_generator(generator);
+    (view, &mut state.interaction.random)
+}
+
+/// The view of a digging tick that only shows the cracks: [`blocks`] alone, since it reads the
+/// dug block and writes events (no players, maps or generator).
+fn crack_blocks(state: &mut ServerState) -> (LevelBlocks<'_>, &mut DropRandom) {
+    #[cfg(test)]
+    {
+        state.interaction.dig_views.1 += 1;
+    }
+    let game_time = state.game_time();
+    let view = blocks(&mut state.world.chunks, &mut state.block_changes, game_time);
     (view, &mut state.interaction.random)
 }
 

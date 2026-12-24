@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use plank_game::interaction::dig::{DigAction, DigOutcome, DigReply, DigState};
+use plank_game::interaction::dig::{DigAction, DigOutcome, DigReply, DigState, TickWork};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{BlockChangedAck, BlockUpdate, SystemChat};
 use plank_protocol::types::VarInt;
@@ -13,8 +13,8 @@ use tracing::debug;
 
 use super::super::ServerState;
 use super::super::broadcast::block_entity_packet;
-use super::dig_blocks;
 use super::limits::check_sequence;
+use super::{crack_blocks, dig_blocks};
 
 impl ServerState {
     /// One digging packet: Paper's `handlePlayerAction` for actions 0–3.
@@ -71,6 +71,15 @@ impl ServerState {
 
     /// One player's digging tick.
     pub(super) fn tick_dig(&mut self, connection: ConnectionId, now_tick: i32) {
+        let Some(state) = self.interaction.digs.get_mut(&connection) else {
+            return;
+        };
+        let work = state.tick_work();
+        // Most players who ever dug are idle: their tick reads no world.
+        if work == TickWork::Idle {
+            state.tick_idle(now_tick);
+            return;
+        }
         let Some(mut dig) = self.interaction.digs.remove(&connection) else {
             return;
         };
@@ -79,7 +88,11 @@ impl ServerState {
             return;
         };
         let outcome = {
-            let (mut view, random) = dig_blocks(self);
+            let (mut view, random) = if work == TickWork::Delayed {
+                dig_blocks(self)
+            } else {
+                crack_blocks(self)
+            };
             dig.tick(&mut view, random, &digger, now_tick)
         };
         self.interaction.digs.insert(connection, dig);
