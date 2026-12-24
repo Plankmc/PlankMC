@@ -1497,13 +1497,13 @@ fn full_26_4_session_matches_paper() {
     compare_facts(&paper_facts, &plank_facts, &paper_login, &plank_login);
     assert_eq!(
         plank_facts.status_name,
-        plank_data::GameVersion::V26_4.family(),
-        "Plank's status advertises 26.4"
+        plank_data::GameVersion::V26_4.release_name(),
+        "Plank's status advertises the canonical release"
     );
     assert_eq!(
         plank_facts.status_protocol,
         plank_data::GameVersion::V26_4.protocol(),
-        "Plank's status advertises protocol 778"
+        "Plank's status advertises the canonical protocol"
     );
 }
 
