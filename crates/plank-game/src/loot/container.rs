@@ -99,37 +99,25 @@ pub fn shuffle_and_split(
     available_slots: usize,
     random: &mut dyn RandomSource,
 ) {
-    let mut splittable: Vec<ItemStack> = Vec::new();
-    let mut kept = Vec::new();
-    for stack in result.drain(..) {
-        if stack.is_empty() {
-            continue;
-        }
-        if stack.count() > 1 {
-            splittable.push(stack);
-        } else {
-            kept.push(stack);
-        }
-    }
-    *result = kept;
-    while available_slots > result.len() + splittable.len() && !splittable.is_empty() {
-        let top = i32::try_from(splittable.len() - 1).unwrap_or(i32::MAX);
-        let index = usize::try_from(random.next_int_in_range(0, top)).unwrap_or(0);
-        let mut stack = splittable.remove(index);
-        let take = random.next_int_in_range(1, stack.count() / 2);
-        let copy = stack.split(take);
-        if stack.count() > 1 && random.next_boolean() {
-            splittable.push(stack);
-        } else {
-            result.push(stack);
-        }
-        if copy.count() > 1 && random.next_boolean() {
-            splittable.push(copy);
-        } else {
-            result.push(copy);
+    result.retain(|stack| !stack.is_empty());
+    // Piles of several items leave the list, both sides keeping their order.
+    let mut piles: Vec<ItemStack> = result.extract_if(.., |stack| stack.count() > 1).collect();
+    while !piles.is_empty() && result.len() + piles.len() < available_slots {
+        let last = i32::try_from(piles.len() - 1).unwrap_or(i32::MAX);
+        let picked = usize::try_from(random.next_int_in_range(0, last)).unwrap_or(0);
+        let mut rest = piles.remove(picked);
+        let amount = random.next_int_in_range(1, rest.count() / 2);
+        let part = rest.split(amount);
+        // Draw order: the remainder's coin before the part's; single items draw none.
+        for half in [rest, part] {
+            if half.count() > 1 && random.next_boolean() {
+                piles.push(half);
+            } else {
+                result.push(half);
+            }
         }
     }
-    result.append(&mut splittable);
+    result.append(&mut piles);
     shuffle(result, random);
 }
 

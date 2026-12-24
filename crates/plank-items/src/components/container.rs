@@ -496,19 +496,22 @@ impl MutableBundle {
         if self.items.is_empty() {
             return None;
         }
-        let index = usize::try_from(self.selected)
-            .ok()
-            .filter(|index| *index < self.items.len())
-            .unwrap_or(0);
-        let stack = self.items.remove(index);
-        if let Ok(weight) = stack_weight(&stack)
-            && let Ok(stacked) = weight.times(stack.count())
-            && let Ok(rest) = self.weight.subtract(stacked)
-        {
-            self.weight = rest;
-        }
+        let index = match usize::try_from(self.selected) {
+            Ok(selected) if selected < self.items.len() => selected,
+            _ => 0,
+        };
+        let taken = self.items.remove(index);
+        self.release_weight(&taken);
         self.toggle_selected(-1);
-        Some(stack)
+        Some(taken)
+    }
+
+    /// Gives back the weight `stack` took up; unchanged when it has none to compute.
+    fn release_weight(&mut self, stack: &ItemStack) {
+        let freed = stack_weight(stack).and_then(|each| each.times(stack.count()));
+        if let Ok(left) = freed.and_then(|freed| self.weight.subtract(freed)) {
+            self.weight = left;
+        }
     }
 
     /// `toggleSelectedItem`: selects `selected` unless it is out of bounds or already
@@ -696,5 +699,33 @@ mod tests {
             content_weight(&[ItemStackTemplate::of(item("ender_pearl"))], 0).ok(),
             Some(Fraction { num: 1, den: 16 })
         );
+    }
+
+    #[test]
+    fn mutable_bundle_removal_falls_back_to_the_first_entry_and_frees_its_weight() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let pearls = ItemStackTemplate {
+            item: item("ender_pearl"),
+            count: 3,
+            patch: ComponentPatch::EMPTY,
+        };
+        let entries = vec![
+            pearls.clone(),
+            ItemStackTemplate::of(item("dirt")),
+            ItemStackTemplate::of(item("stone")),
+        ];
+        let weight = |entries: &[ItemStackTemplate]| {
+            MutableBundle::from_contents(&BundleContents::new(entries.to_vec())).weight
+        };
+        for selected in [-1, 3, i32::MIN] {
+            let mut mutable = MutableBundle::from_contents(&BundleContents::new(entries.clone()));
+            mutable.selected = selected;
+            let taken = mutable.remove_one().unwrap();
+            assert_eq!((taken.item(), taken.count()), (item("ender_pearl"), 3));
+            assert_eq!(mutable.selected(), -1);
+            assert_eq!(mutable.weight, weight(&entries[1..]));
+        }
+        let mut empty = MutableBundle::from_contents(&BundleContents::new(Vec::new()));
+        assert!(empty.remove_one().is_none());
     }
 }

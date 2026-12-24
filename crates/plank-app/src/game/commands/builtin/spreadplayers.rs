@@ -259,22 +259,11 @@ impl SpreadPosition {
     }
 
     fn clamp(&mut self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> bool {
-        let mut changed = false;
-        if self.x < min_x {
-            self.x = min_x;
-            changed = true;
-        } else if self.x > max_x {
-            self.x = max_x;
-            changed = true;
-        }
-        if self.z < min_z {
-            self.z = min_z;
-            changed = true;
-        } else if self.z > max_z {
-            self.z = max_z;
-            changed = true;
-        }
-        changed
+        let x_bound = crossed_bound(self.x, min_x, max_x);
+        let z_bound = crossed_bound(self.z, min_z, max_z);
+        self.x = x_bound.unwrap_or(self.x);
+        self.z = z_bound.unwrap_or(self.z);
+        x_bound.is_some() || z_bound.is_some()
     }
 
     /// `Position.getSpawnY`: the first solid top with two air blocks above, from above
@@ -282,20 +271,23 @@ impl SpreadPosition {
     /// ensuring block read (see `spread`).
     #[allow(clippy::cast_possible_truncation, reason = "a block position")]
     fn spawn_y(&self, read: &mut dyn FnMut(BlockPos) -> u16, max_height: i32, min_y: i32) -> i32 {
-        let mut pos = BlockPos::new(self.x.floor() as i32, max_height + 1, self.z.floor() as i32);
-        let mut air2 = is_air(read(pos));
-        pos.y -= 1;
-        let mut air1 = is_air(read(pos));
-        while pos.y > min_y {
-            pos.y -= 1;
-            let current = is_air(read(pos));
-            if !current && air1 && air2 {
-                return pos.y + 1;
+        let (x, z) = (self.x.floor() as i32, self.z.floor() as i32);
+        let above_limit = max_height + 1;
+        // Read downwards: the two cells at the top, then one per step to the minimum.
+        let heights = [above_limit, max_height]
+            .into_iter()
+            .chain((min_y..max_height).rev());
+        let mut air_above: u32 = 0;
+        for y in heights {
+            if is_air(read(BlockPos::new(x, y, z))) {
+                air_above += 1;
+            } else if air_above >= 2 {
+                return y + 1;
+            } else {
+                air_above = 0;
             }
-            air2 = air1;
-            air1 = current;
         }
-        max_height + 1
+        above_limit
     }
 
     /// `Position.isSafe`: the spawn block can be teleported onto (and is not liquid).
@@ -310,6 +302,18 @@ impl SpreadPosition {
         // Vanilla's `!state.liquid()`: the LiquidBlock flag, only water and lava
         // themselves (a waterlogged slab's fluid does not count).
         !is_liquid_block(state) && can_teleport_to(state)
+    }
+}
+
+/// The bound `value` lies beyond, if any. The lower one is tested first, so it wins when
+/// the two cross.
+fn crossed_bound(value: f64, min: f64, max: f64) -> Option<f64> {
+    if value < min {
+        Some(min)
+    } else if value > max {
+        Some(max)
+    } else {
+        None
     }
 }
 
@@ -359,73 +363,97 @@ fn spread_positions(
     respect_teams: bool,
 ) -> Result<(), plank_brigadier::CommandSyntaxError> {
     let (min_x, min_z, max_x, max_z) = bounds;
-    let mut has_collisions = true;
-    let mut min_distance = f64::MAX;
-    let mut iteration = 0usize;
-    while iteration < MAX_ITERATIONS && has_collisions {
-        has_collisions = false;
-        min_distance = f64::MAX;
-        for i in 0..positions.len() {
-            let mut neighbours = 0usize;
-            let (mut mean_x, mut mean_z) = (0.0f64, 0.0f64);
-            for j in 0..positions.len() {
-                if i == j {
-                    continue;
-                }
-                let dist = positions[i].distance(&positions[j]);
-                min_distance = min_distance.min(dist);
-                if dist < spread_distance {
-                    neighbours += 1;
-                    mean_x += positions[j].x - positions[i].x;
-                    mean_z += positions[j].z - positions[i].z;
-                }
-            }
-            if neighbours > 0 {
-                mean_x /= neighbours as f64;
-                mean_z /= neighbours as f64;
+    let reroll =
+        |random: &mut Xoroshiro| SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
+    let mut unsettled = true;
+    let mut closest = f64::MAX;
+    let mut passes = 0usize;
+    while passes < MAX_ITERATIONS && unsettled {
+        unsettled = false;
+        closest = f64::MAX;
+        // Spots move in place: later ones see the earlier moves of the same pass.
+        for index in 0..positions.len() {
+            if let Some((mean_x, mean_z)) =
+                crowding(positions, index, spread_distance, &mut closest)
+            {
                 let length = (mean_x * mean_x + mean_z * mean_z).sqrt();
+                let spot = &mut positions[index];
                 if length > 0.0 {
-                    positions[i].x -= mean_x / length;
-                    positions[i].z -= mean_z / length;
+                    spot.x -= mean_x / length;
+                    spot.z -= mean_z / length;
                 } else {
-                    positions[i] = SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
+                    *spot = reroll(random);
                 }
-                has_collisions = true;
+                unsettled = true;
             }
-            if positions[i].clamp(min_x, min_z, max_x, max_z) {
-                has_collisions = true;
+            if positions[index].clamp(min_x, min_z, max_x, max_z) {
+                unsettled = true;
             }
         }
-        if !has_collisions {
-            for position in positions.iter_mut() {
-                if !position.is_safe(read, max_height, min_y) {
-                    *position = SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
-                    has_collisions = true;
+        // The ground is only looked at once nothing crowds or leaves the box.
+        if !unsettled {
+            for spot in positions.iter_mut() {
+                if !spot.is_safe(read, max_height, min_y) {
+                    *spot = reroll(random);
+                    unsettled = true;
                 }
             }
         }
-        iteration += 1;
+        passes += 1;
     }
-    if min_distance == f64::MAX {
-        min_distance = 0.0;
+    // Reaching the cap fails, even when the last pass settled.
+    if passes < MAX_ITERATIONS {
+        return Ok(());
     }
-    if iteration >= MAX_ITERATIONS {
-        let key = if respect_teams {
-            "commands.spreadplayers.failed.teams"
-        } else {
-            "commands.spreadplayers.failed.entities"
-        };
-        return Err(command_error_key_with(
-            key,
-            vec![
-                TranslationArg::Int(i32::try_from(positions.len()).unwrap_or(i32::MAX)),
-                TranslationArg::Float(center_x as f32),
-                TranslationArg::Float(center_z as f32),
-                TranslationArg::Component(TextComponent::text(format!("{min_distance:.2}"))),
-            ],
-        ));
+    let key = if respect_teams {
+        "commands.spreadplayers.failed.teams"
+    } else {
+        "commands.spreadplayers.failed.entities"
+    };
+    // Still `f64::MAX` when there was no other spot to measure.
+    if closest == f64::MAX {
+        closest = 0.0;
     }
-    Ok(())
+    Err(command_error_key_with(
+        key,
+        vec![
+            TranslationArg::Int(i32::try_from(positions.len()).unwrap_or(i32::MAX)),
+            TranslationArg::Float(center_x as f32),
+            TranslationArg::Float(center_z as f32),
+            TranslationArg::Component(TextComponent::text(format!("{closest:.2}"))),
+        ],
+    ))
+}
+
+/// The mean offset from spot `index` to the spots nearer than `spread_distance`, if there
+/// are any; `closest` takes the distance to every other spot.
+#[allow(clippy::cast_precision_loss, reason = "a count of spots")]
+fn crowding(
+    positions: &[SpreadPosition],
+    index: usize,
+    spread_distance: f64,
+    closest: &mut f64,
+) -> Option<(f64, f64)> {
+    let spot = positions[index];
+    let mut near = 0usize;
+    // Sums in spot order, divided once at the end.
+    let (mut sum_x, mut sum_z) = (0.0f64, 0.0f64);
+    for (other_index, other) in positions.iter().enumerate() {
+        if other_index == index {
+            continue;
+        }
+        let distance = spot.distance(other);
+        *closest = closest.min(distance);
+        if distance < spread_distance {
+            near += 1;
+            sum_x += other.x - spot.x;
+            sum_z += other.z - spot.z;
+        }
+    }
+    if near == 0 {
+        return None;
+    }
+    Some((sum_x / near as f64, sum_z / near as f64))
 }
 
 /// Teleports one target to its spread spot in the source level.
@@ -749,6 +777,158 @@ mod tests {
         assert!(
             server.state.world.chunks.get(land_chunk).is_some(),
             "the landing chunk at {land_chunk} was generated and kept"
+        );
+    }
+
+    /// Where both bounds are crossed, the lower one wins; either axis alone reports a change.
+    #[test]
+    fn clamp_prefers_the_lower_bound_and_reports_either_axis() {
+        let clamped = |x: f64, z: f64, bounds: (f64, f64, f64, f64)| {
+            let mut position = super::SpreadPosition { x, z };
+            let changed = position.clamp(bounds.0, bounds.1, bounds.2, bounds.3);
+            (position.x, position.z, changed)
+        };
+        let overlapping = (2.0, 3.0, -2.0, -3.0);
+        assert_eq!(clamped(0.0, 0.0, overlapping), (2.0, 3.0, true));
+        assert_eq!(clamped(5.0, 5.0, overlapping), (-2.0, -3.0, true));
+        let plain = (-1.0, -1.0, 1.0, 1.0);
+        assert_eq!(clamped(0.0, 0.0, plain), (0.0, 0.0, false));
+        assert_eq!(clamped(-1.0, 1.0, plain), (-1.0, 1.0, false));
+        assert_eq!(clamped(-4.0, 0.0, plain), (-1.0, 0.0, true));
+        assert_eq!(clamped(0.0, 4.0, plain), (0.0, 1.0, true));
+        assert_eq!(clamped(4.0, -4.0, plain), (1.0, -1.0, true));
+    }
+
+    /// The cells are read downwards, one per step, never below the minimum height; the answer
+    /// is the cell above the first solid one that has two air cells over it.
+    #[test]
+    fn spawn_height_reads_downwards() {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let scan = |solid: &[i32], max_height: i32, min_y: i32| {
+            let mut reads = Vec::new();
+            let mut read = |pos: plank_types::BlockPos| {
+                assert_eq!((pos.x, pos.z), (-3, 2));
+                reads.push(pos.y);
+                if solid.contains(&pos.y) { stone } else { 0 }
+            };
+            let position = super::SpreadPosition { x: -2.5, z: 2.5 };
+            let y = position.spawn_y(&mut read, max_height, min_y);
+            (y, reads)
+        };
+        assert_eq!(scan(&[0], 4, -4), (1, vec![5, 4, 3, 2, 1, 0]));
+        // A solid cell without two air cells above it does not count.
+        assert_eq!(scan(&[4, 2, 0], 4, -4).0, 5);
+        assert_eq!(scan(&[4, 1], 4, -4).0, 2);
+        assert_eq!(scan(&[-4], 0, -4), (-3, vec![1, 0, -1, -2, -3, -4]));
+        assert_eq!(scan(&[], 0, -2), (1, vec![1, 0, -1, -2]));
+        // Too low to step down at all: the two starting cells only.
+        assert_eq!(scan(&[], -4, -4), (-3, vec![-3, -4]));
+    }
+
+    /// The search itself, from a fixed seed: where the spots end and how many draws it took.
+    #[test]
+    fn spread_search_keeps_its_arithmetic_and_draws() {
+        use plank_game::loot::random::{RandomSource as _, Seed128, Xoroshiro};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+        let mut random = Xoroshiro::from_seed128(Seed128::upgrade(12345));
+        let mut read = |pos: plank_types::BlockPos| match pos.y {
+            0 if pos.x < 0 => water,
+            0 => stone,
+            _ => 0,
+        };
+        let mut positions: Vec<super::SpreadPosition> = [
+            (1.0, 1.0),
+            (1.0, 1.0),
+            (1.5, 1.2),
+            (3.0, 3.0),
+            (-4.0, 2.0),
+            (5.0, -5.0),
+        ]
+        .map(|(x, z)| super::SpreadPosition { x, z })
+        .to_vec();
+        super::spread_positions(
+            &mut read,
+            &mut random,
+            0.0,
+            0.0,
+            2.5,
+            (-5.0, -5.0, 5.0, 5.0),
+            4,
+            -4,
+            &mut positions,
+            false,
+        )
+        .unwrap();
+        let spots: Vec<(f64, f64)> = positions.iter().map(|p| (p.x, p.z)).collect();
+        let expected = vec![
+            (0.387_026_964_522_493_9, -4.054_616_774_549_033),
+            (2.494_771_409_259_066_7, 2.195_593_498_444_595),
+            (4.334_370_887_778_693, -0.206_519_509_254_429_02),
+            (4.090_656_117_552_149, 4.676_413_824_142_584),
+            (1.240_152_775_588_928, -0.719_032_557_386_166_2),
+            (5.0, -5.0),
+        ];
+        assert_eq!(
+            (spots, random.next_long()),
+            (expected, 6_849_793_655_635_597_528)
+        );
+    }
+
+    /// The failure after the iteration cap names the targets or teams, the centre and the
+    /// closest distance of the last pass (0 when there was no other spot).
+    #[test]
+    fn spread_search_failure_reports_the_closest_distance() {
+        use plank_game::loot::random::{RandomSource as _, Seed128, Xoroshiro};
+        use plank_types::TextComponent;
+        use plank_types::text::TranslationArg;
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let fail = |count: usize, max_x: f64, respect_teams: bool| {
+            let mut random = Xoroshiro::from_seed128(Seed128::upgrade(7));
+            let mut read = |pos: plank_types::BlockPos| if pos.y == 0 { stone } else { 0 };
+            let mut positions = vec![super::SpreadPosition { x: 0.0, z: 0.0 }; count];
+            let error = super::spread_positions(
+                &mut read,
+                &mut random,
+                1.5,
+                -2.0,
+                100.0,
+                (0.0, 0.0, max_x, 0.0),
+                if count == 1 { -4 } else { 4 },
+                -4,
+                &mut positions,
+                respect_teams,
+            )
+            .unwrap_err();
+            (format!("{:?}", error.raw_message()), random.next_long())
+        };
+        let expected = |key: &'static str, count: i32, closest: &str| {
+            let error = crate::game::commands::command_error_key_with(
+                key,
+                vec![
+                    TranslationArg::Int(count),
+                    TranslationArg::Float(1.5),
+                    TranslationArg::Float(-2.0),
+                    TranslationArg::Component(TextComponent::text(closest.to_owned())),
+                ],
+            );
+            format!("{:?}", error.raw_message())
+        };
+        let entities = "commands.spreadplayers.failed.entities";
+        let teams = "commands.spreadplayers.failed.teams";
+        // The third case is one spot that never finds ground: no other spot to measure.
+        assert_eq!(
+            (fail(2, 0.0, false), fail(2, 1.0, false), fail(1, 0.0, true)),
+            (
+                (expected(entities, 2, "0.00"), -614_075_058_195_126_945),
+                (expected(entities, 2, "1.00"), 4_190_106_153_678_085_083),
+                (expected(teams, 1, "0.00"), 96_084_619_320_421_466),
+            )
         );
     }
 }
