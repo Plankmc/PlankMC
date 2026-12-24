@@ -1715,3 +1715,129 @@ fn chunks_still_being_generated_are_saved_after_the_upgrade() {
         "the point of interest of the replaced blocks is gone: {points:?}"
     );
 }
+
+/// Loads the chunks around the origin, edits the chunk at `pos`, unloads, loads and edits
+/// again, and stops.
+fn play_twice_and_stop(dir: &Path, pos: ChunkPos) {
+    let gold = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    let opened = open(dir);
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let entities = EntityStore::new();
+    let mut now = 0;
+    for round in 0..2 {
+        chunks.add_player(1, pos, now);
+        run_with(
+            &mut chunks,
+            &storage,
+            &sink,
+            &mut now,
+            &UpscaleGenerator,
+            Some(&entities),
+            |chunks, _| chunks.holders.values().all(ChunkHolder::is_ready),
+        );
+        chunks
+            .get_mut(pos)
+            .unwrap()
+            .set_block(round, overworld().min_y + 100, 0, gold);
+        if round == 0 {
+            chunks.remove_player(1, now);
+            run_with(
+                &mut chunks,
+                &storage,
+                &sink,
+                &mut now,
+                &UpscaleGenerator,
+                Some(&entities),
+                |chunks, _| chunks.loaded_count() == 0,
+            );
+        }
+    }
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: Some(&entities),
+    });
+    storage.shutdown();
+}
+
+/// A record in the entity folder of a chunk that is generated anew is not part of what is
+/// replaced: it is loaded into the new chunk and stored once.
+#[test]
+fn an_entity_record_of_a_chunk_generated_anew_is_kept_once() {
+    use plank_data::GameVersion;
+
+    plank_data::game_data::install(GameVersion::V26_4);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    drop(open(&dir));
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    let entities = region.parent().unwrap().join("entities");
+    let pos = ChunkPos::new(0, 0);
+    let mut root = chunk_26_3(pos, "minecraft:terrain");
+    root.remove("entities");
+    for (folder, record) in [(&region, root), (&entities, stored_stand(pos))] {
+        std::fs::create_dir_all(folder).unwrap();
+        inspect::write_raw_chunk_nbt(folder, pos, RegionCompression::Zlib, &record).unwrap();
+    }
+    plank_anvil::upgrade::upgrade_world(&dir, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+
+    play_twice_and_stop(&dir, pos);
+
+    let stored = inspect::read_chunk_nbt(&entities, pos).unwrap().unwrap();
+    let stands = stored.list("Entities").unwrap();
+    assert_eq!(stands.len(), 1, "{stored:?}");
+    assert_eq!(
+        stands[0].as_compound().unwrap().get("UUID"),
+        Some(&Tag::IntArray(vec![1, 2, 3, 4]))
+    );
+}
+
+/// The header entry of `pos` and the sectors it names.
+fn stored_sectors(region: &Path, pos: ChunkPos) -> (u32, Vec<u8>) {
+    let file = std::fs::read(region.join(region_file_name(pos))).unwrap();
+    let slot = usize::try_from((pos.x & 31) + (pos.z & 31) * 32).unwrap();
+    let entry = u32::from_be_bytes(file[slot * 4..slot * 4 + 4].try_into().unwrap());
+    let start = usize::try_from(entry >> 8).unwrap() * 4096;
+    let length = usize::try_from(entry & 0xff).unwrap() * 4096;
+    (
+        entry,
+        file[start..(start + length).min(file.len())].to_vec(),
+    )
+}
+
+/// A damaged record is still the same bytes after the upgrade and after its area was
+/// played and saved: the generated stand-in is never written over it.
+#[test]
+fn a_damaged_record_is_unchanged_after_its_area_was_played() {
+    use plank_data::GameVersion;
+
+    plank_data::game_data::install(GameVersion::V26_4);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    drop(open(&dir));
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    let (damaged, neighbour) = (ChunkPos::new(0, 0), ChunkPos::new(1, 0));
+    for pos in [damaged, neighbour] {
+        let root = chunk_26_3(pos, "minecraft:full");
+        inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, &root).unwrap();
+    }
+    // The stream claims more than the record's sectors hold.
+    let path = region.join(region_file_name(damaged));
+    let (entry, _) = stored_sectors(&region, damaged);
+    let at = usize::try_from(entry >> 8).unwrap() * 4096;
+    let mut file = std::fs::read(&path).unwrap();
+    file[at..at + 4].copy_from_slice(&100_000u32.to_be_bytes());
+    std::fs::write(&path, file).unwrap();
+    let before = stored_sectors(&region, damaged);
+    let report =
+        plank_anvil::upgrade::upgrade_world(&dir, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+    assert_eq!(report.damaged_records, 1);
+
+    play_twice_and_stop(&dir, damaged);
+
+    assert!(stored_sectors(&region, damaged) == before, "unchanged");
+}

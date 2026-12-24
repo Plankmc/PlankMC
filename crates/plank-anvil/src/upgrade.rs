@@ -318,7 +318,7 @@ impl Survey {
 /// on as many threads as the machine has.
 pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
     let mut files = Vec::new();
-    for dimension in dimensions(world) {
+    for dimension in dimensions(world)? {
         let name = dimension_name(world, &dimension);
         for (folder, kind) in [
             ("region", RecordKind::Chunk),
@@ -367,17 +367,31 @@ pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
         {
             survey.players_26_3 += 1;
         }
-        survey_document(read, &mut survey);
+        survey_document(read, &mut survey)?;
     }
     for file in saved_data_files(world)? {
-        survey_document(nbt_file::read_nbt_any(&file), &mut survey);
+        survey_document(nbt_file::read_nbt_any(&file), &mut survey)?;
     }
     Ok(survey)
 }
 
-/// Counts one player or saved-data document that the upgrade will carry unchanged.
-fn survey_document(read: Result<Option<Compound>, NbtFileError>, survey: &mut Survey) {
+/// The document of a read, or why its content is damaged (the inner error). A file that
+/// cannot be read at the moment is not damage: it stops the caller, naming the file.
+fn readable(
+    read: Result<Option<Compound>, NbtFileError>,
+) -> Result<Result<Option<Compound>, NbtFileError>, UpgradeError> {
     match read {
+        Err(NbtFileError::Io { path, source }) => Err(UpgradeError::Io { path, source }),
+        other => Ok(other),
+    }
+}
+
+/// Counts one player or saved-data document that the upgrade will carry unchanged.
+fn survey_document(
+    read: Result<Option<Compound>, NbtFileError>,
+    survey: &mut Survey,
+) -> Result<(), UpgradeError> {
+    match readable(read)? {
         Ok(Some(root)) => match version_decision(&root) {
             VersionDecision::Carry => survey.older_documents += 1,
             VersionDecision::Unversioned => survey.unversioned_documents += 1,
@@ -386,6 +400,7 @@ fn survey_document(read: Result<Option<Compound>, NbtFileError>, survey: &mut Su
         Ok(None) => {}
         Err(_) => survey.damaged_documents += 1,
     }
+    Ok(())
 }
 
 /// The player files of a world: `players/data` (the 26.x layout) and `playerdata`.
@@ -401,7 +416,7 @@ fn player_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
 fn saved_data_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
     let mut files = Vec::new();
     dat_files(&world.join("data"), &mut files)?;
-    for dimension in dimensions(world).into_iter().skip(1) {
+    for dimension in dimensions(world)?.into_iter().skip(1) {
         dat_files(&dimension.join("data"), &mut files)?;
     }
     Ok(files)
@@ -409,22 +424,8 @@ fn saved_data_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
 
 /// The region files of `dir`, sorted; none when the folder does not exist.
 fn region_files(dir: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(UpgradeError::Io {
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
-        .collect();
-    files.sort();
+    let mut files = list(dir)?;
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "mca"));
     Ok(files)
 }
 
@@ -564,7 +565,7 @@ pub fn upgrade_world(
     upgrade_level_dat(world)?;
     upgrade_saved_data(world, &mut report)?;
     upgrade_players(world, &mut report)?;
-    for dimension in dimensions(world) {
+    for dimension in dimensions(world)? {
         let name = dimension_name(world, &dimension);
         for (folder, kind) in [
             ("region", RecordKind::Chunk),
@@ -612,28 +613,57 @@ pub fn upgrade_world(
 }
 
 /// The dimension folders of a world: the overworld root and every folder under
-/// `dimensions/<namespace>/<dimension>`.
-fn dimensions(world: &Path) -> Vec<PathBuf> {
+/// `dimensions/<namespace>/<dimension>`. Only a missing `dimensions` folder means none: one
+/// that cannot be listed stops the caller.
+fn dimensions(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
     let mut out = vec![world.to_path_buf()];
-    let dimensions = world.join("dimensions");
-    let Ok(namespaces) = fs::read_dir(&dimensions) else {
-        return out;
-    };
-    for namespace in namespaces.flatten().filter(|e| e.path().is_dir()) {
+    for namespace in list(&world.join("dimensions"))? {
+        if !is_folder(&namespace)? {
+            continue;
+        }
         // A dimension id may hold slashes (`my:deep/cave`), so its folders nest.
-        let mut stack = vec![namespace.path()];
+        let mut stack = vec![namespace];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten().filter(|e| e.path().is_dir()) {
-                stack.push(entry.path());
-                out.push(entry.path());
+            for entry in list(&dir)? {
+                if is_folder(&entry)? {
+                    stack.push(entry.clone());
+                    out.push(entry);
+                }
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
+}
+
+/// The entries of `dir`, sorted; none when it does not exist.
+fn list(dir: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
+    let error = |source| UpgradeError::Io {
+        path: dir.to_path_buf(),
+        source,
+    };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(found) if found.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(error(source)),
+    };
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()).map_err(error))
+        .collect::<Result<Vec<_>, _>>()?;
+    paths.sort();
+    Ok(paths)
+}
+
+/// Whether `path` is a folder, following links; a missing target is not one.
+fn is_folder(path: &Path) -> Result<bool, UpgradeError> {
+    match fs::metadata(path) {
+        Ok(found) => Ok(found.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(UpgradeError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// The dimension id of a folder: `dimensions/minecraft/the_nether` is
@@ -715,7 +745,7 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
 /// Stamps every `.dat` document under `data/` (all dimensions) and fixes the items of those
 /// the official fixer reaches items in.
 fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), UpgradeError> {
-    for dimension in dimensions(world) {
+    for dimension in dimensions(world)? {
         let data = dimension.join("data");
         let mut files = Vec::new();
         dat_files(&data, &mut files)?;
@@ -782,7 +812,7 @@ fn upgradable_document(
     file: &Path,
     read: Result<Option<Compound>, NbtFileError>,
 ) -> Result<Option<Compound>, UpgradeError> {
-    let root = match read {
+    let root = match readable(read)? {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(None),
         Err(error) => {
@@ -814,19 +844,8 @@ fn upgradable_document(
 
 /// Every `*.dat` under `dir`, recursively, sorted.
 fn dat_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), UpgradeError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(UpgradeError::Io {
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    for path in paths {
+    for path in list(dir)? {
+        // A link that cannot be followed is left to the read, which names it.
         if path.is_dir() {
             dat_files(&path, out)?;
         } else if path.extension().is_some_and(|ext| ext == "dat") {

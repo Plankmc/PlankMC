@@ -206,8 +206,9 @@ points `level-name` in `server.properties` at the copy.
 Before an upgrade or a copy, Plank takes the world's `session.lock`; a world that another
 server holds stops the start. A chunk that was never finished (no light yet) holds only what
 world generation had written, so Plank generates it anew and saves it; the question before the
-copy says how many there are. A damaged region record is copied byte for byte, counted and
-named, and does not stop the upgrade.
+copy says how many there are. A damaged region record is counted and named and does not stop
+the upgrade: the sectors its header names are copied and left as they are. The question also
+names the data packs, which the copy leaves out.
 
 The finished copy carries a `.plank-copy` marker naming the world it came from. A later start
 that still names the original stops and names the copy instead of making another one; move the
@@ -216,10 +217,12 @@ copy and says which `--world` to use from then on.
 
 To know whether a 26.4.1 world still holds 26.3 data, Plank reads every region record and
 player file once: one full read of the world, on all processor threads, before the server
-starts. It then writes `.plank-records` in the world, which is trusted while `level.dat` has
-not been saved since (Plank refreshes it at a clean stop). After a crash, or after another
-server used the world, the next start reads the world again. Files copied by hand into a
-stopped world are not noticed: delete `.plank-records` to force the check.
+starts. It then writes `.plank-records` in the world, which is trusted while `level.dat` is
+as it was then; Plank refreshes it at a clean stop. The world is read again only if
+`level.dat` was saved after the marker was last written: by a Plank run that saved the level
+and did not stop cleanly, or by another server. A crash before the level was saved does not
+cause it. Files copied by hand into a stopped world are not noticed: delete `.plank-records`
+to force the check.
 
 While it runs, the copy holds a `.plank-upgrade` marker. If the process is interrupted, the
 next start refuses that copy with a clear message instead of opening it half-upgraded; delete

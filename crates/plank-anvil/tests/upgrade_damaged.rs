@@ -97,3 +97,58 @@ fn an_unreadable_region_file_still_stops() {
     fs::create_dir_all(world.join("region").join("r.0.0.mca")).unwrap();
     assert!(survey_world(Path::new(&world)).is_err());
 }
+
+/// A player or saved-data file that cannot be read right now (here a link to itself, which
+/// no user can open) is not damage: the count and the upgrade stop and name it.
+#[cfg(unix)]
+#[test]
+fn a_document_that_cannot_be_read_stops_the_count_and_the_upgrade() {
+    for name in ["players/data/unreachable.dat", "data/unreachable.dat"] {
+        let temp = tempfile::tempdir().unwrap();
+        let world = temp.path().join("world");
+        let file = world.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+
+        let error = survey_world(&world).expect_err(name).to_string();
+        assert!(error.contains("unreachable.dat"), "{error}");
+        let error = upgrade_world(&world, GameVersion::V26_3, GameVersion::V26_4)
+            .expect_err(name)
+            .to_string();
+        assert!(error.contains("unreachable.dat"), "{error}");
+    }
+}
+
+/// A dimension folder that cannot be listed is not an empty one.
+#[test]
+fn dimensions_that_cannot_be_listed_stop_the_count() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = temp.path().join("world");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("dimensions"), b"not a folder").unwrap();
+    let error = survey_world(&world).expect_err("not listed").to_string();
+    assert!(error.contains("dimensions"), "{error}");
+}
+
+/// Entity and point of interest records are carried the same way as chunk records.
+#[test]
+fn damaged_entity_and_poi_records_are_counted_and_carried() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = temp.path().join("world");
+    let before = region(&[(100_000, 2, vec![1u8; 16]), zlib(b"not a document")]);
+    let paths = ["entities", "poi"].map(|folder| {
+        fs::create_dir_all(world.join(folder)).unwrap();
+        let path = world.join(folder).join("r.0.0.mca");
+        fs::write(&path, &before).unwrap();
+        path
+    });
+
+    let survey = survey_world(&world).unwrap();
+    assert_eq!(survey.damaged_records, 4);
+    let report = upgrade_world(&world, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+    assert_eq!(report.damaged_records, 4);
+    assert_eq!((report.entity_records, report.poi_records), (0, 0));
+    for path in paths {
+        assert!(fs::read(&path).unwrap() == before, "{}", path.display());
+    }
+}

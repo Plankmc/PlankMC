@@ -90,6 +90,19 @@ fn write_player(world: &Path, version: i32) {
     fs::write(path, bytes).unwrap();
 }
 
+/// Stamps `level.dat` with `version`.
+fn set_level_version(world: &Path, version: i32) {
+    let path = world.join("level.dat");
+    let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+        .unwrap()
+        .unwrap();
+    root.compound_entry("Data").insert("DataVersion", version);
+    let bytes = RegionCompression::Gzip
+        .compress(&plank_nbt::to_file_bytes("", &root).unwrap())
+        .unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
 /// What another server does when it saves the level.
 fn save_level_elsewhere(world: &Path) {
     let path = world.join("level.dat");
@@ -191,10 +204,88 @@ fn a_copy_is_made_once_when_server_properties_cannot_be_written() {
     assert_eq!(first.world.dir, dir.path().join("world_v2"));
     let copy = dir.path().join("world_v2");
     assert!(copy.join(".plank-copy").is_file(), "the copy is marked");
+    assert!(
+        world.join("session.lock").is_file() && !copy.join("session.lock").exists(),
+        "the source's lock file stays behind"
+    );
 
     let mut second = config(dir.path());
     let error = guard_before_start(&mut second, Some(WorldCopyFlag::Yes), &mut Silent)
         .expect_err("the copy is named instead of made again");
     assert!(error.to_string().contains("--world world_v2"), "{error}");
     assert!(!dir.path().join("world_v3").exists(), "one copy");
+}
+
+/// Takes every permission from `folder`; `false` when this user can search it all the same.
+#[cfg(unix)]
+fn close_folder(folder: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::create_dir(folder).unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::read_dir(folder).is_err()
+}
+
+#[cfg(unix)]
+fn open_folder(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A neighbour that may not be searched, such as a volume's own system folder, does not stop
+/// a copy; one that carries the name of a copy of this world does.
+#[cfg(unix)]
+#[test]
+fn a_closed_neighbour_folder_stops_only_under_the_name_of_a_copy() {
+    let dir = server();
+    let world = dir.path().join("world");
+    write_chunk(&world, 5023);
+    let system = dir.path().join("lost+found");
+    if !close_folder(&system) {
+        return;
+    }
+    let mut first = config(dir.path());
+    let result = guard_before_start(&mut first, Some(WorldCopyFlag::Yes), &mut Silent);
+    open_folder(&system);
+    result.expect("an unrelated closed folder is passed over");
+    assert_eq!(first.world.dir, dir.path().join("world_v2"));
+
+    fs::remove_dir_all(dir.path().join("world_v2")).unwrap();
+    let numbered = dir.path().join("world_v7");
+    assert!(close_folder(&numbered));
+    let mut second = config(dir.path());
+    let result = guard_before_start(&mut second, Some(WorldCopyFlag::Yes), &mut Silent);
+    open_folder(&numbered);
+    let text = result.expect_err("it may be the copy").to_string();
+    assert!(text.contains("world_v7"), "{text}");
+    assert!(text.contains("permission"), "{text}");
+    assert!(!dir.path().join("world_v2").exists(), "no new copy");
+}
+
+/// Answers no and keeps the question.
+struct Keep(String);
+
+impl WorldCopyPrompt for Keep {
+    fn ask(&mut self, message: &str) -> PromptAnswer {
+        message.clone_into(&mut self.0);
+        PromptAnswer::Line("n".to_owned())
+    }
+}
+
+/// The upgraded copy has no data packs, and the question says so: for a world stored by
+/// 26.3 and for 26.3 data left in a 26.4.1 world.
+#[test]
+fn the_upgrade_question_names_the_data_packs_the_copy_leaves_out() {
+    for level_version in [5141, 5023] {
+        let dir = server();
+        let world = dir.path().join("world");
+        write_chunk(&world, 5023);
+        fs::create_dir_all(world.join("datapacks/terrain_pack")).unwrap();
+        set_level_version(&world, level_version);
+        let mut prompt = Keep(String::new());
+        guard_before_start(&mut config(dir.path()), None, &mut prompt).unwrap_err();
+        assert!(prompt.0.contains("no data packs"), "{}", prompt.0);
+        assert!(prompt.0.contains("terrain_pack"), "{}", prompt.0);
+    }
 }

@@ -214,6 +214,13 @@ pub fn next_copy_name(base: &str, exists: impl Fn(&str) -> bool) -> String {
     }
 }
 
+/// Whether `name` is one [`next_copy_name`] can give a copy of `base`.
+pub fn is_copy_name(base: &str, name: &str) -> bool {
+    let (stem, version) = split_version(base);
+    let (found_stem, found) = split_version(name);
+    found > version && found_stem == stem
+}
+
 /// Splits a trailing `_v<N>` (`N` at least 2) off `base`; anything else counts as v1.
 fn split_version(base: &str) -> (&str, u64) {
     if let Some((stem, suffix)) = base.rsplit_once("_v")

@@ -121,10 +121,9 @@ const PANIC_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const DATA_UNAVAILABLE_MESSAGE: &str =
     "Your player data could not be read; please try again later.";
 
-/// What a player is told when their data was written by a version this server cannot read.
-const DATA_REFUSED_MESSAGE: &str = "Your saved player data was written by another Minecraft \
-     version and cannot be read. Nothing you do in this session is saved; please tell an \
-     operator.";
+/// What a player is told when their data is at a version this server cannot read, or names none.
+const DATA_REFUSED_MESSAGE: &str = "This server cannot read your saved player data. Nothing \
+     you do in this session is saved; please tell an operator.";
 
 /// A message from the outside world to the game loop.
 #[derive(Debug)]

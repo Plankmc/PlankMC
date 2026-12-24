@@ -257,6 +257,13 @@ fn refuse_a_second_copy(config: &LaunchConfig) -> Result<()> {
                 renamed_level_name(&config.world.level_name, &copy_name)
             ))
         }
+        ExistingCopy::Closed(folder) => Err(anyhow!(
+            "stopping the server: \"{}\" has the name of a copy of \"{}\" but cannot be searched \
+             (permission denied), so Plank cannot tell whether the world was copied already; \
+             give Plank access to the folder or move it away. The original was not modified",
+            folder.display(),
+            config.world.level_name
+        )),
         ExistingCopy::Unreadable(folder) => Err(anyhow!(
             "stopping the server: the copy marker in \"{}\" cannot be read, so Plank \
              cannot tell whether \"{}\" was copied already; repair or remove the marker \
@@ -432,18 +439,31 @@ fn offer_upgrade(
             survey.unfinished_chunks, config.world.level_name
         );
     }
+    // The upgraded copy leaves data packs out, like any copy.
+    let packs = world_copy::inspect(&config.world.dir)?
+        .and_then(|reason| reason.packs().map(<[String]>::to_vec))
+        .unwrap_or_default();
+    if !packs.is_empty() {
+        warn!(
+            "The upgraded copy of \"{}\" leaves out its data packs: {}",
+            config.world.level_name,
+            packs.join(", ")
+        );
+    }
     let (target, copy_name) = copy_target(&config.world.dir);
     let new_level_name = renamed_level_name(&config.world.level_name, &copy_name);
     let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
         WorldCopyPolicy::Yes => true,
         WorldCopyPolicy::No => false,
-        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name, survey, found)) {
-            PromptAnswer::Line(answer) if is_yes(&answer) => true,
-            PromptAnswer::Line(_) => false,
-            PromptAnswer::NoInput => {
-                return Err(upgrade_stopping(config, &described, true));
+        WorldCopyPolicy::Ask => {
+            match prompt.ask(&upgrade_proposal(&copy_name, survey, found, &packs)) {
+                PromptAnswer::Line(answer) if is_yes(&answer) => true,
+                PromptAnswer::Line(_) => false,
+                PromptAnswer::NoInput => {
+                    return Err(upgrade_stopping(config, &described, true));
+                }
             }
-        },
+        }
     };
     if !accepted {
         return Err(upgrade_stopping(config, &described, false));
@@ -501,7 +521,7 @@ fn adopt_copy(
 
 /// The upgrade question the operator answers, naming what stays behind and what is made
 /// anew.
-fn upgrade_proposal(copy_name: &str, survey: &Survey, found: &Found) -> String {
+fn upgrade_proposal(copy_name: &str, survey: &Survey, found: &Found, packs: &[String]) -> String {
     use std::fmt::Write as _;
 
     let target = plank_data::GameVersion::V26_4.release_name();
@@ -516,6 +536,13 @@ fn upgrade_proposal(copy_name: &str, survey: &Survey, found: &Found) -> String {
         "Create a copy named {copy_name}, {what} and start it? The original world is left \
          untouched."
     );
+    if !packs.is_empty() {
+        let _ = write!(
+            text,
+            " The copy has no data packs (Plank does not support them); these are left out: {}.",
+            packs.join(", ")
+        );
+    }
     if !survey.is_clean() {
         let (chunks, entities, poi) = survey.stays_behind();
         let _ = write!(
@@ -619,11 +646,15 @@ enum ExistingCopy {
     /// A folder whose copy marker exists but cannot be read: whether it is a copy of the
     /// world is unknown, so a new copy must not be made silently.
     Unreadable(PathBuf),
+    /// A folder with the name of a copy of the world that may not be searched.
+    Closed(PathBuf),
 }
 
 /// The completed copy of `world_dir` already on disk, if any: a sibling folder whose copy
 /// marker names the world folder. An unreadable or malformed marker is reported instead of
-/// being skipped, so it can never lead to a silent new copy.
+/// being skipped, so it can never lead to a silent new copy. A folder that may not be
+/// searched at all is reported only under the name of a copy of the world; any other one
+/// (a volume's own system folder) is passed over.
 fn existing_copy(world_dir: &Path) -> ExistingCopy {
     let Some(parent) = world_dir.parent() else {
         return ExistingCopy::None;
@@ -638,6 +669,7 @@ fn existing_copy(world_dir: &Path) -> ExistingCopy {
     };
     let mut found: Vec<PathBuf> = Vec::new();
     let mut unreadable: Vec<PathBuf> = Vec::new();
+    let mut closed: Vec<PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         // A folder still being copied carries the marker already but is not complete.
@@ -663,6 +695,20 @@ fn existing_copy(world_dir: &Path) -> ExistingCopy {
                 _ => unreadable.push(path),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && std::fs::read_dir(&path).is_err() =>
+            {
+                if world_copy::is_copy_name(&wanted_name, &name) {
+                    closed.push(path);
+                } else {
+                    warn!(
+                        "\"{}\" cannot be searched ({error}); it is not taken for a copy of the \
+                         world",
+                        path.display()
+                    );
+                }
+            }
             Err(_) => unreadable.push(path),
         }
     }
@@ -671,10 +717,14 @@ fn existing_copy(world_dir: &Path) -> ExistingCopy {
         return ExistingCopy::Found(copy);
     }
     unreadable.sort();
-    unreadable
+    closed.sort();
+    if let Some(folder) = unreadable.into_iter().next() {
+        return ExistingCopy::Unreadable(folder);
+    }
+    closed
         .into_iter()
         .next()
-        .map_or(ExistingCopy::None, ExistingCopy::Unreadable)
+        .map_or(ExistingCopy::None, ExistingCopy::Closed)
 }
 
 /// The free copy name and path for the world: the level folder's name, numbered from v2, and
@@ -1103,9 +1153,12 @@ mod upgrade_prompt_tests {
             region_files: 1,
             ..Survey::default()
         };
-        let text = upgrade_proposal("world_v2", &clean, &Found::Release("26.3"));
+        let text = upgrade_proposal("world_v2", &clean, &Found::Release("26.3"), &[]);
         assert!(text.contains("world_v2"), "{text}");
         assert!(!text.contains("stay behind"), "{text}");
+        assert!(!text.contains("never finished"), "{text}");
+        assert!(!text.contains("Damaged records"), "{text}");
+        assert!(!text.contains("data packs"), "{text}");
         assert!(text.ends_with("[Y/N]"), "{text}");
 
         let mixed = Survey {
@@ -1122,9 +1175,31 @@ mod upgrade_prompt_tests {
             region_files: 2,
             ..Survey::default()
         };
-        let text = upgrade_proposal("world_v2", &mixed, &Found::Release("26.3"));
+        let text = upgrade_proposal("world_v2", &mixed, &Found::Release("26.3"), &[]);
         assert!(text.contains("chunks 3"), "{text}");
         assert!(text.contains("entity records 1"), "{text}");
         assert!(text.contains("POI records 0"), "{text}");
+    }
+
+    #[test]
+    fn upgrade_proposal_counts_what_is_made_anew_and_damaged_and_names_the_packs() {
+        let survey = Survey {
+            unfinished_chunks: 7,
+            damaged_records: 2,
+            ..Survey::default()
+        };
+        let packs = ["file/first.zip".to_owned(), "second".to_owned()];
+        let text = upgrade_proposal("world_v2", &survey, &Found::LeftBehind, &packs);
+        assert!(
+            text.contains("never finished and are generated anew: 7."),
+            "{text}"
+        );
+        assert!(
+            text.contains("Damaged records copied unchanged: 2."),
+            "{text}"
+        );
+        assert!(text.contains("no data packs"), "{text}");
+        assert!(text.contains("file/first.zip, second"), "{text}");
+        assert!(text.ends_with("[Y/N]"), "{text}");
     }
 }
