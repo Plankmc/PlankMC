@@ -42,6 +42,7 @@ mod differential_fire;
 mod differential_fluids;
 mod differential_growth;
 mod differential_hand_use;
+mod differential_handler_rules;
 mod differential_hostiles;
 mod differential_interop;
 mod differential_inventory;
