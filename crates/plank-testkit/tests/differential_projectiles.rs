@@ -246,6 +246,86 @@ fn score_during_flight(rows: &mut Vec<Row>) {
     }
 }
 
+/// The rows of the pickup steps.
+const PICKUP_STEPS: &str = "pickup t=";
+
+/// The players whose stuck-arrow count ends during the pickup steps.
+const STUCK: [&str; 2] = ["Charlie", "Delta"];
+
+/// Takes the end of a stuck-arrow count (`entity_data @Charlie [12=0]`) out of the pickup
+/// steps' rows and checks, per viewer, that each server sent it exactly once for each of the
+/// two players somewhere in them. The step is the wall clock's: `LivingEntity.tick` counts
+/// `removeArrowTime` down in the player's own ticks, and players tick while the game is frozen
+/// (`TickRateManager.isEntityFrozen`).
+fn arrow_count_end_in_the_pickups(rows: &mut Vec<Row>) {
+    let mut ended: BTreeMap<String, [[usize; 2]; 2]> = BTreeMap::new();
+    for row in rows
+        .iter_mut()
+        .filter(|r| r.label.starts_with(PICKUP_STEPS))
+    {
+        let viewer = row.label.rsplit_once(' ').map_or("", |(_, p)| p).to_owned();
+        let seen = ended.entry(viewer).or_default();
+        for (side, value) in [&mut row.paper, &mut row.plank].into_iter().enumerate() {
+            let mut kept = Vec::new();
+            for line in value.split(" | ") {
+                match STUCK
+                    .iter()
+                    .position(|p| line == format!("entity_data @{p} [12=0]"))
+                {
+                    Some(player) => seen[side][player] += 1,
+                    None => kept.push(line),
+                }
+            }
+            *value = if kept.is_empty() {
+                "-".to_owned()
+            } else {
+                kept.join(" | ")
+            };
+        }
+    }
+    for (viewer, [paper, plank]) in ended {
+        rows.push(Row::new(
+            format!("{CHECK}stuck arrow counts ended once in the pickups {viewer}"),
+            (paper == [1, 1]).to_string(),
+            (plank == [1, 1]).to_string(),
+        ));
+    }
+}
+
+#[test]
+fn the_end_of_a_stuck_arrow_count_is_taken_from_the_pickup_steps() {
+    let end = |p: &str| format!("entity_data @{p} [12=0]");
+    let row = |t: u32, paper: &str, plank: &str| {
+        Row::new(
+            format!("pickup t={t} @Alpha"),
+            paper.to_owned(),
+            plank.to_owned(),
+        )
+    };
+    let both = format!("{} | {}", end("Charlie"), end("Delta"));
+    let run = |mut rows: Vec<Row>| {
+        arrow_count_end_in_the_pickups(&mut rows);
+        rows.into_iter()
+            .map(|r| (r.paper, r.plank))
+            .collect::<Vec<_>>()
+    };
+    let none = || "-".to_owned();
+    let yes = || "true".to_owned();
+    assert_eq!(
+        run(vec![row(9, &both, "-"), row(13, "-", &both)]),
+        [(none(), none()), (none(), none()), (yes(), yes())]
+    );
+    // Missing for one player, sent twice, another value.
+    for plank in [
+        end("Charlie"),
+        format!("{both} | {}", end("Delta")),
+        format!("{} | entity_data @Delta [12=1]", end("Charlie")),
+    ] {
+        let rows = run(vec![row(9, &both, &plank)]);
+        assert_eq!(rows[1], (yes(), "false".to_owned()), "{plank}");
+    }
+}
+
 #[test]
 fn only_the_exchanged_health_line_is_moved() {
     let health = "set_health 15 food 20 saturation 5";
@@ -384,6 +464,9 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
     }
     if test == "projectiles_bottle" {
         score_during_flight(&mut rows);
+    }
+    if test == "projectiles_players" {
+        arrow_count_end_in_the_pickups(&mut rows);
     }
     for row in &rows {
         let mark = if row.paper == row.plank { " " } else { "!" };
