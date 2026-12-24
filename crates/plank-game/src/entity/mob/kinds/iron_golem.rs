@@ -786,21 +786,26 @@ impl Stroll {
         cx: &mut AiCx<'_, '_>,
         position: impl FnOnce(&mut AiCx<'_, '_>) -> Option<Vec3>,
     ) -> bool {
-        if !self.force_trigger {
-            if self.check_no_action_time && cx.mob.mob().mob.body.no_action_time >= 100 {
-                return false;
-            }
-            let bound = reduced_tick_delay(self.interval);
-            if cx.mob.e().next_int(bound) != 0 {
-                return false;
-            }
+        // A forced stroll skips the dice; the destination is only looked up afterwards.
+        if !(self.force_trigger || self.rolls_a_stroll(cx)) {
+            return false;
         }
-        let Some(pos) = position(cx) else {
+        let Some(destination) = position(cx) else {
             return false;
         };
-        self.wanted = pos;
         self.force_trigger = false;
+        self.wanted = destination;
         true
+    }
+
+    /// Whether an unforced stroll starts this time: a long-idle golem is refused before any
+    /// draw, otherwise one draw in the interval wins.
+    fn rolls_a_stroll(&self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.check_no_action_time && cx.mob.mob().mob.body.no_action_time >= 100 {
+            return false;
+        }
+        let one_in = reduced_tick_delay(self.interval);
+        cx.mob.e().next_int(one_in) == 0
     }
 
     /// `RandomStrollGoal.start`.
