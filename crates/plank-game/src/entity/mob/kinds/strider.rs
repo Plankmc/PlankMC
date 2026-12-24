@@ -237,8 +237,10 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         GoalKind::Strider(StriderGoal::GoToLava(StriderGoToLava::NEW)),
     );
     goals.add(5, GoalKind::FollowParent(FollowParentGoal::new(1.0)));
-    let mut stroll = RandomStrollGoal::new(1.0);
-    stroll.interval = 60;
+    let stroll = RandomStrollGoal {
+        interval: 60,
+        ..RandomStrollGoal::new(1.0)
+    };
     goals.add(7, GoalKind::RandomStroll(stroll));
     goals.add(
         8,
@@ -252,10 +254,15 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         9,
         GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Exact(type_id), 8.0)),
     );
-    ai.navigation.set_malus(PathType::Water, -1.0);
-    ai.navigation.set_malus(PathType::Lava, 0.0);
-    ai.navigation.set_malus(PathType::FireInNeighbor, 0.0);
-    ai.navigation.set_malus(PathType::Fire, 0.0);
+    // Water is closed to a strider; lava and fire cost it nothing.
+    for (path_type, malus) in [
+        (PathType::Water, -1.0),
+        (PathType::Lava, 0.0),
+        (PathType::FireInNeighbor, 0.0),
+        (PathType::Fire, 0.0),
+    ] {
+        ai.navigation.set_malus(path_type, malus);
+    }
 }
 
 /// The constructor's species draws from `E` after the goals.

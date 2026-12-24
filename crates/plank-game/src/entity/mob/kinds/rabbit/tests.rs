@@ -1250,3 +1250,27 @@ fn m11d_rb_the_slow_hop_push_is_shorter_for_a_baby() {
         "the height gap {height_gap}"
     );
 }
+
+/// `MoveToBlockGoal.start` of the garden raid: the walk to the block above the target, then
+/// the try ticks cleared and the two stay draws.
+#[test]
+fn the_raid_garden_start_walks_then_draws_the_stay() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:rabbit", AT);
+    let mut goal = RaidGardenGoal::new();
+    goal.block_pos = BlockPos::new(3, 63, -2);
+    goal.try_ticks = 9;
+    h.world.context().entity_random = JavaRandom::new(17);
+    h.run(|cx| goal.start(cx));
+    assert!(matches!(
+        h.nav.requests.last(),
+        Some(crate::entity::ai::NavRequest::MoveToPos { x, y, z, speed })
+            if (*x, *y, *z, *speed) == (3.5, 64.0, -1.5, 0.7)
+    ));
+    let mut expected = JavaRandom::new(17);
+    let first = expected.next_int(1200);
+    let stay = expected.next_int(first + 1200) + 1200;
+    assert_eq!((goal.try_ticks, goal.max_stay_ticks), (0, stay));
+    assert_eq!(h.world.context_ref().entity_random, expected);
+}

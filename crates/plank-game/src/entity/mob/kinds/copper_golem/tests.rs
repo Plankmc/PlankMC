@@ -1591,3 +1591,50 @@ fn a_half_blocked_during_the_visit() {
     let hand = main_hand(mob_in(&mut h.world, h.id)).count();
     assert_eq!(hand, if kept { 8 } else { 0 });
 }
+
+/// A golem pushed away from the chest it is working at goes back to travelling before the
+/// interaction counts another tick.
+#[test]
+fn a_golem_moved_away_from_its_chest_travels_again() {
+    use crate::entity::ai::brain::behaviors::copper_golem::{
+        TransportItemState, TransportItemsBetweenContainers,
+    };
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let chest_pos = BlockPos::new(1, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    h.world.put_block_entity(chest_pos, chest);
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        for tick in 0..5 {
+            behavior.tick(cx, &mut memories, tick);
+        }
+    });
+    assert_eq!(behavior.state, TransportItemState::Interacting);
+    assert!(behavior.ticks_since_reaching_target > 0);
+    let id = h.id;
+    h.world.context().entities.get_mut(id).unwrap().base.pos = Vec3::new(9.5, 64.0, 0.5);
+    h.run(|cx| behavior.tick(cx, &mut memories, 5));
+    assert_eq!(behavior.state, TransportItemState::Travelling);
+    assert_eq!(behavior.ticks_since_reaching_target, 0);
+    assert_eq!(behavior.interaction_state, None);
+}

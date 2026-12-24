@@ -1745,3 +1745,42 @@ fn mv_b2_strider_in_lava_only_resets_the_fall() {
         });
     }
 }
+
+/// The strider's goals in registration order with their priorities, and its four path
+/// maluses.
+#[test]
+fn strider_goal_order_and_maluses() {
+    use crate::entity::ai::path::types::PathType;
+
+    let h = strider_at(Vec3::new(0.5, 64.0, 0.5));
+    let ai = mob(&h.world, h.id).ai.as_ref().expect("the goals");
+    let goals: Vec<_> = ai
+        .goals
+        .goals
+        .iter()
+        .map(|w| (w.priority, w.goal.java_name()))
+        .collect();
+    assert_eq!(
+        goals,
+        [
+            (1, "PanicGoal"),
+            (2, "BreedGoal"),
+            (3, "TemptGoal"),
+            (4, "StriderGoToLavaGoal"),
+            (5, "FollowParentGoal"),
+            (7, "RandomStrollGoal"),
+            (8, "LookAtPlayerGoal"),
+            (8, "RandomLookAroundGoal"),
+            (9, "LookAtPlayerGoal"),
+        ]
+    );
+    let malus = ai.navigation.maluses();
+    for (path, value) in [
+        (PathType::Water, -1.0_f32),
+        (PathType::Lava, 0.0),
+        (PathType::FireInNeighbor, 0.0),
+        (PathType::Fire, 0.0),
+    ] {
+        assert_eq!(malus.get(path).to_bits(), value.to_bits(), "{path:?}");
+    }
+}

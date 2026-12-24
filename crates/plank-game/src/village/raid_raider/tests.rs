@@ -1082,3 +1082,82 @@ fn m11e_rv_banner_goal_caches_unreachable_banners_for_600_ticks() {
         searches + 1
     );
 }
+
+/// Holding ground: a target inside the hostile radius turns the raider aggressive without a
+/// draw; a farther one is only looked at, after one `nextInt(50)`.
+#[test]
+fn holding_ground_draws_only_for_a_distant_target() {
+    use crate::entity::ai::goal::raider::RaiderGoal;
+    use crate::util::java_random::JavaRandom;
+
+    for (x, near) in [(8.5, true), (30.5, false)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        harness
+            .world
+            .add_player(crate::world::PlayerFacts::standing(
+                1,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+        harness.mob(|mob| {
+            mob.mob_mut().mob.target = Some(crate::entity::EntityRef::Player(1));
+        });
+        let seed = (0..1000)
+            .find(|seed| JavaRandom::new(*seed).next_int(50) != 0)
+            .expect("a seed without the ambient sound");
+        harness.world.context().entity_random = JavaRandom::new(seed);
+        let mut goal = RaiderGoal::HoldGroundAttack;
+        harness.run(|cx| goal.tick(cx));
+        assert_eq!(harness.mob(|mob| mob.mob().mob.aggressive), near, "x {x}");
+        let mut expected = JavaRandom::new(seed);
+        if !near {
+            let _ = expected.next_int(50);
+        }
+        assert_eq!(harness.world.context_ref().entity_random, expected, "x {x}");
+    }
+}
+
+/// The celebration: silence gates the sound's draw, riding gates the jump's, and the sound
+/// draws first.
+#[test]
+fn celebration_draws_the_sound_before_the_jump() {
+    use crate::entity::ai::goal::raider::{RaiderCelebration, RaiderGoal};
+    use crate::entity::events::EntityEvent;
+    use crate::util::java_random::JavaRandom;
+
+    // The first draw picks the sound, and the second one picks no jump.
+    let seed = (0..100_000)
+        .find(|seed| {
+            let mut random = JavaRandom::new(*seed);
+            random.next_int(50) == 0 && random.next_int(25) != 0
+        })
+        .expect("a seed for a sound and no jump");
+    for (silent, riding) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        harness.mob(|mob| {
+            mob.base_mut().silent = silent;
+            mob.base_mut().vehicle = riding.then_some(999);
+        });
+        let _ = harness.world.context().events.entities.take();
+        harness.world.context().entity_random = JavaRandom::new(seed);
+        let mut goal = RaiderGoal::RaiderCelebration(RaiderCelebration::default());
+        harness.run(|cx| goal.tick(cx));
+        let sounds = harness
+            .world
+            .context()
+            .events
+            .entities
+            .take()
+            .iter()
+            .filter(|event| matches!(event, EntityEvent::Sound { .. }))
+            .count();
+        assert_eq!(sounds, usize::from(!silent), "{silent} {riding}");
+        // Without the sound draw the jump takes the first one.
+        let mut expected = JavaRandom::new(seed);
+        if !silent {
+            let _ = expected.next_int(50);
+        }
+        let jumped = !riding && expected.next_int(25) == 0;
+        assert_eq!(harness.jump.jump, jumped, "{silent} {riding}");
+        assert_eq!(harness.world.context_ref().entity_random, expected);
+    }
+}
