@@ -2297,6 +2297,8 @@ impl ServerState {
         // 6b. The entity phase (M10 D8): the players' `commonTick` part, the item entities
         // (M7 D7, D26: physics, despawn and pickup), the store's entities, then drain 2b.
         self.tick_entity_phase();
+        // A dragon that died in it tells the fight now (`EnderDragon.tickDeath`).
+        self.apply_dragon_kills();
 
         // 6. Chunk batches.
         for player in self.players.values_mut() {

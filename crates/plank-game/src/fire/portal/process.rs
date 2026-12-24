@@ -25,6 +25,9 @@
 
 use plank_types::BlockPos;
 
+use crate::entity::{Entity, EntityKind};
+use crate::world::BlockWorld;
+
 /// Which portal block a process belongs to (vanilla compares the `Portal` instances).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PortalKind {
@@ -42,6 +45,8 @@ pub const DEFAULT_DELAY: i32 = 300;
 pub const PLAYER_DELAY: i32 = 10;
 /// `Projectile.getDimensionChangingDelay`.
 pub const PROJECTILE_DELAY: i32 = 2;
+/// `VehicleEntity.getDimensionChangingDelay`.
+pub const VEHICLE_DELAY: i32 = 10;
 
 /// `PortalProcessor`: the portal an entity is in, where it entered and for how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,13 +171,22 @@ pub fn transition_time(
     }
 }
 
-/// `getDimensionChangingDelay` of a stored entity: projectiles 2, every other kind 300 (no
-/// passengers: Plank keeps them opaque).
-pub fn dimension_changing_delay(projectile: bool) -> i32 {
-    if projectile {
-        PROJECTILE_DELAY
-    } else {
-        DEFAULT_DELAY
+/// `getDimensionChangingDelay` of a stored entity, read with its riders on: a projectile 2, a
+/// vehicle (boats and minecarts) 10 whoever sits in it, any other entity 10 (a player's own
+/// delay) while its first passenger is a player, else 300.
+pub fn dimension_changing_delay(world: &dyn BlockWorld, entity: &Entity) -> i32 {
+    let ridden_by_player = || {
+        entity
+            .base
+            .passenger_ids
+            .first()
+            .is_some_and(|first| world.players().iter().any(|p| p.entity_id == *first))
+    };
+    match &entity.kind {
+        EntityKind::Projectile(_) => PROJECTILE_DELAY,
+        EntityKind::Vehicle(_) => VEHICLE_DELAY,
+        _ if ridden_by_player() => PLAYER_DELAY,
+        _ => DEFAULT_DELAY,
     }
 }
 

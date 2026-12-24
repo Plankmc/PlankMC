@@ -2237,3 +2237,20 @@ impl FoxGoal {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod alert_tests {
+    use super::*;
+    use crate::entity::ai::test_support::Harness;
+
+    /// Only the `Monster` class makes a fox wary among the hostile mobs: not a slime.
+    #[test]
+    fn a_slime_does_not_alert_a_fox() {
+        let at = plank_types::Vec3::new(8.5, 64.0, 8.5);
+        let mut h = Harness::new("minecraft:fox", at);
+        h.world.add_mob("minecraft:slime", at);
+        h.mob(|cx| assert!(!alertable(cx)));
+        h.world.add_mob("minecraft:zombie", at);
+        h.mob(|cx| assert!(alertable(cx)));
+    }
+}
