@@ -1535,3 +1535,66 @@ fn an_eating_fox_posts_the_eat_event() {
         .collect();
     assert_eq!(posts, [(GameEvent::EAT, Some(EntityRef::Stored(h.id)))]);
 }
+
+/// Waking comes before the sitting test, the faceplant draws one level float only while
+/// faceplanted, and the eased amounts move even without AI.
+#[test]
+fn structure_gm32_fox_post_tick_keeps_its_order() {
+    // Woken by a target out of water: the sitting test sees the fox awake already.
+    let mut h = harness();
+    h.world.context().environment.thundering = false;
+    let prey = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(2.5, 64.0, 0.5));
+    mob(&mut h).mob.target = Some(EntityRef::Stored(prey));
+    edit(&mut h, |data| {
+        data.set_sleeping(true);
+        data.set_sitting(true);
+    });
+    h.mob(post_tick);
+    let data = fox_data(&mut h);
+    assert!(!data.sleeping());
+    assert!(data.sitting(), "the wake happens before the sitting test");
+
+    // No faceplant, no draw.
+    let mut expected = h.world.context().random.clone();
+    h.mob(post_tick);
+    assert_eq!(h.world.context().random.next_float(), expected.next_float());
+    edit(&mut h, |data| data.set_faceplanted(true));
+    let mut expected = h.world.context().random.clone();
+    h.mob(post_tick);
+    let _ = expected.next_float();
+    assert_eq!(h.world.context().random.next_float(), expected.next_float());
+
+    // Without AI nothing wakes or draws; the old values are saved and the amounts ease.
+    let mut h = harness();
+    h.world.context().environment.thundering = true;
+    mob(&mut h).mob.no_ai = true;
+    edit(&mut h, |data| {
+        data.set_sleeping(true);
+        data.set_interested(true);
+        data.set_faceplanted(true);
+        data.interested_angle = 0.5;
+        data.crouch_amount = 1.0;
+    });
+    let mut expected = h.world.context().random.clone();
+    h.mob(post_tick);
+    assert_eq!(h.world.context().random.next_float(), expected.next_float());
+    let data = fox_data(&mut h);
+    assert!(data.sleeping());
+    assert_eq!(data.interested_angle_o, 0.5);
+    assert_eq!(data.interested_angle, 0.5 + (1.0 - 0.5) * 0.4);
+    assert_eq!(data.crouch_amount_o, 1.0);
+    assert_eq!(data.crouch_amount, 0.0);
+
+    edit(&mut h, |data| {
+        data.set_interested(false);
+        data.set_crouching(true);
+        data.interested_angle = 0.7;
+        data.crouch_amount = MAX_CROUCH_AMOUNT - 0.1;
+    });
+    h.mob(post_tick);
+    let data = fox_data(&mut h);
+    assert_eq!(data.interested_angle, 0.7 + (0.0 - 0.7) * 0.4);
+    assert_eq!(data.crouch_amount, MAX_CROUCH_AMOUNT);
+}

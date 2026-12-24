@@ -1103,3 +1103,31 @@ fn lightning_kills_a_turtle() {
         assert_eq!(bowls, usize::from(!baby), "baby {baby}");
     }
 }
+
+/// The two swim slowdowns apply one after the other, and a dry turtle off the ground keeps
+/// its speed (still mirrored into the forward input).
+#[test]
+fn structure_gm32_turtle_speed_slowdowns_stack() {
+    let mut h = harness();
+    h.mob(|cx| {
+        cx.base_mut().physics.in_water = true;
+        cx.base_mut().on_ground = true;
+        cx.mob_mut().mob.body.speed = 1.0;
+        cx.mob_mut().mob.ageable.as_mut().unwrap().age = breeding::BABY_START_AGE;
+        set(cx, |turtle| turtle.home_pos = BlockPos::new(100, 64, 100));
+    });
+    h.mob(update_speed);
+    let expected = (0.5_f32 / 3.0).max(0.06);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.speed), expected);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.zza), expected);
+
+    h.mob(|cx| {
+        cx.base_mut().physics.in_water = false;
+        cx.base_mut().on_ground = false;
+        cx.mob_mut().mob.body.speed = 0.7;
+        cx.mob_mut().mob.body.zza = 0.0;
+    });
+    h.mob(update_speed);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.speed), 0.7);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.zza), 0.7);
+}
