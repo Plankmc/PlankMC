@@ -101,6 +101,16 @@ async fn traced(lab: &mut Lab<'_>, title: &str, command: &str) -> Result<()> {
     Ok(())
 }
 
+/// The parts of the text display's resolved text: the whole of it is cut short over RCON.
+const TEXT_PARTS: [&str; 6] = [
+    "text.insertion",
+    "text.hover_event.action",
+    "text.hover_event.id",
+    "text.hover_event.name",
+    "text.hover_event.uuid",
+    "text.translate",
+];
+
 async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     let from = lab.s.records().len();
@@ -140,12 +150,6 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
         ("i", "item"),
         ("i", "item_display"),
         ("i", "brightness"),
-        ("t", "text.insertion"),
-        ("t", "text.hover_event.action"),
-        ("t", "text.hover_event.id"),
-        ("t", "text.hover_event.name"),
-        ("t", "text.hover_event.uuid"),
-        ("t", "text.translate"),
         ("t", "alignment"),
         ("t", "shadow"),
     ] {
@@ -154,6 +158,9 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
             &format!("data get entity @e[tag={tag},limit=1] {path}"),
         )
         .await?;
+    }
+    for path in TEXT_PARTS {
+        answer(lab, &format!("data get entity @e[tag=t,limit=1] {path}")).await?;
     }
 
     for (title, matrix) in [
@@ -207,7 +214,9 @@ async fn displays_body(lab: &mut Lab<'_>) -> Result<()> {
         "data remove entity @e[tag=t,limit=1] text",
     )
     .await?;
-    answer(lab, "data get entity @e[tag=t,limit=1] text").await?;
+    for path in TEXT_PARTS {
+        answer(lab, &format!("data get entity @e[tag=t,limit=1] {path}")).await?;
+    }
     traced(
         lab,
         "item replaced",

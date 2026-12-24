@@ -1286,12 +1286,17 @@ async fn columns_script(server: &TickServer) -> Result<Outcome> {
     let summary = sponge_summary(s.records().last().unwrap(), POOL);
     s.put("F15 small pool summary", summary);
     s.steps("pool", 3).await?;
-    act(
-        &mut s,
-        "F15 sponge in the lake",
-        &set(LAKE_SPONGE, "sponge", false),
-    )
-    .await?;
+    // The lake's cells go out as section updates, which a server can send after a pause
+    // longer than a settle's quiet window: the action waits for them.
+    let answer = s
+        .command_step_awaiting(
+            "F15 sponge in the lake",
+            &set(LAKE_SPONGE, "sponge", false),
+            ALPHA,
+            cb::SECTION_BLOCKS_UPDATE,
+        )
+        .await?;
+    println!("{:?} sponge in the lake: {}", s.kind(), answer.trim());
     let summary = sponge_summary(s.records().last().unwrap(), LAKE_SPONGE);
     s.put("F15 lake summary", summary);
     steps_saving(&mut s, "lake refills", 25, &[1, 6, 25], &COLUMN_CHUNKS).await?;

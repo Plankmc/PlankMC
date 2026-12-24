@@ -167,14 +167,58 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_mace",
         label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnlyContaining("motion Attacker (0,"),
+        fix: Fix::PaperOnly("motion Attacker (0, 1.2100347921626078, 0)"),
         why: WIND_BURST_MOTION,
     },
     KnownCombat {
         test: "combat_mace",
         label: "wind burst 1 smash 3*",
-        fix: Fix::PlankOnlyContaining("motion Attacker (0,"),
+        fix: Fix::PlankOnly("motion Attacker (0, 1.1073673930293597, 0)"),
         why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PaperOnly("motion Victim (0.6660562778489898, 0.46108771287310013, 0)"),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PlankOnly("motion Victim (0.3636696575718732, 0.37349691753647063, 0)"),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PaperOnly(
+            "motion Observer (0.43874748214612724, 0.9769883415735823, 1.4887383263138618)",
+        ),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PaperOnly(
+            "motion Witness (0.18220106207654285, 0.06921809192455597, 0.3644021241530855)",
+        ),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3 @Victim",
+        fix: Fix::MayVary(&Fix::PaperOnly(
+            "sound block.grass.step player at (2.5, -60, 2.75) volume 0.15 pitch 1.000",
+        )),
+        why: WIND_BURST_STEPS,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3 @Victim",
+        fix: Fix::MayVary(&Fix::PaperOnly(
+            "sound block.grass.step player at (2.5, -60, 2.625) volume 0.15 pitch 1.000",
+        )),
+        why: WIND_BURST_STEPS,
     },
     KnownCombat {
         test: "combat_mace",
@@ -241,7 +285,10 @@ const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last st
 
 const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
-const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the motions go out after one travel tick (attacker (0, 1.10737, 0)). The travel's pushes between the pushed players match";
+const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the pushed players' motions, not only the attacker's, differ: the attacker's goes out after one travel tick (0, 1.10737, 0), the victim gets another one, and the observer's and the witness's first motion is not sent";
+// The merge owner saw both lines (sound, source, place and volume) on Paper only; the pitch was
+// not seen, the 1.000 is the step sound's own. Each line may be there or not.
+const WIND_BURST_STEPS: &str = "about one run in fourteen: only Paper sends the victim the two steps of the pushed observer (part of the same difference)";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
