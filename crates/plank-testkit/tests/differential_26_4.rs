@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::differential_dimensions::partial_flat_chunk_differences;
 use crate::local_services::with_local_services;
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
@@ -6555,11 +6556,12 @@ fn flat_generator_settings_partial_differential_26_4() {
             session.wait_ready().await.unwrap();
             let arrived = session
                 .pump_until(Duration::from_secs(30), &mut |trace| {
-                    chunk_positions(trace).contains(&(0, 0))
+                    let chunks = chunk_positions(trace);
+                    chunks.contains(&(0, 0)) && chunks.contains(&(3, 3))
                 })
                 .await
                 .unwrap();
-            assert!(arrived, "chunk (0, 0) arrived on {addr}");
+            assert!(arrived, "chunks (0, 0) and (3, 3) arrived on {addr}");
             let position = session.position().expect("the spawn teleport");
             let trace = session.disconnect().await.unwrap();
             (trace, position)
@@ -6595,7 +6597,7 @@ fn flat_generator_settings_partial_differential_26_4() {
             )
             .unwrap()
         };
-        let spawn_chunk = |trace: &JoinTrace| {
+        let chunk_at = |trace: &JoinTrace, pos: (i32, i32)| {
             trace
                 .in_state(State::Play)
                 .filter(|packet| {
@@ -6603,10 +6605,10 @@ fn flat_generator_settings_partial_differential_26_4() {
                 })
                 .find_map(|packet| {
                     let chunk: LevelChunkWithLight = decode(packet).ok()?;
-                    (chunk.x == 0 && chunk.z == 0)
+                    ((chunk.x, chunk.z) == pos)
                         .then(|| ChunkView::from_packet(&chunk, OVERWORLD_SECTIONS).unwrap())
                 })
-                .expect("chunk (0, 0)")
+                .expect("the compared chunk")
         };
         let mut problems = login_diff(&login(&paper_trace), &login(&plank_trace));
         if paper_position.map(f64::to_bits) != plank_position.map(f64::to_bits) {
@@ -6619,12 +6621,19 @@ fn flat_generator_settings_partial_differential_26_4() {
                 "stored generator: paper {paper_stored}, plank {plank_stored}"
             ));
         }
-        problems.extend(
-            diff_chunk(&spawn_chunk(&paper_trace), &spawn_chunk(&plank_trace))
-                .into_iter()
-                .filter(|line| !line.contains("light"))
-                .take(5),
+        // Which chunk is compared how: see the 26.3 twin's helper.
+        let (paper_spawn, plank_spawn) = (
+            chunk_at(&paper_trace, (0, 0)),
+            chunk_at(&plank_trace, (0, 0)),
         );
+        let (paper_new, plank_new) = (
+            chunk_at(&paper_trace, (3, 3)),
+            chunk_at(&plank_trace, (3, 3)),
+        );
+        problems.extend(partial_flat_chunk_differences(
+            (&paper_spawn, &plank_spawn),
+            (&paper_new, &plank_new),
+        ));
         if !problems.is_empty() {
             failures.push(format!("{name}:\n  {}", problems.join("\n  ")));
         }
