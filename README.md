@@ -182,10 +182,10 @@ the world opens:
   26.4 fixes and then that one. A world saved by a 26.4.1 pre-release (5137 to 5140) is treated
   as 26.4 data.
 * **26.4.1 world that Paper or vanilla upgraded lazily**: they stamp `level.dat` at the first
-  start but leave the chunk, entity and player files nobody touched at 26.4 (5136). Plank reads
-  those in place (the stored form is the same) and ignores a 5136 chunk's stored final
-  heightmaps, so they are recomputed on load; saving writes 5141. A 26.3 record inside such a
-  world is still refused.
+  start but leave the chunk, entity and player files nobody touched as they were. Records and
+  files of 26.4 (5136 to 5140) are read in place (the stored form is the same; a chunk's stored
+  final heightmaps are ignored and recomputed) and saving writes 5141. If anything is still
+  stored by 26.3, Plank says how much and offers the same numbered copy and upgrade, or stops.
 * **26.4 or 26.4.1 world on a 26.3 server**: refused, with a message saying so; Plank never
   downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a 26.4
   server.
@@ -203,12 +203,33 @@ The upgrade rewrites the copy's `level.dat`, chunks, entities, block entities, i
 components, player data, maps, saved data and POI by registry name (never by raw id), then
 points `level-name` in `server.properties` at the copy.
 
+Before an upgrade or a copy, Plank takes the world's `session.lock`; a world that another
+server holds stops the start. A chunk that was never finished (no light yet) holds only what
+world generation had written, so Plank generates it anew and saves it; the question before the
+copy says how many there are. A damaged region record is counted and named and does not stop
+the upgrade: the sectors its header names are copied and left as they are. The question also
+names the data packs, which the copy leaves out.
+
+The finished copy carries a `.plank-copy` marker naming the world it came from. A later start
+that still names the original stops and names the copy instead of making another one; move the
+copy away to copy again. If `server.properties` cannot be written, the start goes on with the
+copy and says which `--world` to use from then on.
+
+To know whether a 26.4.1 world still holds 26.3 data, Plank reads every region record and
+player file once: one full read of the world, on all processor threads, before the server
+starts. It then writes `.plank-records` in the world, which is trusted while `level.dat` is
+as it was then; Plank refreshes it at a clean stop. The world is read again only if
+`level.dat` was saved after the marker was last written: by a Plank run that saved the level
+and did not stop cleanly, or by another server. A crash before the level was saved does not
+cause it. Files copied by hand into a stopped world are not noticed: delete `.plank-records`
+to force the check.
+
 While it runs, the copy holds a `.plank-upgrade` marker. If the process is interrupted, the
 next start refuses that copy with a clear message instead of opening it half-upgraded; delete
 the copy and let Plank copy the original again. Chunk, entity and POI records older than 26.3
 are kept untouched and counted (the prompt shows the count before you accept): they stay on
 disk but are not shown in 26.4.1 until the Minecraft version that wrote them upgrades them. An
-unreadable record, or a `level.dat`, player or saved-data document at another version, stops
+I/O error, or a `level.dat`, record, player or saved-data document from a newer version, stops
 the upgrade and the copy is refused.
 
 Keep a backup of the original world: the guard never touches it, but a disk failure or a

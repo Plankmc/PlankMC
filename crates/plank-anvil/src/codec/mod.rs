@@ -111,6 +111,11 @@ pub struct CodecContext<'a> {
     pub source: &'a Path,
 }
 
+/// Whether the 26.4 mode replaces this stored 26.4 chunk by a newly generated one.
+pub(crate) fn generated_anew_in_26_4(root: &Compound) -> bool {
+    decode::generated_anew(root)
+}
+
 /// Decodes a stored chunk compound found in the slot of `slot`. Never panics.
 ///
 /// * `Refused` when the `DataVersion` is outside 5016-5023 (R10).
