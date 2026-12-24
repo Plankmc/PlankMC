@@ -184,8 +184,8 @@ fn griefs(world: &dyn BlockWorld, entity: EntityRef, body: &ContactBody, pos: Bl
 pub fn farmland_fall_on(
     world: &mut dyn BlockWorld,
     state: u16,
-    pos: BlockPos,
-    entity: EntityRef,
+    farmland: BlockPos,
+    faller: EntityRef,
     fall_distance: f64,
 ) {
     let draw = world.context().random.next_float();
@@ -193,16 +193,18 @@ pub fn farmland_fall_on(
     if !tramples {
         return;
     }
-    let Some(body) = body_of(world.as_dyn(), entity) else {
+    let Some(body) = body_of(world.as_dyn(), faller) else {
         return;
     };
-    if griefs(world.as_dyn(), entity, &body, pos) && body.width * body.width * body.height > 0.512 {
+    if griefs(world.as_dyn(), faller, &body, farmland)
+        && body.width * body.width * body.height > 0.512
+    {
         let flags = crate::world::game_event::SourceFlags {
             spectator: false,
             stepping_carefully: body.sneaking,
             dampens_vibrations: false,
         };
-        turn_to_dirt(world, state, pos, Some((entity, flags)));
+        turn_to_dirt(world, state, farmland, Some((faller, flags)));
     }
 }
 
