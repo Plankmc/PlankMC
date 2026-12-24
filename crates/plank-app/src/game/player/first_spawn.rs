@@ -11,10 +11,12 @@
 //! The walk and the height fix-up are the ones a world-spawn respawn runs
 //! ([`plank_game::living::respawn::SpawnSearch`]).
 
+use std::hash::{BuildHasher, RandomState};
+
 use plank_game::living::respawn::{
     SpawnSearch, SpawnStep, fixup_spawn_height, spawn_radius_for_border,
 };
-use plank_game::loot::random::RandomSource;
+use plank_game::loot::random::{LegacyRandom, RandomSource};
 use plank_game::world::BlockWorld;
 use plank_ports::LevelId;
 use plank_types::{BlockPos, Vec3};
@@ -44,33 +46,30 @@ impl ServerState {
         match self.spawn_walk() {
             SpawnWalk::Centre => None,
             SpawnWalk::Fixup => Some(FirstSpawn::Fixup(suggestion)),
-            SpawnWalk::Walk => {
-                self.in_level(spawn.level, true, |state| {
-                    // Paper keeps one set of rules per level: the radius is that of the
-                    // level the player appears in.
-                    let rule = state
-                        .world
-                        .level_state
-                        .rules()
-                        .get_int("respawn_radius")
-                        .unwrap_or(10);
-                    let radius = spawn_radius_for_border(
-                        rule,
-                        state
-                            .world
-                            .border()
-                            .distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
-                    );
-                    let ceiling = state.world.spawn_ceiling();
-                    let random = &mut state.block_changes.context.random;
-                    let search = SpawnSearch::new(suggestion, radius, ceiling, |area| {
-                        // `RandomSource.create()`: a fresh, unseeded start.
-                        random.next_int_bounded(area)
-                    });
-                    FirstSpawn::Walk(search)
-                })
-            }
+            SpawnWalk::Walk => self.in_level(spawn.level, true, |state| {
+                FirstSpawn::Walk(state.new_spawn_search(suggestion))
+            }),
         }
+    }
+
+    /// The walk around `suggestion` for a player of the level worked on: `respawn_radius`
+    /// cut to the distance to that level's world border, its ceiling, and a random start.
+    pub(super) fn new_spawn_search(&mut self, suggestion: BlockPos) -> SpawnSearch {
+        let rule = self
+            .world
+            .level_state
+            .rules()
+            .get_int("respawn_radius")
+            .unwrap_or(10);
+        let radius = spawn_radius_for_border(
+            rule,
+            self.world
+                .border()
+                .distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
+        );
+        SpawnSearch::new(suggestion, radius, self.world.spawn_ceiling(), |area| {
+            fresh_random().next_int_bounded(area)
+        })
     }
 
     /// Carries `search` on in `level` as far as the loaded chunks allow: the position, or
@@ -86,7 +85,7 @@ impl ServerState {
                 match search {
                     FirstSpawn::Walk(walk) => walk.advance(&world),
                     FirstSpawn::Fixup(pos) => {
-                        if world.is_loaded(*pos) {
+                        if world.is_loaded(*pos) && !world.entities_pending(*pos) {
                             SpawnStep::Found(fixup_spawn_height(&world, *pos))
                         } else {
                             SpawnStep::NeedsChunk(pos.chunk())
@@ -106,4 +105,11 @@ impl ServerState {
         })
         .flatten()
     }
+}
+
+/// `RandomSource.createThreadLocalInstance`: a source of its own for one walk, seeded apart
+/// from every other; no level random is drawn from.
+fn fresh_random() -> LegacyRandom {
+    let seed = RandomState::new().hash_one(0_u8);
+    LegacyRandom::new(i64::from_ne_bytes(seed.to_ne_bytes()))
 }

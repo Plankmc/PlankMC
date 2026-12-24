@@ -81,7 +81,9 @@ use tracing::error;
 
 use super::ServerState;
 use super::levels::holding_player;
-use super::player::{AfterTransition, LevelChange, LevelTransition, Player, RespawnReadiness};
+use super::player::{
+    AfterTransition, HeldWalk, LevelChange, LevelTransition, Player, RespawnReadiness,
+};
 
 /// The portal journeys waiting for their destination; see the module documentation.
 #[derive(Debug, Default)]
@@ -184,8 +186,8 @@ enum Route {
     EndInto,
     /// Through an end portal out of the end.
     EndOut {
-        /// A player's world spawn walk start, once drawn while the chunks load.
-        first: Option<i32>,
+        /// A player's world spawn walk, once begun while the chunks load.
+        walk: Option<HeldWalk>,
     },
     /// Through an end gateway.
     Gateway {
@@ -519,7 +521,7 @@ impl ServerState {
                     stage: NetherStage::Scan,
                 }
             }
-            PortalKind::End if from == LevelId::END => Route::EndOut { first: None },
+            PortalKind::End if from == LevelId::END => Route::EndOut { walk: None },
             PortalKind::End => {
                 if !self.has_level(LevelId::END) {
                     return;
@@ -649,19 +651,19 @@ impl ServerState {
                 })
                 .unwrap_or(Step::Done)
             }
-            Route::EndOut { first } => match journey.traveller {
+            Route::EndOut { walk } => match journey.traveller {
                 Traveller::Player(connection) => {
                     // The official server loads what the respawn position is read from on
                     // the spot; here the journey waits for it.
-                    let first = match self.respawn_reads_ready(connection, *first) {
-                        RespawnReadiness::Go(first) => first,
+                    let walk = match self.respawn_reads_ready(connection, *walk) {
+                        RespawnReadiness::Go(walk) => walk,
                         RespawnReadiness::Hold(drawn) => {
-                            *first = drawn;
+                            *walk = drawn;
                             self.hold_exit(connection, from);
                             return Step::Wait;
                         }
                     };
-                    let transition = self.portal_respawn_transition(connection, first);
+                    let transition = self.portal_respawn_transition(connection, walk);
                     Step::Arrive(Arrival {
                         level: transition.level,
                         pos: transition.pos,

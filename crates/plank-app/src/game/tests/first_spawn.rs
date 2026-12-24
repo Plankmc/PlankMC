@@ -112,6 +112,11 @@ struct Server {
 
 impl Server {
     fn new(terrain: Terrain) -> Self {
+        Self::unloading_after(terrain, StorageTuning::default().chunk_unload_delay_ticks)
+    }
+
+    /// [`Server::new`] with chunks nobody wants unloaded after `delay` ticks.
+    fn unloading_after(terrain: Terrain, delay: u64) -> Self {
         plank_mojang::testing::install_registries().expect("official server jar");
         plank_mojang::testing::install_lang().expect("official server jar");
         let inbox = GameInbox::new();
@@ -119,6 +124,7 @@ impl Server {
         let settings = Arc::new(ServerSettings {
             view_distance: 2,
             storage: StorageTuning {
+                chunk_unload_delay_ticks: delay,
                 max_concurrent_loads_per_player: 10_000,
                 max_generations_per_tick: 10_000,
                 ..StorageTuning::default()
@@ -300,9 +306,7 @@ fn a_new_player_is_not_put_on_the_sea_floor() {
 fn a_nether_world_spawn_puts_a_new_player_below_the_roof() {
     for radius in [0, 10] {
         let mut server = Server::new(floor);
-        server.command(&format!(
-            "execute in minecraft:the_nether run gamerule respawn_radius {radius}"
-        ));
+        server.command(&format!("gamerule respawn_radius {radius}"));
         server.command("execute in minecraft:the_nether run setworldspawn 0 70 0");
         let pos = server.join_new("Alex");
         assert!(stands(pos, f64::from(radius), 41.0), "{radius}: {pos:?}");
@@ -424,4 +428,143 @@ fn the_client_is_told_the_searched_position() {
     run(&mut server.state, &server.storage, &server.channel, 2);
     let sent: play::PlayerPosition = first(&client).unwrap();
     assert_eq!((sent.x, sent.y, sent.z), (0.5, -50.0, 0.5));
+}
+
+impl Server {
+    /// Kills `name` and sends the death screen's respawn.
+    fn die_and_ask(&mut self, connection: ConnectionId, name: &str) {
+        // A client that has not finished loading cannot be hurt.
+        for _ in 0..4 {
+            self.step();
+        }
+        self.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+        let level = self.state.player_level(connection).expect("placed");
+        self.state.in_level(level, false, |state| {
+            state.console_command(&format!("kill {name}"));
+        });
+        self.step();
+        let player = self
+            .state
+            .players
+            .get(&connection)
+            .or_else(|| self.state.levels.away.get(&connection));
+        assert!(player.is_some_and(Player::is_dead), "{name} died");
+        self.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::ClientCommand(play::ClientCommand {
+                    action: play::ClientCommandAction::PerformRespawn,
+                }),
+            },
+            Instant::now(),
+        );
+    }
+
+    /// Ticks until the player of `connection` lives again, at most `ticks` times.
+    fn respawned(&mut self, connection: ConnectionId, ticks: usize) -> Vec3 {
+        for _ in 0..ticks {
+            let player = self
+                .state
+                .players
+                .get(&connection)
+                .or_else(|| self.state.levels.away.get(&connection));
+            if let Some(player) = player.filter(|player| !player.is_dead()) {
+                return player.pos();
+            }
+            self.step();
+        }
+        panic!("no respawn after {ticks} ticks");
+    }
+
+    /// Stores the chunk of the column (0, 0) as [`floor`] with a boat on that column: a
+    /// stored chunk is ready as soon as it is delivered, before the entity phase takes its
+    /// records.
+    fn store_boat(&mut self) {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Fixed(floor).generate(ChunkPos::new(0, 0), dimension);
+        chunk.mark_saved();
+        self.storage.script_chunk(
+            plank_ports::ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0)),
+            plank_ports::ChunkLoadResult::Loaded(Box::new(chunk)),
+        );
+        let double = plank_nbt::Tag::Double;
+        let boat = plank_nbt::Compound::new()
+            .with("id", "minecraft:oak_boat")
+            .with(
+                "Pos",
+                plank_nbt::Tag::List(vec![double(0.5), double(-60.0), double(0.5)]),
+            );
+        self.storage.script_entities(
+            plank_ports::ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0)),
+            plank_ports::EntityLoadResult::Loaded(Box::new(plank_ports::StoredEntities {
+                entities: vec![boat],
+                raw: Arc::new(plank_nbt::Compound::new()),
+            })),
+        );
+    }
+}
+
+/// A stored boat takes its place in the fit, though its chunk has only just been loaded.
+#[test]
+fn a_join_sees_the_stored_boat_of_a_column_it_waited_for() {
+    let mut server = Server::new(floor);
+    server.store_boat();
+    server.command("gamerule respawn_radius 0");
+    server.command("setworldspawn 0 -60 0");
+    let pos = server.join_new("Alex");
+    assert!(pos.y > -60.0, "not inside the boat: {pos:?}");
+}
+
+#[test]
+fn a_held_respawn_sees_the_stored_boat_of_a_column_it_waited_for() {
+    let mut server = Server::new(floor);
+    server.command("gamerule respawn_radius 0");
+    server.command("setworldspawn 4000 -60 4000");
+    let (connection, gate) = server.prepare("Alex");
+    server.finish(connection, &gate, "Alex");
+    server.store_boat();
+    server.command("setworldspawn 0 -60 0");
+    server.die_and_ask(connection, "Alex");
+    let pos = server.respawned(connection, 200);
+    assert!(pos.y > -60.0, "not inside the boat: {pos:?}");
+}
+
+/// The held walk goes on from the column it reached: started again every tick, its first
+/// columns would be unloaded again before the walk's end, for ever.
+#[test]
+fn a_held_respawn_finishes_a_wide_walk() {
+    let mut server = Server::unloading_after(ocean, 20);
+    server.command("gamerule respawn_radius 0");
+    server.command("setworldspawn 0 -60 0");
+    let (connection, gate) = server.prepare("Alex");
+    server.finish(connection, &gate, "Alex");
+    server.command("tp Alex 8000 -50 8000");
+    server.command("gamerule respawn_radius 500");
+    server.die_and_ask(connection, "Alex");
+    let pos = server.respawned(connection, 2500);
+    assert_eq!(pos, Vec3::new(0.5, -57.0, 0.5));
+}
+
+/// The walk's start is drawn from a source of its own, as
+/// `RandomSource.createThreadLocalInstance`: the level's random is left alone.
+#[test]
+fn a_join_does_not_draw_from_the_level_random() {
+    use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+    let mut server = Server::new(floor);
+    server.command("gamerule respawn_radius 10");
+    server.command("setworldspawn 0 -60 0");
+    server.state.block_changes.context.random = LegacyRandom::new(5);
+    server.prepare("Alex");
+    pump(&mut server.state, &server.storage, &server.channel);
+    assert_eq!(
+        server.state.block_changes.context.random.next_long(),
+        LegacyRandom::new(5).next_long()
+    );
 }

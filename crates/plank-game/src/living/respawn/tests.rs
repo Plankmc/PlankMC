@@ -8,6 +8,8 @@
 
 use plank_data::blocks::{block, default_state};
 
+use plank_types::ChunkPos;
+
 use super::*;
 use crate::world::memory::MemoryWorld;
 
@@ -52,6 +54,31 @@ fn data_in(dimension: &str, pos: BlockPos, yaw: f32, forced: bool) -> RespawnDat
         }),
     );
     data
+}
+
+/// The walk over `world`, whose chunks count as loaded or not as they are.
+fn world_spawn_position(
+    world: &dyn BlockWorld,
+    spawn: BlockPos,
+    radius: i32,
+    ceiling: Option<i32>,
+    start: impl FnOnce(i32) -> i32,
+) -> Vec3 {
+    SpawnSearch::new(spawn, radius, ceiling, start).position(world)
+}
+
+/// The chunk the walk from `first` waits for, if any.
+fn world_spawn_unloaded_chunk(
+    world: &dyn BlockWorld,
+    spawn: BlockPos,
+    radius: i32,
+    ceiling: Option<i32>,
+    first: i32,
+) -> Option<ChunkPos> {
+    match SpawnSearch::new(spawn, radius, ceiling, |_| first).advance(world) {
+        SpawnStep::NeedsChunk(chunk) => Some(chunk),
+        SpawnStep::Found(_) => None,
+    }
 }
 
 #[test]
@@ -522,4 +549,19 @@ fn the_way_up_ends_at_the_highest_block_layer() {
         fixup_spawn_height(&world, BlockPos::new(0, -60, 0)),
         Vec3::new(0.5, f64::from(top), 0.5)
     );
+}
+
+/// A top face covered by the collision shape's boxes together is full.
+#[test]
+fn a_top_face_is_read_from_the_whole_shape() {
+    for state in 0..plank_data::blocks::STATE_SLOTS {
+        let state = u16::try_from(state).unwrap();
+        if let Some(physics) = plank_data::physics::state(state) {
+            let one_box = physics
+                .collision_shape()
+                .iter()
+                .any(|b| b[0] <= 0.0 && b[2] <= 0.0 && b[3] >= 1.0 && b[5] >= 1.0 && b[4] >= 1.0);
+            assert!(!one_box || full_top(state), "{state}");
+        }
+    }
 }

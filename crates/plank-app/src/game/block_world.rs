@@ -43,6 +43,7 @@ use plank_game::world::{
 };
 use plank_ports::{ChunkGenerator, ConnectionId, LevelId, SpawnPoint, WorldStorage};
 use plank_types::{BlockPos, ChunkPos};
+use plank_world::HeightmapKind;
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 use rustc_hash::FxHashMap;
 use uuid::Uuid;
@@ -460,6 +461,31 @@ impl BlockWorld for LevelBlocks<'_> {
     fn state(&self, pos: BlockPos) -> u16 {
         let (x, z) = local(pos);
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
+    }
+
+    fn column_tops(&self, x: i32, z: i32) -> Option<[i32; 3]> {
+        let pos = BlockPos::new(x, 0, z);
+        let chunk = self.chunk(pos)?;
+        // A debug level's blocks are a view over the stored ones, whose heightmaps do not
+        // describe them.
+        if chunk.heightmaps_stale() || chunk.has_debug_blocks() {
+            return None;
+        }
+        let (local_x, local_z) = local(pos);
+        let below = self.min_y() - 1;
+        let top = |kind| {
+            let entry = chunk.heightmaps().get(kind)?.get(local_x + local_z * 16);
+            i32::try_from(entry).ok().map(|entry| below + entry)
+        };
+        Some([
+            top(HeightmapKind::WorldSurface)?,
+            top(HeightmapKind::OceanFloor)?,
+            top(HeightmapKind::MotionBlocking)?,
+        ])
+    }
+
+    fn entities_pending(&self, pos: BlockPos) -> bool {
+        self.chunks.items.has_arrivals(pos.chunk())
     }
 
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {

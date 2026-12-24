@@ -10,24 +10,22 @@
 //! Plank never blocks the tick: a respawn whose chunks are not loaded is held. The player stays
 //! dead on the death screen (no movement is checked while dead), each needed chunk gets a
 //! travel ticket (`chunks::tickets`) and loads or generates through the level's chunk work,
-//! and every tick retries the respawn ([`ServerState::tick_held_respawns`]) until the walk's
-//! chunks are loaded; the respawn then runs unchanged, with the walk's random start drawn when
-//! the hold began. A player who leaves, or stops waiting (the respawn ran another way), is
-//! dropped from the hold.
+//! and every tick retries the respawn ([`ServerState::tick_held_respawns`]) until the walk
+//! has its answer; the hold keeps the walk ([`HeldWalk`]), which goes on from the column it
+//! reached. A player who leaves, or stops waiting (the respawn ran another way), is dropped
+//! from the hold.
 //!
 //! Leaving the end through its portal reads the same chunks (`EndPortalBlock` asks for the
 //! player's respawn position). Its portal journey (`game::portal`) waits the same way and keeps
-//! the walk's start itself. The official server has moved the player in one step, so meanwhile
+//! the walk itself. The official server has moved the player in one step, so meanwhile
 //! it counts as alive and already gone from the end: what it owns goes on as for a player in
 //! another level (its pearls wait), and nothing in the end sees, targets, pushes or hurts it.
 //! It is not ticked or moved, and of its packets only the connection's, chat and commands are
 //! handled. A teleport replaces the arrival. Nothing of the wait is saved: a player who quits,
 //! or a server that stops, keeps the player in the end's portal and the exit starts again.
 
-use plank_game::living::respawn::{
-    RespawnTarget, find_respawn_with, spawn_radius_for_border, world_spawn_unloaded_chunk,
-};
-use plank_game::loot::random::RandomSource;
+use plank_game::living::respawn::{RespawnTarget, SpawnSearch, SpawnStep, find_respawn_with};
+use plank_game::world::BlockWorld;
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::{BlockPos, ChunkPos};
 
@@ -38,19 +36,27 @@ use super::respawn::SpawnWalk;
 /// stand-up spots), in blocks.
 const BLOCK_REACH: i32 = 2;
 
+/// A respawn's world spawn walk, kept while its chunks load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) struct HeldWalk {
+    /// The level walked, the world spawn's when the walk began.
+    pub(super) level: LevelId,
+    /// The walk, as far as it got.
+    pub(super) search: SpawnSearch,
+}
+
 /// Whether a respawn may run now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::game) enum RespawnReadiness {
-    /// The chunks it reads are loaded; the world spawn walk's start, when the respawn waited
-    /// for the walk.
-    Go(Option<i32>),
-    /// It waits for its chunks; the world spawn walk's start, when already drawn.
-    Hold(Option<i32>),
+    /// The chunks it reads are loaded; the world spawn walk, when it ran.
+    Go(Option<HeldWalk>),
+    /// It waits for its chunks; the world spawn walk, once begun.
+    Hold(Option<HeldWalk>),
 }
 
 impl ServerState {
     /// [`ServerState::respawn_reads_ready`] for the death or credits respawn of `connection`,
-    /// keeping the walk's start in the hold.
+    /// keeping the walk in the hold.
     pub(in crate::game) fn respawn_chunks_ready(
         &mut self,
         connection: ConnectionId,
@@ -61,20 +67,20 @@ impl ServerState {
             RespawnReadiness::Go(_) => {
                 self.held_respawns.remove(&connection);
             }
-            RespawnReadiness::Hold(first) => {
-                self.held_respawns.insert(connection, first);
+            RespawnReadiness::Hold(walk) => {
+                self.held_respawns.insert(connection, walk);
             }
         }
         readiness
     }
 
     /// Whether the chunks the respawn position of `connection` is read from are loaded; the
-    /// missing ones get travel tickets. `held` is the world spawn walk's start of an earlier
-    /// try. Runs while no player is parked.
+    /// missing ones get travel tickets. `held` is the world spawn walk of an earlier try.
+    /// Runs while no player is parked.
     pub(in crate::game) fn respawn_reads_ready(
         &mut self,
         connection: ConnectionId,
-        held: Option<i32>,
+        held: Option<HeldWalk>,
     ) -> RespawnReadiness {
         let Some(data) = self
             .players
@@ -129,46 +135,23 @@ impl ServerState {
             }
             SpawnWalk::Walk => {}
         }
-        let radius = self
-            .world
-            .level_state
-            .rules()
-            .get_int("respawn_radius")
-            .unwrap_or(10);
+        let level = held.map_or(level, |walk| walk.level);
         let waiting = self.in_level(level, true, |state| {
-            // The radius cut to the floored distance to the world border, as the walk runs.
-            let radius = spawn_radius_for_border(
-                radius,
-                state
-                    .world
-                    .border()
-                    .distance_to_border(f64::from(spawn.x), f64::from(spawn.z)),
-            );
-            let first = held.unwrap_or_else(|| {
-                let side = radius.max(0).saturating_mul(2).saturating_add(1);
-                let count = side.saturating_mul(side).max(1);
-                // `RandomSource.create()`: a fresh, unseeded start.
-                state.block_changes.context.random.next_int_bounded(count)
-            });
-            let ceiling = state.world.spawn_ceiling();
-            let missing = {
-                let world = state.level_blocks();
-                world_spawn_unloaded_chunk(&world, spawn, radius, ceiling, first)
-            };
-            if let Some(chunk) = missing {
+            let mut search = held.map_or_else(|| state.new_spawn_search(spawn), |walk| walk.search);
+            let step = search.advance(&state.level_blocks());
+            if let SpawnStep::NeedsChunk(chunk) = step {
                 state.world.chunks.add_travel_ticket(chunk);
                 let storage = std::sync::Arc::clone(&state.storage);
                 state.world.chunks.issue_loads_now(storage.as_ref());
             }
-            (first, missing.is_some())
+            let walk = HeldWalk { level, search };
+            (walk, matches!(step, SpawnStep::NeedsChunk(_)))
         });
-        let Some((first, missing)) = waiting else {
-            return RespawnReadiness::Go(None);
-        };
-        if missing {
-            return RespawnReadiness::Hold(Some(first));
+        match waiting {
+            Some((walk, true)) => RespawnReadiness::Hold(Some(walk)),
+            Some((walk, false)) => RespawnReadiness::Go(Some(walk)),
+            None => RespawnReadiness::Go(None),
         }
-        RespawnReadiness::Go(Some(first))
     }
 
     /// Whether every chunk of `chunks` in the level worked on is loaded; the missing ones get
@@ -176,7 +159,9 @@ impl ServerState {
     fn chunks_loaded_or_wait(&mut self, chunks: &[ChunkPos]) -> bool {
         let mut ready = true;
         for &pos in chunks {
-            if !self.world.chunks.is_ready(pos) {
+            let block = BlockPos::new(pos.x << 4, 0, pos.z << 4);
+            let pending = self.level_blocks().entities_pending(block);
+            if !self.world.chunks.is_ready(pos) || pending {
                 self.world.chunks.add_travel_ticket(pos);
                 ready = false;
             }

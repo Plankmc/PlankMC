@@ -541,7 +541,7 @@ pub(crate) struct ServerState {
     outstanding_loads: FxHashMap<Uuid, u32>,
     /// Respawns waiting for their chunks, with the world spawn walk's start once drawn
     /// (M12 SP, `player::respawn_hold`).
-    held_respawns: FxHashMap<ConnectionId, Option<i32>>,
+    held_respawns: FxHashMap<ConnectionId, Option<player::HeldWalk>>,
     /// The last computed sleep counts (`SleepStatus`: active, sleeping) the level worked
     /// on last announced from; the status is announced again only when they change.
     sleep_status: (i32, i32),
