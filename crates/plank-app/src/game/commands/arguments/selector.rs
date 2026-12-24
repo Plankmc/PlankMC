@@ -1079,13 +1079,15 @@ impl<'r> EntitySelectorParser<'r> {
     pub fn parse(&mut self) -> Result<EntitySelector, CommandSyntaxError> {
         self.start_position = self.reader.cursor();
         self.suggestions = SuggestState::NameOrSelector;
-        if self.reader.can_read() && self.reader.peek() == u16::from(b'@') {
-            if !self.allow_selectors {
-                return Err(
-                    command_error("argument.entity.selector.not_allowed", Vec::new())
-                        .with_context(self.reader),
-                );
-            }
+        let at_sign = self.next_is(b'@');
+        // Refused before the `@` is consumed, so the error points at it.
+        if at_sign && !self.allow_selectors {
+            return Err(
+                command_error("argument.entity.selector.not_allowed", Vec::new())
+                    .with_context(self.reader),
+            );
+        }
+        if at_sign {
             self.reader.skip();
             self.parse_selector()?;
         } else {
