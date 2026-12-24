@@ -2849,6 +2849,8 @@ impl<'a> TickScript<'a> {
     /// RCON is another connection, and a settled quiet proves nothing about a packet that is
     /// still on its way. What the server sent while handling the earlier packets is in the
     /// trace when this returns.
+    /// Chat and chat commands are the exception: the official server hands them to another
+    /// queue, so this says nothing about them.
     pub async fn handled(&mut self, name: &str) -> Result<()> {
         self.queries += 1;
         let id = i32::try_from(self.queries)?;

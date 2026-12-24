@@ -1698,6 +1698,10 @@ fn two_orbs_of_the_three(row: &str) -> String {
     if spawns.len() != 3 || second != first + 1 || fourth != third + 1 {
         return row.to_owned();
     }
+    // A third orb that appears anywhere else is no orb of the pair.
+    if parts[spawns[2]] != parts[spawns[1]] {
+        return row.to_owned();
+    }
     for index in [fourth, second, spawns[2]] {
         parts.remove(index);
     }
@@ -1720,4 +1724,7 @@ fn only_the_three_orbs_of_a_ghast_read_as_two() {
     assert_eq!(two_orbs_of_the_three(&lost), lost);
     let short = [spawn, spawn, three, one, one, three, one, one].join(" | ");
     assert_eq!(two_orbs_of_the_three(&short), short);
+    let elsewhere = "add_entity experience_orb at (7.5, -59, 0.5)";
+    let moved = [spawn, spawn, elsewhere, three, one, one, three, one, one].join(" | ");
+    assert_eq!(two_orbs_of_the_three(&moved), moved);
 }
