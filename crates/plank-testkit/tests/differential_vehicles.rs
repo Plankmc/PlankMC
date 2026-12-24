@@ -401,10 +401,10 @@ fn slime_sneak() {
 use anyhow::{Context, Result};
 use plank_protocol::State;
 use plank_protocol::decode_exact;
-use plank_protocol::ids_26_3::play::clientbound as cb26;
 use plank_protocol::packets::play::entity::{EntityPositionSync, SetEntityData};
 use plank_protocol::packets::play::input_flags;
 use plank_protocol::packets::play::{EntityDataValue, MoveVehicle, PaddleBoat, PlayerInput};
+use plank_testkit::client::decode_in;
 use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer, TickSetup};
 
@@ -559,8 +559,9 @@ fn boat_ride() {
 
 type BoatScript = for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 'a>>;
 
-fn run_boat_script(kind: Kind, script: BoatScript) -> Report {
-    let setup = TickSetup::default().with_operators(&[ALPHA]);
+fn run_boat_script(kind: Kind, version: plank_data::GameVersion, script: BoatScript) -> Report {
+    let mut setup = TickSetup::default().with_operators(&[ALPHA]);
+    setup.version = version;
     let server =
         TickServer::start(kind, &setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
     let report = runtime().block_on(script(&server));
@@ -570,11 +571,11 @@ fn run_boat_script(kind: Kind, script: BoatScript) -> Report {
     report
 }
 
-fn differential_boats(test: &str, script: BoatScript) {
+fn differential_boats(test: &str, version: plank_data::GameVersion, script: BoatScript) {
     let t0 = Instant::now();
     let (paper, plank) = side_by_side(
-        |_started| run_boat_script(Kind::Paper, script),
-        || run_boat_script(Kind::Plank, script),
+        |_started| run_boat_script(Kind::Paper, version, script),
+        || run_boat_script(Kind::Plank, version, script),
     );
     let paper_rows: BTreeMap<&str, &str> = paper
         .rows
@@ -614,6 +615,31 @@ fn differential_boats(test: &str, script: BoatScript) {
     );
 }
 
+/// The items of every `set_entity_data` about the boat that the watcher got since `from`,
+/// one entry a packet.
+fn watcher_boat_data(s: &TickScript<'_>, from: usize, boat_id: i32) -> Vec<String> {
+    let bravo = &s.players()[1].session;
+    let version = bravo.trace().version;
+    bravo
+        .trace()
+        .packets
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| p.state == State::Play && p.name() == "minecraft:set_entity_data")
+        .filter_map(|p| decode_in::<SetEntityData>(version, p).ok())
+        .filter(|data| data.entity_id.0 == boat_id)
+        .map(|data| {
+            let items: Vec<String> = data
+                .items
+                .iter()
+                .map(|item| format!("{}={:?}", item.index, item.value))
+                .collect();
+            items.join(", ")
+        })
+        .collect()
+}
+
 /// The boat's position as the server holds it (`data get entity ... Pos`).
 async fn boat_pos(s: &mut TickScript<'_>) -> Result<[f64; 3]> {
     let answer = s
@@ -640,8 +666,8 @@ fn bravo_boat_packets(
         if packet.state != State::Play {
             continue;
         }
-        match packet.id {
-            cb26::ENTITY_POSITION_SYNC => {
+        match packet.name() {
+            "minecraft:entity_position_sync" => {
                 if let Ok(sync) = decode_exact::<EntityPositionSync>(&packet.body)
                     && sync.entity_id.0 == boat_id
                     && let Some(pos) = sync.position.end_position()
@@ -649,8 +675,8 @@ fn bravo_boat_packets(
                     syncs.push([pos.x, pos.y, pos.z]);
                 }
             }
-            cb26::SET_ENTITY_DATA => {
-                if let Ok(data) = decode_exact::<SetEntityData>(&packet.body)
+            "minecraft:set_entity_data" => {
+                if let Ok(data) = decode_in::<SetEntityData>(bravo.trace().version, packet)
                     && data.entity_id.0 == boat_id
                 {
                     any_data += 1;
@@ -677,7 +703,7 @@ async fn syncs_in_sixty_ticks(s: &mut TickScript<'_>, boat_id: i32) -> Result<us
         packets
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.state == State::Play && p.id == cb26::SET_TIME)
+            .filter(|(_, p)| p.state == State::Play && p.name() == "minecraft:set_time")
             .map(|(index, _)| index)
             .collect::<Vec<_>>()
     };
@@ -692,7 +718,7 @@ async fn syncs_in_sixty_ticks(s: &mut TickScript<'_>, boat_id: i32) -> Result<us
     let between = window.get(at[0]..at[3]).unwrap_or_default();
     Ok(between
         .iter()
-        .filter(|p| p.state == State::Play && p.id == cb26::ENTITY_POSITION_SYNC)
+        .filter(|p| p.state == State::Play && p.name() == "minecraft:entity_position_sync")
         .filter(|p| {
             decode_exact::<EntityPositionSync>(&p.body)
                 .is_ok_and(|sync| sync.entity_id.0 == boat_id)
@@ -798,6 +824,17 @@ async fn boat_player_driven(server: &TickServer) -> Result<Report> {
         "Bravo saw no paddle data for the boat ({paddles} paddling, {any_data} data packets)"
     );
     report.put("watcher saw the paddles", "yes");
+    // One paddle only, then none: a change back to the default is sent like any other.
+    for (label, left, right) in [("one paddle", true, false), ("no paddle", false, false)] {
+        let marks = s.begin();
+        s.session(ALPHA)?.send(&PaddleBoat { left, right }).await?;
+        s.end(label, &marks).await?;
+        s.steps(label, 3).await?;
+    }
+    report.put(
+        "boat values to the watcher from the first paddle on",
+        watcher_boat_data(&s, paddle_mark, boat_id).join(" | "),
+    );
     // The client's own move of the boat (`move_vehicle`) does move it on the server.
     let move_mark = s.players()[1].session.mark();
     s.session(ALPHA)?
@@ -841,6 +878,18 @@ fn boat_player_driven_boxed(
 fn boat_player_driven_is_client_moved() {
     differential_boats(
         "vehicles_boat_player_driven_is_client_moved",
+        plank_data::GameVersion::V26_3,
+        boat_player_driven_boxed,
+    );
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode, two clients watching a boat"]
+fn boat_player_driven_is_client_moved_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential_boats(
+        "vehicles_boat_player_driven_is_client_moved_26_4",
+        plank_data::GameVersion::V26_4,
         boat_player_driven_boxed,
     );
 }
