@@ -1522,37 +1522,22 @@ fn limit_piston_movement(game_time: i64, state: &mut MoveState, vec: Vec3) -> Ve
         state.piston_deltas = [0.0; 3];
         state.piston_deltas_game_time = game_time;
     }
-    let mut restrict = |axis: usize, amount: f64| {
-        let clamped = (amount + state.piston_deltas[axis]).clamp(-0.51, 0.51);
-        let allowed = clamped - state.piston_deltas[axis];
-        state.piston_deltas[axis] = clamped;
-        allowed
+    // Only one axis is pushed: the first non-zero one, x before y before z.
+    let asked = [vec.x, vec.y, vec.z];
+    let Some(axis) = asked.iter().position(|&part| part != 0.0) else {
+        return Vec3::ZERO;
     };
-    let tiny = |v: f64| v.abs() <= f64::from(1.0e-5_f32);
-    if vec.x != 0.0 {
-        let x = restrict(0, vec.x);
-        if tiny(x) {
-            Vec3::ZERO
-        } else {
-            Vec3::new(x, 0.0, 0.0)
-        }
-    } else if vec.y != 0.0 {
-        let y = restrict(1, vec.y);
-        if tiny(y) {
-            Vec3::ZERO
-        } else {
-            Vec3::new(0.0, y, 0.0)
-        }
-    } else if vec.z != 0.0 {
-        let z = restrict(2, vec.z);
-        if tiny(z) {
-            Vec3::ZERO
-        } else {
-            Vec3::new(0.0, 0.0, z)
-        }
-    } else {
-        Vec3::ZERO
+    let used = state.piston_deltas[axis];
+    let total = (asked[axis] + used).clamp(-0.51, 0.51);
+    state.piston_deltas[axis] = total;
+    let share = total - used;
+    if share.abs() <= f64::from(1.0e-5_f32) {
+        return Vec3::ZERO;
     }
+    let mut pushed = [0.0; 3];
+    pushed[axis] = share;
+    let [x, y, z] = pushed;
+    Vec3::new(x, y, z)
 }
 
 /// The fall-distance ray of `Entity.move`: from `pos` along `movement` for at most 8 blocks,
