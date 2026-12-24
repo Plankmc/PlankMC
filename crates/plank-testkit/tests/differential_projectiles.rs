@@ -246,37 +246,43 @@ fn score_during_flight(rows: &mut Vec<Row>) {
     }
 }
 
-/// The rows from the pickup steps to the case's end: where the wall clock can put the end of
-/// a stuck-arrow count.
-const AFTER_THE_HITS: [&str; 3] = ["pickup t=", "loyalty t=", "arrow count decay @"];
+/// The six players of [`players_script`].
+const PLAYERS_SEEN: [&str; 6] = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"];
 
 /// The players whose stuck-arrow count ends after the hits.
 const STUCK: [&str; 2] = ["Charlie", "Delta"];
 
-/// Takes the end of a stuck-arrow count (`entity_data @Charlie [12=0]`) out of the rows
-/// after the hits and checks, per viewer, that each server sent it exactly once for each of
-/// the two players somewhere in them. The step is the wall clock's: `LivingEntity.tick` counts
-/// `removeArrowTime` down in the player's own ticks, and players tick while the game is frozen
-/// (`TickRateManager.isEntityFrozen`).
-fn arrow_count_end_after_the_hits(rows: &mut Vec<Row>) {
-    let mut ended: BTreeMap<String, [[usize; 2]; 2]> = BTreeMap::new();
-    for row in rows
-        .iter_mut()
-        .filter(|r| AFTER_THE_HITS.iter().any(|p| r.label.starts_with(p)))
-    {
-        let viewer = row.label.rsplit_once(' ').map_or("", |(_, p)| p).to_owned();
-        let seen = ended.entry(viewer).or_default();
-        for (side, value) in [&mut row.paper, &mut row.plank].into_iter().enumerate() {
-            let mut kept = Vec::new();
-            for line in value.split(" | ") {
-                match STUCK
-                    .iter()
-                    .position(|p| line == format!("entity_data @{p} [12=0]"))
-                {
-                    Some(player) => seen[side][player] += 1,
-                    None => kept.push(line),
+/// The rows holding every value of a stuck-arrow count one viewer received, in order.
+const STUCK_ROWS: &str = "stuck arrows of ";
+
+/// Takes the end of a stuck-arrow count (`entity_data @Charlie [12=0]`) out of the steps'
+/// rows: its step is the wall clock's, and it can fall between two recorded steps.
+/// `LivingEntity.tick` counts `removeArrowTime` down in the player's own ticks, and players
+/// tick while the game is frozen (`TickRateManager.isEntityFrozen`). What stays compared, per
+/// viewer and player, is the [`STUCK_ROWS`] row of everything received: it must read one
+/// arrow, then none, on both servers. Returns what does not.
+fn arrow_count_end_at_any_step(rows: &mut [Row]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut whole = 0;
+    for row in rows.iter_mut() {
+        if row.label.starts_with(STUCK_ROWS) {
+            whole += 1;
+            for (side, value) in [("Paper", &row.paper), ("Plank", &row.plank)] {
+                if value != "1, 0" {
+                    problems.push(format!("{side} {}: {value}, not 1, 0", row.label));
                 }
             }
+            continue;
+        }
+        for value in [&mut row.paper, &mut row.plank] {
+            let kept: Vec<&str> = value
+                .split(" | ")
+                .filter(|line| {
+                    !STUCK
+                        .iter()
+                        .any(|p| *line == format!("entity_data @{p} [12=0]"))
+                })
+                .collect();
             *value = if kept.is_empty() {
                 "-".to_owned()
             } else {
@@ -284,13 +290,11 @@ fn arrow_count_end_after_the_hits(rows: &mut Vec<Row>) {
             };
         }
     }
-    for (viewer, [paper, plank]) in ended {
-        rows.push(Row::new(
-            format!("{CHECK}stuck arrow counts ended once after the hits {viewer}"),
-            (paper == [1, 1]).to_string(),
-            (plank == [1, 1]).to_string(),
-        ));
+    let wanted = STUCK.len() * PLAYERS_SEEN.len();
+    if whole != wanted {
+        problems.push(format!("{whole} rows of stuck arrows, not {wanted}"));
     }
+    problems
 }
 
 /// The two rows of a Riptide spin in water, one pair per viewer.
@@ -472,52 +476,44 @@ fn the_air_of_a_spin_is_compared_by_its_rule() {
 }
 
 #[test]
-fn the_end_of_a_stuck_arrow_count_is_taken_from_the_rows_after_the_hits() {
+fn the_end_of_a_stuck_arrow_count_may_be_at_any_step() {
     let end = |p: &str| format!("entity_data @{p} [12=0]");
-    let row = |t: u32, paper: &str, plank: &str| {
-        Row::new(
-            format!("pickup t={t} @Alpha"),
-            paper.to_owned(),
-            plank.to_owned(),
-        )
+    let row = |label: &str, paper: &str, plank: &str| {
+        Row::new(label.to_owned(), paper.to_owned(), plank.to_owned())
     };
-    let both = format!("{} | {}", end("Charlie"), end("Delta"));
-    let run = |mut rows: Vec<Row>| {
-        arrow_count_end_after_the_hits(&mut rows);
-        rows.into_iter()
-            .map(|r| (r.paper, r.plank))
-            .collect::<Vec<_>>()
+    // The twelve rows of everything received, the first one with `plank` on Plank's side.
+    let rows = |plank: &str| -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..12)
+            .map(|i| row(&format!("{STUCK_ROWS}{i}"), "1, 0", "1, 0"))
+            .collect();
+        rows[0].plank = plank.to_owned();
+        rows
     };
-    let none = || "-".to_owned();
-    let yes = || "true".to_owned();
+    let mut all = rows("1, 0");
+    let other = format!("sound x | {}", end("Delta"));
+    all.push(row("pickup t=9 @Alpha", &end("Charlie"), "-"));
+    all.push(row(
+        "loyalty t=3 @Alpha",
+        &other,
+        "entity_data @Delta [12=1]",
+    ));
+    assert!(arrow_count_end_at_any_step(&mut all).is_empty());
+    let steps: Vec<(&str, &str)> = all[12..]
+        .iter()
+        .map(|r| (r.paper.as_str(), r.plank.as_str()))
+        .collect();
     assert_eq!(
-        run(vec![row(9, &both, "-"), row(13, "-", &both)]),
-        [(none(), none()), (none(), none()), (yes(), yes())]
+        steps,
+        [("-", "-"), ("sound x", "entity_data @Delta [12=1]")]
     );
-    // The loyalty steps and the wait hold it as well; a row of the hits keeps its line.
-    let rows = run(vec![
-        Row::new("loyalty t=3 @Alpha", end("Charlie"), none()),
-        Row::new("arrow count decay @Alpha", end("Delta"), both.clone()),
-        Row::new("hits t=3 @Alpha", end("Delta"), none()),
-    ]);
-    assert_eq!(
-        rows,
-        [
-            (none(), none()),
-            (none(), none()),
-            (end("Delta"), none()),
-            (yes(), yes())
-        ]
-    );
-    // Missing for one player, sent twice, another value.
-    for plank in [
-        end("Charlie"),
-        format!("{both} | {}", end("Delta")),
-        format!("{} | entity_data @Delta [12=1]", end("Charlie")),
-    ] {
-        let rows = run(vec![row(9, &both, &plank)]);
-        assert_eq!(rows[1], (yes(), "false".to_owned()), "{plank}");
+    // Never ended, ended twice, a row missing.
+    for plank in ["1", "1, 0, 0", "-"] {
+        assert!(
+            !arrow_count_end_at_any_step(&mut rows(plank)).is_empty(),
+            "{plank}"
+        );
     }
+    assert!(!arrow_count_end_at_any_step(&mut rows("1, 0")[1..]).is_empty());
 }
 
 #[test]
@@ -660,7 +656,7 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         score_during_flight(&mut rows);
     }
     if test == "projectiles_players" {
-        arrow_count_end_after_the_hits(&mut rows);
+        stale.extend(arrow_count_end_at_any_step(&mut rows));
     }
     if test == "projectiles_tridents" {
         stale.extend(air_by_its_rule(&mut rows));
@@ -1520,14 +1516,16 @@ async fn players_script(server: &TickServer) -> Result<Report> {
     let marks = s.begin();
     s.wait(Duration::from_secs(33)).await?;
     s.end("arrow count decay", &marks).await?;
-    for victim in ["Charlie", "Delta"] {
-        put_data_values(
-            &mut s,
-            &format!("stuck arrows of {victim} seen by Alpha"),
-            "Alpha",
-            &format!("@{victim}"),
-            12,
-        );
+    for victim in STUCK {
+        for viewer in PLAYERS_SEEN {
+            put_data_values(
+                &mut s,
+                &format!("{STUCK_ROWS}{victim} seen by {viewer}"),
+                viewer,
+                &format!("@{victim}"),
+                12,
+            );
+        }
     }
     finish(s, &every_line).await
 }
