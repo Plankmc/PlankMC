@@ -44,9 +44,7 @@ use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{Kind, TickSetup, create_flat_world};
 use tempfile::TempDir;
 
-use crate::differential_mobs::{
-    ALPHA, Body, Lab, OPEN_LINES, Style, diff, preamble, run_with_names, setup, without_open_lines,
-};
+use crate::differential_mobs::{ALPHA, Body, Lab, Style, diff, preamble, run_with_names, setup};
 
 /// The one biome of the scenes' worlds.
 const BIOME: &str = "minecraft:the_void";
@@ -113,10 +111,7 @@ fn void_differential(test: &str, version: GameVersion, rest: Option<i32>, body: 
         || run_with_names(&plank_setup, Kind::Plank, body, None, &[ALPHA]),
     );
     drop(template);
-    let (mut paper, mut plank) = (paper, plank);
-    let stale = without_open_lines(test, OPEN_LINES, &mut paper, &mut plank);
-    let mut problems = diff(&paper, &plank);
-    problems.extend(stale);
+    let problems = diff(&paper, &plank);
     println!(
         "{test}: Paper {} lines, Plank {} lines, {} differences",
         paper.len(),
@@ -363,7 +358,6 @@ async fn siege_body(lab: &mut Lab<'_>) -> Result<()> {
     );
     let within = (12..=20).contains(&zombies);
     lab.out.push("## night siege".to_owned());
-    lab.out.push(format!("  any zombie: {}", zombies > 0));
     lab.out.push(format!("  12 to 20 zombies: {within}"));
     ensure!(
         lab.s.kind() != Kind::Paper || within,
