@@ -419,12 +419,11 @@ pub fn check_spawn_obstruction(world: &dyn BlockWorld, golem: &Entity) -> bool {
     if !crate::blocks::support::is_face_full(&shape, plank_data::shapes::Face::Up) {
         return false;
     }
-    for dy in 1..3 {
-        if !super::zombie::valid_empty(world, BlockPos::new(pos.x, pos.y + dy, pos.z)) {
-            return false;
-        }
-    }
-    super::zombie::valid_empty(world, pos)
+    // The two cells over the feet are asked first, bottom up, and the feet cell last.
+    let free =
+        |rise: i32| super::zombie::valid_empty(world, BlockPos::new(pos.x, pos.y + rise, pos.z));
+    (1..3).all(free)
+        && free(0)
         && crate::entity::mob::placement::is_unobstructed(world, &golem.base.bounding_box())
 }
 
