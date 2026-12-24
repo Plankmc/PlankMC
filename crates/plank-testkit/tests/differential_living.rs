@@ -17,10 +17,9 @@
 //! jitter and the script's RCON round trips between two events of a kind). Cases that
 //! a wall-clock stretch cuts (a player standing in fire for two seconds) keep only their first
 //! events of the named packets, which no jitter can change. Rows named `(server ticks) …`
-//! ([`food_and_eating`], [`death_and_respawn`], and [`effects_and_totems`] from the hidden
-//! chain on) carry real server ticks instead, read from a clock in the packet stream
-//! ([`LivingCrew::start_clock`]), and must be equal; there every step of the client or the
-//! script starts a part of its own.
+//! ([`food_and_eating`], [`death_and_respawn`] and [`effects_and_totems`]) carry real server
+//! ticks instead, read from a clock in the packet stream ([`LivingCrew::start_clock`]), and
+//! must be equal; there every step of the client or the script starts a part of its own.
 //!
 //! * [`damage_and_armor`]: `/damage` and its cooldown branch (5, 5, 7 at once and 150 ms apart),
 //!   difficulty scaling of a mob source (an armor stand) at easy, normal, hard and peaceful (the
@@ -809,6 +808,18 @@ impl Living {
             .lines(marks, name)?
             .iter()
             .filter(|l| l.packet == packet)
+            .count())
+    }
+
+    /// The block changes `name` saw since `marks`, the floor's resend ([`FLOOR_RESEND`])
+    /// left out: where the webs of a weaving death show.
+    fn cobweb_updates(&self, marks: &Marks, name: &str) -> Result<usize> {
+        Ok(self
+            .crew
+            .lines(marks, name)?
+            .iter()
+            .filter(|l| l.packet == "block_update" || l.packet == "section_blocks_update")
+            .filter(|l| l.text != FLOOR_RESEND)
             .count())
     }
 
@@ -1978,6 +1989,9 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     let mut l = Living::start(server, &["Alpha", "Bravo"]).await?;
     let a = "Alpha";
     let both = ["Alpha", "Bravo"];
+    // The tick rows count server ticks: the time of a packet's arrival depends on the host,
+    // and a server that is behind runs its ticks back to back.
+    l.count_server_ticks().await?;
 
     for (case, command) in [
         ("give_speed_2", "effect give Alpha minecraft:speed 30 1"),
@@ -2054,9 +2068,6 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     // The hidden chain: strength II for 5 s over strength I for 40 s.
     // Both in one tick: the hidden effect's remaining duration depends on the ticks between
     // them (a freeze would not help, players keep ticking).
-    // From here on the tick rows count server ticks: the time of a packet's arrival depends on
-    // the host, and a server that is behind runs its ticks back to back.
-    l.count_server_ticks().await?;
     let m = l
         .give_in_one_tick(
             a,
@@ -2150,10 +2161,10 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.heal(a).await?;
 
     // Weaving: cobwebs placed when the body is removed, 20 ticks after the death.
+    let weaving_death = ["effect give Alpha minecraft:weaving 60 0", "kill Alpha"];
     let m = l.marks();
-    l.rcons(&["effect give Alpha minecraft:weaving 60 0", "kill Alpha"])
-        .await?;
-    l.pump(2.0).await?;
+    l.rcons(&weaving_death).await?;
+    l.crew.wait_server_ticks(40).await?;
     // The webs go to random free cells around the body: their level events and block changes
     // are counted, not compared.
     let view = View::except(&["level_event", "block_update", "section_blocks_update"]);
@@ -2170,26 +2181,54 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
             removed.to_string(),
         );
     }
-    let webs =
-        l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
+    // A death leaves no web when none of the 15 random cells is one with a floor, about 1
+    // death in 440: the check then asks two more deaths, which are not recorded.
+    let mut webs = l.cobweb_updates(&m, "Bravo")?;
+    for _ in 0..2 {
+        if webs > 0 {
+            break;
+        }
+        l.crew.respawn_and_load(a).await?;
+        let m = l.marks();
+        l.rcons(&weaving_death).await?;
+        l.crew.wait_server_ticks(40).await?;
+        webs = l.cobweb_updates(&m, "Bravo")?;
+    }
     l.put(
         format!("{CHECK}death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),
     );
 
-    // Weaving on a mob's death: a killed weaving pig drops cobwebs around its body.
-    let weave_pig = "@e[type=minecraft:pig,x=5,y=-60,z=5,distance=..2,limit=1]";
-    l.rcons(&[
-        "summon minecraft:pig 5.5 -60 5.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
-        &format!("effect give {weave_pig} minecraft:weaving 30 0"),
-    ])
-    .await?;
+    // Weaving on a mob's death: killed weaving pigs drop cobwebs around their bodies. Three
+    // of them, their 3×3×3 cubes apart, so that chance alone leaves no web about 1 time in 80
+    // million.
+    let weavers = "@e[type=minecraft:pig,tag=weaver]";
+    let summons = [5.5, 10.5, 15.5].map(|z| {
+        format!(
+            "summon minecraft:pig 5.5 -60 {z} \
+             {{Tags:[\"weaver\"],NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}}"
+        )
+    });
+    for summon in &summons {
+        l.rcon(summon).await?;
+    }
+    l.rcon(&format!("effect give {weavers} minecraft:weaving 30 0"))
+        .await?;
     l.pump(0.6).await?;
     let m = l.marks();
-    l.rcon(&format!("kill {weave_pig}")).await?;
-    l.pump(1.5).await?;
-    let webs =
-        l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
+    l.rcon(&format!("kill {weavers}")).await?;
+    l.crew.wait_server_ticks(30).await?;
+    let removed = l
+        .crew
+        .lines(&m, "Bravo")?
+        .iter()
+        .filter(|line| line.text.contains("60:death"))
+        .count();
+    l.put(
+        format!("{CHECK}mob_death:weaving @Bravo bodies removed"),
+        (removed == summons.len()).to_string(),
+    );
+    let webs = l.cobweb_updates(&m, "Bravo")?;
     l.put(
         format!("{CHECK}mob_death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),
