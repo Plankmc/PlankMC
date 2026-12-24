@@ -13,12 +13,13 @@ use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
 use uuid::Uuid;
 
 use crate::codec::read_length;
+use crate::game_rule_wire::{MAX_ENTRIES, MAX_VALUE_CHARS};
 use crate::ids::play::{clientbound as cb, serverbound as sb};
 use crate::packets::configuration::ClientInformation;
 use crate::packets::serverbound_enum;
 use crate::types::{
-    BitSet, BoundedByteArray, BoundedRawBytes, ByteArray, Nbt, RawBytes, VarInt, VarLong,
-    read_profile_name_and_properties, write_profile_name_and_properties,
+    BitSet, BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, Nbt, RawBytes, VarInt,
+    VarLong, read_profile_name_and_properties, write_profile_name_and_properties,
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
@@ -1224,11 +1225,32 @@ pub struct GameRuleValues {
 }
 
 /// `minecraft:set_game_rule` (serverbound): the changes made on the game rules screen.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Packet)]
 #[packet(id = sb::SET_GAME_RULE)]
 pub struct SetGameRule {
     /// The changed rules, in screen order.
     pub entries: Vec<GameRuleEntry>,
+}
+
+/// The identifier form has the limits of the registry-id form
+/// ([`crate::game_rule_wire`]): the number of entries and the length of a value.
+impl Decode for SetGameRule {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let len = read_length(input)?;
+        if len > MAX_ENTRIES {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(len).unwrap_or(i64::MAX),
+            ));
+        }
+        let mut entries = Vec::with_capacity(len);
+        for _ in 0..len {
+            entries.push(GameRuleEntry {
+                game_rule: Identifier::decode(input)?,
+                value: BoundedString::<MAX_VALUE_CHARS>::decode(input)?.0,
+            });
+        }
+        Ok(Self { entries })
+    }
 }
 
 /// `minecraft:configuration_acknowledged` (play, serverbound, empty): answers a requested
