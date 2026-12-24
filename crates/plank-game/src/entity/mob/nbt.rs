@@ -92,6 +92,11 @@ pub fn decode(
         .collect();
     let mut base = crate::entity::nbt::decode_common(stored, type_id, &owned)?;
     let mut entity = super::spawn::construct(0, type_id, base.pos, e);
+    // `LivingEntity`'s constructor calls `setHealth(maxHealth)`: where that leaves the synched
+    // value dirty, it stays dirty when the load brings it back to the default (a size 1 cube),
+    // and the first tracker pass sends it. The decoded base below replaces the constructor's.
+    let health_slot = crate::entity::data::index(type_id, "DATA_HEALTH_ID")
+        .filter(|&slot| entity.base.data.is_dirty_at(slot));
     if !stored.contains_key("UUID") {
         base.uuid = entity.base.uuid;
     }
@@ -108,6 +113,9 @@ pub fn decode(
         load_live(&mut entity.base, mob, stored, type_id, e);
     }
     super::spawn::sync_data(&mut entity);
+    if let Some(slot) = health_slot {
+        entity.base.data.mark_dirty(slot);
+    }
     // `Entity.load`'s default: without a saved (valid) reason the mob takes the mob-spawner,
     // animal/fish or `DEFAULT` reason Paper assigns, and saves it from then on.
     entity.base.spawn_reason = Some(super::despawn::paper_spawn_reason(&entity));
