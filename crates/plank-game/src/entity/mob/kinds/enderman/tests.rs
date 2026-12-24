@@ -739,3 +739,35 @@ fn moving_a_block_posts_its_game_events() {
     assert_eq!(posts[0].context.source, Some(EntityRef::Stored(id)));
     assert_eq!(posts[0].context.affected_state, Some(grass));
 }
+
+#[test]
+fn structure_gm32_look_goal_wait_skips_the_rest_of_the_tick() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world, 12);
+    world.light_all();
+    staring_player(&mut world, 180.0);
+    let id = world.add_mob("minecraft:enderman", AT);
+    let mut goal = LookForPlayer {
+        target: Some(EntityRef::Player(PLAYER)),
+        pending: Some(EntityRef::Player(PLAYER)),
+        aggro_time: 2,
+        teleport_time: 7,
+        ..Default::default()
+    };
+    with_ai(&mut world, id, |cx| goal.tick(cx));
+    // The mob has no target yet, so the remembered one is dropped before the countdown.
+    assert_eq!(goal.target, None);
+    assert_eq!(goal.pending, Some(EntityRef::Player(PLAYER)));
+    assert_eq!((goal.aggro_time, goal.teleport_time), (1, 7));
+    with_ai(&mut world, id, |cx| goal.tick(cx));
+    assert_eq!(goal.target, Some(EntityRef::Player(PLAYER)));
+    assert_eq!(goal.pending, None);
+    assert_eq!((goal.aggro_time, goal.teleport_time), (0, 7));
+    assert_eq!(
+        mob_mut(&mut world, id).mob.target,
+        Some(EntityRef::Player(PLAYER))
+    );
+    // Stared at: the far counter restarts and does not count.
+    with_ai(&mut world, id, |cx| goal.tick(cx));
+    assert_eq!(goal.teleport_time, 0);
+}

@@ -961,6 +961,39 @@ pub struct LookForPlayer {
     pub teleport_time: i32,
 }
 
+impl LookForPlayer {
+    /// One tick of the wait before `starer` becomes the target.
+    fn count_down_to(&mut self, cx: &mut AiCx<'_, '_>, starer: EntityRef) {
+        self.aggro_time -= 1;
+        if self.aggro_time > 0 {
+            return;
+        }
+        self.target = Some(starer);
+        self.pending = None;
+        cx.mob.set_target(self.target, TargetReason::ClosestPlayer);
+        self.base.start();
+    }
+
+    /// A stare from close up makes it slip away; any stare restarts the wait for following.
+    fn answer_stare(&mut self, cx: &mut AiCx<'_, '_>, gap_sqr: f64) {
+        if gap_sqr < 16.0 && try_escape(cx.mob, EscapeReason::Stare) {
+            teleport(cx.mob, Some(&mut *cx.nav));
+        }
+        self.teleport_time = 0;
+    }
+
+    /// Counts the ticks `quarry` stays far off and unwatching, then teleports towards it.
+    fn follow_far(&mut self, cx: &mut AiCx<'_, '_>, quarry: &LivingFacts) {
+        // The wait is judged on the count from before this tick.
+        let waited = self.teleport_time;
+        self.teleport_time += 1;
+        if waited >= reduced_tick_delay(30) && teleport_towards(cx.mob, Some(&mut *cx.nav), quarry)
+        {
+            self.teleport_time = 0;
+        }
+    }
+}
+
 impl Default for LookForPlayer {
     fn default() -> Self {
         Self {
@@ -1053,14 +1086,9 @@ impl LookForPlayer {
         if cx.mob.target().is_none() {
             self.target = None;
         }
-        if let Some(pending) = self.pending {
-            self.aggro_time -= 1;
-            if self.aggro_time <= 0 {
-                self.target = Some(pending);
-                self.pending = None;
-                cx.mob.set_target(self.target, TargetReason::ClosestPlayer);
-                self.base.start();
-            }
+        // Nothing else happens while a starer is still being sized up.
+        if let Some(starer) = self.pending {
+            self.count_down_to(cx, starer);
             return;
         }
         let Some(EntityRef::Player(player)) = self.target else {
@@ -1069,23 +1097,14 @@ impl LookForPlayer {
         if is_passenger(cx.mob.world.as_dyn(), cx.mob.id) {
             return;
         }
-        let Some(facts) = cx.mob.living(EntityRef::Player(player)) else {
+        let Some(quarry) = cx.mob.living(EntityRef::Player(player)) else {
             return;
         };
-        let dist = facts.pos.distance_squared(cx.mob.base().pos);
+        let gap_sqr = quarry.pos.distance_squared(cx.mob.base().pos);
         if is_being_stared_by(cx.mob, player) {
-            if dist < 16.0 && try_escape(cx.mob, EscapeReason::Stare) {
-                teleport(cx.mob, Some(&mut *cx.nav));
-            }
-            self.teleport_time = 0;
-        } else if dist > 256.0 {
-            let elapsed = self.teleport_time;
-            self.teleport_time += 1;
-            if elapsed >= reduced_tick_delay(30)
-                && teleport_towards(cx.mob, Some(&mut *cx.nav), &facts)
-            {
-                self.teleport_time = 0;
-            }
+            self.answer_stare(cx, gap_sqr);
+        } else if gap_sqr > 256.0 {
+            self.follow_far(cx, &quarry);
         }
     }
 }

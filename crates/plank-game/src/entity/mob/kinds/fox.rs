@@ -214,6 +214,20 @@ impl FoxData {
         self.flag(FLAG_SLEEPING)
     }
 
+    /// One tick of the head tilt and crouch amounts, keeping the previous values for the
+    /// client's interpolation.
+    fn ease_poses(&mut self) {
+        self.interested_angle_o = self.interested_angle;
+        let tilt_goal = if self.interested() { 1.0 } else { 0.0 };
+        self.interested_angle += (tilt_goal - self.interested_angle) * 0.4;
+        self.crouch_amount_o = self.crouch_amount;
+        self.crouch_amount = if self.crouching() {
+            (self.crouch_amount + 0.2).min(MAX_CROUCH_AMOUNT)
+        } else {
+            0.0
+        };
+    }
+
     /// `setSleeping`.
     pub fn set_sleeping(&mut self, value: bool) {
         self.set_flag(FLAG_SLEEPING, value);
@@ -992,38 +1006,36 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
 /// thunderstorm; drop the sitting pose in water or asleep; the faceplant block event; the
 /// interested and crouch amounts.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let Some(mut data) = fox_data(cx) else {
+    let Some(mut fox) = fox_data(cx) else {
         return;
     };
     if !cx.mob().mob.no_ai {
-        let in_water = cx.base().physics.in_water;
-        let thundering = cx.environment().thundering;
-        if in_water || cx.target().is_some() || thundering {
-            data.set_sleeping(false);
-        }
-        if in_water || data.sleeping() {
-            data.set_sitting(false);
-        }
-        if data.faceplanted() && cx.l().next_float() < 0.2 {
-            let pos = cx.base().block_pos();
-            let state = cx.world.state(pos);
-            let silent = cx.base().silent;
-            crate::world::destroy_particles_event(cx.world, silent, pos, state);
-        }
+        react_to_surroundings(cx, &mut fox);
     }
-    data.interested_angle_o = data.interested_angle;
-    if data.interested() {
-        data.interested_angle += (1.0 - data.interested_angle) * 0.4;
-    } else {
-        data.interested_angle += (0.0 - data.interested_angle) * 0.4;
+    // Head tilt and crouch ease on with or without AI.
+    fox.ease_poses();
+    update(cx, |stored| *stored = fox);
+}
+
+/// The poses a thinking fox gives up, and the dirt it kicks up while stuck head first.
+fn react_to_surroundings(cx: &mut MobCtx<'_>, fox: &mut FoxData) {
+    let swimming = cx.base().physics.in_water;
+    let storm = cx.environment().thundering;
+    if swimming || storm || cx.target().is_some() {
+        fox.set_sleeping(false);
     }
-    data.crouch_amount_o = data.crouch_amount;
-    if data.crouching() {
-        data.crouch_amount = (data.crouch_amount + 0.2).min(MAX_CROUCH_AMOUNT);
-    } else {
-        data.crouch_amount = 0.0;
+    // Read after the wake-up: only a fox still asleep is made to stand.
+    if swimming || fox.sleeping() {
+        fox.set_sitting(false);
     }
-    update(cx, |stored| *stored = data);
+    // One level draw, spent only while faceplanted.
+    if !fox.faceplanted() || cx.l().next_float() >= 0.2 {
+        return;
+    }
+    let spot = cx.base().block_pos();
+    let dug = cx.world.state(spot);
+    let quiet = cx.base().silent;
+    crate::world::destroy_particles_event(cx.world, quiet, spot, dug);
 }
 
 /// `FoxMoveControl.tick`: whether the default move control is skipped (a fox that cannot

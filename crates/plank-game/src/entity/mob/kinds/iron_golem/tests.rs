@@ -1401,3 +1401,135 @@ fn m11e_ig_check_spawn_obstruction_wants_a_floor_and_three_free_blocks() {
     world.put(BlockPos::new(8, 63, 8), 0);
     assert!(!check_spawn_obstruction(&world, &golem), "no floor");
 }
+
+#[test]
+fn structure_gm32_golem_counters_fall_only_while_positive() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:iron_golem", AT);
+    let mut players = NoPlayers;
+    edit_iron(&mut world, id, |golem| {
+        golem.attack_animation_tick = 2;
+        golem.offer_flower_tick = 0;
+    });
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    ai_step(&mut cx);
+    ai_step(&mut cx);
+    ai_step(&mut cx);
+    let golem = iron_of(&world, id);
+    assert_eq!(
+        (golem.attack_animation_tick, golem.offer_flower_tick),
+        (0, 0)
+    );
+}
+
+#[test]
+fn structure_gm32_stroll_draws_before_it_asks_for_a_position() {
+    use crate::entity::ai::goal::reduced_tick_delay;
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    let spot = Vec3::new(1.0, 2.0, 3.0);
+    let idle = |h: &mut crate::entity::ai::test_support::Harness, ticks: i32| {
+        h.mob(|cx| cx.mob_mut().mob.body.no_action_time = ticks);
+    };
+
+    // Long idle: no draw and no position fetch.
+    idle(&mut h, 100);
+    let mut stroll = Stroll::new(1.0, 1, true);
+    let mut expected = h.world.context_ref().entity_random.clone();
+    assert!(!h.run(|cx| stroll.can_use(cx, |_| panic!("no fetch"))));
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long()
+    );
+
+    // A failed draw fetches nothing and spends exactly one bounded integer.
+    idle(&mut h, 0);
+    let mut stroll = Stroll::new(1.0, 1_000_000, true);
+    let mut expected = h.world.context_ref().entity_random.clone();
+    assert!(!h.run(|cx| stroll.can_use(cx, |_| panic!("no fetch"))));
+    assert_ne!(expected.next_int(reduced_tick_delay(1_000_000)), 0);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long()
+    );
+
+    // Forced: no draw; the force stays until a position is found.
+    idle(&mut h, 100);
+    stroll.force_trigger = true;
+    let mut expected = h.world.context_ref().entity_random.clone();
+    assert!(!h.run(|cx| stroll.can_use(cx, |_| None)));
+    assert!(stroll.force_trigger);
+    assert!(h.run(|cx| stroll.can_use(cx, |_| Some(spot))));
+    assert!(!stroll.force_trigger);
+    assert_eq!(stroll.wanted, spot);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long()
+    );
+}
+
+#[test]
+fn structure_gm32_towards_target_stores_the_target_and_keeps_its_range() {
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    for x in -8..32 {
+        for z in -8..24 {
+            h.world
+                .put(BlockPos::new(x, 63, z), block("minecraft:stone"));
+        }
+    }
+    let near = h
+        .world
+        .add_mob("minecraft:cow", Vec3::new(AT.x + 10.0, AT.y, AT.z));
+    let far = h
+        .world
+        .add_mob("minecraft:cow", Vec3::new(AT.x + 10.5, AT.y, AT.z));
+    let aim = |h: &mut crate::entity::ai::test_support::Harness, id: i32| {
+        h.mob(|cx| cx.mob_mut().mob.target = Some(EntityRef::Stored(id)));
+    };
+    let mut goal = MoveTowardsTargetGoal::new(0.9, 10.0);
+    h.nav.stable = true;
+
+    // Beyond the range: stored all the same, nothing drawn, nothing wanted.
+    aim(&mut h, far);
+    let mut expected = h.world.context_ref().entity_random.clone();
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(EntityRef::Stored(far)));
+    assert_eq!(goal.wanted, Vec3::ZERO);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long()
+    );
+
+    // Exactly at the range the search runs and finds a position.
+    aim(&mut h, near);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(EntityRef::Stored(near)));
+    assert_ne!(goal.wanted, Vec3::ZERO);
+
+    // No target clears the stored one.
+    h.mob(|cx| cx.mob_mut().mob.target = None);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, None);
+}
+
+#[test]
+fn structure_gm32_golem_needs_the_feet_and_both_cells_above() {
+    let mut world = MemoryWorld::new();
+    let stone = block("minecraft:stone");
+    for x in 4..13 {
+        for z in 4..13 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let golem = crate::entity::mob::spawn::create(&mut world, iron_type(), AT);
+    for y in [64, 65, 66] {
+        world.put(BlockPos::new(8, y, 8), stone);
+        assert!(!check_spawn_obstruction(&world, &golem), "blocked at {y}");
+        world.put(BlockPos::new(8, y, 8), 0);
+    }
+    world.put(BlockPos::new(8, 67, 8), stone);
+    assert!(check_spawn_obstruction(&world, &golem), "the fourth cell");
+}
