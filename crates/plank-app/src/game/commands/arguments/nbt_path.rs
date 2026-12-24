@@ -637,7 +637,21 @@ impl NbtPath {
 
     /// `get`: every value the path selects from `tag`.
     pub fn get(&self, tag: &Tag) -> Result<Vec<Tag>, CommandSyntaxError> {
-        let mut current: Vec<Cow<'_, Tag>> = vec![Cow::Borrowed(tag)];
+        let found = self.walk(tag).map_err(|node| self.not_found(node))?;
+        // Only the result is copied out; the walk borrowed the tree.
+        Ok(found.into_iter().map(Cow::into_owned).collect())
+    }
+
+    /// `countMatching`: how many values the path selects, 0 when none.
+    #[allow(dead_code, reason = "vanilla API; no command needs it yet")]
+    pub fn count_matching(&self, tag: &Tag) -> usize {
+        self.walk(tag).map_or(0, |found| found.len())
+    }
+
+    /// The values behind the last node, node by node from `tag`. `Err` is the index of the
+    /// first node that selects nothing; the later ones are not tried.
+    fn walk<'t>(&self, tag: &'t Tag) -> Result<Vec<Cow<'t, Tag>>, usize> {
+        let mut current: Vec<Cow<'t, Tag>> = vec![Cow::Borrowed(tag)];
         for (index, node) in self.nodes.iter().enumerate() {
             let mut next = Vec::new();
             for parent in &current {
@@ -649,32 +663,11 @@ impl NbtPath {
                 node.get(tag, &mut next);
             }
             if next.is_empty() {
-                return Err(self.not_found(index));
+                return Err(index);
             }
             current = next;
         }
-        // Only the result is copied out; the walk borrowed the tree.
-        Ok(current.into_iter().map(Cow::into_owned).collect())
-    }
-
-    /// `countMatching`: how many values the path selects, 0 when none.
-    #[allow(dead_code, reason = "vanilla API; no command needs it yet")]
-    pub fn count_matching(&self, tag: &Tag) -> usize {
-        let mut current: Vec<Cow<'_, Tag>> = vec![Cow::Borrowed(tag)];
-        for node in &self.nodes {
-            let mut next = Vec::new();
-            for parent in &current {
-                let Cow::Borrowed(tag) = parent else {
-                    continue;
-                };
-                node.get(tag, &mut next);
-            }
-            if next.is_empty() {
-                return 0;
-            }
-            current = next;
-        }
-        current.len()
+        Ok(current)
     }
 
     /// The mutable values before the last node, creating them when missing (each missing
