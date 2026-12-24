@@ -37,6 +37,8 @@ fn relevant(line: &str) -> Option<String> {
 }
 
 async fn body(lab: &mut Lab<'_>) -> Result<()> {
+    // A resting cart sends its position every few ticks: that must not hold a step open.
+    lab.s.set_movement_quiet(true);
     preamble(lab).await?;
     lab.cmds(&[
         "gamemode creative Bravo",
@@ -82,20 +84,29 @@ async fn body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.steps("summoned", 3).await?;
+    // A command records nothing by itself: the marks take in what it sends at once.
+    let given = lab.s.begin();
     lab.cmds(&[
         "effect give @e[tag=given] minecraft:invisibility 600",
-        "effect give @e[tag=given] minecraft:glowing 600",
+        // Hidden particles: with two effects in the list, its order would be the official
+        // server's hash order.
+        "effect give @e[tag=given] minecraft:glowing 600 0 true",
         "effect give @e[tag=tagged] minecraft:speed 600",
         "effect give @e[tag=cleared] minecraft:invisibility 600",
     ])
     .await?;
-    lab.steps("effects given", 3).await?;
+    lab.s.end("effects given", &given).await?;
+    lab.steps("after the effects", 3).await?;
+    let cleared = lab.s.begin();
     lab.cmd("effect clear @e[tag=cleared]").await?;
-    lab.steps("effects cleared", 3).await?;
+    lab.s.end("effects cleared", &cleared).await?;
+    lab.steps("after the clearing", 3).await?;
     let back = lab.s.records().len();
+    let returned = lab.s.begin();
     lab.cmd("tp Bravo 0.5 -60 -2.5 0 0").await?;
     lab.s.settle_chunks(Duration::from_secs(1)).await?;
-    lab.steps("Bravo back", 5).await?;
+    lab.s.end("Bravo back", &returned).await?;
+    lab.steps("after the return", 5).await?;
 
     let mut paired: Vec<String> = (back..lab.s.records().len())
         .flat_map(|index| lab.record_lines_of(BRAVO, index, Style::QUIET))
