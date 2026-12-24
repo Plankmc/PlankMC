@@ -1,11 +1,14 @@
 //! What a player who comes into range later is paired with: a mob's effect values and a
-//! furnace cart's fuel flag, and that the players who had the entity get each change once.
+//! vehicle's synced values, and that the players who had the entity get each change once,
+//! also a change back to the default.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use plank_data::GameVersion;
+use plank_game::entity::EntityKind;
 use plank_game::entity::mob;
+use plank_game::entity::vehicle::boat::set_paddle_state;
 use plank_game::living::effects::{MobEffectInstance, add_effect, effect_id};
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::MemoryStorage;
@@ -391,5 +394,107 @@ fn merged_effects_replace_the_values_the_mob_held() {
         assert!(values(&scene.bob, id, 11).is_empty(), "the default");
         assert_eq!(particle_count(&scene.bob, id), 1);
         assert_eq!(flags(&scene.bob, id), 0);
+    });
+}
+
+/// The index of the synced value `name` of the type `kind`.
+fn index_of(kind: &str, name: &str) -> u8 {
+    let type_id = i32::from(plank_data::entities::entity_type_id(kind).unwrap());
+    plank_game::entity::data::index(type_id, name).unwrap()
+}
+
+/// A boat's paddles going on and off, and from both to one: each change reaches the viewer,
+/// also the change to the default; a pass without a change sends nothing; a later viewer is
+/// paired with the present state.
+#[test]
+fn every_paddle_change_reaches_the_viewers() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:oak_boat", &Compound::new());
+        // A frozen boat keeps its paddles: an unridden one clears them in its tick.
+        scene.state.tick_rate.freeze_command(true);
+        scene.ticks(2);
+        let left = index_of("minecraft:oak_boat", "DATA_ID_PADDLE_LEFT");
+        let right = index_of("minecraft:oak_boat", "DATA_ID_PADDLE_RIGHT");
+        let (on, off) = (
+            EntityDataValue::Boolean(true),
+            EntityDataValue::Boolean(false),
+        );
+        for (paddles, expected) in [
+            ((true, true), vec![(left, on.clone()), (right, on.clone())]),
+            (
+                (false, false),
+                vec![(left, off.clone()), (right, off.clone())],
+            ),
+            ((true, false), vec![(left, on.clone())]),
+        ] {
+            scene.clear();
+            let mut world = scene.state.level_blocks();
+            assert!(set_paddle_state(&mut world, id, paddles.0, paddles.1));
+            drop(world);
+            scene.ticks(1);
+            assert_eq!(data_packets(&scene.alex, id), [expected], "{paddles:?}");
+        }
+        scene.clear();
+        let store = &mut scene.state.block_changes.context.entities;
+        store.get_mut(id).unwrap().base.needs_sync = true;
+        scene.ticks(3);
+        assert!(data_packets(&scene.alex, id).is_empty(), "nothing changed");
+        scene.bring_back("Bob");
+        assert_eq!(values(&scene.bob, id, left).first(), Some(&on));
+        assert!(values(&scene.bob, id, right).is_empty(), "the default");
+    });
+}
+
+/// Sets, or with `None` removes, the stored key `key` of the vehicle `id`.
+fn set_stored(scene: &mut Scene, id: i32, key: &str, value: Option<Tag>) {
+    let store = &mut scene.state.block_changes.context.entities;
+    let EntityKind::Vehicle(vehicle) = &mut store.get_mut(id).unwrap().kind else {
+        panic!("not a vehicle");
+    };
+    match value {
+        Some(value) => {
+            vehicle.raw.insert(key, value);
+        }
+        None => {
+            vehicle.raw.remove(key);
+        }
+    }
+}
+
+/// Values a stored vehicle holds only while they are set go back to their default when the
+/// key goes, also one removed before the first update after the pairing.
+#[test]
+fn a_removed_vehicle_value_is_sent_as_its_default() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let cart = scene.summon("minecraft:minecart", &Compound::new());
+        let offset = index_of("minecraft:minecart", "DATA_ID_DISPLAY_OFFSET");
+        scene.clear();
+        set_stored(&mut scene, cart, "DisplayOffset", Some(Tag::Int(20)));
+        scene.ticks(1);
+        set_stored(&mut scene, cart, "DisplayOffset", None);
+        scene.ticks(1);
+        assert_eq!(
+            values(&scene.alex, cart, offset),
+            [EntityDataValue::Int(20), EntityDataValue::Int(6)]
+        );
+
+        scene.clear();
+        let boat = scene
+            .state
+            .summon_entity(
+                "minecraft:oak_boat",
+                scene.at,
+                Some(&Compound::new().with("CustomName", "Argo")),
+            )
+            .unwrap();
+        set_stored(&mut scene, boat, "CustomName", None);
+        scene.ticks(3);
+        let name = index_of("minecraft:oak_boat", "DATA_CUSTOM_NAME");
+        assert_eq!(
+            values(&scene.alex, boat, name).last(),
+            Some(&EntityDataValue::OptionalComponent(None))
+        );
     });
 }

@@ -83,15 +83,9 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         let Some(entity) = world.context().entities.get_mut(id) else {
             return;
         };
-        let burning = entity.base.remaining_fire_ticks > 0 || shows_fire(&entity.base);
         let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
             return;
         };
-        // What the last tick left has gone out with the tracker pass since: nothing of this
-        // vehicle changes on its own any more.
-        if vehicle.hurt_time <= 0 && vehicle.damage <= 0.0 && !burning {
-            vehicle.wobbled = false;
-        }
         if vehicle.hurt_time > 0 {
             vehicle.hurt_time -= 1;
         }
@@ -138,7 +132,6 @@ pub fn hurt(
         };
         vehicle.hurt_dir = -vehicle.hurt_dir;
         vehicle.hurt_time = HURT_TIME;
-        vehicle.wobbled = true;
         vehicle.damage += amount * DAMAGE_SCALE;
         // `markHurt`: the tracker sends the changed motion; the synched values changed too.
         base.sync_velocity = true;

@@ -322,7 +322,24 @@ impl EntityTracker {
     fn take_kind_dirty(&mut self, view: &EntityView) -> Option<Vec<EntityDataItem>> {
         let current = view.pairing.kind_values.as_ref()?;
         let dirty = match self.kind_values.as_ref() {
-            None => at_indices(&view.data, current),
+            // The first update repeats the values that are not at their default, and sends
+            // those the pairing had that have returned to it since.
+            None => {
+                let mut first = at_indices(&view.data, current);
+                let returned: Vec<EntityDataItem> = current
+                    .iter()
+                    .filter(|v| !view.data.iter().any(|d| d.index == v.index))
+                    .filter(|v| {
+                        self.tracked_values
+                            .iter()
+                            .any(|t| t.index == v.index && t != *v)
+                    })
+                    .cloned()
+                    .collect();
+                first.extend(returned);
+                first.sort_by_key(|v| v.index);
+                first
+            }
             Some(last) => current
                 .iter()
                 .filter(|v| !last.contains(v))
