@@ -21,14 +21,13 @@ use plank_config::PlankConfig;
 use plank_data::GameVersion;
 use plank_net::RconSettings;
 use plank_protocol::packets::play::PlayerPosition;
-use plank_testkit::client::{KnownPacks, LoginOptions, decode};
+use plank_testkit::client::{KnownPacks, LoginOptions, Session, decode};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, ensure_paper_26_4, launch_config_with, paper_26_4_props,
     reference_settings, reference_world, start_plank_launch, with_dimensions,
 };
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
-use plank_testkit::session::Session;
 use plank_types::GameMode;
 
 const VIEW_DISTANCE: u8 = 4;
