@@ -486,3 +486,31 @@ fn container_scatter_splits_into_pieces() {
     }
     assert_eq!(total, 64);
 }
+
+#[test]
+fn pop_resource_draws_x_y_z_even_when_nothing_spawns() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let at = BlockPos::new(-3, 70, 8);
+    let stone = ItemStack::of(item("minecraft:stone"), 1);
+    for (stack, rule, spawns) in [
+        (stone.clone(), true, true),
+        (stone, false, false),
+        (ItemStack::EMPTY, true, false),
+    ] {
+        let mut random = crate::util::java_random::JavaRandom::new(17);
+        let mut expect = random.clone();
+        let event = drops::pop_resource(&mut random, at, stack, rule);
+        let half = f64::from(0.25_f32) / 2.0;
+        let x = f64::from(at.x) + 0.5 + expect.next_double_between(-0.25, 0.25);
+        let y = f64::from(at.y) + 0.5 + expect.next_double_between(-0.25, 0.25) - half;
+        let z = f64::from(at.z) + 0.5 + expect.next_double_between(-0.25, 0.25);
+        assert_eq!(random, expect);
+        match event {
+            Some(WorldEvent::SpawnItem { pos, .. }) => {
+                assert!(spawns);
+                assert_eq!(pos, [x, y, z]);
+            }
+            _ => assert!(!spawns),
+        }
+    }
+}

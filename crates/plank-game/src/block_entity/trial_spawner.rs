@@ -1594,15 +1594,15 @@ fn resolve_equipment_slot(stack: &ItemStack, inserted: &[EquipmentSlot]) -> Opti
     if stack.is_empty() {
         return None;
     }
-    if let Some(ComponentValue::Equippable(equippable)) = stack.get(ComponentType::EQUIPPABLE) {
-        let slot = equippable.slot;
-        if !inserted.contains(&slot) {
-            return Some(slot);
-        }
-    } else if !inserted.contains(&EquipmentSlot::Mainhand) {
-        return Some(EquipmentSlot::Mainhand);
+    // An equippable stack wants its own slot only, even when that one is taken.
+    let wanted = match stack.get(ComponentType::EQUIPPABLE) {
+        Some(ComponentValue::Equippable(equippable)) => equippable.slot,
+        _ => EquipmentSlot::Mainhand,
+    };
+    if inserted.contains(&wanted) {
+        return None;
     }
-    None
+    Some(wanted)
 }
 
 /// `spawnMob` (see the module documentation): the tracked mob's UUID.

@@ -1346,3 +1346,23 @@ fn soul_speed_player_sheds_particles_while_moving() {
         .count();
     assert_eq!(bursts, 0, "a standing player sheds no soul particles");
 }
+
+#[test]
+fn landing_dust_moves_to_the_border_of_a_neighbour_block() {
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let under = BlockPos::new(0, 63, 0);
+    let dust = |feet, distance| landing_dust(distance, 3.0, stone, feet, under);
+    let own = dust(Vec3::new(0.25, 64.0, 0.75), 10.0).unwrap();
+    assert_eq!(own.pos, Vec3::new(0.25, 64.0, 0.75));
+    assert_eq!((own.block, own.count), (stone, 100));
+    let beside = dust(Vec3::new(1.2, 64.0, 0.75), 10.0).unwrap();
+    let offset_x: f64 = 1.2 - 0.0 - 0.5;
+    let offset_z: f64 = 0.75 - 0.0 - 0.5;
+    assert_eq!(
+        beside.pos,
+        Vec3::new(1.0, 64.0, 0.5 + offset_z / offset_x * 0.5)
+    );
+    // The burst is capped, and a fall within the safe distance raises none.
+    assert_eq!(dust(Vec3::new(0.5, 64.0, 0.5), 100.0).unwrap().count, 375);
+    assert_eq!(dust(Vec3::new(0.5, 64.0, 0.5), 3.5), None);
+}
