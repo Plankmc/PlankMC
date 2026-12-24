@@ -32,6 +32,11 @@ pub const BUILTIN_PACKS: &[&str] = &[
     "bukkit",
 ];
 
+/// The marker file a copied world carries: the name of the world folder it was copied from.
+/// A copy is always a sibling of its original, so the name inside the same parent identifies
+/// it however the path was spelled or wherever the server folder moved.
+pub const COPY_MARKER: &str = ".plank-copy";
+
 /// Why a world cannot be opened as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Incompatibility {
@@ -285,12 +290,14 @@ fn copy_world_with_space(
     let main_temp = temps[0].0.clone();
     let result = (|| {
         for ((from, _), (temp, _)) in pairs.iter().zip(&temps) {
-            copy_tree(from, temp).map_err(|source| WorldCopyError::Io {
+            copy_world_folder(from, temp).map_err(|source| WorldCopyError::Io {
                 path: from.clone(),
                 source,
             })?;
         }
         clean_copy(&main_temp, reason)?;
+        // Before the rename: a folder under the target name is always a marked copy.
+        record_copy(&main_temp, source)?;
         sync_dirs(&temps)?;
         // Siblings first, the level folder last: until the last rename there is no valid
         // world under the target name.
@@ -319,6 +326,19 @@ fn copy_world_with_space(
         }
     }
     result
+}
+
+/// Records in `copy` which world it was copied from: the folder name, not a path (the
+/// parent folder is the same for both, and a path may be relative or the folder may move).
+fn record_copy(copy: &Path, source: &Path) -> Result<(), WorldCopyError> {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    let path = copy.join(COPY_MARKER);
+    File::create(&path)
+        .and_then(|mut file| {
+            io::Write::write_all(&mut file, format!("from={name}\n").as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|source| WorldCopyError::Io { path, source })
 }
 
 /// The (source, target) pairs of a world: the level folder, then its legacy sibling
@@ -353,6 +373,23 @@ fn tree_size(path: &Path) -> io::Result<u64> {
         total = total.saturating_add(tree_size(&entry.path())?);
     }
     Ok(total)
+}
+
+/// [`copy_tree`] of one world folder, leaving out its `session.lock`: the caller holds it
+/// (Windows cannot read a locked file, and on Unix closing any handle of it would drop the
+/// lock), and the copy gets its own when it opens.
+fn copy_world_folder(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(from)?.file_type().is_symlink() {
+        return copy_tree(from, to);
+    }
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_name() != "session.lock" {
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    }
+    sync_dir(to)
 }
 
 /// Copies a file or folder recursively, syncing every file it writes. Symbolic links are
