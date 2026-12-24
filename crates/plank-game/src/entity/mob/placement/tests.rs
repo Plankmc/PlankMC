@@ -632,3 +632,42 @@ fn camels_and_cats_have_their_spawn_rules() {
     assert!(rule("cat", "grass_block"));
     assert!(!rule("cat", "stone"));
 }
+
+/// The registrations of `SpawnPlacements` (both versions) the natural rule used to miss:
+/// the animal rule gives a spawner no waiver of the ground (the skeleton horse's own rule
+/// does), the ender dragon's is `Mob.checkMobSpawnRules`, and an unregistered type passes.
+#[test]
+fn spawn_rules_follow_the_registrations() {
+    use plank_data::{GameVersion, game_data};
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let at = BlockPos::new(8, 0, 8);
+            let rule = |name: &str, floor: &str, reason: SpawnReason| {
+                let mut world = floor_world();
+                world.put(BlockPos::new(8, -1, 8), state(floor));
+                check_type_rule(&world, ty(name), reason, at, &mut LegacyRandom::new(0))
+            };
+            for name in ["horse", "donkey", "mule", "llama", "trader_llama", "cat"] {
+                assert!(rule(name, "grass_block", SpawnReason::Natural), "{name}");
+                assert!(!rule(name, "stone", SpawnReason::Natural), "{name}");
+                assert!(!rule(name, "stone", SpawnReason::Spawner), "{name} spawner");
+            }
+            assert!(!rule("skeleton_horse", "stone", SpawnReason::Natural));
+            assert!(rule("skeleton_horse", "stone", SpawnReason::Spawner));
+            assert!(rule("ender_dragon", "stone", SpawnReason::Natural));
+            assert!(!rule("ender_dragon", "air", SpawnReason::Natural));
+            assert!(rule("ender_dragon", "air", SpawnReason::Spawner));
+            for name in [
+                "allay",
+                "bee",
+                "copper_golem",
+                "piglin_brute",
+                "sniffer",
+                "tadpole",
+                "zombie_nautilus",
+            ] {
+                assert!(rule(name, "air", SpawnReason::Natural), "{name}");
+            }
+        });
+    }
+}

@@ -375,15 +375,16 @@ impl super::d1::Hooks for Hooks {
         fin.generic(group);
     }
 
+    /// `SpawnPlacements` registers no rule for this type: it passes.
     fn check_spawn_rules(
         &self,
-        world: &dyn crate::world::BlockWorld,
+        _world: &dyn crate::world::BlockWorld,
         _type_id: i32,
-        reason: crate::hooks::SpawnReason,
-        pos: BlockPos,
+        _reason: crate::hooks::SpawnReason,
+        _pos: BlockPos,
         _l: &mut dyn crate::loot::random::RandomSource,
     ) -> bool {
-        check_spawn_rules(world, reason, pos)
+        true
     }
 
     fn custom_server_ai_step(
@@ -497,28 +498,6 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
         death: super::super::sounds::sound_id("minecraft:entity.bee.death"),
         step: None,
     }
-}
-
-/// `Animal.checkAnimalSpawnRules`: the block below is in `#minecraft:animals_spawnable_on`
-/// and the position is bright enough (a spawner ignores the ground, a trial spawner the
-/// light).
-pub fn check_spawn_rules(
-    world: &dyn crate::world::BlockWorld,
-    reason: crate::hooks::SpawnReason,
-    pos: BlockPos,
-) -> bool {
-    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    let spawner = matches!(
-        reason,
-        crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
-    );
-    let ground = crate::blocks::families::state::in_tag(
-        world.state(below),
-        "minecraft:animals_spawnable_on",
-    );
-    let light = matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
-        || crate::world::light::raw_brightness(world, pos, 0) > 8;
-    (spawner || ground) && light
 }
 
 /// `isFood`: `#minecraft:bee_food`.

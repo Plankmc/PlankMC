@@ -182,6 +182,8 @@ pub fn check_type_rule(
         // ES: `Slime.checkSlimeSpawnRules`.
         Species::Slime(_) => super::kinds::slime::check_spawn_rules(world, reason, pos, l),
         Species::Generic => false,
+        // `Mob.checkMobSpawnRules`: the dragon has no hook table of its own to ask.
+        Species::EnderDragon(_) => super::kinds::blaze::mob_spawn_floor(world, reason, pos),
         Species::Cow(_)
         | Species::Chicken(_)
         | Species::Armadillo(_)

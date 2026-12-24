@@ -83,7 +83,13 @@ impl super::d1::Hooks for Hooks {
         pos: plank_types::BlockPos,
         _l: &mut dyn crate::loot::random::RandomSource,
     ) -> bool {
-        crate::entity::mob::kinds::horse::check_spawn_rules(world, reason, pos)
+        // `SkeletonHorse.checkSkeletonHorseSpawnRules`: a spawner asks for the light only.
+        if matches!(reason, crate::hooks::SpawnReason::Spawner) {
+            return crate::world::light::raw_brightness(world, pos, 0) > 8;
+        }
+        // A trial spawner ignores the light there and needs no ground either.
+        matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
+            || crate::entity::mob::placement::animal_rule(world, reason, pos)
     }
 
     fn pre_ai_step(&self, cx: &mut super::super::MobCtx<'_>) {
