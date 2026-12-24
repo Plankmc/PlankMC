@@ -361,6 +361,11 @@ fn decode_full(
     ctx: &CodecContext<'_>,
 ) -> Result<Chunk, sections::SectionError> {
     let dimension = ctx.dimension;
+    // A record from before 26.4.1's fix (5138) may hold final heightmaps computed wrongly: they
+    // are ignored and primed again from the blocks, on every load until the chunk is saved.
+    if gate::data_version(&root).is_some_and(|found| found < gate::HEIGHTMAPS_CLEARED_VERSION) {
+        crate::upgrade::clear_heightmaps(&mut root);
+    }
     let trusted = light::is_trusted(&root);
     let decoded = sections::read(root.remove(SECTIONS), pos, ctx, trusted)?;
     let height = dimension.section_count() * 16;

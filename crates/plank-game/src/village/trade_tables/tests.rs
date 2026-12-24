@@ -818,7 +818,7 @@ fn mv_b2_trades_26_4() {
 fn jar_listing(
     version: plank_data::GameVersion,
 ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
-    let release = plank_mojang::game_version(version.name()).expect("a listed release");
+    let release = plank_mojang::game_version(version.release_name()).expect("a listed release");
     let loaded = plank_mojang::testing::assets_for(release)
         .expect("official server jar")
         .registry_data()

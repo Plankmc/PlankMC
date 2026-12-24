@@ -1978,7 +1978,7 @@ fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
     let upgraded = temp.path().join("world_v2");
     let reason = Incompatibility::GameVersion(world_copy::GameVersion {
         stored: 5023,
-        supported: 5136,
+        supported: 5141,
     });
     world_copy::copy_world(&old, &upgraded, &reason).unwrap();
 
@@ -2026,7 +2026,7 @@ fn gates_a_26_4_chunk_with_a_pending_retrogen_keeps_its_blocks_chest_and_poi() {
         fs::create_dir_all(region).unwrap();
         fs::create_dir_all(&poi).unwrap();
         plant(region, a.pos, &root);
-        plant(&poi, a.pos, &built_poi(a, 5136));
+        plant(&poi, a.pos, &built_poi(a, 5141));
     });
     assert_eq!(
         left_after_load_and_save(&engine, a),

@@ -516,6 +516,36 @@ mod tests {
     }
 
     #[test]
+    fn the_clients_own_protocol_enters_every_derived_value() {
+        // A mode that serves two releases derives with the protocol each client announced: the
+        // client does the same with its own, so a 26.4 and a 26.4.1 client each get their keys.
+        let derive = |protocol_version| {
+            SessionKeys::derive(
+                &[5; 32],
+                SessionCommonInfo {
+                    protocol_version,
+                    salt: 11,
+                    authentication_requested: true,
+                },
+                PublicPeerInfo {
+                    name: "server".into(),
+                    public_key: [1; 32],
+                },
+                PublicPeerInfo {
+                    name: "Alex".into(),
+                    public_key: [2; 32],
+                },
+            )
+            .expect("derive")
+        };
+        let (old, new) = (derive(778), derive(779));
+        assert_eq!(old.integrity_digest(), derive(778).integrity_digest());
+        assert_ne!(old.integrity_digest(), new.integrity_digest());
+        assert_ne!(old.stream_a_to_b, new.stream_a_to_b);
+        assert_ne!(old.stream_b_to_a, new.stream_b_to_a);
+    }
+
+    #[test]
     fn base32_hex_uses_the_extended_hex_alphabet() {
         assert_eq!(base32_hex(b""), "");
         assert_eq!(base32_hex(b"f"), "CO");

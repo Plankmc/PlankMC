@@ -141,7 +141,7 @@ fn not_installed(version: plank_data::GameVersion) -> String {
     format!(
         "the recipes of {} were read before they were installed: server start-up loads them \
          from the official server jar; tests call plank_mojang::testing::install_recipes()",
-        version.name()
+        version.family()
     )
 }
 

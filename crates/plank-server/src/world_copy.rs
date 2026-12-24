@@ -207,33 +207,38 @@ fn guard_game_version(
 
     let stored = plank_anvil::upgrade::source_version(version.stored);
     let supported = plank_anvil::upgrade::source_version(version.supported);
+    let stored_release = plank_anvil::upgrade::stored_release(version.stored);
     match (stored, supported) {
-        (Some(from), Some(to)) if from == GameVersion::V26_3 && to == GameVersion::V26_4 => {}
+        // Only the 26.4 mode upgrades: a 26.3 world, a 26.4 world or a 26.4.1 pre-release.
+        (Some(_), Some(to))
+            if to == GameVersion::V26_4 && plank_anvil::upgrade::is_upgradable(version.stored) => {}
         (Some(from), Some(to)) if from > to => {
             return Err(anyhow!(
                 "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
                  {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
                  was not modified",
                 config.world.level_name,
-                from.name(),
+                stored_release.unwrap_or("a newer version"),
                 version.stored,
-                to.name()
+                to.release_name()
             ));
         }
         _ => {
             return Err(anyhow!(
                 "refusing to open the world \"{}\": it is stored at DataVersion {}, and this \
-                 server runs DataVersion {}; Plank upgrades only a 26.3 world to 26.4, and the \
-                 world was not modified. Open it once in the vanilla or Paper server of the \
-                 target version first",
+                 server runs DataVersion {}; Plank upgrades only a 26.3 or 26.4 world to 26.4.1, \
+                 and the world was not modified. Open it once in the vanilla or Paper server of \
+                 the target version first",
                 config.world.level_name,
                 version.stored,
                 version.supported
             ));
         }
     }
+    let stored_release = stored_release.unwrap_or("an older version");
+    let target_release = GameVersion::V26_4.release_name();
     warn!(
-        "The world \"{}\" was saved by Minecraft 26.3; this server runs 26.4",
+        "The world \"{}\" was saved by Minecraft {stored_release}; this server runs {target_release}",
         config.world.level_name
     );
     // Count what stays behind before asking: the operator must know it before accepting.
@@ -253,9 +258,9 @@ fn guard_game_version(
     );
     if survey.has_newer() {
         return Err(anyhow!(
-            "refusing to open the world \"{}\": it holds region records newer than 26.3 \
-             that are not 26.4 (chunks {}, entity records {}, POI records {}); Plank upgrades \
-             only a 26.3 world to 26.4, and the world was not modified",
+            "refusing to open the world \"{}\": it holds region records newer than the world's \
+             own version that are not 26.4.1 (chunks {}, entity records {}, POI records {}); \
+             Plank upgrades only a 26.3 or 26.4 world to 26.4.1, and the world was not modified",
             config.world.level_name,
             survey.chunks.newer,
             survey.entity_records.newer,
@@ -276,14 +281,18 @@ fn guard_game_version(
     let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
         WorldCopyPolicy::Yes => true,
         WorldCopyPolicy::No => false,
-        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name, &survey)) {
-            PromptAnswer::Line(answer) if is_yes(&answer) => true,
-            PromptAnswer::Line(_) => false,
-            PromptAnswer::NoInput => return Err(upgrade_stopping(config, true)),
-        },
+        WorldCopyPolicy::Ask => {
+            match prompt.ask(&upgrade_proposal(&copy_name, &survey, stored_release)) {
+                PromptAnswer::Line(answer) if is_yes(&answer) => true,
+                PromptAnswer::Line(_) => false,
+                PromptAnswer::NoInput => {
+                    return Err(upgrade_stopping(config, stored_release, true));
+                }
+            }
+        }
     };
     if !accepted {
-        return Err(upgrade_stopping(config, false));
+        return Err(upgrade_stopping(config, stored_release, false));
     }
     world_copy::copy_world(
         &config.world.dir,
@@ -324,10 +333,15 @@ fn adopt_copy(config: &mut LaunchConfig, target: PathBuf, new_level_name: String
 }
 
 /// The upgrade question the operator answers, naming what stays behind.
-fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> String {
+fn upgrade_proposal(
+    copy_name: &str,
+    survey: &plank_anvil::upgrade::Survey,
+    stored_release: &str,
+) -> String {
     let mut text = format!(
-        "Create a copy named {copy_name}, upgrade it from Minecraft 26.3 to 26.4 and start it? \
-         The original world is left untouched."
+        "Create a copy named {copy_name}, upgrade it from Minecraft {stored_release} to {} and \
+         start it? The original world is left untouched.",
+        plank_data::GameVersion::V26_4.release_name()
     );
     if !survey.is_clean() {
         use std::fmt::Write as _;
@@ -357,11 +371,12 @@ fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> S
 }
 
 /// The error that stops the server when an upgrade is declined.
-fn upgrade_stopping(config: &LaunchConfig, no_input: bool) -> anyhow::Error {
+fn upgrade_stopping(config: &LaunchConfig, stored_release: &str, no_input: bool) -> anyhow::Error {
     let mut text = format!(
-        "stopping the server: the world \"{}\" was saved by Minecraft 26.3 and this server runs \
-         Minecraft 26.4, so it is upgraded only on a copy; the world was not modified",
-        config.world.level_name
+        "stopping the server: the world \"{}\" was saved by Minecraft {stored_release} and this \
+         server runs Minecraft {}, so it is upgraded only on a copy; the world was not modified",
+        config.world.level_name,
+        plank_data::GameVersion::V26_4.release_name()
     );
     if no_input {
         text.push_str(
@@ -912,7 +927,7 @@ mod upgrade_prompt_tests {
             region_files: 1,
             ..Survey::default()
         };
-        let text = upgrade_proposal("world_v2", &clean);
+        let text = upgrade_proposal("world_v2", &clean, "26.3");
         assert!(text.contains("world_v2"), "{text}");
         assert!(!text.contains("stay behind"), "{text}");
         assert!(text.ends_with("[Y/N]"), "{text}");
@@ -931,7 +946,7 @@ mod upgrade_prompt_tests {
             region_files: 2,
             ..Survey::default()
         };
-        let text = upgrade_proposal("world_v2", &mixed);
+        let text = upgrade_proposal("world_v2", &mixed, "26.3");
         assert!(text.contains("chunks 3"), "{text}");
         assert!(text.contains("entity records 1"), "{text}");
         assert!(text.contains("POI records 0"), "{text}");

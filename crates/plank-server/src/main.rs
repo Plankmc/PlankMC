@@ -44,8 +44,8 @@ struct Args {
     /// Override `server-port` (Paper: --port, --server-port or -p).
     #[arg(long, short = 'p', visible_alias = "server-port")]
     port: Option<u16>,
-    /// Override `[world] game-version` from `plank.toml` (26.3 or 26.4).
-    #[arg(long, value_name = "26.3|26.4")]
+    /// Override `[world] game-version` from `plank.toml` (26.3, 26.4 or 26.4.1).
+    #[arg(long, value_name = "26.3|26.4|26.4.1")]
     game_version: Option<plank_data::GameVersion>,
     /// What to do when the world needs a copy before it can run (v1.0: it uses data packs):
     /// `yes` copies it and starts on the copy, `no` stops. Overrides `plank.toml`; without it

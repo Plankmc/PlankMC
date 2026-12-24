@@ -1,10 +1,17 @@
 //! The adjacent-version world upgrade, run only on a numbered copy.
 //!
-//! v1.0 can move a world from 26.3 (data version 5023) to 26.4 (5136). It deliberately does
-//! not reimplement `DataFixerUpper`: it applies only the fixes vanilla registers between the
-//! two versions, in the order they run, and refuses anything else. Every document must carry the
-//! exact source version; a document at another version stops the upgrade instead of being
-//! guessed at.
+//! v1.0 can move a world from 26.3 (data version 5016 to 5023) or from 26.4 (5136, and the
+//! 26.4.1 pre-releases 5137 to 5140) to 26.4.1 (5141). It deliberately does not reimplement
+//! `DataFixerUpper`: it applies only the fixes vanilla registers between the versions, in the
+//! order they run, and refuses anything else. A document must carry a source version this
+//! module knows; a document at another version stops the upgrade instead of being guessed at.
+//!
+//! The one fix registered after 26.4 is 5138: a chunk's stored `WORLD_SURFACE`, `OCEAN_FLOOR`,
+//! `MOTION_BLOCKING` and `MOTION_BLOCKING_NO_LEAVES` heightmaps are dropped, so the chunk
+//! recomputes them when it loads (see [`clear_heightmaps`]). A 26.3 world gets the 26.3 to 26.4
+//! fixes and then that one. The 26.4.1 pre-releases 5137 to 5140 are treated as 26.4 data: the
+//! 5138 fix runs on the records older than it and nothing else changes, because no other data
+//! fix was registered between 26.4 and 26.4.1.
 //!
 //! An upgrade writes a marker file in the copy before it changes anything and removes it
 //! only when every file is done. A start that finds the marker refuses the world, so an
@@ -31,12 +38,43 @@ pub const MARKER: &str = ".plank-upgrade";
 /// opens it, so the upgrader treats it as 26.3 source data.
 pub const OLDEST_26_3: i32 = 5016;
 
+/// The data version of the 26.4 release, the first one that is upgraded in place to 26.4.1.
+pub const FIRST_26_4: i32 = 5136;
+
+/// The last data version before the 26.4.1 release (the newest pre-release).
+pub const LAST_BEFORE_26_4_1: i32 = 5140;
+
+/// The data version of the fix that drops the stored heightmaps of a chunk.
+pub const CLEAR_HEIGHTMAPS: i32 = 5138;
+
 /// The game version whose stored format `data_version` has for a world that can be upgraded:
-/// 5016..=5023 is 26.3, 5136 is 26.4.
+/// 5016..=5023 is 26.3, 5136..=5141 is 26.4 and 26.4.1.
 pub fn source_version(data_version: i32) -> Option<GameVersion> {
     match data_version {
         OLDEST_26_3..=5023 => Some(GameVersion::V26_3),
-        5136 => Some(GameVersion::V26_4),
+        FIRST_26_4..=5141 => Some(GameVersion::V26_4),
+        _ => None,
+    }
+}
+
+/// Whether a stored `data_version` is one the upgrade rewrites: 26.3 (5016..=5023), 26.4
+/// (5136) or a 26.4.1 pre-release (5137..=5140). The release itself (5141) needs nothing.
+pub const fn is_upgradable(data_version: i32) -> bool {
+    matches!(data_version, OLDEST_26_3..=5023 | FIRST_26_4..=LAST_BEFORE_26_4_1)
+}
+
+/// Whether `data_version` is 26.3 data, which also needs the 26.3 to 26.4 fixes.
+const fn is_26_3(data_version: i32) -> bool {
+    matches!(data_version, OLDEST_26_3..=5023)
+}
+
+/// The release a stored `data_version` belongs to, for messages.
+pub fn stored_release(data_version: i32) -> Option<&'static str> {
+    match data_version {
+        OLDEST_26_3..=5023 => Some("26.3"),
+        FIRST_26_4 => Some("26.4"),
+        5137..=LAST_BEFORE_26_4_1 => Some("a 26.4.1 pre-release"),
+        5141 => Some("26.4.1"),
         _ => None,
     }
 }
@@ -58,11 +96,10 @@ impl UpgradeMarker {
     pub fn begin(world: &Path, from: GameVersion, to: GameVersion) -> Result<Self, UpgradeError> {
         let path = world.join(MARKER);
         let text = format!(
-            "Plank world upgrade in progress: {} ({}) -> {} ({}).\n\
+            "Plank world upgrade in progress: {} -> {} ({}).\n\
              This copy is incomplete. Delete it and copy the original again.\n",
-            from.name(),
-            from.data_version(),
-            to.name(),
+            from.family(),
+            to.release_name(),
             to.data_version()
         );
         fs::write(&path, text).map_err(|source| UpgradeError::Io {
@@ -299,8 +336,9 @@ fn survey_region_dir(
                 RecordKind::Poi => &mut survey.poi_records,
             };
             match root.int("DataVersion") {
-                Some(version) if (OLDEST_26_3..=5023).contains(&version) => count.upgradable += 1,
-                Some(5136) => count.upgradable += 1,
+                Some(version) if is_upgradable(version) => count.upgradable += 1,
+                // Already the target: nothing to do.
+                Some(version) if version == to_data_version() => count.upgradable += 1,
                 Some(version) if version < OLDEST_26_3 => count.older += 1,
                 Some(_) => count.newer += 1,
                 None => count.missing_version += 1,
@@ -310,7 +348,14 @@ fn survey_region_dir(
     Ok(())
 }
 
-/// Upgrades `world` in place from `from` to `to`. Only 26.3 -> 26.4 is supported.
+/// The data version the upgrade produces.
+const fn to_data_version() -> i32 {
+    GameVersion::V26_4.data_version()
+}
+
+/// Upgrades `world` in place from `from` to `to`. Only an upgrade to the 26.4 mode (26.4.1)
+/// is supported, from a 26.3 world or from a 26.4 one; every record is converted by its own
+/// stored `DataVersion`, so `from` only says which worlds the caller meant.
 ///
 /// The caller must already be working on a copy. On error the marker stays, so the next
 /// start refuses the copy.
@@ -319,7 +364,7 @@ pub fn upgrade_world(
     from: GameVersion,
     to: GameVersion,
 ) -> Result<UpgradeReport, UpgradeError> {
-    if !(from == GameVersion::V26_3 && to == GameVersion::V26_4) {
+    if !(matches!(from, GameVersion::V26_3 | GameVersion::V26_4) && to == GameVersion::V26_4) {
         return Err(UpgradeError::Unsupported {
             world: world.to_path_buf(),
             from,
@@ -368,7 +413,7 @@ pub fn upgrade_world(
     info!(
         "Upgraded the world copy to Minecraft {}: {} chunks, {} entity records, {} POI \
          records, {} player files, {} saved-data files",
-        to.name(),
+        to.release_name(),
         report.chunks,
         report.entity_records,
         report.poi_records,
@@ -444,12 +489,13 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
             });
         }
     }
+    let from_26_3 = data.int("DataVersion").is_some_and(is_26_3);
     data.insert("DataVersion", GameVersion::V26_4.data_version());
     data.insert("version", 19133);
     data.insert(
         "Version",
         Compound::new()
-            .with("Name", GameVersion::V26_4.name())
+            .with("Name", GameVersion::V26_4.release_name())
             .with("Id", GameVersion::V26_4.data_version())
             .with("Snapshot", false)
             .with("Series", "main"),
@@ -469,7 +515,9 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
     );
     if let Some(player) = data.compound_mut("Player") {
         player.insert("DataVersion", GameVersion::V26_4.data_version());
-        fix_items_tree(player);
+        if from_26_3 {
+            fix_items_tree(player);
+        }
     }
     write_gzip(&path, &root)
 }
@@ -488,8 +536,9 @@ fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), Up
             let Some(mut root) = upgradable_document(report, &file, read)? else {
                 continue;
             };
+            let from_26_3 = root.int("DataVersion").is_some_and(is_26_3);
             root.insert("DataVersion", GameVersion::V26_4.data_version());
-            if file.strip_prefix(&data).is_ok_and(holds_texts) {
+            if from_26_3 && file.strip_prefix(&data).is_ok_and(holds_texts) {
                 fix_items_tree(&mut root);
             }
             write_gzip(&file, &root)?;
@@ -526,8 +575,11 @@ fn upgrade_players(world: &Path, report: &mut UpgradeReport) -> Result<(), Upgra
         let Some(mut root) = upgradable_document(report, &file, read)? else {
             continue;
         };
+        let from_26_3 = root.int("DataVersion").is_some_and(is_26_3);
         root.insert("DataVersion", GameVersion::V26_4.data_version());
-        fix_items_tree(&mut root);
+        if from_26_3 {
+            fix_items_tree(&mut root);
+        }
         write_gzip(&file, &root)?;
         report.player_files += 1;
     }
@@ -677,9 +729,11 @@ fn upgrade_region(
                 continue;
             }
         };
-        match root.int("DataVersion") {
-            // 5016-5023 all have exactly the 26.3 stored format (gate.rs).
-            Some(version) if (OLDEST_26_3..=5023).contains(&version) => {}
+        let stored = root.int("DataVersion");
+        match stored {
+            // 5016-5023 all have exactly the 26.3 stored format (gate.rs); 5136-5140 are
+            // 26.4 data, which only the 5138 heightmap fix reaches.
+            Some(version) if is_upgradable(version) => {}
             Some(version) if version == GameVersion::V26_4.data_version() => continue,
             // A chunk nobody visited since an earlier update: vanilla would run the whole
             // datafixer chain, Plank only knows the adjacent step. Keep it byte for byte
@@ -702,9 +756,21 @@ fn upgrade_region(
                 });
             }
         }
+        let from_26_3 = stored.is_some_and(is_26_3);
         match kind {
-            RecordKind::Chunk => fix_chunk(&mut root, dimension),
-            RecordKind::Entities => fix_items_tree(&mut root),
+            RecordKind::Chunk => {
+                if from_26_3 {
+                    fix_chunk(&mut root, dimension);
+                }
+                if stored.is_some_and(|version| version < CLEAR_HEIGHTMAPS) {
+                    clear_heightmaps(&mut root);
+                }
+            }
+            RecordKind::Entities => {
+                if from_26_3 {
+                    fix_items_tree(&mut root);
+                }
+            }
             RecordKind::Poi => {}
         }
         root.insert("DataVersion", GameVersion::V26_4.data_version());
@@ -757,7 +823,7 @@ fn version_decision(root: &Compound) -> VersionDecision {
     match root.int("DataVersion") {
         // Every 26.3 snapshot format is source data; the fixes are registered from 5023 on,
         // and no fix exists between 5016 and 5023 (gate.rs).
-        Some(version) if (OLDEST_26_3..=5023).contains(&version) => VersionDecision::Upgrade,
+        Some(version) if is_upgradable(version) => VersionDecision::Upgrade,
         Some(version) if version == GameVersion::V26_4.data_version() => VersionDecision::Upgraded,
         Some(version) if version < OLDEST_26_3 => VersionDecision::Carry,
         Some(_) => VersionDecision::Newer,
@@ -770,6 +836,24 @@ fn carry_document(report: &mut UpgradeReport, file: &Path, what: &str) {
     if report.named_records < 20 {
         tracing::warn!("{} {what}; it is carried over unchanged", file.display());
         report.named_records += 1;
+    }
+}
+
+/// The 5138 fix on a chunk root: drops the stored `WORLD_SURFACE`, `OCEAN_FLOOR`,
+/// `MOTION_BLOCKING` and `MOTION_BLOCKING_NO_LEAVES` heightmaps, whatever the chunk's status.
+/// The chunk recomputes them when it loads (`codec::heightmaps` primes every missing one), which
+/// is what cures rain falling in caves and monsters not spawning in chunks saved by older
+/// versions. Other kinds (the `_WG` ones, unknown names) stay.
+pub fn clear_heightmaps(root: &mut Compound) {
+    if let Some(Tag::Compound(heightmaps)) = root.get_mut("Heightmaps") {
+        for kind in [
+            "WORLD_SURFACE",
+            "OCEAN_FLOOR",
+            "MOTION_BLOCKING",
+            "MOTION_BLOCKING_NO_LEAVES",
+        ] {
+            heightmaps.remove(kind);
+        }
     }
 }
 
@@ -1082,13 +1166,13 @@ pub enum UpgradeError {
     /// A region file operation failed.
     #[error(transparent)]
     Region(#[from] RegionError),
-    /// The world is not a 26.3 world to be upgraded to 26.4.
+    /// The world is not a 26.3 or 26.4 world to be upgraded to 26.4.1.
     #[error(
         "the world at {} is stored by Minecraft {} and cannot be upgraded to {}; only a 26.3 \
-         world upgrades to 26.4",
+         or 26.4 world upgrades to 26.4.1",
         world.display(),
-        from.name(),
-        to.name()
+        from.release_name(),
+        to.release_name()
     )]
     Unsupported {
         /// The world folder.
@@ -1181,19 +1265,19 @@ mod tests {
         let report = upgrade_world(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
         assert_eq!(report, UpgradeReport::default());
         let data = read_level(dir.path()).compound("Data").unwrap().clone();
-        assert_eq!(data.int("DataVersion"), Some(5136));
+        assert_eq!(data.int("DataVersion"), Some(5141));
         assert_eq!(
             data.compound("Version").unwrap().string("Name"),
-            Some("26.4")
+            Some("26.4.1")
         );
-        assert_eq!(data.compound("Version").unwrap().int("Id"), Some(5136));
+        assert_eq!(data.compound("Version").unwrap().int("Id"), Some(5141));
         let history: Vec<i32> = data
             .list("version_history")
             .unwrap()
             .iter()
             .map(|tag| tag.to_int().unwrap())
             .collect();
-        assert_eq!(history, [5023, 5136]);
+        assert_eq!(history, [5023, 5141]);
         assert_eq!(interrupted(dir.path()), None);
     }
 
@@ -1448,7 +1532,7 @@ mod tests {
         let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
         assert!(error.is_none());
         let (_, root, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
-        assert_eq!(root.int("DataVersion"), Some(5136));
+        assert_eq!(root.int("DataVersion"), Some(5141));
         assert_eq!(root.string("status"), Some("minecraft:noise_biomes"));
         assert!(!root.contains_key("Status"));
     }
@@ -1620,7 +1704,7 @@ mod keep_tests {
         let versions = files.map(|file| read_root(&file).int("DataVersion"));
         assert_eq!(
             (survey.chunks.upgradable, versions),
-            (2, [Some(5136), Some(5136)]),
+            (2, [Some(5141), Some(5141)]),
             "chunks seen by the survey, versions after the upgrade (flat, with a slash)"
         );
     }
@@ -1642,7 +1726,7 @@ mod keep_tests {
         .unwrap();
         assert_eq!(report.chunks, 1);
         let root = read_root(&file);
-        assert_eq!(root.int("DataVersion"), Some(5136));
+        assert_eq!(root.int("DataVersion"), Some(5141));
         assert_eq!(
             root.compound("BukkitValues").unwrap().string("plugin:key"),
             Some("kept")
@@ -1733,7 +1817,7 @@ mod keep_tests {
         )
         .unwrap();
         assert_eq!(report.chunks, 1);
-        assert_eq!(read_root(&file).int("DataVersion"), Some(5136));
+        assert_eq!(read_root(&file).int("DataVersion"), Some(5141));
     }
 }
 
@@ -1746,7 +1830,7 @@ mod version_tests {
 
     /// The versions the upgrader decides about: one below the 26.3 range, its ends, the
     /// release and the target.
-    const VERSIONS: [i32; 5] = [5015, 5016, 5022, 5023, 5136];
+    const VERSIONS: [i32; 7] = [5015, 5016, 5022, 5023, 5136, 5140, 5141];
 
     fn write_gzip(path: &Path, root: &Compound) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1800,13 +1884,13 @@ mod version_tests {
                     assert_eq!(root.int("DataVersion"), Some(5015));
                     assert_eq!(fs::read(&file).unwrap(), before);
                 }
-                5136 => {
+                5141 => {
                     assert_eq!(report.chunks, 0, "{version}");
-                    assert_eq!(root.int("DataVersion"), Some(5136));
+                    assert_eq!(root.int("DataVersion"), Some(5141));
                 }
                 _ => {
                     assert_eq!(report.chunks, 1, "{version}");
-                    assert_eq!(root.int("DataVersion"), Some(5136), "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5141), "{version}");
                 }
             }
         }
@@ -1881,15 +1965,15 @@ mod version_tests {
             result2.unwrap();
             assert_eq!(
                 read_gzip(&player).int("DataVersion"),
-                Some(5136),
+                Some(5141),
                 "{version}"
             );
             assert_eq!(
                 read_gzip(&saved).int("DataVersion"),
-                Some(5136),
+                Some(5141),
                 "{version}"
             );
-            let expected = usize::from(version != 5136);
+            let expected = usize::from(version != 5141);
             assert_eq!(report.player_files, expected, "{version}");
             assert_eq!(report2.saved_data_files, expected, "{version}");
         }
@@ -2008,7 +2092,7 @@ mod document_tests {
             .iter()
             .map(|path| {
                 let stored = get(&dir.path().join(path));
-                assert_eq!(stored.int("DataVersion"), Some(5136), "{path}");
+                assert_eq!(stored.int("DataVersion"), Some(5141), "{path}");
                 stored.compound("data") != document.compound("data")
             })
             .collect()
@@ -2094,8 +2178,8 @@ mod document_tests {
         for (path, bytes) in kept {
             assert_eq!(fs::read(&path).unwrap(), bytes, "{}", path.display());
         }
-        assert_eq!(get(&good_data).int("DataVersion"), Some(5136));
-        assert_eq!(get(&good_player).int("DataVersion"), Some(5136));
+        assert_eq!(get(&good_data).int("DataVersion"), Some(5141));
+        assert_eq!(get(&good_player).int("DataVersion"), Some(5141));
         assert_eq!(interrupted(root), None);
 
         // A version that really is newer still stops the upgrade.
@@ -2111,5 +2195,226 @@ mod document_tests {
                 ..
             })
         ));
+    }
+}
+
+#[cfg(test)]
+mod heightmap_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+
+    /// A stored `Heightmaps` compound: the four kinds the 5138 fix drops, one that stays and one
+    /// nobody knows.
+    fn heightmaps() -> Compound {
+        let longs = || Tag::LongArray(vec![1; 37]);
+        Compound::new()
+            .with("WORLD_SURFACE", longs())
+            .with("OCEAN_FLOOR", longs())
+            .with("MOTION_BLOCKING", longs())
+            .with("MOTION_BLOCKING_NO_LEAVES", longs())
+            .with("WORLD_SURFACE_WG", longs())
+            .with("PLUGIN_KIND", longs())
+    }
+
+    fn chunk(data_version: i32, status_key: &str) -> Compound {
+        Compound::new()
+            .with("DataVersion", data_version)
+            .with(status_key, "minecraft:full")
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("sections", Tag::List(Vec::new()))
+            .with("Heightmaps", heightmaps())
+    }
+
+    /// Writes the chunk into a fresh world's overworld, upgrades it and reads it back.
+    fn upgraded(root: &Compound, from: GameVersion) -> (Compound, UpgradeReport) {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let raw = plank_nbt::to_file_bytes("", root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", root.int("DataVersion").unwrap())
+                .with("version", 19133i32),
+        );
+        fs::write(
+            dir.path().join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let report = upgrade_world(dir.path(), from, GameVersion::V26_4).unwrap();
+        let mut region = RegionFile::open(&file, OpenMode::ReadOnly)
+            .unwrap()
+            .unwrap();
+        let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        (plank_nbt::from_file_prefix(&bytes).unwrap().1, report)
+    }
+
+    fn kinds(root: &Compound) -> Vec<String> {
+        root.compound("Heightmaps").map_or_else(Vec::new, |maps| {
+            maps.iter().map(|(key, _)| key.to_owned()).collect()
+        })
+    }
+
+    #[test]
+    fn the_fix_drops_the_four_stored_heightmaps_and_nothing_else() {
+        let mut root = chunk(5136, "status");
+        clear_heightmaps(&mut root);
+        assert_eq!(kinds(&root), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+        // A chunk without heightmaps, or with a wrong tag, is left as it is.
+        let mut bare = Compound::new().with("status", "minecraft:empty");
+        clear_heightmaps(&mut bare);
+        assert_eq!(bare, Compound::new().with("status", "minecraft:empty"));
+        let mut odd = Compound::new().with("Heightmaps", 1i32);
+        clear_heightmaps(&mut odd);
+        assert_eq!(odd.int("Heightmaps"), Some(1));
+    }
+
+    #[test]
+    fn a_26_4_chunk_loses_its_heightmaps_and_changes_nothing_else() {
+        let before = chunk(5136, "status");
+        let (after, report) = upgraded(&before, GameVersion::V26_4);
+        assert_eq!(report.chunks, 1);
+        assert_eq!(after.int("DataVersion"), Some(5141));
+        assert_eq!(kinds(&after), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+        // No 26.3 fix ran: the keys, the status and the sections are as they were.
+        let mut expected = before.clone();
+        clear_heightmaps(&mut expected);
+        expected.insert("DataVersion", 5141i32);
+        assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn a_26_3_chunk_gets_the_26_3_fixes_and_then_the_heightmap_fix() {
+        let (after, report) = upgraded(&chunk(5023, "Status"), GameVersion::V26_3);
+        assert_eq!(report.chunks, 1);
+        assert_eq!(after.int("DataVersion"), Some(5141));
+        // The 5116 rename ran, and the heightmaps are gone so the chunk recomputes them.
+        assert_eq!(after.string("status"), Some("minecraft:noise_biomes"));
+        assert!(!after.contains_key("Status"));
+        assert_eq!(kinds(&after), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+    }
+
+    #[test]
+    fn a_chunk_saved_after_the_fix_keeps_its_heightmaps() {
+        // 5138 is the first version that already ran the fix; 5141 is the release.
+        for version in [5138, 5139, 5140] {
+            let (after, report) = upgraded(&chunk(version, "status"), GameVersion::V26_4);
+            assert_eq!(report.chunks, 1, "{version}");
+            assert_eq!(after.int("DataVersion"), Some(5141), "{version}");
+            assert_eq!(kinds(&after).len(), 6, "{version}");
+        }
+        let (current, report) = upgraded(&chunk(5141, "status"), GameVersion::V26_4);
+        assert_eq!(report.chunks, 0);
+        assert_eq!(kinds(&current).len(), 6);
+        // Before it, the pre-releases are treated as 26.4 data and the fix runs.
+        let (early, _) = upgraded(&chunk(5137, "status"), GameVersion::V26_4);
+        assert_eq!(kinds(&early), ["WORLD_SURFACE_WG", "PLUGIN_KIND"]);
+    }
+
+    #[test]
+    fn the_source_versions_are_the_ones_the_upgrade_reads() {
+        for (version, upgradable, release) in [
+            (5015, false, None),
+            (5016, true, Some("26.3")),
+            (5023, true, Some("26.3")),
+            (5024, false, None),
+            (5135, false, None),
+            (5136, true, Some("26.4")),
+            (5137, true, Some("a 26.4.1 pre-release")),
+            (5140, true, Some("a 26.4.1 pre-release")),
+            (5141, false, Some("26.4.1")),
+            (5142, false, None),
+        ] {
+            assert_eq!(is_upgradable(version), upgradable, "{version}");
+            assert_eq!(stored_release(version), release, "{version}");
+        }
+        assert_eq!(source_version(5136), Some(GameVersion::V26_4));
+        assert_eq!(source_version(5141), Some(GameVersion::V26_4));
+        assert_eq!(source_version(5142), None);
+    }
+
+    #[test]
+    fn a_world_newer_than_26_4_1_stops_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let level = Compound::new().with("Data", Compound::new().with("DataVersion", 5142i32));
+        fs::write(
+            dir.path().join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let error = upgrade_world(dir.path(), GameVersion::V26_4, GameVersion::V26_4).unwrap_err();
+        assert!(matches!(
+            error,
+            UpgradeError::StoredVersion {
+                found: Some(5142),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_26_4_level_file_is_stamped_without_touching_its_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let player = Compound::new().with(
+            "Inventory",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:leather_boots").with(
+                    "components",
+                    Compound::new().with("minecraft:equippable", Compound::new()),
+                ),
+            )]),
+        );
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", 5136i32)
+                .with("version", 19133i32)
+                .with("version_history", Tag::List(vec![Tag::Int(5136)]))
+                .with("Player", player.clone()),
+        );
+        fs::write(
+            dir.path().join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        upgrade_world(dir.path(), GameVersion::V26_4, GameVersion::V26_4).unwrap();
+        let data = nbt_file::read_gzip_nbt(&dir.path().join("level.dat"))
+            .unwrap()
+            .unwrap()
+            .compound("Data")
+            .unwrap()
+            .clone();
+        assert_eq!(data.int("DataVersion"), Some(5141));
+        assert_eq!(
+            data.compound("Version").unwrap().string("Name"),
+            Some("26.4.1")
+        );
+        let history: Vec<i32> = data
+            .list("version_history")
+            .unwrap()
+            .iter()
+            .map(|tag| tag.to_int().unwrap())
+            .collect();
+        assert_eq!(history, [5136, 5141]);
+        // The 26.3 item defaults are not added to 26.4 data.
+        let stored = data.compound("Player").unwrap();
+        assert_eq!(stored.int("DataVersion"), Some(5141));
+        assert_eq!(stored.get("Inventory"), player.get("Inventory"));
+        assert_eq!(interrupted(dir.path()), None);
     }
 }

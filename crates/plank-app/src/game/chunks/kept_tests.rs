@@ -496,7 +496,7 @@ fn upgraded_chunk_26_4(pos: ChunkPos) -> Compound {
     if let Some(record) = root.remove("below_zero_retrogen") {
         root.insert("retrogen", record);
     }
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     if let Some(Tag::List(sections)) = root.get_mut("sections")
         && let Some(Tag::Compound(section)) = sections
             .iter_mut()
@@ -570,7 +570,7 @@ fn a_full_chunk_with_64_cell_biomes_survives_autosave_and_stop() {
 /// The POI record of that chunk, at the 26.4 data version.
 fn upgraded_poi_26_4(pos: ChunkPos) -> Compound {
     let mut root = upgraded_poi(pos);
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     root
 }
 
@@ -1119,6 +1119,93 @@ fn a_26_4_retrogen_runs_the_biomes_step_and_saves_full() {
     assert!(!section.contains_key("noise_biomes"));
     let biomes = section.compound("biomes").unwrap();
     assert_eq!(biomes.long_array("data").map(<[_]>::len), Some(64));
+}
+
+/// Runs a stored 26.4 record that owes its biomes step through the chunk manager, as the app
+/// does after the 26.3 upgrade, and returns the finished chunk's final heightmaps (the chunk is
+/// all air, so every column of every final kind must be 0 once they are computed again).
+fn finished_final_heightmaps(record: &Compound) -> Vec<(plank_world::HeightmapKind, Vec<u16>)> {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let pos = ChunkPos::new(0, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let opened = open(&dir);
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, record).unwrap();
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, pos, now);
+    run_until_with_generator(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        |chunks, _| chunks.holders.values().all(ChunkHolder::is_ready),
+    );
+    let chunk = chunks.get(pos).unwrap();
+    assert!(chunk.carried().root().get("retrogen").is_none());
+    let maps = plank_world::HeightmapKind::FINAL
+        .iter()
+        .map(|kind| {
+            let map = chunk.heightmaps().get(*kind).expect("a final heightmap");
+            (
+                *kind,
+                (0..256)
+                    .map(|i| u16::try_from(map.get(i)).unwrap())
+                    .collect(),
+            )
+        })
+        .collect();
+    storage.shutdown();
+    maps
+}
+
+/// The 26.3 conversion turns a full chunk into `noise_biomes` plus a retrogen record that the
+/// app finishes. Whatever heightmaps the record holds (none, which is what the upgrade leaves,
+/// or deliberately wrong ones in a record stamped 5136), the finished chunk has all four final
+/// heightmaps equal to freshly computed ones.
+#[test]
+fn a_converted_chunk_finishes_with_freshly_computed_heightmaps() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pos = ChunkPos::new(0, 0);
+    let wrong = |root: &mut Compound| {
+        let mut maps = Compound::new();
+        for name in [
+            "WORLD_SURFACE",
+            "OCEAN_FLOOR",
+            "MOTION_BLOCKING",
+            "MOTION_BLOCKING_NO_LEAVES",
+        ] {
+            maps.insert(name, Tag::LongArray(vec![-1; 37]));
+        }
+        root.insert("Heightmaps", maps);
+    };
+    // The upgrade's own output: wrong maps cleared, stamped 5141.
+    let mut converted = retrogen_ready_chunk(pos);
+    wrong(&mut converted);
+    plank_anvil::upgrade::clear_heightmaps(&mut converted);
+    converted.insert("DataVersion", 5141i32);
+    // A record without the compound at all.
+    let mut bare = retrogen_ready_chunk(pos);
+    bare.remove("Heightmaps");
+    bare.insert("DataVersion", 5141i32);
+    // A lazily upgraded 26.4 record that still holds wrong maps.
+    let mut lazy = retrogen_ready_chunk(pos);
+    wrong(&mut lazy);
+    lazy.insert("DataVersion", 5136i32);
+    for (name, record) in [("converted", converted), ("bare", bare), ("lazy", lazy)] {
+        for (kind, columns) in finished_final_heightmaps(&record) {
+            assert!(
+                columns.iter().all(|&value| value == 0),
+                "{name} {kind:?}: {columns:?}"
+            );
+        }
+    }
 }
 
 /// The same chunk beside a generator that cannot run the step: it waits, autosaves and the

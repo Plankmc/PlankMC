@@ -10,7 +10,7 @@
 //
 // Every chunk, entity chunk, POI chunk, player, level and saved-data record goes through the
 // same DataFixTypes and the same chunk context the server uses (`__context` with the
-// dimension), from its stored DataVersion to 5136. Saved-data files the official fixer has no
+// dimension), from its stored DataVersion to 5141. Saved-data files the official fixer has no
 // type for (paper:*, plank:*, ...) are copied unchanged, as the server leaves them alone.
 
 import java.io.DataInputStream;
@@ -37,7 +37,7 @@ import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 
 public class WorldUpgradeProbe {
-  static final int TARGET = 5136;
+  static final int TARGET = 5141;
   static DataFixer FIXER;
 
   public static void main(String[] args) throws Exception {

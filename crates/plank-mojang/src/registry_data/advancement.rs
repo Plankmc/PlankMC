@@ -915,7 +915,7 @@ mod tests {
     #[test]
     fn the_loader_reads_the_advancements_from_the_jar() {
         for version in plank_data::game_version::ALL {
-            let release = crate::version::game_version(version.name()).unwrap();
+            let release = crate::version::game_version(version.release_name()).unwrap();
             let loaded = crate::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()

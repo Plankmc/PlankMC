@@ -147,7 +147,7 @@ impl StatusProvider for Frontend {
     fn status(&self) -> ServerStatus {
         let players = self.online_players();
         ServerStatus {
-            version_name: self.settings.game_version.name().to_owned(),
+            version_name: self.settings.game_version.release_name().to_owned(),
             protocol: self.settings.game_version.protocol(),
             max_players: i32::try_from(self.settings.max_players).unwrap_or(i32::MAX),
             online_players: i32::try_from(players.len()).unwrap_or(i32::MAX),

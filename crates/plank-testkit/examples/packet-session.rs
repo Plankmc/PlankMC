@@ -444,7 +444,7 @@ mod session {
                     "--port",
                     &port.to_string(),
                     "--game-version",
-                    version.name(),
+                    version.family(),
                 ])
                 .stdin(Stdio::piped())
                 .stdout(output.try_clone()?)

@@ -504,11 +504,11 @@ fn session_packet<P: plank_protocol::Packet + plank_protocol::Encode>(
     version: plank_data::GameVersion,
     packet: &P,
 ) -> Vec<u8> {
-    let id = plank_protocol::version_ids::table(version.name(), "play", "serverbound")
+    let id = plank_protocol::version_ids::table(version.family(), "play", "serverbound")
         .unwrap()
         .id_of(
             plank_protocol::version_ids::table(
-                plank_data::GameVersion::V26_4.name(),
+                plank_data::GameVersion::V26_4.family(),
                 "play",
                 "serverbound",
             )
