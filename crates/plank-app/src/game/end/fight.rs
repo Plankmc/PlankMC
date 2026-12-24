@@ -44,6 +44,7 @@ use plank_game::world::{BlockWorld, EndFightEvent};
 use plank_ports::{DragonRespawnStage, EndFightState, LevelId};
 use plank_types::{BlockPos, Vec3};
 use plank_world::HeightmapKind;
+use tracing::warn;
 use uuid::Uuid;
 
 use super::{
@@ -287,7 +288,10 @@ impl ServerState {
 
     /// Loads or generates the chunks `setDragonKilled` reads and writes, as the official
     /// block calls do: around the podium (and a stored exit portal elsewhere) and around the
-    /// next gateway.
+    /// next gateway. The death is recorded whatever happens; a chunk that cannot be made
+    /// ready (its owed biomes step cannot run, or the generation workers are gone) misses
+    /// what is placed there, and one that is not saved (its stored record is refused or
+    /// unreadable) loses it at the next load. Both are logged.
     fn load_for_dragon_death(&mut self, state: &EndFightState) {
         let podium = BlockPos::new(0, 0, 0);
         let gateway = state.gateways.last().map(|&gateway| {
@@ -297,7 +301,7 @@ impl ServerState {
         let storage = std::sync::Arc::clone(&self.storage);
         let generator = std::sync::Arc::clone(&self.world.generator);
         let now = self.tick_count;
-        let mut world = self.level_blocks();
+        let mut chunks = Vec::new();
         for centre in [Some(podium), state.exit_portal_location, gateway]
             .into_iter()
             .flatten()
@@ -305,9 +309,26 @@ impl ServerState {
             // The podium reaches 4 blocks around its centre, the gateway 1.
             for dx in [-4, 4] {
                 for dz in [-4, 4] {
-                    let chunk = BlockPos::new(centre.x + dx, centre.y, centre.z + dz).chunk();
-                    world.ensure_chunk(chunk, &*storage, &*generator, now);
+                    chunks.push(BlockPos::new(centre.x + dx, centre.y, centre.z + dz).chunk());
                 }
+            }
+        }
+        chunks.sort_unstable_by_key(|chunk| (chunk.x, chunk.z));
+        chunks.dedup();
+        for chunk in chunks {
+            let ready = self
+                .level_blocks()
+                .ensure_chunk(chunk, &*storage, &*generator, now);
+            if !ready {
+                warn!(
+                    "Dragon fight: chunk [{}, {}] could not be loaded; what the dragon's death places there is missing",
+                    chunk.x, chunk.z
+                );
+            } else if !self.world.chunks.is_persistent(chunk) {
+                warn!(
+                    "Dragon fight: chunk [{}, {}] is not saved; what the dragon's death places there is lost at its next load",
+                    chunk.x, chunk.z
+                );
             }
         }
     }

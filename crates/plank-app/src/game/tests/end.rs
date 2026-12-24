@@ -9,7 +9,7 @@ use plank_game::entity::mob::kinds::ender_dragon::record;
 use plank_game::world::BlockWorld;
 use plank_game::world::EndFightEvent;
 use plank_game::world::features::{FeaturePlacer, FeatureRandom};
-use plank_ports::{DragonRespawnStage, EndFightState, LevelData, LevelId};
+use plank_ports::{ChunkKey, DragonRespawnStage, EndFightState, LevelData, LevelId};
 use plank_types::Vec3;
 use plank_world::{BlockEntity, LocalPos};
 use uuid::Uuid;
@@ -1419,5 +1419,60 @@ fn m11c2_or2_fight_matches_the_oracle() {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// `/kill` of the dragon tells the fight inside the command, before any tick
+/// (`EnderDragon.kill`).
+#[test]
+fn a_killed_dragon_is_recorded_by_the_command_itself() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run_until_scanned(&mut state, &storage, &rx);
+    dragon(&mut state).expect("the fight started its dragon");
+    state.handle(
+        Inbound::Console {
+            line: "execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]".into(),
+        },
+        frozen_now(),
+    );
+    assert!(fight(&state).dragon_killed);
+}
+
+/// A chunk of the death's blocks whose stored record is unreadable is named in the log.
+#[test]
+fn a_death_names_the_chunk_that_will_not_be_saved() {
+    let uuid = 0x1234_u128;
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_uuid: Some(Uuid::from_u128(uuid)),
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: expected_gateways(5),
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_chunk(
+        ChunkKey::new(LevelId::END, ChunkPos::new(0, 0)),
+        plank_ports::ChunkLoadResult::Corrupt {
+            reason: "test".into(),
+        },
+    );
+    run_frozen(&mut state, &storage, &rx, 1);
+    let logs = super::commands_players::with_logs(|| {
+        state.in_level(LevelId::END, true, |state| {
+            state
+                .block_changes
+                .context
+                .end_fight_events
+                .push(EndFightEvent::DragonKilled { id: 7, uuid });
+            state.apply_dragon_kills();
+        });
+    });
+    assert!(fight(&state).dragon_killed);
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("chunk [0, 0] is not saved")),
+        "{logs:?}"
     );
 }
