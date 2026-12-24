@@ -331,6 +331,9 @@ const NIGHTS: u32 = 150;
 
 async fn siege_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
+    // Nine villagers and up to twenty zombies move at different times and never fall quiet
+    // together; the scene only counts spawns.
+    lab.s.set_movement_quiet(true);
     // Day 96, so that the clock set below only ever moves within one day.
     lab.cmd("time set 2305000").await?;
     for (i, x) in [-32, 0, 32].into_iter().enumerate() {

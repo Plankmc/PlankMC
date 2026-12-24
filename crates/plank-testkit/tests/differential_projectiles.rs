@@ -3196,6 +3196,7 @@ async fn random_throw(
     item: &str,
     speed: f64,
     hit_tick: u32,
+    after_hit: u32,
     mode: &'static str,
 ) -> Result<Report> {
     let mut s = start(
@@ -3220,7 +3221,8 @@ async fn random_throw(
     s.wait(Duration::from_millis(500)).await?;
     use_main(&mut s, &format!("throw {name}"), "Alpha", -90.0, 0.0, None).await?;
     let summoned = s.labels().spawn_count();
-    s.steps(&format!("{name} flight"), hit_tick + 3).await?;
+    s.steps(&format!("{name} flight"), hit_tick + after_hit)
+        .await?;
     s.wait(Duration::from_millis(500)).await?;
     finish(s, &move |line: &str| {
         // The orbs a creative player collects come at random times: their `set_experience`
@@ -3233,7 +3235,7 @@ async fn random_throw(
 }
 
 fn egg(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
-    Box::pin(random_throw(server, "egg", "egg 3", 1.5, 3, "survival"))
+    Box::pin(random_throw(server, "egg", "egg 3", 1.5, 3, 3, "survival"))
 }
 
 /// A thrown egg (its chicks are random and left out; see the module documentation).
@@ -3250,6 +3252,8 @@ fn bottle(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 
         "experience_bottle 3",
         0.7 * 20.0_f64.to_radians().cos(),
         4,
+        // Long enough for the drawn orbs of every throw to reach the thrower.
+        10,
         "creative",
     ))
 }
