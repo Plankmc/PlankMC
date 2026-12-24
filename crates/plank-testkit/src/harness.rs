@@ -313,18 +313,24 @@ pub fn start_plank_with(
 /// from [`launch_config_with`] with the remote console enabled. The configuration's world and
 /// admin folders should be `world`'s.
 pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<PlankUnderTest> {
+    // Asked before the launch writes one.
+    let new_world = !config.world.dir.join("level.dat").exists();
     let server = launch(config)?;
-    spawn_new_players_at_the_world_spawn(&server);
+    if new_world {
+        spawn_new_players_at_the_world_spawn(&server);
+    }
     Ok(PlankUnderTest {
         server: Some(server),
         world: Some(world),
     })
 }
 
-/// The set-up rule of every Plank under test: `respawn_radius 0`, so a new player starts in
-/// the world spawn's column and not somewhere in the square around it, as the comparisons'
-/// movements and views need. The line is queued before any client can connect. A suite
-/// about the first position sets its own radius afterwards.
+/// The set-up rule of a Plank under test on a new world: `respawn_radius 0`, so a new player
+/// starts in the world spawn's column and not somewhere in the square around it, as the
+/// comparisons' movements and views need. The line is queued before any client can connect.
+/// A world that has a `level.dat` keeps its stored rules (a world another server made, or a
+/// restart): a suite that needs the centre there sets the rule itself. A suite about the
+/// first position sets its own radius afterwards.
 fn spawn_new_players_at_the_world_spawn(server: &plank_server::RunningServer) {
     server
         .server()
