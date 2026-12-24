@@ -2396,9 +2396,19 @@ mod tests {
         let mut buffer = [0u8; 64];
         let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
             .await
-            .expect("the trickled status connection stayed open past its deadline")
-            .expect("read");
-        assert_eq!(read, 0, "the trickled status exchange was answered");
+            .expect("the trickled status connection stayed open past its deadline");
+        // The client was still writing when the server closed, so the close may reach it as
+        // an end of stream or as an aborted connection (Windows).
+        match read {
+            Ok(read) => assert_eq!(read, 0, "the trickled status exchange was answered"),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+                ),
+                "not a closed connection: {error}"
+            ),
+        }
         server.stop();
     }
 

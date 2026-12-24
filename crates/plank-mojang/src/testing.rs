@@ -61,10 +61,9 @@ const LOCK_FILE: &str = ".fetch.lock";
 
 /// Runs `f` while this process holds the cache's lock file in `dir`.
 ///
-/// A cold cache has every parallel test process downloading the same 62 MB jar, sharing the
-/// link; the download has a 30 s budget for the whole response, so under that load it times
-/// out while a single download finishes. The lock is advisory (the file is never written)
-/// and released when the holder finishes or exits.
+/// Without it a cold cache has every parallel test process downloading the same 62 MB jar,
+/// sharing the link. The lock is advisory (the file is never written) and released when
+/// the holder finishes or exits.
 pub(crate) fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Result<T> {
     use std::fs::OpenOptions;
 

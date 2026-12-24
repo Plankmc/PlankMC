@@ -123,7 +123,7 @@ fn main() -> Result<ExitCode> {
     let server = match launch_cancellable(config, cancel) {
         Ok(Some(server)) => server,
         Ok(None) => {
-            info!("Stopped during pregeneration");
+            info!("Stopped while starting");
             return Ok(ExitCode::SUCCESS);
         }
         // The official server returns from `main` (a normal exit) when the EULA is not

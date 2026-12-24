@@ -762,7 +762,7 @@ fn cache_dir(config: &LaunchConfig) -> PathBuf {
 /// empty cache).
 #[cfg(test)]
 fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
-    let assets = load_jar_and_registries(config, download)?;
+    let assets = load_jar_and_registries(config, download, &AtomicBool::new(false))?;
     load_templates(&assets)
 }
 
@@ -770,12 +770,17 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
 /// synchronized registry data (both releases in the older mode). Returns the running
 /// release's assets for the template conversion ([`load_templates`]), which the
 /// fresh-start ring prefetch overlaps: building its biome source reads the installed
-/// registries, so the prefetch starts only after this phase.
-fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plank_mojang::Assets> {
+/// registries, so the prefetch starts only after this phase. A download stops when `cancel`
+/// is set, with an error [`plank_mojang::cache::cancelled`] knows.
+fn load_jar_and_registries(
+    config: &LaunchConfig,
+    download: bool,
+    cancel: &AtomicBool,
+) -> Result<plank_mojang::Assets> {
     let cache = cache_dir(config);
     let jar = |release: &'static plank_mojang::GameVersion| -> Result<plank_mojang::Assets> {
         let assets = if download {
-            plank_mojang::Assets::ensure(release, &cache)
+            plank_mojang::Assets::ensure_cancellable(release, &cache, cancel)
         } else {
             plank_mojang::Assets::cached(release, &cache)
         };
@@ -1026,9 +1031,10 @@ fn app_ports(
 /// Starts a server like [`launch`], but stops early when `cancel` is set (Ctrl-C or `stop`
 /// while starting).
 ///
-/// Returns `Ok(None)` when `cancel` was set before the network bound (normally during
-/// pregeneration): the chunks already submitted are written, storage is shut down cleanly
-/// and the world's lock is released before this returns. Pregeneration never resumes on a
+/// Returns `Ok(None)` when `cancel` was set before the network bound (during the download of
+/// the server jar, which then keeps no file and opens no world, or normally during
+/// pregeneration: the chunks already submitted are written, storage is shut down cleanly
+/// and the world's lock is released before this returns). Pregeneration never resumes on a
 /// later start (R83).
 ///
 /// Any reason to refuse the world (held lock, refused or unreadable `level.dat`, orphaned
@@ -1089,7 +1095,10 @@ pub fn launch_cancellable(
     }
 
     let inbox = GameInbox::new();
-    let assets = load_jar_and_registries(&config, true)?;
+    let assets = match load_jar_and_registries(&config, true, &cancel) {
+        Err(e) if plank_mojang::cache::cancelled(&e) => return Ok(None),
+        loaded => loaded?,
+    };
     // The ring positions of a world this start creates are known already now (their
     // seed, settings and biome source are in the configuration, and the registries
     // the biome source reads were installed above): starting them here lets the

@@ -66,21 +66,24 @@ fn game_version(args: &[&str]) -> plank_data::GameVersion {
         .unwrap_or_default()
 }
 
-/// Copies the test host's verified official server jar for `version` into the server
-/// folder's `cache/`, where the binary looks for it.
+/// Copies the test host's verified official server jars a server of `version` reads into the
+/// server folder's `cache/`, where the binary looks for them: its own release's and the
+/// canonical release's, which the 26.3 mode reads too.
 fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
     let cache = plank_mojang::testing::cache_dir();
-    let version = plank_mojang::version::game_version(version.release_name()).unwrap();
-    plank_mojang::cache::Assets::ensure(version, &cache).expect("official server jar");
     let target = into.join("cache");
     fs::create_dir_all(&target).unwrap();
-    for name in [
-        format!("mojang_{}.jar", version.id),
-        format!("mojang_{}.server.jar", version.id),
-    ] {
-        // The outer jar is not needed when the inner one is right, so it may be absent.
-        if cache.join(&name).exists() {
-            fs::copy(cache.join(&name), target.join(&name)).unwrap();
+    for release in [version, plank_data::translation::canonical_version()] {
+        let release = plank_mojang::version::game_version(release.release_name()).unwrap();
+        plank_mojang::cache::Assets::ensure(release, &cache).expect("official server jar");
+        for name in [
+            format!("mojang_{}.jar", release.id),
+            format!("mojang_{}.server.jar", release.id),
+        ] {
+            // The outer jar is not needed when the inner one is right, so it may be absent.
+            if cache.join(&name).exists() {
+                fs::copy(cache.join(&name), target.join(&name)).unwrap();
+            }
         }
     }
 }
@@ -94,9 +97,9 @@ fn run(dir: &Path, args: &[&str], stop: bool) -> Output {
 /// [`run`] with the child's working directory set: `dir` is passed to `--dir` as given, so a
 /// relative one resolves against `cwd` exactly as it does for a real start.
 fn run_from(cwd: &Path, dir: &Path, args: &[&str], stop: bool) -> Output {
-    // The binary caches the official server jar next to the server (`cache/`) and downloads
-    // it when missing (with a 30 s budget that a loaded host blows). Give it the test host's
-    // verified copy instead of one download per test.
+    // The binary caches the official server jars next to the server (`cache/`) and downloads
+    // what is missing, which a waiting `stop` line cancels. Give it the test host's verified
+    // copies.
     let server = if dir.is_absolute() {
         dir.to_path_buf()
     } else {

@@ -111,11 +111,16 @@ impl UpgradeMarker {
             to.release_name(),
             to.data_version()
         );
-        fs::write(&path, text).map_err(|source| UpgradeError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        sync_file(&path)?;
+        // Written and flushed through one handle: Windows refuses to flush a read-only one.
+        fs::File::create(&path)
+            .and_then(|mut file| {
+                io::Write::write_all(&mut file, text.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(|source| UpgradeError::Io {
+                path: path.clone(),
+                source,
+            })?;
         sync_dir(world)?;
         Ok(Self {
             path,
@@ -1303,15 +1308,6 @@ fn write_gzip(path: &Path, root: &Compound) -> Result<(), UpgradeError> {
         path: path.to_path_buf(),
         source,
     })
-}
-
-fn sync_file(path: &Path) -> Result<(), UpgradeError> {
-    fs::File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|source| UpgradeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
 }
 
 fn sync_dir(path: &Path) -> Result<(), UpgradeError> {
