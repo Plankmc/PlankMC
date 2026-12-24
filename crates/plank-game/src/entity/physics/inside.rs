@@ -716,7 +716,10 @@ pub fn hurt_stored(
         world.context_ref().entities.get(id).map(|e| &e.kind),
         Some(EntityKind::Vehicle(_))
     ) {
-        return crate::entity::vehicle::tick::hurt(world, id, source, amount, false);
+        // `source.getEntity()` is a player with `instabuild`: a creative player's arrow too.
+        let creative =
+            crate::entity::static_entity::is_creative_player(world.as_dyn(), source.causing);
+        return crate::entity::vehicle::tick::hurt(world, id, source, amount, creative);
     }
     // Items have their own damage rules (IT: damage_resistant tags, spilling containers).
     if matches!(

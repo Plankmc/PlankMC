@@ -17,10 +17,9 @@ use plank_types::{BlockPos, GameMode, Vec3};
 use crate::blocks::families::state::{self, with_int};
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::location::facts_from_world;
-use crate::entity::projectile::ProjectileKind;
+use crate::entity::EntityRef;
 use crate::entity::projectile::hit::single_entity_hit;
-use crate::entity::static_entity::StaticKind;
-use crate::entity::{EntityKind, EntityRef};
+use crate::entity::projectile::is_pickable_record;
 use crate::interaction::clip;
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::loot::eval::EntityRoll;
@@ -397,27 +396,7 @@ fn brush_pickable(world: &dyn BlockWorld, entity: EntityRef) -> bool {
             if store.is_part(id) {
                 return true;
             }
-            store.get(id).is_some_and(|record| {
-                record.base.is_alive()
-                    && match &record.kind {
-                        EntityKind::Mob(_)
-                        | EntityKind::PrimedTnt(_)
-                        | EntityKind::FallingBlock(_)
-                        | EntityKind::Vehicle(_) => true,
-                        EntityKind::Static(stored) => match stored.kind() {
-                            Some(StaticKind::ArmorStand) => {
-                                !crate::entity::static_entity::armor_stand::is_marker(&stored.raw)
-                            }
-                            Some(_) => true,
-                            None => false,
-                        },
-                        EntityKind::Projectile(projectile) => {
-                            projectile.kind.is_redirectable()
-                                || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_))
-                        }
-                        _ => false,
-                    }
-            })
+            store.get(id).is_some_and(is_pickable_record)
         }
     }
 }

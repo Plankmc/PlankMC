@@ -26,12 +26,14 @@ use crate::enchant::effects::{PostAttackEffect, PostAttackTarget};
 use crate::enchant::location::facts_from_world;
 use crate::enchant::{EQUIPMENT_ORDER, modify_damage_with};
 use crate::entity::players::PlayerChange;
+use crate::entity::static_entity::armor_stand;
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::{Decision, EntityCombust};
 use crate::inventory::durability::hurt_and_break;
 use crate::living::damage::DamageSource;
 use crate::living::knockback::apply_knockback;
 use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
 
 /// `Mob.doHurtTarget(target)`: whether the hit went through.
 pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
@@ -208,11 +210,42 @@ pub(crate) fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, 
             );
         }
         EntityRef::Stored(id) => {
+            if knock_back_stand(&mut *cx.world, id, strength, x, z) {
+                return;
+            }
             living::with_living(&mut *cx.world, id, |state, ctx| {
                 apply_knockback(state, ctx, strength, x, z);
             });
         }
     }
+}
+
+/// An armor stand is a living entity without a living state in the port: its knockback,
+/// with its own resistance, on the record. Whether `id` is a stand.
+fn knock_back_stand(world: &mut dyn BlockWorld, id: i32, strength: f64, x: f64, z: f64) -> bool {
+    let context = world.context();
+    let Some(entity) = context.entities.get_mut(id) else {
+        return false;
+    };
+    if !armor_stand::is_armor_stand(entity) {
+        return false;
+    }
+    let resistance = armor_stand::resistance(entity, names::KNOCKBACK_RESISTANCE);
+    let motion = entity.base.motion;
+    let pushed = crate::living::knockback::knockback(
+        motion,
+        entity.base.on_ground,
+        strength,
+        x,
+        z,
+        resistance,
+        &mut context.entity_random,
+    );
+    if pushed != motion {
+        entity.base.motion = pushed;
+        entity.base.sync_velocity = true;
+    }
+    true
 }
 
 /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`: the weapon's effects enchanted by

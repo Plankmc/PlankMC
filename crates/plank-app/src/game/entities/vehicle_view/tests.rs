@@ -53,11 +53,35 @@ fn m11d_seam_vehicle_hurt_syncs_the_metadata() {
             (10, EntityDataValue::Float(10.0)),
         ]
     );
-    // The vehicle's tick then decays them, but without a new hit nothing is dirty again.
+    // The vehicle's tick then decays them, and every change goes out (measured,
+    // `differential_projectile_targets`).
     recorder.0.lock().unwrap().clear();
     for _ in 0..3 {
         state.tick(Instant::now());
     }
+    let decayed: Vec<_> = [9_u8, 8, 7]
+        .into_iter()
+        .flat_map(|left| {
+            [
+                (8, EntityDataValue::Int(i32::from(left))),
+                (10, EntityDataValue::Float(f32::from(left))),
+            ]
+        })
+        .collect();
+    assert_eq!(data_about(&recorder, id), decayed);
+    // Down to the default of zero, and then nothing.
+    recorder.0.lock().unwrap().clear();
+    for _ in 0..7 {
+        state.tick(Instant::now());
+    }
+    let last = data_about(&recorder, id);
+    assert!(last.contains(&(8, EntityDataValue::Int(0))), "{last:?}");
+    assert!(
+        last.contains(&(10, EntityDataValue::Float(0.0))),
+        "{last:?}"
+    );
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
     assert!(data_about(&recorder, id).is_empty());
 }
 

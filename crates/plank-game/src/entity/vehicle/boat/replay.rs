@@ -529,7 +529,7 @@ fn run_case(case: &Case, index: usize) -> String {
             id,
         };
         super::status_step(&mut cx);
-        super::fluid_and_float(&mut cx);
+        super::fluid_base_tick_and_float(&mut cx);
         super::move_step(&mut cx);
     }
     let mr = world.context().entity_random.next_long();

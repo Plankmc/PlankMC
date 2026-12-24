@@ -1743,6 +1743,20 @@ pub enum Fix {
     /// The word right after this text varies between runs (a random count, a real-time tick
     /// count): it reads `?` on both sides; the rest of each line stays compared.
     Varies(&'static str),
+    /// A moving entity's velocity samples on a live server, where the tracker's phase is
+    /// chance: `path` is the value of every tick from the push (its first entry) to rest
+    /// (its last). On each side the lines starting with `of` must be the first entry, then
+    /// every `every`th entry (the first gap may be shorter, and so may the gap to rest, which
+    /// is sent once) and end at rest. Only then they are taken out of both sides; a sample
+    /// off the path, at another spacing or missing stays and shows.
+    Path {
+        /// The start of the sample lines.
+        of: &'static str,
+        /// The value of every tick.
+        path: &'static [&'static str],
+        /// The ticks between two samples.
+        every: usize,
+    },
     /// The inner fix explains a real-time race that some runs do not show: it is applied like
     /// any fix, but a run where it changes no row is not reported as a pin without a row. The
     /// inner fix must stay narrow: a deterministic comparison is never weakened by it.
@@ -1790,6 +1804,15 @@ fn apply_fix(fix: Fix, paper: &mut Vec<String>, plank: &mut Vec<String>) -> bool
         Fix::PaperOnlyContaining(text) => drop_unmatched(paper, plank, text),
         Fix::PlankOnlyContaining(text) => drop_unmatched(plank, paper, text),
         Fix::MayVary(inner) => apply_fix(*inner, paper, plank),
+        Fix::Path { of, path, every } => {
+            let follows = |lines: &[String]| on_path(lines, of, path, every);
+            if !follows(paper) || !follows(plank) {
+                return false;
+            }
+            paper.retain(|l| !l.starts_with(of));
+            plank.retain(|l| !l.starts_with(of));
+            true
+        }
         Fix::Varies(text) => {
             let a = mask_after(paper, text);
             let b = mask_after(plank, text);
@@ -1819,6 +1842,35 @@ fn apply_fix(fix: Fix, paper: &mut Vec<String>, plank: &mut Vec<String>) -> bool
             moved
         }
     }
+}
+
+/// Whether the lines of `lines` starting with `of` are samples of `path` ([`Fix::Path`]).
+fn on_path(lines: &[String], of: &str, path: &[&str], every: usize) -> bool {
+    let samples: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.starts_with(of))
+        .collect();
+    let (Some(&first), Some(&last), Some(&rest)) = (samples.first(), samples.last(), path.last())
+    else {
+        return false;
+    };
+    if path.first() != Some(&first) || last != rest {
+        return false;
+    }
+    let mut at = 0;
+    for (n, sample) in samples.iter().enumerate().skip(1) {
+        let Some(gap) = path[at + 1..].iter().position(|p| p == sample) else {
+            return false;
+        };
+        let gap = gap + 1;
+        let free = n == 1 || *sample == rest;
+        if gap > every || (!free && gap != every) {
+            return false;
+        }
+        at += gap;
+    }
+    true
 }
 
 /// Drops the lines of `more` containing `text` that `other` does not have (each line of
@@ -1977,6 +2029,32 @@ mod tests {
         names.insert(1, "Attacker");
         names.insert(2, "Victim");
         names
+    }
+
+    #[test]
+    fn a_path_pin_takes_samples_of_the_path_only() {
+        const PATH: &[&str] = &["v 8", "v 7", "v 6", "v 5", "v 4", "v 3", "v 0"];
+        let known = [KnownCombat {
+            test: "t",
+            label: "*",
+            fix: Fix::Path {
+                of: "v ",
+                path: PATH,
+                every: 3,
+            },
+            why: "",
+        }];
+        let passes = |plank: &str| {
+            let rows = [Row::new("push", "hit | v 8 | v 6 | v 3 | v 0", plank)];
+            compare_combat("t", &rows, &known).is_empty()
+        };
+        assert!(passes("v 8 | hit | v 7 | v 4 | v 0"), "another phase");
+        assert!(passes("hit | v 8 | v 5 | v 0"), "a third phase");
+        assert!(!passes("hit | v 8 | v 6 | v 4 | v 0"), "another spacing");
+        assert!(!passes("hit | v 8 | v 6 | v 2 | v 0"), "off the path");
+        assert!(!passes("hit | v 7 | v 4 | v 0"), "no push");
+        assert!(!passes("hit | v 8 | v 6 | v 3"), "not at rest");
+        assert!(!passes("hit"), "no samples");
     }
 
     #[test]
