@@ -328,7 +328,7 @@ impl ServerState {
     /// before the arm swings, like Paper's immediate sends); item spawns follow, then the
     /// entity outbox (M10: a primed TNT's spawn and `entity.tnt.primed` sound reach everyone
     /// before the clicker's resyncs and the TNT block's removal broadcast, as in Paper).
-    pub(super) fn flush_world_events(&mut self) {
+    pub(in crate::game) fn flush_world_events(&mut self) {
         self.prepare_world_outbox();
         let items = super::super::broadcast::dispatch_events(
             &mut self.block_changes,

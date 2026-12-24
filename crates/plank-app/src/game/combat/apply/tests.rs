@@ -786,6 +786,74 @@ fn thorns_wears_a_mobs_armour() {
     assert_eq!(chest.damage(), 3, "the hurt's wear and Thorns' 2");
 }
 
+/// `Enchantment.doPostAttack`: the chance of a Thorns piece and the Unbreaking of its wear
+/// draw from one level random, one after the other: the legs' chance, their two points of
+/// wear, then the chest's chance and wear.
+#[test]
+fn thorns_wear_draws_from_the_random_of_its_chance() {
+    use plank_game::entity::EntityKind;
+    use plank_game::inventory::durability::hurt_and_break;
+    use plank_game::loot::random::{LegacyRandom, RandomSource};
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let pieces = [
+        (EquipmentSlot::Legs, "diamond_leggings"),
+        (EquipmentSlot::Chest, "diamond_chestplate"),
+    ];
+    for seed in 0..16 {
+        let mut arena = Arena::new(None, false);
+        let zombie = arena
+            .state
+            .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+            .unwrap();
+        let armor = |item| enchanted(item, &[("thorns", 3), ("unbreaking", 3)]);
+        let entity = arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(zombie)
+            .unwrap();
+        let EntityKind::Mob(record) = &mut entity.kind else {
+            panic!("a zombie is a mob");
+        };
+        for (slot, item) in pieces {
+            record.mob.equipment.set(slot, armor(item));
+        }
+        let mut expected = LegacyRandom::new(seed);
+        let worn = pieces.map(|(_, item)| {
+            let mut piece = armor(item);
+            if expected.next_float() < 0.45 {
+                hurt_and_break(&mut piece, 2, false, &mut expected);
+            }
+            piece.damage()
+        });
+        *arena.state.interaction.level_random() = LegacyRandom::new(seed);
+        let mut source = DamageSource::of("minecraft:player_attack");
+        source.causing = Some(EntityRef::Player(
+            arena.state.players[&ATTACKER].entity_id(),
+        ));
+        source.direct = source.causing;
+        arena.state.post_attack(
+            ATTACKER,
+            EntityRef::Stored(zombie),
+            &source,
+            &ItemStack::EMPTY,
+        );
+        let entity = arena.state.block_changes.context.entities.get(zombie);
+        let Some(EntityKind::Mob(record)) = entity.map(|e| &e.kind) else {
+            panic!("a zombie is a mob");
+        };
+        let damage = pieces.map(|(slot, _)| record.mob.equipment.get(slot).damage());
+        assert_eq!(damage, worn, "seed {seed}");
+        assert_eq!(
+            *arena.state.interaction.level_random(),
+            expected,
+            "seed {seed}"
+        );
+    }
+}
+
 /// `onEquippedItemBroken` (`LivingEntity` 3898): a mob's Thorns piece that breaks leaves the
 /// slot empty and its slot's break entity event (50 for the chest) goes to the viewers.
 #[test]

@@ -3113,14 +3113,6 @@ const TEAMS_ADDED: Filter = Filter::PaperOnly {
     unordered: false,
 };
 const TEAM_WHY: &str = "known-differences: `Team created by command`";
-/// The pitch of the cow that `/rotate` turned to 400, which the spectator copies
-/// (known-differences: `` `/rotate` with a pitch beyond 90 ``).
-const SPECTATE_PITCH: Filter = Filter::Fragment {
-    paper: "rot 0 90 relative 0x0",
-    plank: "rot 0 40 relative 0x0",
-};
-const SPECTATE_WHY: &str = "known-differences: `` `/rotate` with a pitch beyond 90 ``";
-
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
@@ -3155,24 +3147,6 @@ const RULES_1: &[Rule] = &[
         label: "Alpha: /team add red @Bravo",
         filter: TEAM_ADDED,
         why: TEAM_WHY,
-    },
-    Rule {
-        label: "Alpha: /spectate @Alpha",
-        filter: SPECTATE_PITCH,
-        why: SPECTATE_WHY,
-    },
-    Rule {
-        label: "Alpha: /gamemode survival Bravo @Bravo",
-        filter: SPECTATE_PITCH,
-        why: SPECTATE_WHY,
-    },
-    Rule {
-        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha #2",
-        filter: Filter::Fragment {
-            paper: "{extra: [{translate: \"block.minecraft.air\"}], text: \"\"}",
-            plank: "{extra: [\"\"], text: \"\"}",
-        },
-        why: "known-differences: `Name of an empty stack in a feedback`",
     },
     Rule {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
@@ -4702,16 +4676,13 @@ const RULES_SB: &[Rule] = &[
     },
 ];
 
-/// One line per grounded entity, in the entity lookup's order; Plank does not find the two
-/// players (known-differences: `Players in an OnGround selector`).
-const GROUNDED: Filter = Filter::PaperOnly {
-    lines: &[
-        &["disguised_chat", "\"grounded\"", "/tell Alpha "],
-        &["disguised_chat", "\"grounded\"", "/tell Bravo "],
-    ],
-    unordered: true,
+/// The `/say` of the two grounded players and of the armor stand: the players' messages are
+/// decorated and posted as `notrooted`'s are ([`NOTROOTED`]), so their order is free.
+const GROUNDED: Filter = Filter::SayOrder {
+    text: "grounded",
+    count: 3,
 };
-const GROUNDED_WHY: &str = "known-differences: `Players in an OnGround selector`";
+const GROUNDED_WHY: &str = "Paper posts each decorated `/say` when it is ready: any order";
 
 /// The two players `execute as @a` runs `/say` as. Paper decorates each message on its chat
 /// threads (`ImprovedChatDecorator.decorate`, `supplyAsync` on `MinecraftServer.chatExecutor`)

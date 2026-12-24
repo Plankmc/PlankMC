@@ -1401,3 +1401,34 @@ fn m11e_ig_check_spawn_obstruction_wants_a_floor_and_three_free_blocks() {
     world.put(BlockPos::new(8, 63, 8), 0);
     assert!(!check_spawn_obstruction(&world, &golem), "no floor");
 }
+
+/// The golems' `target instanceof Enemy`: not the other mobs of the monster category.
+#[test]
+fn m11d_ig_golems_target_enemies_not_the_monster_category() {
+    use crate::entity::ai::goal::target::{
+        EntityClass, NearestAttackableTargetGoal, TargetSelector,
+    };
+    use crate::entity::ai::test_support::Harness;
+    for golem in ["minecraft:iron_golem", "minecraft:snow_golem"] {
+        for (name, hunted) in [
+            ("zombie_horse", false),
+            ("zombie_nautilus", false),
+            ("sulfur_cube", false),
+            ("camel_husk", false),
+            ("slime", true),
+        ] {
+            let mut h = Harness::new(golem, Vec3::new(0.5, 64.0, 0.5));
+            h.world
+                .add_mob(&format!("minecraft:{name}"), Vec3::new(3.5, 64.0, 0.5));
+            let mut goal = NearestAttackableTargetGoal::new(
+                EntityClass::Mob,
+                5,
+                false,
+                false,
+                TargetSelector::Enemy,
+            );
+            let found = (0..200).any(|_| h.run(|cx| goal.can_use(cx)));
+            assert_eq!(found, hunted, "{golem} {name}");
+        }
+    }
+}

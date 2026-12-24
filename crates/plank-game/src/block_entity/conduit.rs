@@ -335,7 +335,7 @@ fn select_new_target(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u128> 
         .copied()
 }
 
-/// The hostile living entities in water or rain within eight blocks, in the index's order.
+/// The `Enemy` living entities in water or rain within eight blocks, in the index's order.
 fn target_candidates(world: &dyn BlockWorld, pos: BlockPos) -> Vec<u128> {
     let range = f64::from(KILL_RANGE);
     let area = [
@@ -352,7 +352,7 @@ fn target_candidates(world: &dyn BlockWorld, pos: BlockPos) -> Vec<u128> {
             return;
         };
         if !entity.base.is_alive()
-            || !crate::entity::ai::goal::target::is_enemy(entity.base.type_id)
+            || !crate::entity::mob::species::Species::type_is_enemy(entity.base.type_id)
         {
             return;
         }

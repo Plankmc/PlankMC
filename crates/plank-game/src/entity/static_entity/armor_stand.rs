@@ -161,7 +161,7 @@ pub fn refresh_dimensions_world(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// Whether the stand has physics (`hasPhysics`): not a marker, with gravity.
-fn has_physics(entity: &Entity, raw: &Compound) -> bool {
+pub(crate) fn has_physics(entity: &Entity, raw: &Compound) -> bool {
     !is_marker(raw) && !entity.base.no_gravity
 }
 

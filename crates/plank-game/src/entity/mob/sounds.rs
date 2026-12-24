@@ -193,5 +193,16 @@ mod tests {
         assert_eq!(fall_sound(mob, 4), "minecraft:entity.hostile.small_fall");
         assert_eq!(fall_sound(mob, 5), "minecraft:entity.hostile.big_fall");
         assert!(sound_id(fall_sound(mob, 5)).is_some());
+
+        // A slime is an `Enemy`, not a `Monster`: hostile channel, generic fall sound.
+        let slime = world.add_mob("minecraft:slime", Vec3::new(0.5, 64.0, 0.5));
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(slime).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(fall_sound(mob, 5), "minecraft:entity.generic.big_fall");
+        assert_eq!(
+            mob.sound_source(),
+            crate::world::events::SoundSource::Hostile
+        );
     }
 }

@@ -1,4 +1,5 @@
-//! The startup guard for worlds Plank cannot run as they are (v1.0: data packs).
+//! The startup guard for worlds Plank cannot run as they are: data packs (v1.0), another
+//! game version, or 26.3 data left inside a 26.4.1 world.
 //!
 //! Before the console command reader starts, [`guard_before_start`] inspects the world
 //! read-only. When it uses data packs, Plank v1.0 refuses to run it (it would silently change
@@ -12,7 +13,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
-use plank_anvil::world_copy::{self, Incompatibility};
+use plank_anvil::upgrade::{self, Survey};
+use plank_anvil::world_copy::{self, COPY_MARKER, Incompatibility};
+use plank_anvil::{LockError, SessionLock};
 use plank_config::{WorldCopyPolicy, set_property};
 use tracing::{info, warn};
 
@@ -104,62 +107,180 @@ pub fn policy(flag: Option<WorldCopyFlag>, configured: WorldCopyPolicy) -> World
 /// A world that does not use data packs (including a world that does not exist yet) is left
 /// alone. Otherwise the policy decides: `yes` copies the world and points the configuration
 /// at the copy, `no` stops with an error, and `ask` puts the question to `prompt` (no input
-/// counts as `no`). Nothing in the original world is ever written.
+/// counts as `no`). Nothing in the original world is ever written, apart from what taking its
+/// `session.lock` writes; the lock is held while the world is surveyed and copied, and a world
+/// another server holds stops the start.
+///
+/// In 26.4 mode a world already at 26.4.1 is surveyed too, for 26.3 records and player files
+/// that a lazy upgrade left behind (see [`upgrade::records_are_current`] for when the survey
+/// is skipped).
+///
+/// Returns the world whose records marker the caller refreshes after a clean stop
+/// ([`refresh_records_marker`]).
 pub fn guard_before_start(
     config: &mut LaunchConfig,
     flag: Option<WorldCopyFlag>,
     prompt: &mut dyn WorldCopyPrompt,
-) -> Result<()> {
+) -> Result<Option<PathBuf>> {
     // A copy whose upgrade did not finish carries a marker: it is incomplete and must never
     // be opened as if it were.
-    if let Some(marker) = plank_anvil::upgrade::interrupted(&config.world.dir) {
+    if let Some(marker) = upgrade::interrupted(&config.world.dir) {
         return Err(anyhow!(
             "refusing to open the world \"{}\": {} is present, so an upgrade was interrupted \
              and this copy may be incomplete. Delete the copy and copy the original again.\n\
              {marker}",
             config.world.level_name,
-            plank_anvil::upgrade::MARKER
+            upgrade::MARKER
         ));
     }
-    let Some(reason) =
-        world_copy::inspect_version(&config.world.dir, config.plank.world.game_version)
-            .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?
-    else {
-        return Ok(());
+    let version = config.plank.world.game_version;
+    let reason = world_copy::inspect_version(&config.world.dir, version)
+        .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?;
+    let is_26_4 = version == plank_data::GameVersion::V26_4;
+    let stored = if is_26_4 {
+        world_copy::stored_data_version(&config.world.dir)?
+    } else {
+        None
     };
-    // A level name given on the command line points every start at the same original world,
-    // so a copy made for it earlier would be made again and its progress abandoned. Refuse
-    // and name the copy instead; the copy's marker records which world it came from.
-    if config.level_name_from_cli {
-        match existing_copy(&config.world.dir) {
-            ExistingCopy::None => {}
-            ExistingCopy::Found(copy) => {
-                let copy_name = copy
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                return Err(anyhow!(
-                    "stopping the server: the world \"{}\" was already copied to \"{}\"; start \
-                     that copy with --world {} (or remove the copy to copy again). The original \
-                     was not modified",
-                    config.world.level_name,
-                    copy.display(),
-                    renamed_level_name(&config.world.level_name, &copy_name)
-                ));
-            }
-            ExistingCopy::Unreadable(folder) => {
-                return Err(anyhow!(
-                    "stopping the server: the copy marker in \"{}\" cannot be read, so Plank \
-                     cannot tell whether \"{}\" was copied already; repair or remove the marker \
-                     to start. The original was not modified",
-                    folder.display(),
-                    config.world.level_name
-                ));
-            }
+    // `level.dat` says 26.4.1, but only what a server loaded or saved since is.
+    let survey_needed =
+        stored == Some(version.data_version()) && !upgrade::records_are_current(&config.world.dir);
+    if reason.is_none() && !survey_needed {
+        // Known good: a world whose survey still stands, or one that does not exist yet.
+        let known = stored.is_some() || !config.world.dir.join("dimensions").exists();
+        return Ok((is_26_4 && known).then(|| config.world.dir.clone()));
+    }
+    let _locks = lock_source(config)?;
+    let left_behind = if survey_needed {
+        info!(
+            "Looking for data stored by Minecraft 26.3 in \"{}\" (every region record is read; \
+             this is not repeated until another server has used the world)...",
+            config.world.level_name
+        );
+        let survey = survey(config)?;
+        survey.has_26_3_data().then_some(survey)
+    } else {
+        None
+    };
+    if reason.is_none() && left_behind.is_none() {
+        let world = config.world.dir.clone();
+        refresh_records_marker(&world);
+        return Ok(Some(world));
+    }
+    refuse_a_second_copy(config)?;
+    if let Some(survey) = left_behind {
+        // The upgrade converts every record by its own version; the newest 26.3 one stands
+        // for what it starts from.
+        let version = world_copy::GameVersion {
+            stored: LAST_26_3,
+            supported: version.data_version(),
+        };
+        return offer_upgrade(config, flag, prompt, version, &survey, &Found::LeftBehind);
+    }
+    match reason {
+        Some(Incompatibility::GameVersion(version)) => {
+            guard_game_version(config, flag, prompt, version)
         }
+        Some(reason) => guard_data_packs(config, flag, prompt, &reason),
+        None => Ok(None),
     }
-    if let Incompatibility::GameVersion(version) = &reason {
-        return guard_game_version(config, flag, prompt, *version);
+}
+
+/// The newest 26.3 data version.
+const LAST_26_3: i32 = 5023;
+
+/// Records that `world` holds no 26.3 data, so the next start need not survey it. A failure
+/// only costs that survey.
+pub fn refresh_records_marker(world: &Path) {
+    if let Err(error) = upgrade::mark_records_current(world) {
+        warn!(
+            "Could not write {} in {}: {error}; the world is surveyed again at the next start",
+            upgrade::RECORDS_MARKER,
+            world.display()
+        );
     }
+}
+
+/// Takes the `session.lock` of the world and of its sibling dimension folders.
+fn lock_source(config: &LaunchConfig) -> Result<Vec<SessionLock>> {
+    let dir = &config.world.dir;
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    ["", "_nether", "_the_end"]
+        .iter()
+        .map(|suffix| dir.with_file_name(format!("{name}{suffix}")))
+        .filter(|folder| folder.is_dir())
+        .map(|folder| {
+            SessionLock::acquire(&folder).map_err(|error| match error {
+                LockError::AlreadyLocked(path) => anyhow!(
+                    "stopping the server: the world \"{}\" is in use: {} is locked by another \
+                     running server. Stop that server first; nothing was modified",
+                    config.world.level_name,
+                    path.display()
+                ),
+                io @ LockError::Io { .. } => anyhow!(io).context("locking the world"),
+            })
+        })
+        .collect()
+}
+
+/// Counts what is in the world, saying what was read.
+fn survey(config: &LaunchConfig) -> Result<Survey> {
+    let survey = upgrade::survey_world(&config.world.dir)
+        .with_context(|| format!("counting the records of {}", config.world.dir.display()))?;
+    info!(
+        "Read {} region files: {} chunks, {} entity records and {} POI records can be \
+         upgraded",
+        survey.region_files,
+        survey.chunks.upgradable,
+        survey.entity_records.upgradable,
+        survey.poi_records.upgradable
+    );
+    Ok(survey)
+}
+
+/// A level name that points at a world copied before would be copied again, and the progress
+/// made on the copy abandoned: refuse and name the copy. The copy's marker records which
+/// world it came from.
+fn refuse_a_second_copy(config: &LaunchConfig) -> Result<()> {
+    match existing_copy(&config.world.dir) {
+        ExistingCopy::None => Ok(()),
+        ExistingCopy::Found(copy) => {
+            let copy_name = copy
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            Err(anyhow!(
+                "stopping the server: the world \"{}\" was already copied to \"{}\"; start \
+                 that copy with --world {} or set level-name to it (or move the copy away to \
+                 copy again). The original was not modified",
+                config.world.level_name,
+                copy.display(),
+                renamed_level_name(&config.world.level_name, &copy_name)
+            ))
+        }
+        ExistingCopy::Closed(folder) => Err(anyhow!(
+            "stopping the server: \"{}\" has the name of a copy of \"{}\" but cannot be searched \
+             (permission denied), so Plank cannot tell whether the world was copied already; \
+             give Plank access to the folder or move it away. The original was not modified",
+            folder.display(),
+            config.world.level_name
+        )),
+        ExistingCopy::Unreadable(folder) => Err(anyhow!(
+            "stopping the server: the copy marker in \"{}\" cannot be read, so Plank \
+             cannot tell whether \"{}\" was copied already; repair or remove the marker \
+             to start. The original was not modified",
+            folder.display(),
+            config.world.level_name
+        )),
+    }
+}
+
+/// Offers a copy of a world with data packs.
+fn guard_data_packs(
+    config: &mut LaunchConfig,
+    flag: Option<WorldCopyFlag>,
+    prompt: &mut dyn WorldCopyPrompt,
+    reason: &Incompatibility,
+) -> Result<Option<PathBuf>> {
     let packs = reason.packs().unwrap_or_default().join(", ");
     warn!(
         "The world \"{}\" uses data packs: {packs}",
@@ -178,21 +299,53 @@ pub fn guard_before_start(
         WorldCopyPolicy::Ask => match prompt.ask(&proposal(&copy_name)) {
             PromptAnswer::Line(answer) if is_yes(&answer) => true,
             PromptAnswer::Line(_) => false,
-            PromptAnswer::NoInput => return Err(stopping(&reason, config, true)),
+            PromptAnswer::NoInput => return Err(stopping(reason, config, true)),
         },
     };
     if !accepted {
-        return Err(stopping(&reason, config, false));
+        return Err(stopping(reason, config, false));
     }
 
-    world_copy::copy_world(&config.world.dir, &target, &reason)
+    world_copy::copy_world(&config.world.dir, &target, reason)
         .with_context(|| format!("copying the world to {}", target.display()))?;
     info!(
         "Starting on the copy \"{copy_name}\" without data packs; the original world \"{}\" is \
          untouched",
         config.world.level_name
     );
-    adopt_copy(config, target, new_level_name)
+    Ok(adopt_copy(config, target, new_level_name))
+}
+
+/// Why an upgrade is offered.
+enum Found {
+    /// The world is stored by an older release.
+    Release(&'static str),
+    /// The world is at 26.4.1 but still holds 26.3 data.
+    LeftBehind,
+}
+
+impl Found {
+    /// The end of "the world ...", for messages.
+    fn describe(&self, survey: &Survey) -> String {
+        match self {
+            Self::Release(release) => format!("was saved by Minecraft {release}"),
+            Self::LeftBehind => format!(
+                "still holds data stored by Minecraft 26.3 ({})",
+                left_behind_counts(survey)
+            ),
+        }
+    }
+}
+
+/// How much of a 26.4.1 world is still stored by 26.3.
+fn left_behind_counts(survey: &Survey) -> String {
+    format!(
+        "chunks {}, entity records {}, POI records {}, player files {}",
+        survey.chunks.from_26_3,
+        survey.entity_records.from_26_3,
+        survey.poi_records.from_26_3,
+        survey.players_26_3
+    )
 }
 
 /// Handles a world stored by another Minecraft version: refuse a downgrade or a non-adjacent
@@ -202,16 +355,16 @@ fn guard_game_version(
     flag: Option<WorldCopyFlag>,
     prompt: &mut dyn WorldCopyPrompt,
     version: world_copy::GameVersion,
-) -> Result<()> {
+) -> Result<Option<PathBuf>> {
     use plank_data::GameVersion;
 
-    let stored = plank_anvil::upgrade::source_version(version.stored);
-    let supported = plank_anvil::upgrade::source_version(version.supported);
-    let stored_release = plank_anvil::upgrade::stored_release(version.stored);
+    let stored = upgrade::source_version(version.stored);
+    let supported = upgrade::source_version(version.supported);
+    let stored_release = upgrade::stored_release(version.stored);
     match (stored, supported) {
         // Only the 26.4 mode upgrades: a 26.3 world, a 26.4 world or a 26.4.1 pre-release.
         (Some(_), Some(to))
-            if to == GameVersion::V26_4 && plank_anvil::upgrade::is_upgradable(version.stored) => {}
+            if to == GameVersion::V26_4 && upgrade::is_upgradable(version.stored) => {}
         (Some(from), Some(to)) if from > to => {
             return Err(anyhow!(
                 "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
@@ -235,26 +388,30 @@ fn guard_game_version(
             ));
         }
     }
-    let stored_release = stored_release.unwrap_or("an older version");
-    let target_release = GameVersion::V26_4.release_name();
-    warn!(
-        "The world \"{}\" was saved by Minecraft {stored_release}; this server runs {target_release}",
-        config.world.level_name
-    );
     // Count what stays behind before asking: the operator must know it before accepting.
     info!(
         "Counting the region records of \"{}\" before the upgrade...",
         config.world.level_name
     );
-    let survey = plank_anvil::upgrade::survey_world(&config.world.dir)
-        .with_context(|| format!("counting the records of {}", config.world.dir.display()))?;
-    info!(
-        "Read {} region files: {} chunks, {} entity records and {} POI records can be \
-         upgraded",
-        survey.region_files,
-        survey.chunks.upgradable,
-        survey.entity_records.upgradable,
-        survey.poi_records.upgradable
+    let survey = survey(config)?;
+    let found = Found::Release(stored_release.unwrap_or("an older version"));
+    offer_upgrade(config, flag, prompt, version, &survey, &found)
+}
+
+/// Asks for the upgraded copy and makes it.
+fn offer_upgrade(
+    config: &mut LaunchConfig,
+    flag: Option<WorldCopyFlag>,
+    prompt: &mut dyn WorldCopyPrompt,
+    version: world_copy::GameVersion,
+    survey: &Survey,
+    found: &Found,
+) -> Result<Option<PathBuf>> {
+    let target_release = plank_data::GameVersion::V26_4.release_name();
+    let described = found.describe(survey);
+    warn!(
+        "The world \"{}\" {described}; this server runs {target_release}",
+        config.world.level_name
     );
     if survey.has_newer() {
         return Err(anyhow!(
@@ -276,23 +433,40 @@ fn guard_game_version(
             config.world.level_name, older_chunks, older_entities, older_poi
         );
     }
+    if survey.unfinished_chunks > 0 {
+        info!(
+            "{} chunks of \"{}\" were never finished; they are generated anew when first loaded",
+            survey.unfinished_chunks, config.world.level_name
+        );
+    }
+    // The upgraded copy leaves data packs out, like any copy.
+    let packs = world_copy::inspect(&config.world.dir)?
+        .and_then(|reason| reason.packs().map(<[String]>::to_vec))
+        .unwrap_or_default();
+    if !packs.is_empty() {
+        warn!(
+            "The upgraded copy of \"{}\" leaves out its data packs: {}",
+            config.world.level_name,
+            packs.join(", ")
+        );
+    }
     let (target, copy_name) = copy_target(&config.world.dir);
     let new_level_name = renamed_level_name(&config.world.level_name, &copy_name);
     let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
         WorldCopyPolicy::Yes => true,
         WorldCopyPolicy::No => false,
         WorldCopyPolicy::Ask => {
-            match prompt.ask(&upgrade_proposal(&copy_name, &survey, stored_release)) {
+            match prompt.ask(&upgrade_proposal(&copy_name, survey, found, &packs)) {
                 PromptAnswer::Line(answer) if is_yes(&answer) => true,
                 PromptAnswer::Line(_) => false,
                 PromptAnswer::NoInput => {
-                    return Err(upgrade_stopping(config, stored_release, true));
+                    return Err(upgrade_stopping(config, &described, true));
                 }
             }
         }
     };
     if !accepted {
-        return Err(upgrade_stopping(config, stored_release, false));
+        return Err(upgrade_stopping(config, &described, false));
     }
     world_copy::copy_world(
         &config.world.dir,
@@ -304,62 +478,97 @@ fn guard_game_version(
         "Starting on the upgraded copy \"{copy_name}\"; the original world \"{}\" is untouched",
         config.world.level_name
     );
-    adopt_copy(config, target, new_level_name)
+    Ok(adopt_copy(config, target, new_level_name))
 }
 
-/// Records the finished copy, points `server.properties` and the configuration at it, and
-/// names the argument a later start must use when the level name came from the command line
-/// (the copy's marker then finds it instead of copying the original again).
-fn adopt_copy(config: &mut LaunchConfig, target: PathBuf, new_level_name: String) -> Result<()> {
-    record_copy(&target, &config.world.dir)?;
+/// Points `server.properties` and the configuration at the finished copy (which carries its
+/// marker already), and names the argument a later start must use when `server.properties`
+/// is not rewritten. Returns the copy when its records marker was written.
+fn adopt_copy(
+    config: &mut LaunchConfig,
+    target: PathBuf,
+    new_level_name: String,
+) -> Option<PathBuf> {
     // A level name from the command line is not server.properties' world: writing the copy
     // there would silently change the default world of later starts without the argument.
+    let mut recorded = false;
     if !config.level_name_from_cli
         && let Some(server_dir) = server_dir(config)
     {
         let properties = server_dir.join("server.properties");
-        set_property(&properties, "level-name", &new_level_name)
-            .with_context(|| format!("updating {}", properties.display()))?;
+        match set_property(&properties, "level-name", &new_level_name) {
+            Ok(()) => recorded = true,
+            Err(error) => warn!(
+                "Could not update {}: {error}. This run uses the copy",
+                properties.display()
+            ),
+        }
     }
-    if config.level_name_from_cli {
+    if !recorded {
         info!(
-            "The next start must use --world {new_level_name}: it is the copy of \"{}\"",
+            "The next start must use --world {new_level_name} (or level-name={new_level_name}): \
+             it is the copy of \"{}\"",
             config.world.level_name
         );
     }
     config.world.level_name = new_level_name;
-    config.world.dir = target;
-    Ok(())
+    config.world.dir.clone_from(&target);
+    (config.plank.world.game_version == plank_data::GameVersion::V26_4).then(|| {
+        refresh_records_marker(&target);
+        target
+    })
 }
 
-/// The upgrade question the operator answers, naming what stays behind.
-fn upgrade_proposal(
-    copy_name: &str,
-    survey: &plank_anvil::upgrade::Survey,
-    stored_release: &str,
-) -> String {
-    let mut text = format!(
-        "Create a copy named {copy_name}, upgrade it from Minecraft {stored_release} to {} and \
-         start it? The original world is left untouched.",
-        plank_data::GameVersion::V26_4.release_name()
-    );
-    if !survey.is_clean() {
-        use std::fmt::Write as _;
+/// The upgrade question the operator answers, naming what stays behind and what is made
+/// anew.
+fn upgrade_proposal(copy_name: &str, survey: &Survey, found: &Found, packs: &[String]) -> String {
+    use std::fmt::Write as _;
 
+    let target = plank_data::GameVersion::V26_4.release_name();
+    let what = match found {
+        Found::Release(release) => format!("upgrade it from Minecraft {release} to {target}"),
+        Found::LeftBehind => format!(
+            "upgrade the data still stored by Minecraft 26.3 ({}) to {target}",
+            left_behind_counts(survey)
+        ),
+    };
+    let mut text = format!(
+        "Create a copy named {copy_name}, {what} and start it? The original world is left \
+         untouched."
+    );
+    if !packs.is_empty() {
+        let _ = write!(
+            text,
+            " The copy has no data packs (Plank does not support them); these are left out: {}.",
+            packs.join(", ")
+        );
+    }
+    if !survey.is_clean() {
         let (chunks, entities, poi) = survey.stays_behind();
         let _ = write!(
             text,
             " Records that stay behind: chunks {chunks}, entity records {entities}, POI \
-             records {poi} (older than 26.3, damaged or without a DataVersion). They stay on \
-             disk but are not shown in 26.4 until the Minecraft version that wrote them \
-             upgrades them."
+             records {poi} (older than 26.3 or without a DataVersion). They stay on disk but \
+             are not shown in 26.4 until the Minecraft version that wrote them upgrades them."
+        );
+    }
+    if survey.unfinished_chunks > 0 {
+        let _ = write!(
+            text,
+            " Chunks that were never finished and are generated anew: {}.",
+            survey.unfinished_chunks
+        );
+    }
+    if survey.damaged_records > 0 {
+        let _ = write!(
+            text,
+            " Damaged records copied unchanged: {}.",
+            survey.damaged_records
         );
     }
     let documents =
         survey.older_documents + survey.damaged_documents + survey.unversioned_documents;
     if documents > 0 {
-        use std::fmt::Write as _;
-
         let _ = write!(
             text,
             " Player or saved-data files copied unchanged: {documents} (older than 26.3, \
@@ -371,10 +580,10 @@ fn upgrade_proposal(
 }
 
 /// The error that stops the server when an upgrade is declined.
-fn upgrade_stopping(config: &LaunchConfig, stored_release: &str, no_input: bool) -> anyhow::Error {
+fn upgrade_stopping(config: &LaunchConfig, described: &str, no_input: bool) -> anyhow::Error {
     let mut text = format!(
-        "stopping the server: the world \"{}\" was saved by Minecraft {stored_release} and this \
-         server runs Minecraft {}, so it is upgraded only on a copy; the world was not modified",
+        "stopping the server: the world \"{}\" {described} and this server runs Minecraft {}, \
+         so it is upgraded only on a copy; the world was not modified",
         config.world.level_name,
         plank_data::GameVersion::V26_4.release_name()
     );
@@ -427,11 +636,6 @@ fn server_dir(config: &LaunchConfig) -> Option<PathBuf> {
         .or_else(|| config.world.dir.parent().map(Path::to_path_buf))
 }
 
-/// The marker file a copied world carries: the name of the world folder it was copied from.
-/// A copy is always a sibling of its original, so the name inside the same parent identifies
-/// it however the path was spelled or wherever the server folder moved.
-const COPY_MARKER: &str = ".plank-copy";
-
 /// What a scan of a world folder's parent found.
 #[derive(Debug, PartialEq, Eq)]
 enum ExistingCopy {
@@ -442,21 +646,15 @@ enum ExistingCopy {
     /// A folder whose copy marker exists but cannot be read: whether it is a copy of the
     /// world is unknown, so a new copy must not be made silently.
     Unreadable(PathBuf),
-}
-
-/// Records in `target` which world it was copied from: the folder name, not a path (the
-/// parent folder is the same for both, and a path may be relative or the folder may move).
-fn record_copy(target: &Path, from: &Path) -> Result<()> {
-    let name = from
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    std::fs::write(target.join(COPY_MARKER), format!("from={name}\n"))
-        .with_context(|| format!("recording the copy in {}", target.display()))
+    /// A folder with the name of a copy of the world that may not be searched.
+    Closed(PathBuf),
 }
 
 /// The completed copy of `world_dir` already on disk, if any: a sibling folder whose copy
 /// marker names the world folder. An unreadable or malformed marker is reported instead of
-/// being skipped, so it can never lead to a silent new copy.
+/// being skipped, so it can never lead to a silent new copy. A folder that may not be
+/// searched at all is reported only under the name of a copy of the world; any other one
+/// (a volume's own system folder) is passed over.
 fn existing_copy(world_dir: &Path) -> ExistingCopy {
     let Some(parent) = world_dir.parent() else {
         return ExistingCopy::None;
@@ -471,9 +669,13 @@ fn existing_copy(world_dir: &Path) -> ExistingCopy {
     };
     let mut found: Vec<PathBuf> = Vec::new();
     let mut unreadable: Vec<PathBuf> = Vec::new();
+    let mut closed: Vec<PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        // A folder still being copied carries the marker already but is not complete.
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !path.is_dir() || (name.starts_with('.') && name.contains(".copying-")) {
             continue;
         }
         // The world itself is never its own copy.
@@ -493,6 +695,20 @@ fn existing_copy(world_dir: &Path) -> ExistingCopy {
                 _ => unreadable.push(path),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && std::fs::read_dir(&path).is_err() =>
+            {
+                if world_copy::is_copy_name(&wanted_name, &name) {
+                    closed.push(path);
+                } else {
+                    warn!(
+                        "\"{}\" cannot be searched ({error}); it is not taken for a copy of the \
+                         world",
+                        path.display()
+                    );
+                }
+            }
             Err(_) => unreadable.push(path),
         }
     }
@@ -501,10 +717,14 @@ fn existing_copy(world_dir: &Path) -> ExistingCopy {
         return ExistingCopy::Found(copy);
     }
     unreadable.sort();
-    unreadable
+    closed.sort();
+    if let Some(folder) = unreadable.into_iter().next() {
+        return ExistingCopy::Unreadable(folder);
+    }
+    closed
         .into_iter()
         .next()
-        .map_or(ExistingCopy::None, ExistingCopy::Unreadable)
+        .map_or(ExistingCopy::None, ExistingCopy::Closed)
 }
 
 /// The free copy name and path for the world: the level folder's name, numbered from v2, and
@@ -588,6 +808,8 @@ mod tests {
         fs::create_dir_all(dir.join("world/datapacks")).unwrap();
         fs::write(dir.join("world/datapacks/pack.zip"), b"pack").unwrap();
         fs::write(dir.join("world/region.mca"), b"region").unwrap();
+        // A real world has one, with what taking the lock writes.
+        fs::write(dir.join("world/session.lock"), [0xE2, 0x98, 0x83]).unwrap();
         fs::write(
             dir.join("server.properties"),
             "level-name=world\nmotd=Hello\n",
@@ -752,10 +974,12 @@ mod tests {
             "the copy's progress stays"
         );
 
-        // Without --world the old behaviour stays: the guard does not look for copies.
+        // Without --world the same original is meant, so the copy is named there too.
         let mut third = config(dir.path());
-        guard_before_start(&mut third, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
-        assert_eq!(third.world.dir, dir.path().join("world_v3"));
+        let error =
+            guard_before_start(&mut third, Some(WorldCopyFlag::Yes), &mut prompt).unwrap_err();
+        assert!(error.to_string().contains("world_v2"), "{error}");
+        assert!(!dir.path().join("world_v3").exists(), "no second copy");
     }
 
     /// The same rule for the 26.3 to 26.4 upgrade copy.
@@ -873,13 +1097,15 @@ mod tests {
 
         // A world container alone does not change that: the name still came from
         // server.properties, so the copy is recorded as before.
-        let mut third = config(dir.path());
-        third.set_world_location(Some(dir.path().to_path_buf()), None);
+        let other = tempfile::tempdir().unwrap();
+        write_world(other.path());
+        let mut third = config(other.path());
+        third.set_world_location(Some(other.path().to_path_buf()), None);
         guard_before_start(&mut third, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
-        assert_eq!(third.world.dir, dir.path().join("world_v3"));
+        assert_eq!(third.world.dir, other.path().join("world_v2"));
         let props =
-            Properties::parse(&fs::read_to_string(dir.path().join("server.properties")).unwrap());
-        assert_eq!(props.get("level-name"), Some("world_v3"));
+            Properties::parse(&fs::read_to_string(other.path().join("server.properties")).unwrap());
+        assert_eq!(props.get("level-name"), Some("world_v2"));
     }
 
     #[test]
@@ -927,9 +1153,12 @@ mod upgrade_prompt_tests {
             region_files: 1,
             ..Survey::default()
         };
-        let text = upgrade_proposal("world_v2", &clean, "26.3");
+        let text = upgrade_proposal("world_v2", &clean, &Found::Release("26.3"), &[]);
         assert!(text.contains("world_v2"), "{text}");
         assert!(!text.contains("stay behind"), "{text}");
+        assert!(!text.contains("never finished"), "{text}");
+        assert!(!text.contains("Damaged records"), "{text}");
+        assert!(!text.contains("data packs"), "{text}");
         assert!(text.ends_with("[Y/N]"), "{text}");
 
         let mixed = Survey {
@@ -946,9 +1175,31 @@ mod upgrade_prompt_tests {
             region_files: 2,
             ..Survey::default()
         };
-        let text = upgrade_proposal("world_v2", &mixed, "26.3");
+        let text = upgrade_proposal("world_v2", &mixed, &Found::Release("26.3"), &[]);
         assert!(text.contains("chunks 3"), "{text}");
         assert!(text.contains("entity records 1"), "{text}");
         assert!(text.contains("POI records 0"), "{text}");
+    }
+
+    #[test]
+    fn upgrade_proposal_counts_what_is_made_anew_and_damaged_and_names_the_packs() {
+        let survey = Survey {
+            unfinished_chunks: 7,
+            damaged_records: 2,
+            ..Survey::default()
+        };
+        let packs = ["file/first.zip".to_owned(), "second".to_owned()];
+        let text = upgrade_proposal("world_v2", &survey, &Found::LeftBehind, &packs);
+        assert!(
+            text.contains("never finished and are generated anew: 7."),
+            "{text}"
+        );
+        assert!(
+            text.contains("Damaged records copied unchanged: 2."),
+            "{text}"
+        );
+        assert!(text.contains("no data packs"), "{text}");
+        assert!(text.contains("file/first.zip, second"), "{text}");
+        assert!(text.ends_with("[Y/N]"), "{text}");
     }
 }

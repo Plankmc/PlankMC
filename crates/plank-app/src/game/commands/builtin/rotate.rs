@@ -93,14 +93,13 @@ fn rotate(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     } else {
         y_arg
     };
-    // `Entity.setXRot`: the pitch wraps into a turn before it clamps, so
-    // 400 degrees is 40, not 90.
-    let absolute_pitch = ((if relative_x {
+    // `calculateAbsolute` clamps the pitch before any wrap: 400 degrees is 90.
+    let absolute_pitch = (if relative_x {
         current_pitch + x_arg
     } else {
         x_arg
-    }) % 360.0)
-        .clamp(-90.0, 90.0);
+    })
+    .clamp(-90.0, 90.0);
     with_level(exec, target_level(&target), |exec| {
         force_rotation(
             exec.state(),
@@ -145,6 +144,7 @@ fn force_rotation(
             // `forceSetRotation` also sets the head yaw (`setYHeadRot`).
             if let plank_game::entity::EntityKind::Mob(mob) = &mut record.kind {
                 mob.mob.body.head_yaw = yaw;
+                mob.mob.body.disable_look_control_this_tick();
             }
             if let plank_game::entity::EntityKind::Static(stored) = &mut record.kind {
                 let block = stored.block_pos();
@@ -289,17 +289,24 @@ mod tests {
         assert_eq!(server.only_key(), "commands.rotate.success");
     }
 
-    /// `Entity.setXRot` wraps the pitch into a turn before clamping
-    /// (`clamp(xRot % 360, -90, 90)`): 400 becomes 40, not 90 (and -400
-    /// becomes -40). `forceSetRotation` also turns a mob's head with its
+    /// `PositionMoveRotation.calculateAbsolute` clamps the pitch to ±90 before
+    /// `Entity.setXRot` sees it: 400 becomes 90 (and -400 becomes -90), while
+    /// the client's packet keeps the raw value. `forceSetRotation` also turns a mob's head with its
     /// body (`setYHeadRot`): the head of a mob without AI follows at once.
     #[test]
-    fn pitch_wraps_before_clamping_and_turns_the_mob_head() {
-        let (mut pair, _bravo) = two();
+    fn pitch_clamps_before_any_wrap_and_turns_the_mob_head() {
+        let (mut pair, bravo) = two();
         pair.run("rotate Bravo 0 400");
-        assert_eq!(pitch_of(&pair, 2), 40.0);
+        assert_eq!(pitch_of(&pair, 2), 90.0);
+        assert_eq!(decoded::<PlayerRotation>(&bravo)[0].x_rot, 400.0);
         pair.run("rotate Bravo 0 -400");
-        assert_eq!(pitch_of(&pair, 2), -40.0);
+        assert_eq!(pitch_of(&pair, 2), -90.0);
+        // A relative pitch over the edge: from 80, `~20` of Bravo's own rotation.
+        pair.run("rotate Bravo 0 80");
+        clear(&bravo);
+        pair.run("execute as Bravo at @s run rotate @s ~ ~20");
+        assert_eq!(pitch_of(&pair, 2), 90.0);
+        assert_eq!(decoded::<PlayerRotation>(&bravo)[0].x_rot, 20.0);
 
         let mut solo = server();
         solo.run("summon minecraft:cow 0 -60 0");
@@ -311,11 +318,7 @@ mod tests {
             .into_iter()
             .find(|e| e.type_id.to_string() == "minecraft:cow")
             .unwrap();
-        assert_eq!(
-            cow.rot,
-            (40.0, 30.0),
-            "pitch 400 wraps to 40 before the clamp"
-        );
+        assert_eq!(cow.rot, (90.0, 30.0), "pitch 400 clamps to 90");
         let record = solo
             .state
             .block_changes
@@ -334,7 +337,42 @@ mod tests {
             .into_iter()
             .find(|e| e.type_id.to_string() == "minecraft:cow")
             .unwrap();
-        assert_eq!(cow.rot, (-40.0, 0.0), "pitch -400 wraps to -40");
+        assert_eq!(cow.rot, (-90.0, 0.0), "pitch -400 clamps to -90");
+    }
+
+    /// 26.4's `Mob.forceSetRotation` and `LookAt` switch the mob's look control off until
+    /// its next tick; 26.3 has no such switch.
+    #[test]
+    fn a_turned_mob_rests_its_look_control_in_26_4() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("summon minecraft:cow 0 -60 0");
+                let id = server.state.command_entities()[0].id;
+                let off = |server: &super::super::setblock::test_support::Server| {
+                    let record = server.state.block_changes.context.entities.get(id);
+                    let Some(plank_game::entity::EntityKind::Mob(mob)) = record.map(|r| &r.kind)
+                    else {
+                        panic!("the cow is a mob");
+                    };
+                    mob.mob.body.override_look_control
+                };
+                for command in [
+                    "rotate @e[type=minecraft:cow,limit=1] 30 10",
+                    "rotate @e[type=minecraft:cow,limit=1] facing 5 -60 5",
+                    "tp @e[type=minecraft:cow,limit=1] 0 -60 0 facing 5 -60 5",
+                ] {
+                    server.run(command);
+                    let is_26_4 = version == plank_data::GameVersion::V26_4;
+                    assert_eq!(off(&server), is_26_4, "{version}: {command}");
+                    server.state.tick(std::time::Instant::now());
+                    assert!(!off(&server), "{version}: after the tick, {command}");
+                }
+            });
+        }
     }
 
     /// A stored entity rotates too (no packet).

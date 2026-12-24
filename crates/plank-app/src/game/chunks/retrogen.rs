@@ -76,6 +76,17 @@ pub(crate) fn step_done(chunk: &mut Chunk) {
     chunk.mark_unsaved();
 }
 
+/// Records that the creature pass of a chunk that was stored at `light` ran: a record still
+/// naming `light` would ask for the pass again on the next load.
+pub(crate) fn creature_pass_done(chunk: &mut Chunk) {
+    let Some(mut record) = chunk.carried().root().compound("retrogen").cloned() else {
+        return;
+    };
+    record.insert("target_status", "minecraft:full");
+    chunk.carried_mut().insert_root("retrogen", record);
+    chunk.mark_unsaved();
+}
+
 /// Drops what the finished step leaves: the record, the old status and the stored noise biomes.
 pub(crate) fn finish(chunk: &mut Chunk) {
     let sections = chunk.min_section_y()

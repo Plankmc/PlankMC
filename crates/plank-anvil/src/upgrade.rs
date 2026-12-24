@@ -20,7 +20,9 @@
 
 use std::fs;
 use std::io;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
@@ -29,7 +31,11 @@ use tracing::info;
 
 use crate::error::{EncodeError, NbtFileError, RegionError};
 use crate::nbt_file;
-use crate::region::{OpenMode, RegionFile, SlotState};
+use crate::region::{OpenMode, RawRecord, RegionFile, SlotState};
+
+/// The file that says a world holds no record the 26.4 mode has to upgrade first
+/// ([`records_are_current`]).
+pub const RECORDS_MARKER: &str = ".plank-records";
 
 /// The marker file an in-progress upgrade leaves in the copy.
 pub const MARKER: &str = ".plank-upgrade";
@@ -43,6 +49,9 @@ pub const FIRST_26_4: i32 = 5136;
 
 /// The last data version before the 26.4.1 release (the newest pre-release).
 pub const LAST_BEFORE_26_4_1: i32 = 5140;
+
+/// How many damaged or carried records a survey or upgrade names in the log.
+const NAMED_RECORDS: usize = 20;
 
 /// The data version of the fix that drops the stored heightmaps of a chunk.
 pub const CLEAR_HEIGHTMAPS: i32 = 5138;
@@ -128,6 +137,47 @@ impl UpgradeMarker {
     }
 }
 
+/// `Data.LastPlayed` of the world's `level.dat`, when that file is at the version the
+/// upgrade produces. Every server writes a new value each time it saves the level.
+fn current_last_played(world: &Path) -> Option<i64> {
+    let root = ["level.dat", "level.dat_old"]
+        .iter()
+        .find_map(|file| nbt_file::read_gzip_nbt(&world.join(file)).ok().flatten())?;
+    let data = root.compound("Data")?;
+    (data.int("DataVersion") == Some(to_data_version()))
+        .then(|| data.long("LastPlayed"))
+        .flatten()
+}
+
+/// The contents of [`RECORDS_MARKER`] for a level last saved at `last_played`.
+fn records_marker_text(last_played: i64) -> String {
+    format!("version={}\nlast-played={last_played}\n", to_data_version())
+}
+
+/// Whether an earlier survey or upgrade of this world still stands: it found no 26.3 record
+/// or player file, and `level.dat` was not saved since. The second condition is what makes
+/// the answer safe to trust: a server that used the world meanwhile saved the level, so
+/// `LastPlayed` differs and the world is surveyed again. Files copied into a stopped world by
+/// hand do not change it; removing [`RECORDS_MARKER`] forces a new survey.
+pub fn records_are_current(world: &Path) -> bool {
+    let Some(last_played) = current_last_played(world) else {
+        return false;
+    };
+    fs::read_to_string(world.join(RECORDS_MARKER))
+        .is_ok_and(|text| text == records_marker_text(last_played))
+}
+
+/// Writes [`RECORDS_MARKER`]: only for a world known to hold no 26.3 record or player file.
+/// Nothing is written when the world has no `level.dat` at 26.4.1 yet.
+pub fn mark_records_current(world: &Path) -> io::Result<()> {
+    let Some(last_played) = current_last_played(world) else {
+        return Ok(());
+    };
+    let temp = world.join(format!("{RECORDS_MARKER}.tmp"));
+    fs::write(&temp, records_marker_text(last_played))?;
+    fs::rename(temp, world.join(RECORDS_MARKER))
+}
+
 /// What an upgrade changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UpgradeReport {
@@ -160,8 +210,12 @@ pub struct UpgradeReport {
 /// One kind of region record, counted before an upgrade asks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RecordSurvey {
-    /// Records at a 26.3 source version (5016-5023) or already 26.4.
+    /// Records the upgrade rewrites: 26.3 (5016-5023) and 26.4 (5136-5140).
     pub upgradable: usize,
+    /// Of those, the 26.3 records: the 26.4 mode cannot read them as they are.
+    pub from_26_3: usize,
+    /// Records already at 26.4.1.
+    pub current: usize,
     /// Records older than 26.3: kept untouched, not shown in 26.4 until upgraded.
     pub older: usize,
     /// Records with no `DataVersion`: kept untouched, damage rather than age.
@@ -174,6 +228,16 @@ impl RecordSurvey {
     /// The records that stay on disk as they are.
     pub fn stays_behind(&self) -> usize {
         self.older + self.missing_version
+    }
+
+    /// Adds the counts of `other`.
+    fn add(&mut self, other: Self) {
+        self.upgradable += other.upgradable;
+        self.from_26_3 += other.from_26_3;
+        self.current += other.current;
+        self.older += other.older;
+        self.missing_version += other.missing_version;
+        self.newer += other.newer;
     }
 }
 
@@ -188,12 +252,16 @@ pub struct Survey {
     pub poi_records: RecordSurvey,
     /// Player or saved-data files older than 26.3: carried unchanged.
     pub older_documents: usize,
-    /// Region records that cannot be decoded: carried unchanged.
+    /// Region records that cannot be read or decoded: carried unchanged.
     pub damaged_records: usize,
     /// Player or saved-data files that cannot be read: carried unchanged.
     pub damaged_documents: usize,
     /// Player or saved-data files with no `DataVersion`: carried unchanged.
     pub unversioned_documents: usize,
+    /// Player files stored by 26.3: the 26.4 mode cannot read them as they are.
+    pub players_26_3: usize,
+    /// Chunks that were never finished (no light yet): generated anew when first loaded.
+    pub unfinished_chunks: usize,
     /// Region files read for the counts.
     pub region_files: usize,
 }
@@ -212,6 +280,27 @@ impl Survey {
         kinds.iter().any(|kind| kind.newer > 0)
     }
 
+    /// Whether a record or player file is still stored by 26.3, which the 26.4 mode
+    /// neither reads nor writes: the world has to be upgraded before it is used.
+    pub fn has_26_3_data(&self) -> bool {
+        let kinds = [self.chunks, self.entity_records, self.poi_records];
+        kinds.iter().any(|kind| kind.from_26_3 > 0) || self.players_26_3 > 0
+    }
+
+    /// Adds the counts of `other`.
+    fn add(&mut self, other: &Self) {
+        self.chunks.add(other.chunks);
+        self.entity_records.add(other.entity_records);
+        self.poi_records.add(other.poi_records);
+        self.older_documents += other.older_documents;
+        self.damaged_records += other.damaged_records;
+        self.damaged_documents += other.damaged_documents;
+        self.unversioned_documents += other.unversioned_documents;
+        self.players_26_3 += other.players_26_3;
+        self.unfinished_chunks += other.unfinished_chunks;
+        self.region_files += other.region_files;
+    }
+
     /// `(chunks, entity records, POI records)` that stay on disk as they are.
     pub fn stays_behind(&self) -> (usize, usize, usize) {
         (
@@ -225,32 +314,84 @@ impl Survey {
 /// Counts the region records of every dimension by data version, without writing anything.
 ///
 /// It reads every record (the same cost as the upgrade itself), because the operator must
-/// know before accepting the copy how many records will stay behind.
+/// know before accepting the copy how many records will stay behind. Region files are read
+/// on as many threads as the machine has.
 pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
-    let mut survey = Survey::default();
-    for dimension in dimensions(world) {
+    let mut files = Vec::new();
+    for dimension in dimensions(world)? {
+        let name = dimension_name(world, &dimension);
         for (folder, kind) in [
             ("region", RecordKind::Chunk),
             ("entities", RecordKind::Entities),
             ("poi", RecordKind::Poi),
         ] {
-            survey_region_dir(&dimension.join(folder), kind, &mut survey)?;
+            for file in region_files(&dimension.join(folder))? {
+                files.push((file, kind, name.clone()));
+            }
         }
+    }
+    let next = AtomicUsize::new(0);
+    let named = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(files.len());
+    let parts = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut part = Survey::default();
+                    while let Some((file, kind, dimension)) =
+                        files.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        survey_region(file, *kind, dimension, &named, &mut part)?;
+                    }
+                    Ok::<_, UpgradeError>(part)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect::<Vec<_>>()
+    });
+    let mut survey = Survey::default();
+    for part in parts {
+        survey.add(&part?);
     }
     // Player and saved-data documents too: the ones too old, damaged or without a version
     // are carried unchanged.
     for file in player_files(world)? {
-        survey_document(nbt_file::read_gzip_nbt(&file), &mut survey);
+        let read = nbt_file::read_gzip_nbt(&file);
+        if let Ok(Some(root)) = &read
+            && root.int("DataVersion").is_some_and(is_26_3)
+        {
+            survey.players_26_3 += 1;
+        }
+        survey_document(read, &mut survey)?;
     }
     for file in saved_data_files(world)? {
-        survey_document(nbt_file::read_nbt_any(&file), &mut survey);
+        survey_document(nbt_file::read_nbt_any(&file), &mut survey)?;
     }
     Ok(survey)
 }
 
-/// Counts one player or saved-data document that the upgrade will carry unchanged.
-fn survey_document(read: Result<Option<Compound>, NbtFileError>, survey: &mut Survey) {
+/// The document of a read, or why its content is damaged (the inner error). A file that
+/// cannot be read at the moment is not damage: it stops the caller, naming the file.
+fn readable(
+    read: Result<Option<Compound>, NbtFileError>,
+) -> Result<Result<Option<Compound>, NbtFileError>, UpgradeError> {
     match read {
+        Err(NbtFileError::Io { path, source }) => Err(UpgradeError::Io { path, source }),
+        other => Ok(other),
+    }
+}
+
+/// Counts one player or saved-data document that the upgrade will carry unchanged.
+fn survey_document(
+    read: Result<Option<Compound>, NbtFileError>,
+    survey: &mut Survey,
+) -> Result<(), UpgradeError> {
+    match readable(read)? {
         Ok(Some(root)) => match version_decision(&root) {
             VersionDecision::Carry => survey.older_documents += 1,
             VersionDecision::Unversioned => survey.unversioned_documents += 1,
@@ -259,6 +400,7 @@ fn survey_document(read: Result<Option<Compound>, NbtFileError>, survey: &mut Su
         Ok(None) => {}
         Err(_) => survey.damaged_documents += 1,
     }
+    Ok(())
 }
 
 /// The player files of a world: `players/data` (the 26.x layout) and `playerdata`.
@@ -274,78 +416,125 @@ fn player_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
 fn saved_data_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
     let mut files = Vec::new();
     dat_files(&world.join("data"), &mut files)?;
-    for dimension in dimensions(world).into_iter().skip(1) {
+    for dimension in dimensions(world)?.into_iter().skip(1) {
         dat_files(&dimension.join("data"), &mut files)?;
     }
     Ok(files)
 }
 
-/// [`survey_world`] over the region files of one folder.
-fn survey_region_dir(
-    dir: &Path,
+/// The region files of `dir`, sorted; none when the folder does not exist.
+fn region_files(dir: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
+    let mut files = list(dir)?;
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "mca"));
+    Ok(files)
+}
+
+/// The record at `pos` with its document, or why it cannot be had. A damaged record is the
+/// inner error; the outer one is an I/O error, which stops the caller.
+fn read_record(
+    region: &mut RegionFile,
+    pos: ChunkPos,
+) -> Result<Result<Option<(RawRecord, Compound)>, String>, UpgradeError> {
+    match region.slot_state(pos) {
+        SlotState::Empty => return Ok(Ok(None)),
+        SlotState::Protected => {
+            return Ok(Err("its region header entry is invalid".to_owned()));
+        }
+        SlotState::Present => {}
+    }
+    let record = match region.read(pos) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Ok(Ok(None)),
+        Err(RegionError::Corrupt { reason, .. }) => {
+            // Its sectors must not be given to another record.
+            region.mark_corrupt(pos);
+            return Ok(Err(reason));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+    if let Some(error) = error {
+        return Ok(Err(format!("it does not decompress: {error}")));
+    }
+    Ok(match plank_nbt::from_file_prefix(&bytes) {
+        Ok((_, root, _)) => Ok(Some((record, root))),
+        Err(parse) => Err(format!("it is not NBT: {parse}")),
+    })
+}
+
+/// [`survey_world`] over one region file.
+fn survey_region(
+    file: &Path,
     kind: RecordKind,
+    dimension: &str,
+    named: &AtomicUsize,
     survey: &mut Survey,
 ) -> Result<(), UpgradeError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(UpgradeError::Io {
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
+    survey.region_files += 1;
+    let Some(mut region) = RegionFile::open(file, OpenMode::ReadOnly)? else {
+        return Ok(());
     };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
-        .collect();
-    files.sort();
-    for file in files {
-        survey.region_files += 1;
-        let Some(mut region) = RegionFile::open(&file, OpenMode::ReadOnly)? else {
-            continue;
-        };
-        for pos in region.occupied() {
-            if region.slot_state(pos) != SlotState::Present {
-                continue;
-            }
-            let Some(record) = region.read(pos)? else {
-                continue;
-            };
-            let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-            if let Some(error) = error {
-                return Err(UpgradeError::Decode {
-                    file: file.clone(),
-                    reason: format!("chunk [{}, {}] does not decompress: {error}", pos.x, pos.z),
-                });
-            }
-            let root = match plank_nbt::from_file_prefix(&bytes) {
-                Ok((_, root, _)) => root,
-                Err(parse) => {
-                    return Err(UpgradeError::Decode {
-                        file: file.clone(),
-                        reason: format!("chunk [{}, {}] is not NBT: {parse}", pos.x, pos.z),
-                    });
+    for pos in region.occupied() {
+        let root = match read_record(&mut region, pos)? {
+            Ok(Some((_, root))) => root,
+            Ok(None) => continue,
+            Err(reason) => {
+                survey.damaged_records += 1;
+                if named.fetch_add(1, Ordering::Relaxed) < NAMED_RECORDS {
+                    tracing::warn!(
+                        "Chunk [{}, {}] in {} is damaged ({reason}); it is carried over unchanged",
+                        pos.x,
+                        pos.z,
+                        file.display()
+                    );
                 }
-            };
-            let count = match kind {
-                RecordKind::Chunk => &mut survey.chunks,
-                RecordKind::Entities => &mut survey.entity_records,
-                RecordKind::Poi => &mut survey.poi_records,
-            };
-            match root.int("DataVersion") {
-                Some(version) if is_upgradable(version) => count.upgradable += 1,
-                // Already the target: nothing to do.
-                Some(version) if version == to_data_version() => count.upgradable += 1,
-                Some(version) if version < OLDEST_26_3 => count.older += 1,
-                Some(_) => count.newer += 1,
-                None => count.missing_version += 1,
+                continue;
             }
+        };
+        let count = match kind {
+            RecordKind::Chunk => &mut survey.chunks,
+            RecordKind::Entities => &mut survey.entity_records,
+            RecordKind::Poi => &mut survey.poi_records,
+        };
+        match root.int("DataVersion") {
+            Some(version) if is_upgradable(version) => {
+                count.upgradable += 1;
+                if is_26_3(version) {
+                    count.from_26_3 += 1;
+                }
+            }
+            Some(version) if version == to_data_version() => count.current += 1,
+            Some(version) if version < OLDEST_26_3 => count.older += 1,
+            Some(_) => count.newer += 1,
+            None => count.missing_version += 1,
+        }
+        if kind == RecordKind::Chunk && is_unfinished(root, dimension) {
+            survey.unfinished_chunks += 1;
         }
     }
     Ok(())
+}
+
+/// Whether the chunk record `root` of an upgradable or current version was never finished,
+/// so that the upgraded world generates it anew.
+fn is_unfinished(mut root: Compound, dimension: &str) -> bool {
+    let Some(version) = root.int("DataVersion") else {
+        return false;
+    };
+    if !is_upgradable(version) && version != to_data_version() {
+        return false;
+    }
+    let status = root
+        .string(if is_26_3(version) { "Status" } else { "status" })
+        .map(|status| namespaced(Some(status)));
+    // Most records are finished: nothing to convert for them.
+    if matches!(status.as_deref(), None | Some("minecraft:full")) {
+        return false;
+    }
+    if is_26_3(version) {
+        fix_chunk(&mut root, dimension);
+    }
+    crate::codec::generated_anew_in_26_4(&root)
 }
 
 /// The data version the upgrade produces.
@@ -376,7 +565,7 @@ pub fn upgrade_world(
     upgrade_level_dat(world)?;
     upgrade_saved_data(world, &mut report)?;
     upgrade_players(world, &mut report)?;
-    for dimension in dimensions(world) {
+    for dimension in dimensions(world)? {
         let name = dimension_name(world, &dimension);
         for (folder, kind) in [
             ("region", RecordKind::Chunk),
@@ -424,28 +613,57 @@ pub fn upgrade_world(
 }
 
 /// The dimension folders of a world: the overworld root and every folder under
-/// `dimensions/<namespace>/<dimension>`.
-fn dimensions(world: &Path) -> Vec<PathBuf> {
+/// `dimensions/<namespace>/<dimension>`. Only a missing `dimensions` folder means none: one
+/// that cannot be listed stops the caller.
+fn dimensions(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
     let mut out = vec![world.to_path_buf()];
-    let dimensions = world.join("dimensions");
-    let Ok(namespaces) = fs::read_dir(&dimensions) else {
-        return out;
-    };
-    for namespace in namespaces.flatten().filter(|e| e.path().is_dir()) {
+    for namespace in list(&world.join("dimensions"))? {
+        if !is_folder(&namespace)? {
+            continue;
+        }
         // A dimension id may hold slashes (`my:deep/cave`), so its folders nest.
-        let mut stack = vec![namespace.path()];
+        let mut stack = vec![namespace];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten().filter(|e| e.path().is_dir()) {
-                stack.push(entry.path());
-                out.push(entry.path());
+            for entry in list(&dir)? {
+                if is_folder(&entry)? {
+                    stack.push(entry.clone());
+                    out.push(entry);
+                }
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
+}
+
+/// The entries of `dir`, sorted; none when it does not exist.
+fn list(dir: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
+    let error = |source| UpgradeError::Io {
+        path: dir.to_path_buf(),
+        source,
+    };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(found) if found.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(error(source)),
+    };
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()).map_err(error))
+        .collect::<Result<Vec<_>, _>>()?;
+    paths.sort();
+    Ok(paths)
+}
+
+/// Whether `path` is a folder, following links; a missing target is not one.
+fn is_folder(path: &Path) -> Result<bool, UpgradeError> {
+    match fs::metadata(path) {
+        Ok(found) => Ok(found.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(UpgradeError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// The dimension id of a folder: `dimensions/minecraft/the_nether` is
@@ -527,7 +745,7 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
 /// Stamps every `.dat` document under `data/` (all dimensions) and fixes the items of those
 /// the official fixer reaches items in.
 fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), UpgradeError> {
-    for dimension in dimensions(world) {
+    for dimension in dimensions(world)? {
         let data = dimension.join("data");
         let mut files = Vec::new();
         dat_files(&data, &mut files)?;
@@ -594,7 +812,7 @@ fn upgradable_document(
     file: &Path,
     read: Result<Option<Compound>, NbtFileError>,
 ) -> Result<Option<Compound>, UpgradeError> {
-    let root = match read {
+    let root = match readable(read)? {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(None),
         Err(error) => {
@@ -626,19 +844,8 @@ fn upgradable_document(
 
 /// Every `*.dat` under `dir`, recursively, sorted.
 fn dat_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), UpgradeError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(UpgradeError::Io {
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    for path in paths {
+    for path in list(dir)? {
+        // A link that cannot be followed is left to the read, which names it.
         if path.is_dir() {
             dat_files(&path, out)?;
         } else if path.extension().is_some_and(|ext| ext == "dat") {
@@ -658,30 +865,14 @@ enum RecordKind {
     Poi,
 }
 
-/// Rewrites every present record in the region files of `dir`.
+/// Rewrites every record in the region files of `dir`.
 fn upgrade_region_dir(
     dir: &Path,
     kind: RecordKind,
     dimension: &str,
     report: &mut UpgradeReport,
 ) -> Result<(), UpgradeError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(UpgradeError::Io {
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
-        .collect();
-    files.sort();
-    for file in files {
+    for file in region_files(dir)? {
         upgrade_region(&file, kind, dimension, report)?;
     }
     Ok(())
@@ -689,7 +880,7 @@ fn upgrade_region_dir(
 
 /// Names one carried record in the log, at most 20 per world, and counts the rest.
 fn name_record(report: &mut UpgradeReport, what: &str, file: &Path, pos: ChunkPos) {
-    if report.named_records < 20 {
+    if report.named_records < NAMED_RECORDS {
         tracing::warn!(
             "Chunk [{}, {}] in {} is {what}; it is carried over unchanged and never written",
             pos.x,
@@ -700,8 +891,8 @@ fn name_record(report: &mut UpgradeReport, what: &str, file: &Path, pos: ChunkPo
     }
 }
 
-/// Rewrites the records of one region file. A record that cannot be read stops the upgrade:
-/// the copy is then refused at the next start, never opened half-upgraded.
+/// Rewrites the records of one region file. A damaged record is carried over byte for byte
+/// (never written); only an I/O error stops the upgrade.
 fn upgrade_region(
     file: &Path,
     kind: RecordKind,
@@ -712,18 +903,10 @@ fn upgrade_region(
         return Ok(());
     };
     for pos in region.occupied() {
-        if region.slot_state(pos) != SlotState::Present {
-            continue;
-        }
-        let Some(record) = region.read(pos)? else {
-            continue;
-        };
-        let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-        let parsed = plank_nbt::from_file_prefix(&bytes);
-        let mut root = match parsed {
-            Ok((_, root, _)) if error.is_none() => root,
-            // A record that cannot be decoded is carried over byte for byte (never written).
-            _ => {
+        let (record, mut root) = match read_record(&mut region, pos)? {
+            Ok(Some(read)) => read,
+            Ok(None) => continue,
+            Err(_) => {
                 report.damaged_records += 1;
                 name_record(report, "damaged", file, pos);
                 continue;
@@ -833,7 +1016,7 @@ fn version_decision(root: &Compound) -> VersionDecision {
 
 /// Names one carried document (at most 20 per world).
 fn carry_document(report: &mut UpgradeReport, file: &Path, what: &str) {
-    if report.named_records < 20 {
+    if report.named_records < NAMED_RECORDS {
         tracing::warn!("{} {what}; it is carried over unchanged", file.display());
         report.named_records += 1;
     }
@@ -1758,7 +1941,7 @@ mod keep_tests {
     }
 
     #[test]
-    fn a_truncated_record_stops_the_upgrade() {
+    fn a_truncated_record_is_carried_over() {
         let dir = tempfile::tempdir().unwrap();
         let region_dir = dir.path().join("region");
         fs::create_dir_all(&region_dir).unwrap();
@@ -1770,17 +1953,15 @@ mod keep_tests {
         bytes.truncate(cut);
         fs::write(&file, &bytes).unwrap();
         let mut report = UpgradeReport::default();
-        let error = upgrade_region_dir(
+        upgrade_region_dir(
             &region_dir,
             RecordKind::Chunk,
             "minecraft:overworld",
             &mut report,
         )
-        .unwrap_err();
-        assert!(
-            matches!(error, UpgradeError::Decode { .. } | UpgradeError::Region(_)),
-            "{error}"
-        );
+        .unwrap();
+        assert_eq!((report.damaged_records, report.chunks), (1, 0));
+        assert!(fs::read(&file).unwrap() == bytes, "the file is unchanged");
     }
 
     #[test]

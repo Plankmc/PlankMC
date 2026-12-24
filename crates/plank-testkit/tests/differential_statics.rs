@@ -8,6 +8,9 @@
 //! * [`painting_variant`]: paintings placed on wall spaces of different sizes; the size
 //!   decides the variants that fit (the drawn one among equals is masked).
 //! * [`armor_stand`]: a stand placed from its item, equipped by click height, hit until broken.
+//! * [`piston_statics`]: pistons facing a stand, a stand without gravity, an end crystal, a
+//!   marker stand and an area effect cloud; where each is afterwards, for the server and for a
+//!   client that sees it anew. Also on 26.4.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -26,7 +29,9 @@ use plank_protocol::types::{LpVec3, VarInt};
 use plank_testkit::interaction::face_centre;
 use plank_types::{BlockPos, Vec3};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, without_pickup};
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, mask, setup, without_pickup,
+};
 use plank_testkit::comparison_rules::sound_shape;
 
 /// `Direction` ids of the wire.
@@ -434,5 +439,85 @@ fn armor_stand() {
             lab.window("stand equip and break", from, Style::QUIET, &line);
             Ok(())
         })
+    });
+}
+
+/// What stands before each piston: the tag, the entity, its x and its data.
+const PUSHED: [(&str, &str, f64, &str); 5] = [
+    ("stand", "armor_stand", 3.5, ""),
+    ("floating", "armor_stand", 3.5, ",NoGravity:1b"),
+    ("crystal", "end_crystal", 4.2, ",ShowBottom:0b"),
+    ("marker", "armor_stand", 3.5, ",Marker:1b"),
+    (
+        "cloud",
+        "area_effect_cloud",
+        3.5,
+        ",Duration:100000,Radius:0.5f",
+    ),
+];
+
+/// A pairing of the pushed entities keeps its position; every other line is left out.
+fn paired(l: &str) -> Option<String> {
+    (l.starts_with("add_entity ") && !l.contains("player")).then(|| l.to_owned())
+}
+
+async fn piston_statics_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmd("gamemode creative Alpha").await?;
+    let lanes = || (0..).step_by(4).zip(PUSHED);
+    for (z, (tag, kind, x, extra)) in lanes() {
+        lab.cmd(&format!("setblock 2 -60 {z} minecraft:piston[facing=east]"))
+            .await?;
+        lab.summon(
+            tag,
+            kind,
+            [x, -60.0, f64::from(z) + 0.5],
+            &format!("{{Tags:[\"{tag}\"]{extra}}}"),
+        )
+        .await?;
+    }
+    lab.steps("settle", 3).await?;
+    for (z, _) in lanes() {
+        lab.cmd(&format!("setblock 1 -60 {z} minecraft:redstone_block"))
+            .await?;
+    }
+    lab.steps("push", 8).await?;
+    for (tag, ..) in PUSHED {
+        let at = lab
+            .cmd(&format!("data get entity @e[tag={tag},limit=1] Pos"))
+            .await?;
+        lab.out.push(format!("{tag}: {at}"));
+    }
+    // Alpha leaves and comes back: the pairing says where each entity is now.
+    lab.cmd("tp Alpha 1000.5 -60 6.5").await?;
+    lab.steps("away", 20).await?;
+    let from = lab.s.records().len();
+    // Recorded: the pairings may arrive while the command settles.
+    lab.s
+        .command_step("tp back", "tp Alpha 10.5 -60 6.5 0 0")
+        .await?;
+    lab.steps("back", 20).await?;
+    lab.window("the pairings after the push", from, Style::QUIET, &paired);
+    lab.require_lines(from, "an entity paired again", |l| {
+        l.starts_with("add_entity ")
+    })?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn piston_statics() {
+    differential("statics_piston", |lab| Box::pin(piston_statics_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn piston_statics_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "statics_piston_26_4", |lab| {
+        Box::pin(piston_statics_body(lab))
     });
 }

@@ -68,7 +68,7 @@
 //! * [`combat_mace`] (Attacker, Victim, Observer 2 blocks from the victim, Witness 4 blocks):
 //!   a mace on the ground; falls of 1.5 (crit only), 1.6, 3 and 5.5 (heavy, area push doubled),
 //!   a 5-block fall without a hit (fall damage) for contrast; Density V; Breach IV and a plain
-//!   mace against a diamond chestplate; Wind Burst I (the attacker's `explode` one tick later);
+//!   mace against a diamond chestplate; Wind Burst I (the attacker's `explode` inside the attack);
 //!   a smash on an airborne victim (`smash_air`).
 //! * [`combat_spears`] (Attacker, Victim, Observer; 1000 maximum health): STAB at victims whose
 //!   box is 1.8 / 2.0 / 4.6 / 4.7 blocks from the eye (and in the middle); `punch` before and
@@ -104,8 +104,8 @@ use anyhow::{Context, Result};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
-    Act, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind, KnownCombat,
-    assert_combat, comparable_log, healths,
+    Act, COMBAT_QUIET, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind,
+    KnownCombat, assert_combat, comparable_log, healths,
 };
 use plank_testkit::inventory_cases::{Report, rows, side_by_side};
 
@@ -166,62 +166,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     // combat_mace
     KnownCombat {
         test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnly("motion Attacker (0, 1.2100347921626078, 0)"),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PlankOnly("motion Attacker (0, 1.1073673930293597, 0)"),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnly("motion Victim (0.6660562778489898, 0.46108771287310013, 0)"),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PlankOnly("motion Victim (0.3636696575718732, 0.37349691753647063, 0)"),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnly(
-            "motion Observer (0.43874748214612724, 0.9769883415735823, 1.4887383263138618)",
-        ),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnly(
-            "motion Witness (0.18220106207654285, 0.06921809192455597, 0.3644021241530855)",
-        ),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3 @Victim",
-        fix: Fix::MayVary(&Fix::PaperOnly(
-            "sound block.grass.step player at (2.5, -60, 2.75) volume 0.15 pitch 1.000",
-        )),
-        why: WIND_BURST_STEPS,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3 @Victim",
-        fix: Fix::MayVary(&Fix::PaperOnly(
-            "sound block.grass.step player at (2.5, -60, 2.625) volume 0.15 pitch 1.000",
-        )),
-        why: WIND_BURST_STEPS,
-    },
-    KnownCombat {
-        test: "combat_mace",
         label: "fall 5 no hit*",
         fix: Fix::Varies("motion Attacker (0,"),
         why: FALL_TICKS,
@@ -234,9 +178,28 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     },
     KnownCombat {
         test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::Unordered("explode at "),
-        why: WIND_BURST_TICK,
+        label: "wind burst smash on*",
+        fix: Fix::Varies("r 3.5 blocks"),
+        why: WIND_BURST_BLOCKS,
+    },
+    // No smash on a boat: the attacker keeps the motion it fell with.
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on oak_boat*",
+        fix: Fix::Varies("motion Attacker (0,"),
+        why: FALL_TICKS,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::PaperOnlyContaining("motion armor_stand ("),
+        why: STAND_NOT_PUSHED,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("sound block.grass.step neutral")),
+        why: STAND_NOT_PUSHED,
     },
     KnownCombat {
         test: "combat_mace",
@@ -285,14 +248,10 @@ const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last st
 
 const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
-const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the pushed players' motions, not only the attacker's, differ: the attacker's goes out after one travel tick (0, 1.10737, 0), the victim gets another one, and the observer's and the witness's first motion is not sent";
-// The merge owner saw both lines (sound, source, place and volume) on Paper only; the pitch was
-// not seen, the 1.000 is the step sound's own. Each line may be there or not.
-const WIND_BURST_STEPS: &str = "about one run in fourteen: only Paper sends the victim the two steps of the pushed observer (part of the same difference)";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
+const STAND_NOT_PUSHED: &str = "plank bug, known differences: a Wind Burst pushes an armor stand, which then moves and steps; Plank pushes no stand by an explosion";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
-const WIND_BURST_TICK: &str = "varies between runs: the Wind Burst explodes at the attacker's next tick, which falls before or after the smash's last lines in real time (Paper put it before the damage indicator in one run, after it in another)";
 
 // =============================================================================================
 // Running both servers
@@ -1264,6 +1223,9 @@ async fn smash(
     require_lines(r, label)
 }
 
+/// The quiet period of the Wind Burst's record (see where it is used).
+const WIND_BURST_QUIET: Duration = Duration::from_millis(1500);
+
 async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     s.also_record(&[cb::LEVEL_EVENT, cb::EXPLODE]);
     arena(s).await?;
@@ -1338,7 +1300,7 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     setup_ticks(s, &["clear Victim"], 6).await?;
     heal_ticks(s, &[A, V, O], 6).await?;
 
-    // Wind Burst I: the attacker's `explode` (radius 3.5, launched 1.2 up) one tick later.
+    // Wind Burst I: the attacker's `explode` (radius 3.5, launched 1.2 up), inside the attack.
     act(
         s,
         r,
@@ -1346,8 +1308,44 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 3), Act::wait_ticks(40)],
     )
     .await?;
+    // The pushed players step half a second later, as their server travel comes down. A
+    // client's record closes after a quiet period of its own, and no earlier sound holds the
+    // Victim's open (its own steps are not sent to it), so this action waits longer.
+    s.set_quiet(WIND_BURST_QUIET);
     smash(s, r, "wind burst 1 smash 3", v, 3.0).await?;
+    s.set_quiet(COMBAT_QUIET);
     heal_ticks(s, &[A, V, O], 40).await?;
+
+    // The same mace on what is neither player nor mob: the burst on both, and on the armor
+    // stand, which is living, the smash too. No drops: theirs fly off at random.
+    command(s, r, "gamerule entity_drops false").await?;
+    // The official server still owes the Attacker the dust of an earlier smash on the ground
+    // at its next landing with a fall, which a boat hit leaves; Plank has no such dust (known
+    // differences). Land once outside the record.
+    s.place(A, [0.5, GROUND + 2.0, 0.5], -90.0, 0.0).await?;
+    let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 2.0, GROUND);
+    steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
+    s.act("land the owed dust", &steps).await?;
+    heal_ticks(s, &[A], 40).await?;
+    for kind in ["oak_boat", "armor_stand"] {
+        s.act(
+            &format!("summon {kind}"),
+            &[Act::command(&format!(
+                "summon minecraft:{kind} 2.0 -60 -1.5"
+            ))],
+        )
+        .await?;
+        let target = s
+            .find_entity(kind)
+            .with_context(|| format!("no client saw the {kind}"))?;
+        heal_ticks(s, &[A, V, O], 40).await?;
+        s.set_quiet(WIND_BURST_QUIET);
+        smash(s, r, &format!("wind burst smash on {kind}"), target, 3.0).await?;
+        s.set_quiet(COMBAT_QUIET);
+        s.command(&format!("kill @e[type=minecraft:{kind}]"))?;
+        heal_ticks(s, &[A, V, O], 40).await?;
+    }
+    command(s, r, "gamerule entity_drops true").await?;
 
     // A smash on a victim off the ground (`smash_air`).
     act(

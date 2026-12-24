@@ -294,7 +294,8 @@ impl ServerState {
     }
 
     /// `stabAttack` on a record: a redirectable projectile is deflected by a knocking stab;
-    /// primed TNT takes no hurt and is pushed (`push(−sin × k, 0.1, cos × k)` per knockback).
+    /// what takes a hurt is hurt, and everything else is pushed (`push(−sin × k, 0.1,
+    /// cos × k)` per knockback).
     fn stab_record(&mut self, connection: ConnectionId, id: i32, hit: &StabHit) -> bool {
         if self.mob_health(id).is_some() {
             return self.stab_mob(connection, id, hit);
@@ -317,34 +318,35 @@ impl ServerState {
             self.nodamage_to_others(connection);
             return true;
         }
-        let dismounts = hit.dismount;
-        let Some(extra) = hit.knockback else {
-            let dismounted = dismounts && self.stab_dismount(hit.target);
-            if dismounted {
-                self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
-            }
-            return dismounted;
-        };
-        let (x, z) = hit.direction;
-        for strength in [f64::from(STAB_KNOCKBACK), extra] {
-            if strength > 0.0 {
-                if let Some(entity) = self.block_changes.context.entities.get_mut(id) {
-                    let motion = entity.base.motion;
-                    entity.base.motion = Vec3::new(
-                        motion.x - x * strength,
-                        motion.y + 0.1,
-                        motion.z - z * strength,
-                    );
-                    entity.base.needs_sync = true;
+        let victim = self.record_victim(id);
+        let hurt = hit
+            .damage
+            .is_some_and(|amount| self.hurt_record(connection, id, &hit.source, amount));
+        let living = victim.as_ref().is_some_and(|victim| victim.living);
+        if let Some(extra) = hit.knockback {
+            let (x, z) = hit.direction;
+            for strength in [f64::from(STAB_KNOCKBACK), extra] {
+                if strength > 0.0 {
+                    self.push_record(id, living, strength, x, z);
+                    self.slow_attacker(connection);
                 }
-                self.slow_attacker(connection);
             }
         }
-        if dismounts {
-            self.stab_dismount(hit.target);
+        let dismounted = hit.dismount && self.stab_dismount(hit.target);
+        if !hurt && hit.knockback.is_none() && !dismounted {
+            return false;
         }
         if hit.magic {
             self.animate(connection, hit.target, 2);
+        }
+        // `itemAttackInteraction`: the post-attack effects when hurt, the wear for a living
+        // target.
+        if hurt && let Some(victim) = &victim {
+            let stack = self.stabbing_stack(connection, hit.slot);
+            self.post_attack_record(connection, id, victim, &hit.source, &stack);
+        }
+        if living && let Some(amount) = hit.weapon_damage {
+            self.damage_equipment(connection, hit.slot, amount);
         }
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
         true

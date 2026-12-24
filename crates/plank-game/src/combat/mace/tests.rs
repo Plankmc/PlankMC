@@ -13,7 +13,6 @@ use super::*;
 use crate::combat::attack::{self, AttackerSnapshot, TargetSnapshot};
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::effects::{PostAttackEffect, PostAttackTarget};
-use crate::entity::events::EntityEvent;
 use crate::living::damage::armor_fraction;
 use crate::loot::tests::tool;
 use crate::world::PlayerFacts;
@@ -361,8 +360,10 @@ fn mace_resets_fall_and_sets_impulse() {
     assert_eq!(context.grace, 40);
 }
 
+/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` reports Wind Burst's `explode` for
+/// the attacker of a fall above 1.5 who does not glide, and that burst pushes without damage.
 #[test]
-fn wind_burst_next_tick_at_attacker() {
+fn wind_burst_requirement_and_parameters() {
     let weapon = tool("minecraft:mace", &[("minecraft:wind_burst", 1)]);
     let source = attack::item_damage_source(&weapon, 1, true);
     let victim_facts = EntityFacts::at(EntityRef::Player(2), Vec3::new(2.5, Y, 0.5));
@@ -417,58 +418,10 @@ fn wind_burst_next_tick_at_attacker() {
         !params.sets_impulse,
         "vanilla: no source entity, no impulse"
     );
-    // Queued on the attacker, it explodes only when the attacker's living tick runs it.
     let mut world = MemoryWorld::new();
-    let mut state = LivingState::new_player();
-    queue_explosion(&mut state, params);
-    assert!(world.context().events.entities.take().is_empty());
-    let mut events = crate::living::LivingEvents::new();
-    let mut ctx = TickCtx {
-        world: &mut world,
-        events: &mut events,
-    };
-    explode_pending(&mut state, &mut ctx);
-    assert!(state.weapons.pending_explosions.is_empty());
-    let outbox = world.context().events.entities.take();
-    let explosion = outbox
-        .iter()
-        .find_map(|e| match e {
-            EntityEvent::Explode(outcome) => Some(outcome),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(explosion.center, Vec3::new(0.5, Y, 0.5));
-    assert_eq!(explosion.radius, 3.5);
-}
-
-/// A bare living context over a world.
-struct TickCtx<'a> {
-    world: &'a mut MemoryWorld,
-    events: &'a mut crate::living::LivingEvents,
-}
-
-impl LivingCtx for TickCtx<'_> {
-    fn entity_id(&self) -> i32 {
-        1
-    }
-
-    fn world(&mut self) -> &mut dyn BlockWorld {
-        self.world
-    }
-
-    fn equipment(&self, slot: plank_items::components::equippable::EquipmentSlot) -> &ItemStack {
-        static EMPTY: std::sync::OnceLock<ItemStack> = std::sync::OnceLock::new();
-        let _ = slot;
-        EMPTY.get_or_init(|| ItemStack::EMPTY)
-    }
-
-    fn abilities(&self) -> crate::living::Abilities {
-        crate::living::Abilities::default()
-    }
-
-    fn events(&mut self) -> &mut crate::living::LivingEvents {
-        self.events
-    }
+    let outcome = crate::world::explosion::explode(&mut world, params);
+    assert_eq!(outcome.center, Vec3::new(0.5, Y, 0.5));
+    assert_eq!(outcome.radius, 3.5);
 }
 
 /// A silent attacker's smash: 26.3 plays it, 26.4 does not.
