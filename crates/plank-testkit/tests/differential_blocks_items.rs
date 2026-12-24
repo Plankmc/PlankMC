@@ -44,9 +44,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, ensure};
 use plank_protocol::packets::play::{InteractionHand, PlayerAction, PlayerActionKind};
 use plank_protocol::types::VarInt;
+use plank_testkit::interaction::face_centre;
 use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::tick_cases::{
-    Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_text,
+    Kind, Marks, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_text,
     chunks_of, saved_block_entity,
 };
 use plank_types::BlockPos;
@@ -55,6 +56,8 @@ const ALPHA: &str = "Alpha";
 const BRAVO: &str = "Bravo";
 /// How long a join's chunks may pause before their loading counts as done.
 const CHUNK_QUIET: Duration = Duration::from_millis(1500);
+/// How long [`brush_run`] waits for its sounds.
+const BRUSH_MAX: Duration = Duration::from_secs(90);
 
 /// Face ids on the wire.
 const SOUTH: u8 = 3;
@@ -172,6 +175,75 @@ async fn saved_row(s: &mut TickScript<'_>, report: &mut Report, label: &str, pos
 
 const SAND: BlockPos = BlockPos::new(0, -60, 0);
 
+/// Alpha starts brushing [`SAND`] and the game runs `ticks` game ticks in one stretch, all
+/// recorded as `label` until Bravo has heard `sounds` brushing sounds: those of the stepped
+/// ticks and the one of the next attempt, which comes after them.
+///
+/// A frozen server keeps ticking its players by wall time, and the brush tries at every tenth
+/// tick of its use (`BrushItem.onUseTick`). After the stretch the next attempt is a few ticks
+/// away: the cooldown refuses it (the game time stands still) and only its sound shows. A
+/// record that closes on quiet leaves about a tenth of a second between that sound and the
+/// attempt after it, too little for a release sent then. So the record ends on the sound
+/// itself, with a whole period before the next attempt, and at a lower tick rate, which keeps
+/// that period longer than the record's quiet window.
+async fn brush_run(s: &mut TickScript<'_>, label: &str, ticks: u32, sounds: usize) -> Result<()> {
+    s.commands(&["tick rate 5"]).await?;
+    let marks = s.begin();
+    let heard_from = s.session(BRAVO)?.mark();
+    s.session(ALPHA)?
+        .use_item_on(InteractionHand::MainHand, SAND, SOUTH, face_centre(SOUTH))
+        .await?;
+    s.handled(ALPHA).await?;
+    s.commands(&[&format!("tick step {ticks}")]).await?;
+    let deadline = Instant::now() + BRUSH_MAX;
+    loop {
+        let heard = s
+            .session(BRAVO)?
+            .trace()
+            .packets
+            .get(heard_from..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|packet| packet.name() == "minecraft:sound")
+            .count();
+        if heard >= sounds {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "{label}: Bravo heard {heard} of {sounds} brushing sounds"
+        );
+        s.wait(Duration::from_millis(100)).await?;
+    }
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// Sends Alpha's release of the brush and returns once the server has handled it, at one tick a
+/// second so that no attempt of the use can come first ([`brush_run`] leaves most of a period).
+/// The record the caller began at its marks holds what the release brought; the tick rate is
+/// back to 20 afterwards.
+async fn release_brush(s: &mut TickScript<'_>) -> Result<Marks> {
+    s.commands(&["tick rate 1"]).await?;
+    let marks = s.begin();
+    release(s).await?;
+    s.commands(&["tick rate 20"]).await?;
+    Ok(marks)
+}
+
+/// Alpha releases the item it uses, and the server handles that before anything else runs.
+async fn release(s: &mut TickScript<'_>) -> Result<()> {
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: SAND,
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.handled(ALPHA).await
+}
+
 /// Brushing a seeded suspicious sand to completion.
 async fn archaeology_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
@@ -187,15 +259,15 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     // The use and the ticks it lives through stay in ONE stepped run: inside
     // `tick step n` the player ticks exactly once per game tick, while between
     // steps the frozen server keeps ticking it and the brush would advance by
-    // wall time (see `TickScript::use_run`). The first attempt lands at elapsed
-    // tick 5; the use is then released for the saved check below, and a fresh
-    // use brushes the remaining nine attempts to completion (the tenth accepted
-    // brush drops the item, fires level event 3008 and turns the block to sand;
-    // later attempts in the same run brush plain sand, the generic sound).
-    s.use_run("brush first", ALPHA, SAND, SOUTH, 10).await?;
-    // The release and its ticks in one stepped run (see `release_run`): no
-    // further brush attempt fires between the run and the release.
-    s.release_run("release first", ALPHA, SAND, 2).await?;
+    // wall time (see `brush_run`). The first attempt lands at elapsed tick 5
+    // and the refused one at 15; the use is then released for the saved check
+    // below, and a fresh use brushes the remaining nine attempts to completion
+    // (the tenth accepted brush drops the item, fires level event 3008 and
+    // turns the block to sand; later attempts brush plain sand, the generic
+    // sound: three in the run and one after it).
+    brush_run(&mut s, "brush first", 10, 2).await?;
+    let marks = release_brush(&mut s).await?;
+    s.run_ticks_since("release first", 2, &marks).await?;
     // The saved block entity now holds the rolled item and no loot table.
     {
         let records = s.saved(&chunks_of(&[SAND])).await?;
@@ -217,17 +289,8 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     // reset time is 40 ticks after it, the count still held): the first
     // attempt of the next use then never sits on the cooldown boundary.
     s.steps("brush cooldown", 15).await?;
-    s.use_run("brush complete", ALPHA, SAND, SOUTH, 120).await?;
-    // Release the use.
-    let marks = s.begin();
-    s.session(ALPHA)?
-        .send(&PlayerAction {
-            action: PlayerActionKind::ReleaseUseItem,
-            pos: SAND,
-            face: 0,
-            sequence: VarInt(0),
-        })
-        .await?;
+    brush_run(&mut s, "brush complete", 120, 13).await?;
+    let marks = release_brush(&mut s).await?;
     s.end("release", &marks).await?;
     s.run_ticks("reset", 70).await?;
     let states = s.saved_states(&[SAND]).await?;
@@ -251,19 +314,12 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle pig", 3).await?;
-    s.use_on_step("brush behind pig", ALPHA, SAND, SOUTH)
+    s.use_on_step_handled("brush behind pig", ALPHA, SAND, SOUTH)
         .await?;
     s.steps("brush behind pig ticks", 15).await?;
     saved_row(&mut s, &mut report, "saved brushable behind pig", SAND).await;
     let marks = s.begin();
-    s.session(ALPHA)?
-        .send(&PlayerAction {
-            action: PlayerActionKind::ReleaseUseItem,
-            pos: SAND,
-            face: 0,
-            sequence: VarInt(0),
-        })
-        .await?;
+    release(&mut s).await?;
     s.end("release pig", &marks).await?;
 
     // The range attribute at 1: the sand is out of reach, the brush never starts.
@@ -282,19 +338,12 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
         "no porkchop to drop in place: {answers:?}"
     );
     s.steps("settle range", 2).await?;
-    s.use_on_step("brush out of range", ALPHA, SAND, SOUTH)
+    s.use_on_step_handled("brush out of range", ALPHA, SAND, SOUTH)
         .await?;
     s.steps("brush out of range ticks", 15).await?;
     saved_row(&mut s, &mut report, "saved brushable out of range", SAND).await;
     let marks = s.begin();
-    s.session(ALPHA)?
-        .send(&PlayerAction {
-            action: PlayerActionKind::ReleaseUseItem,
-            pos: SAND,
-            face: 0,
-            sequence: VarInt(0),
-        })
-        .await?;
+    release(&mut s).await?;
     s.end("release range", &marks).await?;
 
     // The server sends no brush dust particles (the client draws its own).

@@ -126,14 +126,14 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, AddEntityMotion, AddTransientBlock, Animate, BlockEntityData, BlockEvent,
-    BlockUpdate, BossEvent, BossEventOperation, ContainerClose, ContainerSetData, Cooldown,
-    DamageEvent, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync,
-    Explode, GameEvent, HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos,
-    MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition, PositionPath,
-    ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate, SetEntityData,
-    SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef, TakeItemEntity,
-    TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
+    AddEntity, AddEntityMotion, AddTransientBlock, Animate, BlockChangedAck, BlockEntityData,
+    BlockEvent, BlockUpdate, BossEvent, BossEventOperation, ContainerClose, ContainerSetData,
+    Cooldown, DamageEvent, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent,
+    EntityPositionSync, Explode, GameEvent, HurtAnimation, InteractionHand, LevelEvent,
+    MoveEntityPos, MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition,
+    PositionPath, ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate,
+    SetEntityData, SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef,
+    TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
@@ -2885,7 +2885,7 @@ impl<'a> TickScript<'a> {
     /// entities and blocks but not players, so a player keeps ticking while the game is
     /// frozen and an item's `onUseTick` would advance by wall time between steps. Inside one
     /// stepped run the player ticks exactly once per game tick. `ticks` must cover the whole
-    /// use (with room for the use's packet to be applied a tick or two into the run).
+    /// use.
     pub async fn use_run(
         &mut self,
         label: &str,
@@ -2895,33 +2895,24 @@ impl<'a> TickScript<'a> {
         ticks: u32,
     ) -> Result<&StepRecord> {
         let marks = self.begin();
-        self.session(name)?
+        let session = self.session(name)?;
+        let mark = session.mark();
+        let sequence = session
             .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
             .await?;
-        self.run_ticks_since(label, ticks, &marks).await
-    }
-
-    /// Releases `name`'s held use of the item aimed at `pos`, then runs `ticks`
-    /// game ticks in the same record: the release is in the packet queue
-    /// before the stepped ticks run on both servers, so no further use tick
-    /// fires in between (a release sent between steps races the frozen
-    /// server's wall-time player ticks).
-    pub async fn release_run(
-        &mut self,
-        label: &str,
-        name: &str,
-        pos: BlockPos,
-        ticks: u32,
-    ) -> Result<&StepRecord> {
-        let marks = self.begin();
-        self.session(name)?
-            .send(&plank_protocol::packets::play::PlayerAction {
-                action: plank_protocol::packets::play::PlayerActionKind::ReleaseUseItem,
-                pos,
-                face: 0,
-                sequence: plank_protocol::types::VarInt(0),
+        // The use must be applied before the ticks run: the step goes over another
+        // connection, and can reach the server first. Any player gets the acknowledgement.
+        let acked = session
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                t.play_since(mark, cb::BLOCK_CHANGED_ACK).any(|p| {
+                    decode_exact::<BlockChangedAck>(&p.body)
+                        .is_ok_and(|ack| ack.sequence.0 == sequence)
+                })
             })
             .await?;
+        if !acked {
+            bail!("{name} got no acknowledgement of the use within {DELIMITER_TIMEOUT:?}");
+        }
         self.run_ticks_since(label, ticks, &marks).await
     }
 
