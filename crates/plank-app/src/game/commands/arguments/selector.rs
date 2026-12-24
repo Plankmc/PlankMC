@@ -1248,43 +1248,48 @@ impl<'r> EntitySelectorParser<'r> {
         self.suggestions = SuggestState::OptionsKey;
         self.reader.skip_whitespace();
         while self.reader.can_read() && self.reader.peek() != u16::from(b']') {
-            self.reader.skip_whitespace();
-            let start = self.reader.cursor();
-            let key = self.reader.read_string()?;
-            self.check_option(&key, start)?;
-            self.reader.skip_whitespace();
-            if !self.reader.can_read() || self.reader.peek() != u16::from(b'=') {
-                self.reader.set_cursor(start);
-                return Err(command_error(
-                    "argument.entity.options.valueless",
-                    vec![text_arg(&key)],
-                )
-                .with_context(self.reader));
-            }
-            self.reader.skip();
-            self.reader.skip_whitespace();
-            self.suggestions = SuggestState::Nothing;
-            self.handle_option(&key)?;
-            self.reader.skip_whitespace();
-            self.suggestions = SuggestState::OptionsNextOrClose;
-            if self.reader.can_read() {
-                if self.reader.peek() != u16::from(b',') {
-                    if self.reader.peek() != u16::from(b']') {
-                        return Err(unterminated(self.reader));
-                    }
-                    break;
-                }
+            self.read_option()?;
+            if self.next_is(b',') {
                 self.reader.skip();
                 self.suggestions = SuggestState::OptionsKey;
+            } else if self.reader.can_read() && self.reader.peek() != u16::from(b']') {
+                return Err(unterminated(self.reader));
+            } else {
+                break;
             }
         }
-        if self.reader.can_read() {
-            self.reader.skip();
-            self.suggestions = SuggestState::Nothing;
-            Ok(())
-        } else {
-            Err(unterminated(self.reader))
+        if !self.reader.can_read() {
+            return Err(unterminated(self.reader));
         }
+        self.reader.skip();
+        self.suggestions = SuggestState::Nothing;
+        Ok(())
+    }
+
+    /// One `key=value` option. The key is checked before anything behind it is read, and
+    /// each suggestion state is set before the read it belongs to.
+    fn read_option(&mut self) -> Result<(), CommandSyntaxError> {
+        self.reader.skip_whitespace();
+        let key_start = self.reader.cursor();
+        let key = self.reader.read_string()?;
+        self.check_option(&key, key_start)?;
+        self.reader.skip_whitespace();
+        if !self.next_is(b'=') {
+            let args = vec![text_arg(&key)];
+            return Err(self.rollback(key_start, "argument.entity.options.valueless", args));
+        }
+        self.reader.skip();
+        self.reader.skip_whitespace();
+        self.suggestions = SuggestState::Nothing;
+        self.handle_option(&key)?;
+        self.reader.skip_whitespace();
+        self.suggestions = SuggestState::OptionsNextOrClose;
+        Ok(())
+    }
+
+    /// Whether the next unit of the input is `unit`.
+    fn next_is(&self, unit: u8) -> bool {
+        self.reader.can_read() && self.reader.peek() == u16::from(unit)
     }
 
     /// Whether option `key` may be used now (`Option.canUse`).
