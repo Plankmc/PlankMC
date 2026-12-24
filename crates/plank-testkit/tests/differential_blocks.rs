@@ -54,11 +54,12 @@ use std::time::Duration;
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_net::RconSettings;
-use plank_protocol::State;
 use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
-use plank_protocol::packets::play::{BlockChangedAck, InteractionHand};
+use plank_protocol::packets::play::{BlockChangedAck, BlockEntityTagQuery, InteractionHand};
+use plank_protocol::types::VarInt;
 use plank_protocol::types::direction;
+use plank_protocol::{Decode, State};
 use plank_testkit::blocks_cases::{
     border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
     step_view, without_silverfish_ambient,
@@ -89,6 +90,10 @@ const SPAWN_PROTECTION: i32 = 16;
 const QUIET: Duration = Duration::from_millis(450);
 /// Upper bound of one drain.
 const MAX: Duration = Duration::from_secs(8);
+/// Upper bound of one wait of [`Script::handled`] for the answer and for the ticks.
+const HANDLED_MAX: Duration = Duration::from_secs(30);
+/// How long the players are read between two looks at the game time.
+const TICK_POLL: Duration = Duration::from_millis(20);
 /// A joining player has loaded once it received no chunk and nothing but connection noise for
 /// this long.
 const JOIN_QUIET: Duration = Duration::from_millis(1500);
@@ -422,6 +427,8 @@ struct Script<'a> {
     /// Player entity ids by name, for the normalisation.
     names: BTreeMap<i32, String>,
     report: Report,
+    /// The transaction id of the last tag query ([`Script::handled`]).
+    queries: i32,
 }
 
 /// Whether a packet keeps a drain going: a play packet that is not connection noise.
@@ -520,6 +527,7 @@ impl<'a> Script<'a> {
             bravo,
             names,
             report: Report::default(),
+            queries: 0,
         };
         script.settle().await;
         script
@@ -536,9 +544,66 @@ impl<'a> Script<'a> {
         &mut self.alpha
     }
 
-    /// Drains both players (at the same time) until each received only connection noise
-    /// (sliding items, time, latency) for [`QUIET`].
+    /// Waits until the server has handled everything Alpha sent and a whole tick has run since:
+    /// a `block_entity_tag_query` and its `tag_query` (answered on the server's thread in the
+    /// order of Alpha's packets), then two ticks of game time. A quiet connection alone proves
+    /// nothing: the packet may still be on its way, and what it changes (equipment,
+    /// advancements, the recipe book) goes out in the tick after it was handled, where it
+    /// would fall into a later step's record.
+    async fn handled(&mut self) {
+        self.queries += 1;
+        let id = self.queries;
+        let mark = self.alpha.mark();
+        self.alpha
+            .send(&BlockEntityTagQuery {
+                transaction_id: VarInt(id),
+                pos: p(0, FLOOR, 0),
+            })
+            .await
+            .unwrap();
+        let answered = self
+            .alpha
+            .pump_until(HANDLED_MAX, &mut |t| {
+                t.packets.get(mark..).unwrap_or_default().iter().any(|p| {
+                    p.id == cb::TAG_QUERY
+                        && VarInt::decode(&mut p.body.as_slice()).is_ok_and(|a| a.0 == id)
+                })
+            })
+            .await
+            .unwrap();
+        assert!(answered, "no tag_query {id} within {HANDLED_MAX:?}");
+        // Two ticks: the answer may have been given in the middle of one.
+        let from = self.game_time();
+        let deadline = tokio::time::Instant::now() + HANDLED_MAX;
+        while self.game_time() < from + 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the game time stayed at {from}"
+            );
+            let (a, b) = tokio::join!(
+                self.alpha.pump_for(TICK_POLL),
+                self.bravo.pump_for(TICK_POLL)
+            );
+            a.unwrap();
+            b.unwrap();
+        }
+    }
+
+    /// The server's game time: the last number of `time query gametime`'s answer.
+    fn game_time(&mut self) -> i64 {
+        let answer = self.rcon.command("time query gametime").unwrap();
+        answer
+            .split(|c: char| !c.is_ascii_digit())
+            .rfind(|t| !t.is_empty())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| panic!("time query gametime answered {answer:?}"))
+    }
+
+    /// Waits until what was sent has been acted on ([`Script::handled`]), then drains both
+    /// players (at the same time) until each received only connection noise (sliding items,
+    /// time, latency) for [`QUIET`].
     async fn settle(&mut self) {
+        self.handled().await;
         let (a, b) = tokio::join!(drain(&mut self.alpha), drain(&mut self.bravo));
         a.unwrap();
         b.unwrap();
@@ -587,10 +652,14 @@ impl<'a> Script<'a> {
             }
             None => ItemStack::EMPTY,
         };
+        let marks = self.marks();
         let a = self.a();
         a.creative_slot(36, &stack).await.unwrap();
         a.set_carried_item(0).await.unwrap();
-        self.settle().await;
+        // A row of its own: what holding the item brings (the other player's view of it, a
+        // recipe or an advancement it unlocks) is compared too.
+        let label = format!("hold {}", item.unwrap_or("nothing"));
+        self.end(&label, marks).await;
     }
 
     fn marks(&self) -> (usize, usize) {

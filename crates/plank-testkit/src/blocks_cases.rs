@@ -130,6 +130,8 @@ fn kind(id: i32) -> Kind {
         | cb::PLAYER_POSITION
         | cb::WAYPOINT
         | cb::COMMANDS
+        // The answer a script's own data query waits for.
+        | cb::TAG_QUERY
         | cb::AWARD_STATS => Kind::Noise,
         cb::OPEN_SCREEN
         | cb::CONTAINER_SET_CONTENT
