@@ -18,6 +18,7 @@
 
 use uuid::Uuid;
 
+use plank_game::entity::data::{DataValue, index as entity_index};
 use plank_game::entity::static_entity::StaticValue;
 use plank_game::entity::vehicle::tick::shows_fire;
 use plank_game::entity::vehicle::{MinecartKind, Vehicle, VehicleKind};
@@ -62,10 +63,12 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
     // wobble and damage of a vehicle that was hit (they decay every tick). Give the tracker
     // the full indexed list so each change diffs against the last update and goes out,
     // while the pairing above still sends only the non-default values.
+    // A furnace cart is on the list so that a change sends what changed: without it, any
+    // update of a pushed cart would repeat the fuel flag to the viewers who have it.
     if vehicle.wobbled
         || matches!(
             vehicle.kind,
-            VehicleKind::Minecart(MinecartKind::CommandBlock)
+            VehicleKind::Minecart(MinecartKind::CommandBlock | MinecartKind::Furnace)
         )
     {
         view.pairing.kind_values = Some(
@@ -111,7 +114,14 @@ fn data_items(
     vehicle: &Vehicle,
     base: &EntityBase,
 ) -> Vec<plank_protocol::packets::play::EntityDataItem> {
-    with_fire(vehicle.synched_values(base.type_id), base)
+    let mut values = with_fire(vehicle.synched_values(base.type_id), base);
+    if shows_fuel(base)
+        && let Some(index) = entity_index(base.type_id, "DATA_ID_FUEL")
+    {
+        values.push((index, StaticValue::Boolean(true)));
+        values.sort_by_key(|(index, _)| *index);
+    }
+    values
         .into_iter()
         .filter_map(|(index, value)| {
             Some(plank_protocol::packets::play::EntityDataItem {
@@ -120,6 +130,13 @@ fn data_items(
             })
         })
         .collect()
+}
+
+/// Whether the furnace cart's synched fuel flag is set, as its tick left it (`setHasFuel`).
+/// It lives in the record's synced data only: a loaded cart has it from its first tick.
+fn shows_fuel(base: &EntityBase) -> bool {
+    entity_index(base.type_id, "DATA_ID_FUEL")
+        .is_some_and(|index| base.data.get(index) == Some(&DataValue::Boolean(true)))
 }
 
 /// `values` with the on-fire bit the base tick set in the shared flags (the first entry; a

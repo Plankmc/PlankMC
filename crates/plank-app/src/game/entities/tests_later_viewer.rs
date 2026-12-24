@@ -1,5 +1,5 @@
-//! What a player who comes into range later is paired with: a mob's effect values, and that
-//! the players who had the entity get each change once.
+//! What a player who comes into range later is paired with: a mob's effect values and a
+//! furnace cart's fuel flag, and that the players who had the entity get each change once.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -281,5 +281,40 @@ fn a_glowing_tag_stays_glowing() {
         scene.clear();
         scene.bring_back("Bob");
         assert_eq!(flags(&scene.bob, id), GLOWING);
+    });
+}
+
+/// A lit furnace cart: the player in range is told once, also when the cart is pushed
+/// afterwards, and a later one is paired with the flag.
+#[test]
+fn a_later_viewer_sees_a_lit_furnace_cart() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        scene.clear();
+        let id = scene.summon(
+            "minecraft:furnace_minecart",
+            &Compound::new().with("Fuel", Tag::Short(3000)),
+        );
+        let slot = plank_game::entity::data::index(
+            i32::from(plank_data::entities::entity_type_id("minecraft:furnace_minecart").unwrap()),
+            "DATA_ID_FUEL",
+        )
+        .unwrap();
+        assert_eq!(
+            values(&scene.alex, id, slot),
+            [EntityDataValue::Boolean(true)]
+        );
+        scene.clear();
+        for _ in 0..3 {
+            let store = &mut scene.state.block_changes.context.entities;
+            store.get_mut(id).unwrap().base.needs_sync = true;
+            scene.ticks(1);
+        }
+        scene.bring_back("Bob");
+        assert!(values(&scene.alex, id, slot).is_empty(), "once is enough");
+        assert_eq!(
+            values(&scene.bob, id, slot).first(),
+            Some(&EntityDataValue::Boolean(true))
+        );
     });
 }
