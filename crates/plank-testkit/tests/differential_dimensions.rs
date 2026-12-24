@@ -51,17 +51,6 @@
 //!   neighbours are decorated (their tree reaches the spawn column), and Paper's chunk system
 //!   lights chunks without their neighbours, so the column depends on which neighbours its
 //!   worker threads have decorated by then ([`level_types_differential`]);
-//! * the fortress both sides generate in the flat nether next to the portal arrival has a
-//!   lava well in its castle entrance, at (53, 59, 18) in chunk [3, 1], whose lava tick is
-//!   scheduled with no delay when the piece is placed. Paper's chunk system sends that chunk
-//!   after its first block tick, so the chunk already holds the falling lava below the well
-//!   at (53, 58, 18); Plank sends a chunk the tick it is ready and runs the unpacked tick
-//!   after, so its chunk has air there and the falling lava follows as a `block_update` a few
-//!   packets later (from y 57 down both sides send the same flow). The arrival dump of that
-//!   chunk is accepted with exactly this one block different when Plank's `block_update`
-//!   follows ([`nether_portal_round_trip`]). The flow's `block_update`s then reach a player in
-//!   the nether at each side's own pace, so a step that shows block updates there keeps only
-//!   those of the block it placed ([`execute_in_and_cross_level_tp`]);
 //! * an item entity leaving the nether portal lands at (1.5, 4, 0.5) in Paper and
 //!   (0.5, 4, 2.5) in Plank: the exit position of a non-player traveller
 //!   ([`nether_portal_item_crosses`]);
@@ -71,6 +60,16 @@
 //!   loads them at once and the player is gone before the move arrives
 //!   ([`nether_portal_round_trip`]);
 //! * ties between two equally close portals are not exercised.
+//!
+//! The fortress both sides generate in the flat nether next to the portal arrival has a lava
+//! well in its castle entrance, at (53, 59, 18) in chunk [3, 1], whose lava tick is scheduled
+//! with no delay when the piece is placed. On either server the chunk packet may leave before
+//! or after that first tick (the chunk becomes ticking and is sent independently), so
+//! [`nether_portal_round_trip`] takes the arrival chunks while the game is frozen, then lets
+//! it run and waits on each side for the falling lava below the well. The flow's block
+//! changes reach a player in the nether at each side's own pace, so a step that shows block
+//! updates there keeps only those of the block it placed
+//! ([`execute_in_and_cross_level_tp`]).
 //!
 //! The block a command places in another level is checked through the `block_update` its
 //! viewers receive (Plank has no `/data`).
@@ -102,7 +101,8 @@ use plank_config::PlankConfig;
 use plank_net::RconSettings;
 use plank_protocol::packets::play::{
     AddEntity, BlockUpdate, ClientCommand, ClientCommandAction, Explode, GameEvent,
-    InitializeBorder, InteractionHand, PlayerPosition, Respawn, SetDefaultSpawnPosition, SetTime,
+    InitializeBorder, InteractionHand, PlayerPosition, Respawn, SectionBlocksUpdate,
+    SetDefaultSpawnPosition, SetTime,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{Captured, JoinTrace, Session, decode};
@@ -1575,38 +1575,26 @@ fn stored_generator(world: &Path) -> String {
 // 2 and 3. Portals
 // ---------------------------------------------------------------------------------------------
 
-/// The one difference Paper's and Plank's arrival dumps of the flat nether may show (KNOWN, in
-/// the module documentation): the fortress well's falling lava (`minecraft:lava[level=8]`,
-/// state 113) at (53, 58, 18), already there in Paper's chunk [3, 1], a `block_update` after
-/// Plank's.
-const WELL_LAVA_DIFF: &str = "chunk [3, 1] section 3: non_air 1044 vs 1043; fluids 2 vs 1; 1 \
-                              blocks differ, first at (5, 10, 2): state 113 vs 0; block \
-                              container 4 bits / 8 palette entries vs 4 / 7";
-/// The `block_update` row of the falling lava below the fortress well.
+/// The falling lava (`minecraft:lava[level=8]`, state 113) below the lava well of the flat
+/// nether fortress's castle entrance, at (53, 58, 18) in chunk [3, 1] (see the module
+/// documentation).
 const WELL_LAVA_UPDATE: &str = "block_update 53 58 18 113";
 
-/// Whether `session` received the falling lava below the fortress well as a `block_update`
-/// after the chunk [3, 1] it got from the first `respawn` at or after `mark`.
-fn well_lava_follows(session: &Session, mark: usize) -> bool {
-    let packets = &session.trace().packets;
-    let Some(from) = packets[mark..]
+/// Whether `session` was told of the well's falling lava by a block change at or after `mark`.
+fn well_lava_fell(session: &Session, mark: usize) -> bool {
+    session.trace().packets[mark..]
         .iter()
-        .position(|p| short_name(p) == "respawn")
-        .map(|at| mark + at)
-    else {
-        return false;
-    };
-    let chunk = packets[from..].iter().position(|p| {
-        p.state == plank_protocol::State::Play
-            && p.id == plank_protocol::ids_26_3::play::clientbound::LEVEL_CHUNK_WITH_LIGHT
-            && compare::ChunkView::from_captured(p, TALL_SECTIONS).is_ok_and(|v| v.pos() == (3, 1))
-    });
-    chunk.is_some_and(|at| {
-        packets[from + at..]
-            .iter()
-            .filter(|p| short_name(p) == "block_update")
-            .any(|p| row(p) == WELL_LAVA_UPDATE)
-    })
+        .any(|p| match short_name(p) {
+            "block_update" => row(p) == WELL_LAVA_UPDATE,
+            "section_blocks_update" => decode::<SectionBlocksUpdate>(p).is_ok_and(|update| {
+                (update.section.x, update.section.y, update.section.z) == (3, 3, 1)
+                    && update
+                        .changes
+                        .iter()
+                        .any(|c| (c.x, c.y, c.z, c.state) == (5, 10, 2, 113))
+            }),
+            _ => false,
+        })
 }
 
 /// Sections of a nether or end chunk packet (height 256).
@@ -1685,13 +1673,12 @@ type Recorded = (
 /// the return through the same portal.
 #[test]
 fn nether_portal_round_trip() {
-    let run = |kind: Kind| -> (Recorded, bool) {
+    let run = |kind: Kind| -> Recorded {
         let server = Server::start(kind, FLAT_ALL, None);
         server.quiet_rules();
         let mut rcon = server.connect();
         let mut out = Vec::new();
         let mut dumps = Vec::new();
-        let mut well_lava = false;
         runtime().block_on(async {
             let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
             alpha.wait_ready().await.unwrap();
@@ -1699,6 +1686,9 @@ fn nether_portal_round_trip() {
             settle(&mut alpha).await;
             let mut players = [("Alpha", alpha)];
             step_many(&mut rcon, "1 build", &NETHER_PORTAL, &mut players, &mut out).await;
+            // No scheduled tick runs while the arrival's chunks are sent (players still tick
+            // and travel), so they hold the generated state on both sides.
+            rcon.command("tick freeze").unwrap();
             let mark = players[0].1.mark();
             step_travel(
                 &mut rcon,
@@ -1710,7 +1700,12 @@ fn nether_portal_round_trip() {
             )
             .await;
             dumps.push(views_since(&players[0].1, mark, TALL_SECTIONS));
-            let nether_mark = mark;
+            rcon.command("tick unfreeze").unwrap();
+            let fell = pump_all_until(&mut players, ARRIVAL, &|players| {
+                well_lava_fell(&players[0].1, mark)
+            })
+            .await;
+            assert!(fell, "{kind:?}: the fortress well's lava never fell");
             step(
                 &mut rcon,
                 "3 walk out of the portal",
@@ -1737,12 +1732,11 @@ fn nether_portal_round_trip() {
             .await;
             dumps.push(views_since(&players[0].1, mark, 24));
             let [(_, alpha)] = players;
-            well_lava = well_lava_follows(&alpha, nether_mark);
             alpha.disconnect().await.unwrap();
         });
-        ((out, dumps), well_lava)
+        (out, dumps)
     };
-    let (((paper, paper_dumps), _), ((mut plank, plank_dumps), plank_well_lava)) = on_both(run);
+    let ((paper, paper_dumps), (mut plank, plank_dumps)) = on_both(run);
     for (key, value) in &paper {
         println!("paper {key}: {value}");
     }
@@ -1763,23 +1757,7 @@ respawn ",
     }
     let mut problems = differences(&paper, &plank);
     for (i, (a, b)) in paper_dumps.iter().zip(&plank_dumps).enumerate() {
-        let (mut a, mut b) = (a.clone(), b.clone());
-        // KNOWN (module documentation): the fortress well's falling lava in the nether arrival.
-        if i == 0
-            && plank_well_lava
-            && let (Some(paper_view), Some(plank_view)) = (a.get(&(3, 1)), b.get(&(3, 1)))
-        {
-            let lines: Vec<String> = compare::diff_chunk(paper_view, plank_view)
-                .into_iter()
-                .filter(|line| !line.contains("light"))
-                .collect();
-            if lines == [WELL_LAVA_DIFF] {
-                println!("KNOWN: Plank sends the fortress well's falling lava after chunk [3, 1]");
-                a.remove(&(3, 1));
-                b.remove(&(3, 1));
-            }
-        }
-        problems.push_str(&view_differences(&format!("arrival {i} chunks"), &a, &b));
+        problems.push_str(&view_differences(&format!("arrival {i} chunks"), a, b));
     }
     assert!(problems.is_empty(), "Paper and Plank differ:{problems}");
 }
