@@ -281,11 +281,18 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     // The spawn of a creaking needs the mob spawning rules on. `time set 18000` (the
     // preamble) makes `creaking_active` true. The area is left wide open so the spawn's
     // random positions find room (the world is mushroom fields: nothing else spawns).
+    // The creaking's own sounds reach 16 blocks and its spawn place is drawn up to 16 blocks
+    // from the heart on each axis. So the places are narrowed to a fenced pen of 8 blocks
+    // around the heart, all within 13 blocks of Alpha: bottom slabs (not a place to spawn on,
+    // nor are the fences) cover the rest of the heart's reach.
     lab.cmds(&[
+        "fill -12 -60 -14 20 -60 18 minecraft:smooth_stone_slab",
+        "fill -5 -60 -7 13 -60 11 minecraft:oak_fence",
+        "fill -4 -60 -6 12 -60 10 minecraft:air",
         "setblock 4 -60 2 minecraft:pale_oak_log[axis=y]",
         "setblock 4 -59 2 minecraft:creaking_heart[axis=y]",
         "setblock 4 -58 2 minecraft:pale_oak_log[axis=y]",
-        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Alpha 4.5 -60 0.5 0 0",
     ])
     .await?;
     // The rules on for a short window only: the heart's spawn attempt runs every tick.
@@ -296,6 +303,23 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&["gamerule spawn_monsters false", "gamerule spawn_mobs false"])
         .await?;
     lab.s.run_ticks("settle", 30).await?;
+    // Whether and when the creaking walks is drawn: the scene runs on until this side heard a
+    // step, so that both have one to compare.
+    let heard = |lab: &Lab<'_>| {
+        lab.require_lines(from, "the creaking walking", |l| {
+            l.starts_with("sound entity.creaking.step")
+        })
+    };
+    let mut waited = 0;
+    while waited < 1200 && heard(lab).is_err() {
+        lab.s.run_ticks("waiting for a step", 100).await?;
+        waited += 100;
+    }
+    println!(
+        "{:?}: {waited} further ticks until the creaking's step",
+        lab.s.kind()
+    );
+    heard(lab)?;
     lab.window(
         "heart awake and spawning",
         from,
@@ -309,7 +333,11 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.cmd("setblock 4 -59 2 minecraft:air").await?;
     lab.s.run_ticks("torn down", 60).await?;
-    lab.window("heart removed", from, Style::QUIET, &creaking_line);
+    // Without steps: whether the creaking still takes one while it tears down is drawn, and the
+    // step itself is compared in the window above.
+    lab.window("heart removed", from, Style::QUIET, &|l| {
+        creaking_line(l).filter(|l| !l.starts_with("sound entity.creaking.step"))
+    });
     lab.require_lines(from, "the creaking torn down with its heart", |l| {
         l.starts_with("remove ")
     })?;
