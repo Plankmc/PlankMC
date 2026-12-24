@@ -6,7 +6,8 @@
 //! Mojang's launcher manifest and verified against the SHA-1 pinned for the release in
 //! [`crate::version`]. A host without network can run when a verified jar is already in the
 //! cache (the operator copies it there); otherwise startup fails with the expected checksum and
-//! the path it belongs at.
+//! the path it belongs at. The jar download has no limit on its length, only on a connection
+//! that stops making progress (see [`Limits`]).
 //!
 //! The downloaded file is the *bundler* jar: the real server jar, which holds the data pack and
 //! the assets, is nested at `META-INF/versions/<version>/server-<version>.jar`. It is extracted
@@ -24,7 +25,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha1::{Digest, Sha1};
@@ -37,6 +38,30 @@ const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manif
 
 /// Largest response body accepted: the server jar is about 60 MB.
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How often a long download says how far it is.
+const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+
+/// The time limits of the requests. None of them bounds how long the jar download takes,
+/// which depends on the owner's line. Each one applies again after a redirect.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Looking up the host name, and then connecting to it, the TLS handshake included.
+    connect: Duration,
+    /// Sending the request, and then waiting for the whole response header.
+    response: Duration,
+    /// One read or write on the connection that moves no data.
+    stall: Duration,
+    /// Each of the two small JSON requests from start to end, redirects included.
+    metadata: Duration,
+}
+
+const LIMITS: Limits = Limits {
+    connect: Duration::from_secs(30),
+    response: Duration::from_secs(30),
+    stall: Duration::from_secs(30),
+    metadata: Duration::from_secs(30),
+};
 
 /// A verified official server jar for one release.
 #[derive(Debug, Clone)]
@@ -70,7 +95,8 @@ impl Assets {
             ensure_outer(version, outer, fetch).with_context(|| {
                 format!(
                     "the official Minecraft {} server jar is not in {} (expected SHA-1 {}). \
-                     Put a copy of it there as {} or allow network access",
+                     Put a copy of it there as {} or allow network access. Starting the server \
+                     again is safe: only a complete jar with that checksum is kept",
                     version.id,
                     cache_dir.display(),
                     version.server_sha1,
@@ -296,15 +322,28 @@ fn ensure_outer(
 
 /// Downloads and verifies the server jar into `dest`.
 fn download(version: &GameVersion, dest: &Path) -> Result<()> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_per_call(Some(Duration::from_secs(30)))
-        .timeout_per_read(Some(Duration::from_secs(30)))
-        .timeout_global(Some(Duration::from_secs(600)))
+    download_from(version, dest, MANIFEST_URL, LIMITS)
+}
+
+/// [`download`] with the manifest address and the limits injected, so tests can serve both.
+fn download_from(
+    version: &GameVersion,
+    dest: &Path,
+    manifest_url: &str,
+    limits: Limits,
+) -> Result<()> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_resolve(Some(limits.connect))
+        .timeout_connect(Some(limits.connect))
+        .timeout_send_request(Some(limits.response))
+        .timeout_recv_response(Some(limits.response))
+        .timeout_per_read(Some(limits.stall))
+        .timeout_per_write(Some(limits.stall))
         .http_status_as_error(false)
         .build()
         .into();
     let manifest: serde_json::Value =
-        serde_json::from_slice(&get(&agent, MANIFEST_URL, 16 * 1024 * 1024)?)
+        serde_json::from_slice(&get_json(&agent, manifest_url, limits.metadata)?)
             .context("parsing the Mojang version manifest")?;
     let entry = manifest["versions"]
         .as_array()
@@ -313,8 +352,9 @@ fn download(version: &GameVersion, dest: &Path) -> Result<()> {
         .find(|entry| entry["id"] == version.id)
         .with_context(|| format!("Minecraft {} is not in the Mojang manifest", version.id))?;
     let meta_url = entry["url"].as_str().context("version metadata url")?;
-    let meta: serde_json::Value = serde_json::from_slice(&get(&agent, meta_url, 16 * 1024 * 1024)?)
-        .context("parsing the Mojang version metadata")?;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&get_json(&agent, meta_url, limits.metadata)?)
+            .context("parsing the Mojang version metadata")?;
     let server = &meta["downloads"]["server"];
     let url = server["url"]
         .as_str()
@@ -332,7 +372,7 @@ fn download(version: &GameVersion, dest: &Path) -> Result<()> {
         version.id,
         dest.display()
     );
-    let bytes = get(&agent, url, MAX_DOWNLOAD_BYTES)?;
+    let bytes = get_jar(&agent, url)?;
     let actual = sha1_hex(&bytes);
     ensure!(
         actual == sha1,
@@ -349,21 +389,93 @@ fn download(version: &GameVersion, dest: &Path) -> Result<()> {
     }
 }
 
-/// A GET with a bounded body.
-fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut response = agent
+/// The response to a GET, its status checked. `total` bounds the whole request, its body
+/// included.
+fn request(
+    agent: &ureq::Agent,
+    url: &str,
+    total: Option<Duration>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let response = agent
         .get(url)
+        .config()
+        .timeout_global(total)
+        .build()
         .call()
         .with_context(|| format!("requesting {url}"))?;
     let status = response.status().as_u16();
     ensure!(status == 200, "requesting {url} returned HTTP {status}");
-    let body = response
+    Ok(response)
+}
+
+/// One of the small JSON documents, within `total`.
+fn get_json(agent: &ureq::Agent, url: &str, total: Duration) -> Result<Vec<u8>> {
+    request(agent, url, Some(total))?
         .body_mut()
         .with_config()
-        .limit(limit)
+        .limit(16 * 1024 * 1024)
         .read_to_vec()
-        .with_context(|| format!("reading the response from {url}"))?;
-    Ok(body)
+        .with_context(|| format!("reading the response from {url}"))
+}
+
+/// The jar: as long as it keeps coming, with a line now and then about how far it is.
+fn get_jar(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
+    let mut response = request(agent, url, None)?;
+    let mut progress = Progress::new(response.body().content_length());
+    let mut reader = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD_BYTES)
+        .reader();
+    let started = Instant::now();
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .with_context(|| format!("reading the response from {url}"))?;
+        if read == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+        if let Some(line) = progress.line(started.elapsed(), bytes.len() as u64) {
+            info!("{line}");
+        }
+    }
+}
+
+/// When the jar download reports, and what it says.
+struct Progress {
+    /// The length the server named.
+    total: Option<u64>,
+    /// The time since the start at which the next line is due.
+    due: Duration,
+}
+
+impl Progress {
+    fn new(total: Option<u64>) -> Self {
+        Self {
+            total,
+            due: PROGRESS_EVERY,
+        }
+    }
+
+    /// The line to log, if one is due `elapsed` after the start with `received` bytes: none
+    /// for a download that ends within [`PROGRESS_EVERY`].
+    fn line(&mut self, elapsed: Duration, received: u64) -> Option<String> {
+        const MB: u64 = 1_000_000;
+        if elapsed < self.due {
+            return None;
+        }
+        self.due = elapsed + PROGRESS_EVERY;
+        let of = self
+            .total
+            .map_or_else(String::new, |total| format!(" of {}", total / MB));
+        Some(format!(
+            "Downloading the server jar: {}{of} MB",
+            received / MB
+        ))
+    }
 }
 
 /// Lowercase hex SHA-1 of `bytes`.
@@ -840,6 +952,248 @@ mod tests {
         assert_eq!(fs::read(&taken).unwrap(), b"another writer's");
         let error = create_temporary(|| taken.clone()).unwrap_err();
         assert!(format!("{error:#}").contains("taken.tmp"), "{error:#}");
+    }
+
+    /// What the local server does with the request for the jar.
+    #[derive(Clone)]
+    enum Jar {
+        /// The body in pieces with a pause before each.
+        Pieces(usize, Duration),
+        /// The header, half the body, then nothing while the connection stays open.
+        Stops,
+        /// Nothing at all while the connection stays open.
+        Silent,
+        /// The header naming the whole length, half the body, then the end.
+        CutOff,
+        /// A complete body that is not the jar.
+        Other,
+    }
+
+    /// Serves the manifest, the version metadata and the jar of `fixture` over HTTP on this
+    /// host and returns the manifest's address. The jar's address redirects once, so that
+    /// every limit on it is also one after a redirect. `manifest_pause` is waited before
+    /// each of the manifest's twenty pieces.
+    fn serve(fixture: &Fixture, jar: Jar, manifest_pause: Duration) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let manifest = serde_json::json!({
+            "versions": [{"id": fixture.version.id, "url": format!("{base}/meta")}]
+        })
+        .to_string()
+        .into_bytes();
+        let meta = serde_json::json!({
+            "downloads": {"server": {
+                "url": format!("{base}/moved"),
+                "sha1": fixture.version.server_sha1,
+            }}
+        })
+        .to_string()
+        .into_bytes();
+        let bytes = fixture.outer.clone();
+        let address = format!("{base}/manifest");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (jar, bytes) = (jar.clone(), bytes.clone());
+                let (manifest, meta, base) = (manifest.clone(), meta.clone(), base.clone());
+                std::thread::spawn(move || {
+                    let mut stream = stream.unwrap();
+                    let path = requested_path(&mut stream);
+                    // The client gives up in some tests, so writing may fail.
+                    let _ = match path.as_str() {
+                        "/manifest" => send(&mut stream, &manifest, 20, manifest_pause),
+                        "/meta" => send(&mut stream, &meta, 1, Duration::ZERO),
+                        "/moved" => stream.write_all(
+                            format!(
+                                "HTTP/1.1 302 Found\r\nLocation: {base}/jar\r\n\
+                                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        ),
+                        _ => match jar {
+                            Jar::Pieces(count, pause) => send(&mut stream, &bytes, count, pause),
+                            Jar::Stops => header(&mut stream, bytes.len())
+                                .and_then(|()| stream.write_all(&bytes[..bytes.len() / 2]))
+                                .map(|()| hold(&mut stream)),
+                            Jar::Silent => {
+                                hold(&mut stream);
+                                Ok(())
+                            }
+                            Jar::CutOff => header(&mut stream, bytes.len())
+                                .and_then(|()| stream.write_all(&bytes[..bytes.len() / 2])),
+                            Jar::Other => send(&mut stream, b"another file", 1, Duration::ZERO),
+                        },
+                    };
+                });
+            }
+        });
+        address
+    }
+
+    /// Reads one request header and returns the path it asks for.
+    fn requested_path(stream: &mut std::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut byte = [0u8; 1];
+        while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+            request.push(byte[0]);
+        }
+        String::from_utf8_lossy(&request)
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn header(stream: &mut std::net::TcpStream, length: usize) -> std::io::Result<()> {
+        stream.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+    }
+
+    fn send(
+        stream: &mut std::net::TcpStream,
+        body: &[u8],
+        pieces: usize,
+        pause: Duration,
+    ) -> std::io::Result<()> {
+        header(stream, body.len())?;
+        for piece in body.chunks(body.len().div_ceil(pieces)) {
+            std::thread::sleep(pause);
+            stream.write_all(piece)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the connection open until the client closes it, a minute at most: a client
+    /// without a limit then fails on the end of the connection instead of hanging.
+    fn hold(stream: &mut std::net::TcpStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+        let _ = stream.read(&mut [0u8; 1]);
+    }
+
+    /// Limits far above anything the local server needs; a test shortens the one it is about.
+    const WIDE: Limits = Limits {
+        connect: Duration::from_secs(20),
+        response: Duration::from_secs(20),
+        stall: Duration::from_secs(20),
+        metadata: Duration::from_secs(20),
+    };
+
+    /// The first start of a server with an empty cache, against the local server.
+    fn first_start(fixture: &Fixture, manifest: &str, limits: Limits) -> Result<Assets> {
+        Assets::ensure_with(fixture.version, fixture.dir.path(), |version, dest| {
+            download_from(version, dest, manifest, limits)
+        })
+    }
+
+    fn assert_nothing_cached(fixture: &Fixture) {
+        assert_eq!(fs::read_dir(fixture.dir.path()).unwrap().count(), 0);
+    }
+
+    /// The body takes four seconds, twice the only short limit, with a fifth of a second
+    /// between its pieces.
+    #[test]
+    fn a_download_that_keeps_coming_may_take_longer_than_any_limit() {
+        let fixture = Fixture::new();
+        let jar = Jar::Pieces(20, Duration::from_millis(200));
+        let manifest = serve(&fixture, jar, Duration::ZERO);
+        let limits = Limits {
+            stall: Duration::from_secs(2),
+            ..WIDE
+        };
+        first_start(&fixture, &manifest, limits).unwrap();
+        assert!(fs::read(fixture.outer_path()).unwrap() == fixture.outer);
+    }
+
+    #[test]
+    fn a_download_that_stops_fails_after_the_stall_limit() {
+        let fixture = Fixture::new();
+        let manifest = serve(&fixture, Jar::Stops, Duration::ZERO);
+        let limits = Limits {
+            stall: Duration::from_secs(2),
+            ..WIDE
+        };
+        let message = format!(
+            "{:#}",
+            first_start(&fixture, &manifest, limits).unwrap_err()
+        );
+        assert!(message.contains("timeout: per read"), "{message}");
+        assert_nothing_cached(&fixture);
+    }
+
+    #[test]
+    fn a_server_that_never_answers_fails_after_the_response_limit() {
+        let fixture = Fixture::new();
+        let manifest = serve(&fixture, Jar::Silent, Duration::ZERO);
+        let limits = Limits {
+            response: Duration::from_secs(2),
+            ..WIDE
+        };
+        let message = format!(
+            "{:#}",
+            first_start(&fixture, &manifest, limits).unwrap_err()
+        );
+        assert!(message.contains("timeout: receive response"), "{message}");
+        assert_nothing_cached(&fixture);
+    }
+
+    /// The manifest comes in pieces that never stall, four seconds in all.
+    #[test]
+    fn a_json_request_keeps_its_total_limit() {
+        let fixture = Fixture::new();
+        let jar = Jar::Pieces(1, Duration::ZERO);
+        let manifest = serve(&fixture, jar, Duration::from_millis(200));
+        let limits = Limits {
+            metadata: Duration::from_secs(1),
+            ..WIDE
+        };
+        let message = format!(
+            "{:#}",
+            first_start(&fixture, &manifest, limits).unwrap_err()
+        );
+        assert!(message.contains("timeout: global"), "{message}");
+        assert_nothing_cached(&fixture);
+    }
+
+    /// A cut or wrong download leaves no file, and the error tells the owner which jar it
+    /// is, where it belongs and that starting again is safe.
+    #[test]
+    fn a_cut_or_wrong_download_is_refused_and_not_kept() {
+        for (jar, why) in [
+            (Jar::CutOff, "reading the response"),
+            (Jar::Other, "checksum mismatch"),
+        ] {
+            let fixture = Fixture::new();
+            let manifest = serve(&fixture, jar, Duration::ZERO);
+            let message = format!("{:#}", first_start(&fixture, &manifest, WIDE).unwrap_err());
+            assert!(message.contains(why), "{message}");
+            assert!(message.contains("Minecraft test server jar"), "{message}");
+            let outer = fixture.outer_path().display().to_string();
+            assert!(message.contains(&outer), "{message}");
+            assert!(message.contains("again is safe"), "{message}");
+            assert_nothing_cached(&fixture);
+        }
+    }
+
+    #[test]
+    fn progress_is_logged_only_for_a_download_that_takes_a_while() {
+        let mut progress = Progress::new(Some(64_500_000));
+        assert_eq!(progress.line(Duration::from_millis(4_999), 9_000_000), None);
+        assert_eq!(
+            progress.line(Duration::from_secs(5), 10_200_000).unwrap(),
+            "Downloading the server jar: 10 of 64 MB"
+        );
+        assert_eq!(progress.line(Duration::from_secs(9), 20_000_000), None);
+        assert_eq!(
+            progress.line(Duration::from_secs(12), 30_000_000).unwrap(),
+            "Downloading the server jar: 30 of 64 MB"
+        );
+        assert_eq!(
+            Progress::new(None)
+                .line(Duration::from_secs(6), 3_000_000)
+                .unwrap(),
+            "Downloading the server jar: 3 MB"
+        );
     }
 
     #[test]
