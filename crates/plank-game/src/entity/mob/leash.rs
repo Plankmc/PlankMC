@@ -464,17 +464,26 @@ fn lead_stack() -> ItemStack {
         .map_or_else(ItemStack::default, |id| ItemStack::of(id, 1))
 }
 
-/// `Mob.canBeLeashed`: not an `Enemy` (the hostile mobs), with the kinds' own refusals.
-pub fn can_be_leashed(world: &dyn BlockWorld, mob: &entity::mob::Mob) -> bool {
+/// `Mob.canBeLeashed`: not an `Enemy` (the hostile mobs), with the kinds' own answers.
+/// `base` is the mob's own record (its riders decide for the mounts a mob can control).
+pub fn can_be_leashed(
+    world: &dyn BlockWorld,
+    base: &entity::EntityBase,
+    mob: &entity::mob::Mob,
+) -> bool {
     use entity::mob::species::Species;
+    // `Hoglin.canBeLeashed`, `Zoglin.canBeLeashed`: true although they are enemies.
+    if matches!(mob.species, Species::Hoglin(_) | Species::Zoglin(_)) {
+        return true;
+    }
     let enemy = mob.species.is_monster()
         || matches!(
             mob.species,
-            Species::Hoglin(_)
-                | Species::MagmaCube(_)
+            Species::MagmaCube(_)
                 | Species::Ghast(_)
                 | Species::Phantom(_)
                 | Species::Shulker(_)
+                | Species::EnderDragon(_)
         );
     if enemy {
         return false;
@@ -488,9 +497,17 @@ pub fn can_be_leashed(world: &dyn BlockWorld, mob: &entity::mob::Mob) -> bool {
         }
         // A fish or a tadpole cannot be leashed.
         species if is_water_animal(species) => false,
-        // `Panda.canBeLeashed`, `Turtle.canBeLeashed`; `AbstractVillager.canBeLeashed` (M11e
-        // WT: the wandering trader; the villager is VC's).
-        Species::Panda(_) | Species::Turtle(_) | Species::WanderingTrader(_) => false,
+        // `Panda.canBeLeashed`, `Turtle.canBeLeashed`, `AbstractVillager.canBeLeashed`.
+        Species::Panda(_)
+        | Species::Turtle(_)
+        | Species::Villager(_)
+        | Species::WanderingTrader(_) => false,
+        // `SulfurCube.canBeLeashed`: only with a body item.
+        Species::SulfurCube(data) => data.has_body,
+        // `CamelHusk.canBeLeashed`: not while a mob controls it.
+        Species::CamelHusk(_) => !is_mob_controlled(world, base),
+        // `ZombieHorse.canBeLeashed`: tamed, or no mob controls it.
+        Species::ZombieHorse(data) => data.horse.tame.tame || !is_mob_controlled(world, base),
         // M11d NT: `Nautilus.canBeLeashed` (not aggravated); the zombie refuses a
         // mob-controlled one too.
         Species::Nautilus(_) => !is_aggravated(mob),
@@ -503,6 +520,13 @@ pub fn can_be_leashed(world: &dyn BlockWorld, mob: &entity::mob::Mob) -> bool {
         // Every other mob: leashable.
         _ => true,
     }
+}
+
+/// `isMobControlled`: the first passenger is a mob.
+fn is_mob_controlled(world: &dyn BlockWorld, base: &entity::EntityBase) -> bool {
+    base.passenger_ids
+        .first()
+        .is_some_and(|first| entity_mob(world, *first).is_some())
 }
 
 /// Whether `species` is a `WaterAnimal` (the autonomous water creatures). The dolphin, the
@@ -597,7 +621,14 @@ pub fn can_have_leash_attached_to(world: &dyn BlockWorld, id: i32, holder: &Hold
     };
     holder.holder.id() != id
         && leash_distance_to(&entity.base.bounding_box(), holder) <= MAXIMUM_ALLOWED_LEASHED_DIST
-        && can_be_leashed(world, mob)
+        && can_be_leashed(world, &entity.base, mob)
+}
+
+/// [`can_be_leashed`] of the stored mob `id`.
+fn is_leashable(world: &dyn BlockWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Mob(mob) if can_be_leashed(world, &entity.base, mob))
+    })
 }
 
 // =============================================================================================
@@ -1441,6 +1472,7 @@ pub fn interact(
     // `player.isSecondaryUseActive()` and a leashable, alive, adult mob: attach the player's
     // mobs to it.
     if sneaking
+        && is_leashable(world.as_dyn(), id)
         && mob_alive(world.as_dyn(), id)
         && !is_baby(world.as_dyn(), id)
         && tie_held_mobs(world, id, player, player_uuid, main_hand)
@@ -2418,5 +2450,238 @@ mod tests {
         world.step(1);
         assert!(leash_of(&world, mob).is_none());
         assert_eq!(base(&world, mob).vehicle, Some(boat));
+    }
+
+    /// The mob types `Mob.canBeLeashed` and its overrides refuse when fresh.
+    const NOT_LEASHABLE: &[&str] = &[
+        // `Enemy`, the hoglin and the zoglin excepted.
+        "blaze",
+        "bogged",
+        "breeze",
+        "cave_spider",
+        "creaking",
+        "creeper",
+        "drowned",
+        "elder_guardian",
+        "ender_dragon",
+        "enderman",
+        "endermite",
+        "evoker",
+        "frostbite",
+        "ghast",
+        "giant",
+        "guardian",
+        "husk",
+        "illusioner",
+        "magma_cube",
+        "parched",
+        "phantom",
+        "piglin",
+        "piglin_brute",
+        "pillager",
+        "ravager",
+        "shulker",
+        "silverfish",
+        "skeleton",
+        "slime",
+        "spider",
+        "stray",
+        "vex",
+        "vindicator",
+        "warden",
+        "witch",
+        "wither",
+        "wither_skeleton",
+        "zombie",
+        "zombie_villager",
+        "zombified_piglin",
+        // `AmbientCreature`, `WaterAnimal`, `Panda`, `Turtle`, `AbstractVillager`, and the
+        // sulfur cube without a body item.
+        "bat",
+        "cod",
+        "pufferfish",
+        "salmon",
+        "tadpole",
+        "tropical_fish",
+        "panda",
+        "turtle",
+        "villager",
+        "wandering_trader",
+        "sulfur_cube",
+    ];
+
+    /// The mob types that are leashable when fresh.
+    const LEASHABLE: &[&str] = &[
+        "allay",
+        "armadillo",
+        "axolotl",
+        "bee",
+        "camel",
+        "camel_husk",
+        "cat",
+        "chicken",
+        "copper_golem",
+        "cow",
+        "dolphin",
+        "donkey",
+        "fox",
+        "frog",
+        "glow_squid",
+        "goat",
+        "happy_ghast",
+        "hoglin",
+        "horse",
+        "iron_golem",
+        "llama",
+        "mooshroom",
+        "mule",
+        "nautilus",
+        "ocelot",
+        "parrot",
+        "pig",
+        "polar_bear",
+        "rabbit",
+        "sheep",
+        "skeleton_horse",
+        "sniffer",
+        "snow_golem",
+        "squid",
+        "strider",
+        "trader_llama",
+        "wolf",
+        "zoglin",
+        "zombie_horse",
+        "zombie_nautilus",
+    ];
+
+    /// Whether a lead held next to the mob `id` may be attached to it.
+    fn takes_a_lead(world: &MemoryWorld, id: i32) -> bool {
+        let at = base(world, id).pos;
+        // An entity id that no spawned mob has.
+        let mut facts = PlayerFacts::standing(100_000, at);
+        facts.uuid = 42;
+        can_have_leash_attached_to(world, id, &player_view(world, &facts))
+    }
+
+    #[test]
+    fn every_species_follows_its_class_chain_at_the_lead() {
+        let mut world = flat();
+        let mut wrong = Vec::new();
+        for (names, expected) in [(LEASHABLE, true), (NOT_LEASHABLE, false)] {
+            for name in names {
+                let id = spawn(&mut world, &format!("minecraft:{name}"), 1.5, 1.5);
+                if takes_a_lead(&world, id) != expected {
+                    wrong.push((*name, !expected));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+        for ty in 0.. {
+            let Some(full) = crate::entity::types::type_name(ty) else {
+                break;
+            };
+            let name = full.trim_start_matches("minecraft:");
+            assert!(
+                entity::mob::species::Species::for_type(ty)
+                    == entity::mob::species::Species::Generic
+                    || LEASHABLE.contains(&name)
+                    || NOT_LEASHABLE.contains(&name),
+                "{name} is not listed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lead_rules_that_read_the_mobs_state() {
+        use entity::mob::species::Species;
+        let mut world = flat();
+        let cube = spawn(&mut world, "minecraft:sulfur_cube", 1.5, 1.5);
+        with_mob(&mut world, cube, |mob| {
+            if let Species::SulfurCube(data) = &mut mob.species {
+                data.has_body = true;
+            }
+        });
+        assert!(takes_a_lead(&world, cube));
+
+        let husk = spawn(&mut world, "minecraft:camel_husk", 3.5, 1.5);
+        let husk_rider = spawn(&mut world, "minecraft:husk", 3.5, 1.5);
+        assert!(crate::entity::mount::mount(&mut world, husk_rider, husk));
+        assert!(!takes_a_lead(&world, husk));
+
+        let horse = spawn(&mut world, "minecraft:zombie_horse", 6.5, 1.5);
+        let horse_rider = spawn(&mut world, "minecraft:zombie", 6.5, 1.5);
+        assert!(crate::entity::mount::mount(&mut world, horse_rider, horse));
+        assert!(!takes_a_lead(&world, horse));
+        with_mob(&mut world, horse, |mob| {
+            if let Species::ZombieHorse(data) = &mut mob.species {
+                data.horse.tame.tame = true;
+            }
+        });
+        assert!(takes_a_lead(&world, horse));
+    }
+
+    /// A lead that is already on a mob that may not be leashed stays on it, cannot be moved to
+    /// a knot or another holder, and its holder takes it off.
+    #[test]
+    fn a_lead_already_on_a_villager_stays_until_its_holder_takes_it() {
+        let mut world = flat();
+        let facts = PlayerFacts::standing(7, Vec3::new(2.5, 64.0, 1.5));
+        let uuid = facts.uuid;
+        world.add_player(facts);
+        let villager = spawn(&mut world, "minecraft:villager", 1.5, 1.5);
+        drop_goals(&mut world, villager);
+        store_leash(
+            &mut world,
+            villager,
+            Some(LeashData::new(Holder::Entity(uuid))),
+        );
+        world.step(5);
+        assert!(leash_of(&world, villager).is_some());
+        assert_eq!(dropped_leads(&world), 0);
+        world.put(BlockPos::new(2, 64, 2), fence());
+        assert!(!bind_player_mobs(&mut world, uuid, BlockPos::new(2, 64, 2)));
+        let lead = lead_stack();
+        interact(
+            &mut world,
+            villager,
+            EntityRef::Player(7),
+            uuid,
+            false,
+            true,
+            &lead,
+        )
+        .expect("taken off");
+        assert!(leash_of(&world, villager).is_none_or(|data| data.holder().is_none()));
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    /// The secondary use moves the held mobs only to a mob that may be leashed itself.
+    #[test]
+    fn held_mobs_are_not_tied_to_a_mob_that_may_not_be_leashed() {
+        let mut world = flat();
+        let mut facts = PlayerFacts::standing(7, Vec3::new(2.5, 64.0, 1.5));
+        facts.sneaking = true;
+        let uuid = facts.uuid;
+        world.add_player(facts);
+        let led = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, led);
+        store_leash(&mut world, led, Some(LeashData::new(Holder::Entity(uuid))));
+        let zombie = spawn(&mut world, "minecraft:zombie", 3.5, 1.5);
+        drop_goals(&mut world, zombie);
+        let empty = ItemStack::EMPTY;
+        let outcome = interact(
+            &mut world,
+            zombie,
+            EntityRef::Player(7),
+            uuid,
+            true,
+            true,
+            &empty,
+        );
+        assert_eq!(outcome, None);
+        assert_eq!(
+            leash_of(&world, led).and_then(|data| data.holder()),
+            Some(Holder::Entity(uuid))
+        );
     }
 }
