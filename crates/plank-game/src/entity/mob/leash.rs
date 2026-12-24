@@ -476,16 +476,7 @@ pub fn can_be_leashed(
     if matches!(mob.species, Species::Hoglin(_) | Species::Zoglin(_)) {
         return true;
     }
-    let enemy = mob.species.is_monster()
-        || matches!(
-            mob.species,
-            Species::MagmaCube(_)
-                | Species::Ghast(_)
-                | Species::Phantom(_)
-                | Species::Shulker(_)
-                | Species::EnderDragon(_)
-        );
-    if enemy {
+    if mob.species.is_enemy() {
         return false;
     }
     match &mob.species {

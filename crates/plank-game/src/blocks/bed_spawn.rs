@@ -209,10 +209,6 @@ fn monsters_prevent_rest(world: &mut dyn BlockWorld, bed: BlockPos, player_uuid:
             if !mob.species.is_monster() {
                 return false;
             }
-            // `Slime` is an `Enemy` but not a `Monster`: it does not prevent rest.
-            if matches!(&mob.species, Species::Slime(_)) {
-                return false;
-            }
             if matches!(&mob.species, Species::ZombifiedPiglin(_)) {
                 let Some(anger) = anger::anger(mob) else {
                     return false;
@@ -485,6 +481,32 @@ mod tests {
         );
         // A creative player ignores the monsters.
         let outcome = use_bed_as(&mut world, BlockPos::new(0, 0, 1), near, GameMode::Creative);
+        assert_eq!(
+            outcome.replies.last(),
+            Some(&UseReply::StartSleep {
+                pos: BlockPos::new(0, 0, 1)
+            })
+        );
+    }
+
+    /// A slime is no `Monster`: it lets a survival player sleep.
+    #[test]
+    fn a_slime_does_not_prevent_rest() {
+        let mut world = MemoryWorld::new();
+        world.put(
+            BlockPos::new(0, 0, 0),
+            sw("red_bed", &[("facing", "south"), ("part", "foot")]),
+        );
+        world.put(
+            BlockPos::new(0, 0, 1),
+            sw("red_bed", &[("facing", "south"), ("part", "head")]),
+        );
+        world.set_environment(Environment {
+            sky_darken: 11,
+            ..Environment::default()
+        });
+        world.add_mob("minecraft:slime", Vec3::new(0.5, 0.0, 0.5));
+        let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), Vec3::new(1.5, 0.0, 0.5));
         assert_eq!(
             outcome.replies.last(),
             Some(&UseReply::StartSleep {

@@ -599,7 +599,8 @@ impl Species {
             || matches!(self, Self::Villager(_) | Self::WanderingTrader(_))
     }
 
-    /// Whether the species is a `Monster`.
+    /// Whether the species is a `Monster` (the class). The other hostile mobs are only
+    /// [`is_enemy`](Self::is_enemy).
     pub const fn is_monster(&self) -> bool {
         matches!(
             self,
@@ -611,7 +612,6 @@ impl Species {
                 | Self::Spider(_)
                 | Self::CaveSpider(_)
                 | Self::Enderman(_)
-                | Self::Slime(_)
                 | Self::Witch(_)
                 | Self::Drowned(_)
                 | Self::ZombieVillager(_)
@@ -646,13 +646,34 @@ impl Species {
         )
     }
 
+    /// Whether the species is an `Enemy`: every `Monster`, and the slime, the magma cube,
+    /// the ghast, the phantom, the shulker, the hoglin and the ender dragon.
+    pub const fn is_enemy(&self) -> bool {
+        self.is_monster()
+            || matches!(
+                self,
+                Self::Slime(_)
+                    | Self::MagmaCube(_)
+                    | Self::Ghast(_)
+                    | Self::Phantom(_)
+                    | Self::Shulker(_)
+                    | Self::Hoglin(_)
+                    | Self::EnderDragon(_)
+            )
+    }
+
     /// Whether the type is removed on peaceful (`EntityType.Builder.notInPeaceful`): the
-    /// monsters but the piglin, plus the magma cube, the ghast, the hoglin and the phantom.
+    /// monsters but the piglin, plus the slime, the magma cube, the ghast, the hoglin and the
+    /// phantom.
     pub const fn despawns_in_peaceful(&self) -> bool {
         (self.is_monster() && !matches!(self, Self::Piglin(_)))
             || matches!(
                 self,
-                Self::MagmaCube(_) | Self::Ghast(_) | Self::Hoglin(_) | Self::Phantom(_)
+                Self::Slime(_)
+                    | Self::MagmaCube(_)
+                    | Self::Ghast(_)
+                    | Self::Hoglin(_)
+                    | Self::Phantom(_)
             )
     }
 

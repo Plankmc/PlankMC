@@ -51,6 +51,8 @@ struct SpeciesKind {
     /// A vanilla `Monster` (by class, not by entity category): its `shouldDropLoot`
     /// ignores age, every other mob's does not.
     monster_class: bool,
+    /// `Hoglin.shouldDropExperience`: at any age.
+    hoglin: bool,
     animal: bool,
     zombie: bool,
     jockey: bool,
@@ -102,6 +104,7 @@ impl Dying {
             kind: SpeciesKind {
                 monster,
                 monster_class: mob.species.is_monster(),
+                hoglin: matches!(&mob.species, super::species::Species::Hoglin(_)),
                 animal,
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
@@ -132,9 +135,10 @@ impl Dying {
         self.kind.monster_class || !self.baby
     }
 
-    /// `shouldDropExperience`: a `Monster` always, any other mob unless it is a baby.
+    /// `shouldDropExperience`: a `Monster` and the hoglin always, any other mob (a slime
+    /// too) unless it is a baby.
     const fn should_drop_experience(&self) -> bool {
-        self.kind.monster || !self.baby
+        self.kind.monster_class || self.kind.hoglin || !self.baby
     }
 }
 
@@ -817,6 +821,24 @@ mod tests {
             "the baby's death drew nothing from the sequence"
         );
         assert_eq!(experience(&mut world, adult), 5);
+    }
+
+    /// A slime is no `Monster`: a baby one drops neither loot nor experience.
+    #[test]
+    fn a_baby_slime_drops_nothing() {
+        let mut world = world(3);
+        let slime = world.add_mob("minecraft:slime", AT);
+        if let Some(ageable) = &mut mob(&mut world, slime).mob.ageable {
+            ageable.age = -24000;
+        }
+        hurt_by_player(&mut world, slime);
+        assert!(mob(&mut world, slime).is_baby());
+        assert!(
+            capture(&mut world, slime, &by_player(), None)
+                .items
+                .is_empty()
+        );
+        assert_eq!(experience(&mut world, slime), 0);
     }
 
     /// An adult cow drops leather and beef; a burning one drops cooked beef (`furnace_smelt`);

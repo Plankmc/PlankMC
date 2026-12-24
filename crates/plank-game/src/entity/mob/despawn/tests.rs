@@ -4,6 +4,7 @@ use plank_nbt::Tag;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::*;
+use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::events::EntityEvent;
 use crate::entity::index::Visibility;
 use crate::entity::mob::spawn;
@@ -552,4 +553,78 @@ fn a_far_tadpole_stays() {
     let tadpole = world.add_mob("minecraft:tadpole", Vec3::new(129.0, 64.0, 0.0));
     check_despawn(&mut world, tadpole);
     assert!(exists(&world, tadpole));
+}
+
+/// The mobs of the class `Monster`.
+const MONSTERS: &[&str] = &[
+    "blaze",
+    "bogged",
+    "breeze",
+    "cave_spider",
+    "creaking",
+    "creeper",
+    "drowned",
+    "elder_guardian",
+    "enderman",
+    "endermite",
+    "evoker",
+    "frostbite",
+    "giant",
+    "guardian",
+    "husk",
+    "illusioner",
+    "parched",
+    "piglin",
+    "piglin_brute",
+    "pillager",
+    "ravager",
+    "silverfish",
+    "skeleton",
+    "spider",
+    "stray",
+    "vex",
+    "vindicator",
+    "warden",
+    "witch",
+    "wither",
+    "wither_skeleton",
+    "zoglin",
+    "zombie",
+    "zombie_villager",
+    "zombified_piglin",
+];
+
+/// The mobs that are an `Enemy` without being a `Monster`.
+const OTHER_ENEMIES: &[&str] = &[
+    "ender_dragon",
+    "ghast",
+    "hoglin",
+    "magma_cube",
+    "phantom",
+    "shulker",
+    "slime",
+];
+
+#[test]
+fn monsters_and_enemies_are_the_official_classes() {
+    for &(name, _) in REMOVAL {
+        let ty = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        let species = Species::for_type(ty);
+        let monster = MONSTERS.contains(&name);
+        assert_eq!(species.is_monster(), monster, "{name}");
+        assert_eq!(
+            species.is_enemy(),
+            monster || OTHER_ENEMIES.contains(&name),
+            "{name}"
+        );
+        // `EntityType.Builder.notInPeaceful`: every enemy but the piglin, the shulker and
+        // the dragon.
+        assert_eq!(
+            species.despawns_in_peaceful(),
+            species.is_enemy() && !matches!(name, "piglin" | "shulker" | "ender_dragon"),
+            "{name}"
+        );
+        // The class of the rabbit's and the panda's avoid goals (`Monster.class`).
+        assert_eq!(EntityClass::Monster.matches(ty), monster, "{name}");
+    }
 }
