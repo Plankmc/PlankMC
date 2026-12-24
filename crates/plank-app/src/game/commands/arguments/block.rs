@@ -364,35 +364,46 @@ impl<'r> Parser<'r> {
             vague: Vec::new(),
             tag: None,
             nbt: None,
-            suggestions: Suggest::Nothing,
+            // What stands before anything is read.
+            suggestions: if for_testing {
+                Suggest::BlockIdOrTag
+            } else {
+                Suggest::BlockId
+            },
         }
     }
 
+    /// Whether the next unit of the input is `unit`.
+    fn next_is(&self, unit: u16) -> bool {
+        self.reader.can_read() && self.reader.peek() == unit
+    }
+
     fn parse(&mut self) -> Result<(), CommandSyntaxError> {
-        self.suggestions = if self.for_testing {
-            Suggest::BlockIdOrTag
-        } else {
-            Suggest::BlockId
-        };
-        if self.reader.can_read() && self.reader.peek() == TAG {
+        // Each assignment stays between its reads: an error leaves the last one standing.
+        let tagged = self.next_is(TAG);
+        self.suggestions = if tagged {
             self.read_tag()?;
-            self.suggestions = Suggest::OpenVaguePropertiesOrNbt;
-            if self.reader.can_read() && self.reader.peek() == START_PROPERTIES {
-                self.read_vague_properties()?;
-                self.suggestions = Suggest::OpenNbt;
-            }
+            Suggest::OpenVaguePropertiesOrNbt
         } else {
             self.read_block()?;
-            self.suggestions = Suggest::OpenPropertiesOrNbt;
-            if self.reader.can_read() && self.reader.peek() == START_PROPERTIES {
-                self.read_properties()?;
-                self.suggestions = Suggest::OpenNbt;
-            }
+            Suggest::OpenPropertiesOrNbt
+        };
+        self.read_property_list(tagged)?;
+        self.read_nbt()
+    }
+
+    /// The `[...]` behind a name, if written: kept as text for a tag, checked against the
+    /// block's properties otherwise.
+    fn read_property_list(&mut self, tagged: bool) -> Result<(), CommandSyntaxError> {
+        if !self.next_is(START_PROPERTIES) {
+            return Ok(());
         }
-        if self.allow_nbt && self.reader.can_read() && self.reader.peek() == START_NBT {
-            self.suggestions = Suggest::Nothing;
-            self.read_nbt()?;
+        if tagged {
+            self.read_vague_properties()?;
+        } else {
+            self.read_properties()?;
         }
+        self.suggestions = Suggest::OpenNbt;
         Ok(())
     }
 
@@ -574,7 +585,13 @@ impl<'r> Parser<'r> {
         }
     }
 
+    /// The block entity data closing the input, where data is allowed and written.
     fn read_nbt(&mut self) -> Result<(), CommandSyntaxError> {
+        if !self.allow_nbt || !self.next_is(START_NBT) {
+            return Ok(());
+        }
+        // Nothing is suggested inside the data.
+        self.suggestions = Suggest::Nothing;
         match plank_nbt::snbt::parse_compound_prefix(self.reader.units(), self.reader.cursor()) {
             Ok((compound, end)) => {
                 self.reader.set_cursor(end);
