@@ -496,19 +496,22 @@ impl MutableBundle {
         if self.items.is_empty() {
             return None;
         }
-        let index = usize::try_from(self.selected)
-            .ok()
-            .filter(|index| *index < self.items.len())
-            .unwrap_or(0);
-        let stack = self.items.remove(index);
-        if let Ok(weight) = stack_weight(&stack)
-            && let Ok(stacked) = weight.times(stack.count())
-            && let Ok(rest) = self.weight.subtract(stacked)
-        {
-            self.weight = rest;
-        }
+        let index = match usize::try_from(self.selected) {
+            Ok(selected) if selected < self.items.len() => selected,
+            _ => 0,
+        };
+        let taken = self.items.remove(index);
+        self.release_weight(&taken);
         self.toggle_selected(-1);
-        Some(stack)
+        Some(taken)
+    }
+
+    /// Gives back the weight `stack` took up; unchanged when it has none to compute.
+    fn release_weight(&mut self, stack: &ItemStack) {
+        let freed = stack_weight(stack).and_then(|each| each.times(stack.count()));
+        if let Ok(left) = freed.and_then(|freed| self.weight.subtract(freed)) {
+            self.weight = left;
+        }
     }
 
     /// `toggleSelectedItem`: selects `selected` unless it is out of bounds or already
