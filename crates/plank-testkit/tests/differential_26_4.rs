@@ -6459,11 +6459,14 @@ fn the_26_3_upgrade_proof() {
     official_26_4_run(built.path(), &d_official, 6, false, &[kept_pos], &[&marker]);
 }
 
-/// A throwaway Paper 26.4 on a new flat world from `generator_settings`.
+/// A throwaway Paper 26.4 on a new flat world from `generator_settings`. Flight is allowed
+/// here and on Plank's side, as in the 26.3 twin: an empty layer list leaves no floor.
 fn start_paper_26_4_flat(generator_settings: &str) -> (ThrowawayPaper, Rcon) {
     ensure_paper_26_4().expect("the Paper 26.4 reference container (runtime source)");
     let world = TempWorld::empty().unwrap();
-    let props = paper_26_4_props(4).with("generator-settings", generator_settings);
+    let props = paper_26_4_props(4)
+        .with("generator-settings", generator_settings)
+        .with("allow-flight", "true");
     let paper = ThrowawayPaper::start(world.path(), &props).expect("start a throwaway Paper 26.4");
     let rcon = paper
         .rcon_target()
@@ -6479,6 +6482,7 @@ fn start_plank_26_4_flat(generator_settings: &str) -> (PlankUnderTest, Rcon) {
     settings.view_distance = 4;
     settings.simulation_distance = 4;
     settings.spawn_protection = 0;
+    settings.allow_flight = true;
     let config = plank_server::WorldConfig {
         allow_end: true,
         generator_settings: generator_settings.to_owned(),
@@ -6543,7 +6547,8 @@ const FLAT_PARTIAL_CASES_26_4: [(&str, &str); 6] = [
 ];
 
 /// `generator-settings` the flat codec only partly reads, on 26.4: the same stored
-/// generator, first position and spawn chunk on Paper 26.4 and on Plank (the 26.3 twin is
+/// generator and first position on Paper 26.4 and on Plank, chunk [3, 3] equal whole and the
+/// spawn chunk equal in contents (the 26.3 twin is
 /// `flat_generator_settings_partial_differential`).
 #[test]
 fn flat_generator_settings_partial_differential_26_4() {
