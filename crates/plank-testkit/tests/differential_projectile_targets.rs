@@ -168,8 +168,9 @@ async fn creative_hits(lab: &mut Lab<'_>) -> Result<()> {
         "difficulty peaceful",
         "gamerule spawn_mobs false",
         "time set 18000",
-        "fill 6 -41 5 14 -41 11 minecraft:stone",
-        "tp Alpha 12.5 -40 10.5 180 0",
+        "fill 6 -41 5 14 -41 14 minecraft:stone",
+        // Within the creative reach, and out of the way of the drops (no pickup delay).
+        "tp Alpha 12.5 -40 13.0 180 0",
     ])
     .await?;
     lab.steps("arrival", 10).await?;
