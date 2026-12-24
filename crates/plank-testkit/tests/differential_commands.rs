@@ -4657,6 +4657,16 @@ const RULES_SB: &[Rule] = &[
         why: TEAM_WHY,
     },
     Rule {
+        label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Alpha",
+        filter: GROUNDED,
+        why: GROUNDED_WHY,
+    },
+    Rule {
+        label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Bravo",
+        filter: GROUNDED,
+        why: GROUNDED_WHY,
+    },
+    Rule {
         label: "rcon: execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone @Bravo",
         filter: Filter::PaperOnly {
             lines: &[&["waypoint Untrack Uuid(d4f0704a-3a4c-3f30-80e5-695c1cf28fe2)"]],
@@ -4665,6 +4675,14 @@ const RULES_SB: &[Rule] = &[
         why: "known-differences: `Locator bar after a teleport onto a slab`",
     },
 ];
+
+/// The `/say` of the two grounded players and of the armor stand: the players' messages are
+/// decorated and posted as `notrooted`'s are ([`NOTROOTED`]), so their order is free.
+const GROUNDED: Filter = Filter::SayOrder {
+    text: "grounded",
+    count: 3,
+};
+const GROUNDED_WHY: &str = "Paper posts each decorated `/say` when it is ready: any order";
 
 /// The two players `execute as @a` runs `/say` as. Paper decorates each message on its chat
 /// threads (`ImprovedChatDecorator.decorate`, `supplyAsync` on `MinecraftServer.chatExecutor`)

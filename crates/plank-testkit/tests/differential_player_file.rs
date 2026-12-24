@@ -7,8 +7,8 @@
 //! own. Values that run with the clock or with the world's own ids are reduced to their type.
 //!
 //! Left out, each with a row "Open" in `docs/known-differences.md`: the bookkeeping keys Paper
-//! adds to a player ([`PAPER_KEYS`]), the motion and ground flag of a player whose client
-//! sends no movement, and all but the identity of the ridden entity inside `RootVehicle`.
+//! adds to a player ([`PAPER_KEYS`]), the motion of a player whose client sends no
+//! movement, the ground flag of the sleeper ([`SLEEPER_SCENES`]), and all but the identity of the ridden entity inside `RootVehicle`.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -57,6 +57,12 @@ const PAPER_KEYS: &[&str] = &[
 
 /// Paper's respawn memory inside `bukkit`.
 const PAPER_BUKKIT_KEYS: &[&str] = &["newExp", "newTotalExp", "newLevel", "expToDrop"];
+
+/// The scenes whose `OnGround` is not compared: what a sleeper's flag reads depends on the
+/// tick. It is put an eighth of a block above the bed and its travel still runs, with the
+/// position put back after every tick: one travel falls short of the bed (off the ground),
+/// the next one reaches it (on the ground), and so on.
+const SLEEPER_SCENES: [&str; 2] = ["sleeping", "file sleeping"];
 
 /// `(scene, key)` to the compared text.
 type Rows = BTreeMap<(String, String), String>;
@@ -173,7 +179,10 @@ fn canon(key: &str, tag: &Tag) -> String {
 fn key_rows(rows: &mut Rows, scene: &str, data: &Compound) {
     for (key, value) in data.iter() {
         let key: &str = key;
-        if PAPER_KEYS.contains(&key) || matches!(key, "Motion" | "OnGround") {
+        if PAPER_KEYS.contains(&key)
+            || key == "Motion"
+            || (key == "OnGround" && SLEEPER_SCENES.contains(&scene))
+        {
             continue;
         }
         let mut value = value.clone();
