@@ -17,9 +17,10 @@
 //! jitter and the script's RCON round trips between two events of a kind). Cases that
 //! a wall-clock stretch cuts (a player standing in fire for two seconds) keep only their first
 //! events of the named packets, which no jitter can change. Rows named `(server ticks) …`
-//! ([`food_and_eating`], [`death_and_respawn`]) carry real server ticks instead, read from a
-//! clock in the packet stream ([`LivingCrew::start_clock`]), and must be equal; there every
-//! step of the client or the script starts a part of its own.
+//! ([`food_and_eating`], [`death_and_respawn`], and [`effects_and_totems`] from the hidden
+//! chain on) carry real server ticks instead, read from a clock in the packet stream
+//! ([`LivingCrew::start_clock`]), and must be equal; there every step of the client or the
+//! script starts a part of its own.
 //!
 //! * [`damage_and_armor`]: `/damage` and its cooldown branch (5, 5, 7 at once and 150 ms apart),
 //!   difficulty scaling of a mob source (an armor stand) at easy, normal, hard and peaceful (the
@@ -190,17 +191,10 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- effects_and_totems
     pin(
         "effects_and_totems",
-        "(ticks) death entity_event @Alpha (weaving)",
-        OneOf(WEAVING_DISTANCES),
-        OneOf(WEAVING_DISTANCES),
-        WEAVING_REMOVAL,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) death entity_event @Bravo (weaving)",
-        OneOf(WEAVING_DISTANCES),
-        OneOf(WEAVING_DISTANCES),
-        WEAVING_REMOVAL,
+        "(server ticks) death update_attributes/max_health @Alpha (weaving)",
+        Is("0 0"),
+        Is("0 1"),
+        TRACKER_ORDER,
     ),
     // ---- food_and_eating
     pin(
@@ -259,15 +253,10 @@ const fn pin(
     )
 }
 
-const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already";
+const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already (docs/known-differences.md, row \"Tracker order\")";
 const KNOCKBACK_STEP: &str = "the grass step sound after the knockback comes from the server-side travel's move at the landing tick; which travel tick emits it (and so which eighth-block quantum its position falls in) depends on the host's tick alignment, on both servers";
 const CHORUS_TELEPORT: &str = "the chorus destination is drawn from the eater's unseeded entity random; when the accepted teleport is handled before the position reset of the next tick and the jump is long, either server corrects it with a second position packet, so the packet count varies from run to run on both servers";
 const IMMEDIATE_RACE: &str = "sometimes equal: not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
-/// The ticks from event 3 to event 60 of a weaving death, as measured on both servers. The
-/// two sides can be equal (the gate saw 22 and 22), so this pin does not ask for a
-/// difference; a distance outside these fails.
-const WEAVING_DISTANCES: &[&str] = &["0 19", "0 20", "0 21", "0 22", "0 23", "0 24"];
-const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ORB_MERGE_RACE: &str = "varies between runs on both servers: they merge equal orbs at random as they spawn (D15) and the value an orb shows when first seen depends on how many merged into it later in real time, so the observed total was 62 to 70 on Paper and 63 to 70 on Plank; Plank merges the same way (it showed 63 once), and neither can exceed the 70 of level 10";
 
 // =============================================================================================
@@ -2090,7 +2079,9 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     // The hidden chain: strength II for 5 s over strength I for 40 s.
     // Both in one tick: the hidden effect's remaining duration depends on the ticks between
     // them (a freeze would not help, players keep ticking).
-    l.crew.start_clock(CLOCK[0], CLOCK[1], CLOCK[2]).await?;
+    // From here on the tick rows count server ticks: the time of a packet's arrival depends on
+    // the host, and a server that is behind runs its ticks back to back.
+    l.count_server_ticks().await?;
     let m = l
         .give_in_one_tick(
             a,
@@ -2193,6 +2184,16 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     let view = View::except(&["level_event", "block_update", "section_blocks_update"]);
     for name in both {
         l.record("death:weaving", &m, name, view)?;
+        // Event 3 at the death, event 60 when the body is removed.
+        let row = format!(
+            "{SERVER_TICKS}{}",
+            label("death:weaving", name, "entity_event")
+        );
+        let removed = l.report.rows.iter().any(|(l, v)| *l == row && v == "0 20");
+        l.put(
+            format!("{CHECK}death:weaving @{name} body removed 20 ticks after the death"),
+            removed.to_string(),
+        );
     }
     let webs =
         l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
