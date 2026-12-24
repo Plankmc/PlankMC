@@ -831,10 +831,23 @@ impl Run<'_> {
     }
 
     /// What one hit of a fixed amount takes from the respawned player.
+    ///
+    /// The players still freeze (the edited player file), so they take 1 damage every 40
+    /// ticks; a hit within 10 ticks of one only takes what exceeds it (1.080 instead of
+    /// 1.200). The freeze damage is off around the probe, with that window over.
     async fn hit_probe(&mut self, session: &mut Session, scene: &str, name: &str) {
+        self.rule("freeze_damage false");
+        self.pump(session, 1000).await;
+        let hurt_time = self.cmd(&format!("data get entity {name} HurtTime"));
+        assert!(
+            hurt_time.ends_with(" 0s"),
+            "{:?} {scene}: still in a hit's window: {hurt_time}",
+            self.kind
+        );
         let before = self.hit_points(name);
         self.cmd(&format!("damage {name} 10 minecraft:cactus"));
         let after = self.hit_points(name);
+        self.rule("freeze_damage true");
         self.pump(session, 500).await;
         self.put(
             scene,
