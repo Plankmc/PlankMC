@@ -843,9 +843,8 @@ impl Player {
         self.ticket_chunk
     }
 
-    /// Whether the player's data may be saved (inspected by tests; saving goes through
+    /// Whether the player's data may be saved (saving goes through
     /// [`Player::save_request`]).
-    #[cfg(test)]
     pub fn persistence(&self) -> PlayerPersistence {
         self.persistence
     }

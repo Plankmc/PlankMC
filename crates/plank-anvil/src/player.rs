@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave, SideFiles, StoredAbilities,
@@ -326,11 +327,12 @@ fn accept(root: Compound, file: &PlayerFile, request: &PlayerLoadRequest) -> Pla
         Gate::Refuse { found } => {
             warn!(
                 "Player data of {} ({}) in {} has DataVersion {}; it is ignored this session and \
-                 will not be overwritten. Log in once on Paper 26.3 to upgrade it",
+                 will not be overwritten. {}",
                 request.name,
                 request.uuid,
                 file.path.display(),
-                found.map_or_else(|| "none".to_owned(), |v| v.to_string())
+                found.map_or_else(|| "none".to_owned(), |v| v.to_string()),
+                refused_advice(plank_data::game_data::current(), found)
             );
             PlayerLoadResult::Refused {
                 data_version: found,
@@ -347,6 +349,18 @@ fn accept(root: Compound, file: &PlayerFile, request: &PlayerLoadRequest) -> Pla
                 raw: Arc::new(root),
             }))
         }
+    }
+}
+
+/// What the operator can do about a player file the gate refused.
+fn refused_advice(version: GameVersion, found: Option<i32>) -> String {
+    if found.is_some_and(|found| found > gate::ceiling_for(version)) {
+        "It was saved by a newer Minecraft version, and this server never downgrades".to_owned()
+    } else {
+        format!(
+            "Log in once on Paper {} to upgrade it",
+            version.release_name()
+        )
     }
 }
 
