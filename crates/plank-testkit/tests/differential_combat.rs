@@ -1639,6 +1639,12 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     }
     // 50 ticks (2.5 s at 20 TPS): the kill, the ghast's experience orbs and their merges are
     // tick counts, so wait ticks and not wall time (a loaded Paper ticks slower than Plank).
+    // The orbs are thrown several blocks at random, and an orb follows and is taken by any
+    // player within 8 blocks: the other two stop taking part before one can reach them (6 and
+    // more blocks away), so that all of the orbs' worth goes to the attacker.
+    for name in [V, O] {
+        s.command(&format!("gamemode spectator {name}"))?;
+    }
     s.wait_ticks(50).await?;
     collect_orbs(s).await?;
     // What the orbs were worth, the count of a merged one included: the advancements' own
