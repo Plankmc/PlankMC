@@ -957,6 +957,16 @@ impl ServerState {
             }
             return;
         }
+        // Paper's `isImmobile` returns: a dead or sleeping player's packet of these kinds
+        // does nothing at all, with no acknowledgement and no action time.
+        if ignored_when_immobile(&packet)
+            && self
+                .players
+                .get(&connection)
+                .is_some_and(|player| inventory::player_state(player).immobile)
+        {
+            return;
+        }
         // Paper's all-packets limiter runs on the network readers (play and
         // configuration), the only paths packets reach this loop by, so a packet
         // handled here has already been counted there.
@@ -2723,6 +2733,26 @@ fn passes_while_waiting(packet: &play::Serverbound) -> bool {
             | S::PlayerInput(_)
             | S::SetCarriedItem(_)
             | S::ContainerClose(_)
+    )
+}
+
+/// The packets whose handler Paper starts with `if (player.isImmobile()) return;`. Movement
+/// and vehicle movement check it further in (`player::movement`).
+fn ignored_when_immobile(packet: &play::Serverbound) -> bool {
+    use play::Serverbound as S;
+    matches!(
+        packet,
+        S::PlayerAction(_)
+            | S::UseItemOn(_)
+            | S::UseItem(_)
+            | S::SetCarriedItem(_)
+            | S::Punch(_)
+            | S::Attack(_)
+            | S::Interact(_)
+            | S::ContainerClose(_)
+            | S::ContainerClick(_)
+            | S::ContainerButtonClick(_)
+            | S::SignUpdate(_)
     )
 }
 

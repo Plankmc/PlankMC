@@ -45,6 +45,7 @@ use tracing::{debug, info, warn};
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
 use super::super::ServerState;
 use super::super::chunks::ChunkManager;
+use super::super::inventory::player_state;
 use super::{Player, chunk_of};
 use crate::ServerSettings;
 
@@ -395,25 +396,9 @@ impl Player {
             self.movement.received_position_this_tick = true;
         }
         // M12 Q3: a player watching the end credits does not move, nor does one whose exit
-        // from the end waits for chunks.
-        if self.won_game || self.awaiting_exit() {
-            return;
-        }
-        // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are
-        // ignored, except that a move of more than one block is teleported back.
-        if self.sleeping.is_some() {
-            let (yaw, pitch) = rot.unwrap_or((self.yaw, self.pitch));
-            if let Some(target) = pos {
-                let (dx, dy, dz) = (
-                    target.x - self.pos.x,
-                    target.y - self.pos.y,
-                    target.z - self.pos.z,
-                );
-                if dx * dx + dy * dy + dz * dz > 1.0 {
-                    let at = self.pos;
-                    self.teleport_to(at, yaw, pitch);
-                }
-            }
+        // from the end waits for chunks. Paper's immobile (dead or sleeping) player does not
+        // either: its packets change neither the position nor the rotation.
+        if self.won_game || self.awaiting_exit() || player_state(self).immobile {
             return;
         }
         if self.movement.tick_count == 0 {
@@ -1940,7 +1925,8 @@ impl Player {
             ));
             return;
         }
-        if self.movement.awaiting.is_some() || !self.client_loaded() {
+        if self.movement.awaiting.is_some() || !self.client_loaded() || player_state(self).immobile
+        {
             return;
         }
         let Some(ridden) = self.vehicle else {

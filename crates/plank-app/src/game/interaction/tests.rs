@@ -822,3 +822,68 @@ fn digging_reads_the_live_mining_attributes() {
     assert_eq!(digger.conditions.attributes.block_break_speed, 2.0);
     assert_eq!(digger.conditions.attributes.submerged_mining_speed, 0.5);
 }
+
+/// Kills or puts to bed the digger.
+fn immobilise(state: &mut ServerState, asleep: bool) {
+    let player = state.players.get_mut(&1).unwrap();
+    if asleep {
+        let pos = BlockPos::new(0, -60, 0);
+        player.set_sleeping(Some(plank_game::entity::players::SleepInfo {
+            pos,
+            timer: 0,
+        }));
+    } else {
+        player.living_mut().health = 0.0;
+    }
+}
+
+fn send(state: &mut ServerState, packet: play::Serverbound) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet,
+        },
+        Instant::now(),
+    );
+}
+
+/// Paper's `isImmobile`: a dead or sleeping player's dig does nothing and is not
+/// acknowledged; the hotbar slot and the position stay.
+#[test]
+fn a_dead_or_sleeping_player_cannot_act() {
+    for asleep in [false, true] {
+        let (mut state, _storage, _channel, recorder, target) = setup(|_| {});
+        set_mode(&mut state, 1, GameMode::Creative);
+        recorder.0.lock().unwrap().clear();
+        immobilise(&mut state, asleep);
+        let before = state.players[&1].pos();
+        dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
+        send(
+            &mut state,
+            play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+        );
+        send(
+            &mut state,
+            play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+                x: before.x + 0.5,
+                y: before.y,
+                z: before.z,
+                flags: 1,
+            }),
+        );
+        use_item(&mut state, 2);
+        state.tick(Instant::now());
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        assert_eq!(state.level_blocks().state(target), stone, "asleep {asleep}");
+        assert!(
+            !ids_of(&recorder).contains(&ids::BLOCK_CHANGED_ACK),
+            "asleep {asleep}"
+        );
+        assert_eq!(
+            state.players[&1].inventory().items.selected(),
+            0,
+            "{asleep}"
+        );
+        assert_eq!(state.players[&1].pos(), before, "asleep {asleep}");
+    }
+}
