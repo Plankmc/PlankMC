@@ -363,73 +363,97 @@ fn spread_positions(
     respect_teams: bool,
 ) -> Result<(), plank_brigadier::CommandSyntaxError> {
     let (min_x, min_z, max_x, max_z) = bounds;
-    let mut has_collisions = true;
-    let mut min_distance = f64::MAX;
-    let mut iteration = 0usize;
-    while iteration < MAX_ITERATIONS && has_collisions {
-        has_collisions = false;
-        min_distance = f64::MAX;
-        for i in 0..positions.len() {
-            let mut neighbours = 0usize;
-            let (mut mean_x, mut mean_z) = (0.0f64, 0.0f64);
-            for j in 0..positions.len() {
-                if i == j {
-                    continue;
-                }
-                let dist = positions[i].distance(&positions[j]);
-                min_distance = min_distance.min(dist);
-                if dist < spread_distance {
-                    neighbours += 1;
-                    mean_x += positions[j].x - positions[i].x;
-                    mean_z += positions[j].z - positions[i].z;
-                }
-            }
-            if neighbours > 0 {
-                mean_x /= neighbours as f64;
-                mean_z /= neighbours as f64;
+    let reroll =
+        |random: &mut Xoroshiro| SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
+    let mut unsettled = true;
+    let mut closest = f64::MAX;
+    let mut passes = 0usize;
+    while passes < MAX_ITERATIONS && unsettled {
+        unsettled = false;
+        closest = f64::MAX;
+        // Spots move in place: later ones see the earlier moves of the same pass.
+        for index in 0..positions.len() {
+            if let Some((mean_x, mean_z)) =
+                crowding(positions, index, spread_distance, &mut closest)
+            {
                 let length = (mean_x * mean_x + mean_z * mean_z).sqrt();
+                let spot = &mut positions[index];
                 if length > 0.0 {
-                    positions[i].x -= mean_x / length;
-                    positions[i].z -= mean_z / length;
+                    spot.x -= mean_x / length;
+                    spot.z -= mean_z / length;
                 } else {
-                    positions[i] = SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
+                    *spot = reroll(random);
                 }
-                has_collisions = true;
+                unsettled = true;
             }
-            if positions[i].clamp(min_x, min_z, max_x, max_z) {
-                has_collisions = true;
+            if positions[index].clamp(min_x, min_z, max_x, max_z) {
+                unsettled = true;
             }
         }
-        if !has_collisions {
-            for position in positions.iter_mut() {
-                if !position.is_safe(read, max_height, min_y) {
-                    *position = SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
-                    has_collisions = true;
+        // The ground is only looked at once nothing crowds or leaves the box.
+        if !unsettled {
+            for spot in positions.iter_mut() {
+                if !spot.is_safe(read, max_height, min_y) {
+                    *spot = reroll(random);
+                    unsettled = true;
                 }
             }
         }
-        iteration += 1;
+        passes += 1;
     }
-    if min_distance == f64::MAX {
-        min_distance = 0.0;
+    // Reaching the cap fails, even when the last pass settled.
+    if passes < MAX_ITERATIONS {
+        return Ok(());
     }
-    if iteration >= MAX_ITERATIONS {
-        let key = if respect_teams {
-            "commands.spreadplayers.failed.teams"
-        } else {
-            "commands.spreadplayers.failed.entities"
-        };
-        return Err(command_error_key_with(
-            key,
-            vec![
-                TranslationArg::Int(i32::try_from(positions.len()).unwrap_or(i32::MAX)),
-                TranslationArg::Float(center_x as f32),
-                TranslationArg::Float(center_z as f32),
-                TranslationArg::Component(TextComponent::text(format!("{min_distance:.2}"))),
-            ],
-        ));
+    let key = if respect_teams {
+        "commands.spreadplayers.failed.teams"
+    } else {
+        "commands.spreadplayers.failed.entities"
+    };
+    // Still `f64::MAX` when there was no other spot to measure.
+    if closest == f64::MAX {
+        closest = 0.0;
     }
-    Ok(())
+    Err(command_error_key_with(
+        key,
+        vec![
+            TranslationArg::Int(i32::try_from(positions.len()).unwrap_or(i32::MAX)),
+            TranslationArg::Float(center_x as f32),
+            TranslationArg::Float(center_z as f32),
+            TranslationArg::Component(TextComponent::text(format!("{closest:.2}"))),
+        ],
+    ))
+}
+
+/// The mean offset from spot `index` to the spots nearer than `spread_distance`, if there
+/// are any; `closest` takes the distance to every other spot.
+#[allow(clippy::cast_precision_loss, reason = "a count of spots")]
+fn crowding(
+    positions: &[SpreadPosition],
+    index: usize,
+    spread_distance: f64,
+    closest: &mut f64,
+) -> Option<(f64, f64)> {
+    let spot = positions[index];
+    let mut near = 0usize;
+    // Sums in spot order, divided once at the end.
+    let (mut sum_x, mut sum_z) = (0.0f64, 0.0f64);
+    for (other_index, other) in positions.iter().enumerate() {
+        if other_index == index {
+            continue;
+        }
+        let distance = spot.distance(other);
+        *closest = closest.min(distance);
+        if distance < spread_distance {
+            near += 1;
+            sum_x += other.x - spot.x;
+            sum_z += other.z - spot.z;
+        }
+    }
+    if near == 0 {
+        return None;
+    }
+    Some((sum_x / near as f64, sum_z / near as f64))
 }
 
 /// Teleports one target to its spread spot in the source level.
