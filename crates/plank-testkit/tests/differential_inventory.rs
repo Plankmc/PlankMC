@@ -1567,6 +1567,80 @@ const WHY_LOCKED_REFUSED: &str = "Plank refuses every click touching a locked sl
 /// The ender chest after the two refusals.
 const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and window 0's \
     state id is two ahead on Plank after the two refusal resyncs of WHY_LOCKED_REFUSED";
+/// Bravo is sent the respawned Alpha's data twice: when it starts to see it and with the
+/// first change after that. In the second one Plank sends entity data index 16, the player's
+/// skin parts (127, every part shown), again along with the health, where Paper sends the
+/// health alone. It draws nothing new on the client.
+/// known-differences: `Skin parts after a respawn`.
+const PLANK_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0), 16=Byte(127)]";
+/// Paper's second line where Plank sends [`PLANK_RESPAWN_HEALTH`] again.
+const PAPER_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0)]";
+/// The row Bravo sees Alpha's death in.
+const DEATH_SEEN: &str = "die with a crafting table open @Bravo";
+
+/// Writes Plank's second [`PLANK_RESPAWN_HEALTH`] line as Paper's, only when Paper sent each of
+/// the two lines once and Plank the first one twice. Sometimes equal: whether Bravo sees Alpha
+/// before that first change is the tracker's tick, so there is no check that the pin is needed.
+fn without_respawn_skin_parts(paper: &str, plank: &mut String) {
+    let count = |row: &str, wanted: &str| row.split(" | ").filter(|line| *line == wanted).count();
+    let counts = |row: &str| {
+        [
+            count(row, PLANK_RESPAWN_HEALTH),
+            count(row, PAPER_RESPAWN_HEALTH),
+        ]
+    };
+    if counts(paper) != [1, 1] || counts(plank) != [2, 0] {
+        return;
+    }
+    let mut lines: Vec<&str> = plank.split(" | ").collect();
+    if let Some(at) = lines.iter().rposition(|line| *line == PLANK_RESPAWN_HEALTH) {
+        lines[at] = PAPER_RESPAWN_HEALTH;
+    }
+    // The row is a sorted set of lines.
+    lines.sort_unstable();
+    *plank = lines.join(" | ");
+}
+
+#[test]
+fn only_the_respawn_skin_parts_are_folded() {
+    let row = |lines: &[&str]| {
+        let mut lines = lines.to_vec();
+        lines.sort_unstable();
+        lines.join(" | ")
+    };
+    let folded = |paper: &str, plank: &str| {
+        let mut plank = plank.to_owned();
+        without_respawn_skin_parts(paper, &mut plank);
+        plank
+    };
+    let paper = row(&["sound 1", PLANK_RESPAWN_HEALTH, PAPER_RESPAWN_HEALTH]);
+    let plank = row(&["sound 1", PLANK_RESPAWN_HEALTH, PLANK_RESPAWN_HEALTH]);
+    assert_ne!(plank, paper);
+    assert_eq!(folded(&paper, &plank), paper);
+    // Equal sides stay equal.
+    assert_eq!(folded(&paper, &paper), paper);
+    // Another line of the row, another value, a line too few or too many stay different.
+    let other = "entity_data Alpha [9=Float(19.0), 16=Byte(127)]";
+    for plank in [
+        row(&["sound 2", PLANK_RESPAWN_HEALTH, PLANK_RESPAWN_HEALTH]),
+        row(&["sound 1", PLANK_RESPAWN_HEALTH, other]),
+        row(&["sound 1", PLANK_RESPAWN_HEALTH]),
+        row(&[
+            "sound 1",
+            PLANK_RESPAWN_HEALTH,
+            PLANK_RESPAWN_HEALTH,
+            PLANK_RESPAWN_HEALTH,
+        ]),
+    ] {
+        assert_ne!(folded(&paper, &plank), paper, "{plank}");
+    }
+    let docs = include_str!("../../../docs/known-differences.md");
+    assert!(
+        docs.lines()
+            .any(|l| l.starts_with("| Skin parts after a respawn |") && l.ends_with("| Open |"))
+    );
+}
+
 /// The row Alpha sees its own death in.
 const OWN_DEATH: &str = "die with a crafting table open @Alpha";
 /// Where the menu's two stacks drop: the dead player's eye height, a little lower.
@@ -1830,6 +1904,12 @@ fn containers_differential() {
         }
     }
     assert_eq!(spawns.len(), 2, "no row {OWN_DEATH}");
+    let mut seen = 0;
+    for row in all.iter_mut().filter(|row| row.label == DEATH_SEEN) {
+        without_respawn_skin_parts(&row.paper, &mut row.plank);
+        seen += 1;
+    }
+    assert_eq!(seen, 1, "no row {DEATH_SEEN}");
     all.extend(spawns);
     assert_rows("containers_differential", &all, KNOWN_CONTAINERS);
 }
