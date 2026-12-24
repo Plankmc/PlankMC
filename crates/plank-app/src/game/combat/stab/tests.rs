@@ -915,7 +915,7 @@ fn fire_aspect_burns_a_boat_hit() {
 }
 
 /// `stabAttack` on what takes a hurt: the hurt, then the post-attack effects, and the wear for
-/// a living target. The stab is applied directly: the ray does not pick these entities yet.
+/// a living target. The stab is applied directly.
 #[test]
 fn a_stab_hurts_a_record_and_runs_what_follows() {
     for (kind, living) in [
@@ -947,4 +947,55 @@ fn a_stab_hurts_a_record_and_runs_what_follows() {
         let worn = arena.state.players[&ATTACKER].main_hand_stack().damage();
         assert_eq!(worn, i32::from(living), "{kind}");
     }
+}
+
+/// `skipAttackInteraction` of a block-attached entity: the stab hurts it and ends there, with
+/// no push and no exhaustion; a leash knot is hit by a melee attack the same way.
+#[test]
+fn a_stab_or_a_hit_on_a_block_attached_entity_only_hurts_it() {
+    let block =
+        plank_nbt::Compound::new().with("block_pos", plank_nbt::Tag::IntArray(vec![2, -60, 0]));
+    for kind in [
+        "minecraft:item_frame",
+        "minecraft:painting",
+        "minecraft:leash_knot",
+    ] {
+        let weapon = stack("minecraft:iron_spear", &[]);
+        let mut arena = Arena::new(weapon, 12.5);
+        let id = falling_on_record(&mut arena, kind, Some(&block));
+        let attacker = EntityRef::Player(arena.id(ATTACKER));
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:spear");
+        source.direct = Some(attacker);
+        source.causing = Some(attacker);
+        let hit = StabHit {
+            target: EntityRef::Stored(id),
+            target_box: [2.0, -60.0, 0.0, 3.0, -59.0, 1.0],
+            source,
+            damage: Some(1.0),
+            knockback: Some(1.0),
+            dismount: false,
+            direction: (-1.0, 0.0),
+            magic: false,
+            slot: EquipmentSlot::Mainhand,
+            weapon_damage: Some(1),
+        };
+        let before = arena.state.players[&ATTACKER].living().food.exhaustion;
+        assert!(!arena.state.apply_stab_hit(ATTACKER, &hit), "{kind}");
+        let entities = &arena.state.block_changes.context.entities;
+        assert!(entities.get(id).is_none(), "{kind}");
+        let after = arena.state.players[&ATTACKER].living().food.exhaustion;
+        assert!((after - before).abs() < f32::EPSILON, "{kind}");
+    }
+    let mut arena = Arena::new(stack("minecraft:iron_sword", &[]), 12.5);
+    let knot = falling_on_record(&mut arena, "minecraft:leash_knot", Some(&block));
+    arena.attack(knot);
+    assert!(
+        arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(knot)
+            .is_none()
+    );
 }

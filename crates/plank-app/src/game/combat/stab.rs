@@ -311,6 +311,16 @@ impl ServerState {
         if interaction && !self.record_interaction_attack(connection, id) {
             return false;
         }
+        // `BlockAttachedEntity.skipAttackInteraction`: where the player may interact the
+        // stab hurts the frame, painting, knot or cushion and ends there (no push, no
+        // exhaustion); one that refuses the hurt is stabbed like anything else, but a
+        // block-attached entity is never pushed (Paper).
+        let attached = self.is_block_attached(id);
+        if attached
+            && (!self.may_interact_with_static(connection, id) || self.hurt_static(connection, id))
+        {
+            return false;
+        }
         let redirectable = self.block_changes.context.entities.get(id).is_some_and(
             |e| matches!(&e.kind, EntityKind::Projectile(p) if p.kind.is_redirectable()),
         );
@@ -327,7 +337,9 @@ impl ServerState {
             let (x, z) = hit.direction;
             for strength in [f64::from(STAB_KNOCKBACK), extra] {
                 if strength > 0.0 {
-                    self.push_record(id, living, strength, x, z);
+                    if !attached {
+                        self.push_record(id, living, strength, x, z);
+                    }
                     self.slow_attacker(connection);
                 }
             }

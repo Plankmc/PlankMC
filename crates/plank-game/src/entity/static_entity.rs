@@ -123,15 +123,6 @@ impl StaticKind {
         )
     }
 
-    /// Frames, paintings and cushions are blocks to an explosion: one hits them only when it
-    /// reaches block-like entities.
-    pub const fn is_blocklike(self) -> bool {
-        matches!(
-            self,
-            Self::ItemFrame | Self::GlowItemFrame | Self::Painting | Self::Cushion
-        )
-    }
-
     /// Item frames and glow item frames.
     pub const fn is_item_frame(self) -> bool {
         matches!(self, Self::ItemFrame | Self::GlowItemFrame)
@@ -792,9 +783,9 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `hurtServer` of a static entity: frames, paintings, armor stands and cushions apply their
-/// rules, an end crystal its own ([`end_crystal::hurt`], which also tells the end fight), any
-/// other kind refuses.
+/// `hurtServer` of a static entity: frames, paintings, leash knots, armor stands and cushions
+/// apply their rules, an end crystal its own ([`end_crystal::hurt`], which also tells the end
+/// fight).
 pub fn hurt(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -808,11 +799,24 @@ pub fn hurt(
         Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame | StaticKind::Painting) => {
             hanging::hurt(world, id, source)
         }
+        Some(StaticKind::LeashKnot) => hanging::block_attached_hurt(world, id, source, untie_knot),
         Some(StaticKind::ArmorStand) => armor_stand::hurt(world, id, source),
         Some(StaticKind::Cushion) => cushion::hurt(world, id, source),
         Some(StaticKind::EndCrystal) => end_crystal::hurt(world, id, source),
         _ => false,
     }
+}
+
+/// `LeashFenceKnotEntity.dropItem`: a broken knot leaves no item, only the sound.
+fn untie_knot(world: &mut dyn BlockWorld, snapshot: &super::Entity, _: Option<EntityRef>) {
+    play_sound(
+        world,
+        snapshot.base.pos,
+        "minecraft:item.lead.untied",
+        SoundSource::Neutral,
+        1.0,
+        1.0,
+    );
 }
 
 /// A sound at `pos` heard by everyone in range (`Level.playSound(null, ...)`).

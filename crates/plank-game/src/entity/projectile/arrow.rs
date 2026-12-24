@@ -66,6 +66,7 @@ use crate::entity::physics::inside::{
 };
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
+use crate::entity::static_entity::armor_stand;
 use crate::entity::{EntityBase, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::interaction::clip::{ColliderHit, clip_collider_hit, view_vector};
 use crate::living::damage::DamageSource;
@@ -790,12 +791,16 @@ pub(super) fn weapon_value(
 }
 
 /// The enchantment facts of `entity` (its type and position from the world).
-fn facts_of(world: &dyn BlockWorld, entity: EntityRef) -> EntityFacts {
+pub(super) fn facts_of(world: &dyn BlockWorld, entity: EntityRef) -> EntityFacts {
     facts_from_world(world, entity).unwrap_or_else(|| EntityFacts::of_ref(entity))
 }
 
 /// The fire ticks of `target` (`getRemainingFireTicks`).
-fn fire_ticks(world: &dyn BlockWorld, players: &dyn PlayerPort, target: EntityRef) -> i32 {
+pub(super) fn fire_ticks(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    target: EntityRef,
+) -> i32 {
     match target {
         EntityRef::Player(id) => players.living(id).map_or(0, |l| l.fire_ticks),
         EntityRef::Stored(id) => world
@@ -807,7 +812,7 @@ fn fire_ticks(world: &dyn BlockWorld, players: &dyn PlayerPort, target: EntityRe
 }
 
 /// `setRemainingFireTicks(ticks)` of `target`.
-fn set_fire_ticks(
+pub(super) fn set_fire_ticks(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     target: EntityRef,
@@ -824,7 +829,7 @@ fn set_fire_ticks(
 }
 
 /// `igniteForSeconds(seconds)` of `target` (a record burns at least `⌊seconds × 20⌋` ticks).
-fn ignite(
+pub(super) fn ignite(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     target: EntityRef,
@@ -1003,6 +1008,19 @@ pub(crate) fn post_attack_effects(
     victim: EntityRef,
     source: &DamageSource,
 ) {
+    post_attack_effects_on(world, players, weapon, victim, None, source);
+}
+
+/// [`post_attack_effects`] with the victim's facts read before its hurt (`before`), for a
+/// victim the hurt may have removed from the store: the official entity keeps its position.
+pub(super) fn post_attack_effects_on(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    weapon: Option<&ItemStack>,
+    victim: EntityRef,
+    before: Option<EntityFacts>,
+    source: &DamageSource,
+) {
     let victim_equipment = match victim {
         EntityRef::Player(player) => players.equipment(player),
         EntityRef::Stored(record) => world
@@ -1018,7 +1036,7 @@ pub(crate) fn post_attack_effects(
     if victim_equipment.iter().all(ItemStack::is_empty) && weapon.is_none_or(ItemStack::is_empty) {
         return;
     }
-    let facts = facts_of(world.as_dyn(), victim);
+    let facts = before.unwrap_or_else(|| facts_of(world.as_dyn(), victim));
     // The direct attacker's real facts (its type and position): Channeling's requirements
     // read the trident's entity type.
     let direct_facts = source.direct.map(|entity| facts_of(world.as_dyn(), entity));
@@ -1306,6 +1324,13 @@ fn on_hit_entity(
     if burning {
         ignite(world, players, target, IGNITE_SECONDS);
     }
+    // Read before the hurt, which removes a broken armor stand: it is a living entity too.
+    let stand = matches!(target, EntityRef::Stored(record)
+        if world.context_ref().entities.get(record).is_some_and(armor_stand::is_armor_stand));
+    let living = target.is_player()
+        || stand
+        || matches!(target, EntityRef::Stored(record) if is_living_mob(world.as_dyn(), record));
+    let victim_type = victim_type_name(world.as_dyn(), target);
     // `AbstractArrow.onHitEntity`: a living owner remembers the target before the hurt.
     if let Some(EntityRef::Player(owner)) = resolved {
         players.set_last_hurt_mob(world, owner, target);
@@ -1347,16 +1372,14 @@ fn on_hit_entity(
         }
         // `CriteriaTriggers.KILLED_BY_ARROW`: a player owner's arrow that killed a
         // living victim, accumulated over a piercing arrow's hits.
-        if let Some(EntityRef::Player(owner)) = resolved {
-            let died = target_died(world.as_dyn(), &*players, target);
+        if living && let Some(EntityRef::Player(owner)) = resolved {
+            let died = target_died(world.as_dyn(), &*players, target)
+                || (stand && !alive(world.as_dyn(), target.id()));
             let mut victims: Vec<crate::award::EntityFact> = Vec::new();
             let mut fire = false;
             if pierce > 0 {
-                if died {
-                    let victim_type = victim_type_name(world.as_dyn(), target);
-                    if let Some((_, arrow_state)) = parts_mut(world, id) {
-                        arrow_state.killed_victims.push((target.id(), victim_type));
-                    }
+                if died && let Some((_, arrow_state)) = parts_mut(world, id) {
+                    arrow_state.killed_victims.push((target.id(), victim_type));
                 }
                 if let Some((_, _, arrow_state)) = parts(world.as_dyn(), id) {
                     victims = arrow_state
@@ -1367,10 +1390,7 @@ fn on_hit_entity(
                 }
                 fire = true;
             } else if died {
-                victims.push(crate::award::EntityFact::of(&victim_type_name(
-                    world.as_dyn(),
-                    target,
-                )));
+                victims.push(crate::award::EntityFact::of(&victim_type));
                 fire = true;
             }
             if fire {

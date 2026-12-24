@@ -53,8 +53,10 @@ use plank_items::ops::NbtOps;
 use plank_nbt::Tag;
 use plank_types::{BlockPos, GameMode};
 
+use super::mob::species::Species;
 use super::mount::root_vehicle;
 use super::players::PlayerPort;
+use super::static_entity::{StaticKind, armor_stand};
 use super::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::interaction::rules::{SpawnProtection, adventure_matches};
 use crate::world::BlockWorld;
@@ -557,10 +559,13 @@ pub fn entity_box(world: &dyn BlockWorld, entity: EntityRef) -> Option<Aabb> {
     }
 }
 
-/// `Entity.isPickable` of `entity` (B10): players that are not spectators (the port's
-/// facts), mobs (M11a), primed TNT, falling blocks that are still in the level and redirectable
-/// projectiles (`#redirectable_projectile`); never items, orbs, other projectiles, clouds or
-/// static entities (the stored, unsimulated kinds are not hit in M10b).
+/// `Entity.isPickable` of `entity`. `Entity` answers false; true are: a player that does not
+/// spectate, every living entity still in the level (mobs, and armor stands that are no
+/// marker), boats and minecarts, end crystals, the block-attached entities (item frames,
+/// paintings, leash knots, cushions), primed TNT, falling blocks, interactions, dragon parts
+/// (not the dragon itself), shulker bullets and redirectable projectiles. Never items, orbs,
+/// other projectiles, clouds, lightning, fangs, displays or markers. Runs for every
+/// candidate of every ray: it must not allocate.
 pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: EntityRef) -> bool {
     match entity {
         EntityRef::Player(id) => players.living(id).is_some_and(|living| !living.spectator),
@@ -574,10 +579,24 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
                 .entities
                 .get(id)
                 .is_some_and(|entity| match &entity.kind {
+                    // `EnderDragon.isPickable` is false: only its parts are hit.
+                    EntityKind::Mob(mob) => {
+                        entity.base.is_alive() && !matches!(mob.species, Species::EnderDragon(_))
+                    }
                     EntityKind::PrimedTnt(_)
                     | EntityKind::FallingBlock(_)
-                    | EntityKind::Mob(_)
+                    | EntityKind::Vehicle(_)
                     | EntityKind::Interaction(_) => entity.base.is_alive(),
+                    EntityKind::Static(stored) => {
+                        entity.base.is_alive()
+                            && match StaticKind::of_type(entity.base.type_id) {
+                                Some(StaticKind::ArmorStand) => {
+                                    !armor_stand::is_marker(&stored.raw)
+                                }
+                                Some(_) => true,
+                                None => false,
+                            }
+                    }
                     // M11c1 GS: shulker bullets are pickable too.
                     EntityKind::Projectile(projectile) => {
                         projectile.kind.is_redirectable()
@@ -589,8 +608,9 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
     }
 }
 
-/// `Entity.canBeHitByProjectile` of `entity`: alive and pickable ([`is_pickable`]; a player
-/// must be alive in the port's facts).
+/// `Entity.canBeHitByProjectile` of `entity`: alive and pickable ([`is_pickable`]). A player
+/// must be alive in the port's facts, a mob must have health left (`LivingEntity.isAlive`: a
+/// dying one stays in the level for its death animation).
 pub fn can_be_hit_by_projectile(
     world: &dyn BlockWorld,
     players: &dyn PlayerPort,
@@ -601,12 +621,18 @@ pub fn can_be_hit_by_projectile(
         // M11c2 MP: a child hitbox is alive with its parent.
         EntityRef::Stored(id) => {
             let store = &world.context_ref().entities;
+            let part = store.is_part(id);
             store
                 .resolve(id)
                 .and_then(|record| store.get(record))
                 .is_some_and(|entity| {
-                    // A ray picks an interaction, but nothing flying hits it.
-                    entity.base.is_alive() && !matches!(entity.kind, EntityKind::Interaction(_))
+                    entity.base.is_alive()
+                        && match &entity.kind {
+                            // A ray picks an interaction, but nothing flying hits it.
+                            EntityKind::Interaction(_) => false,
+                            EntityKind::Mob(mob) => part || mob.living.health > 0.0,
+                            _ => true,
+                        }
                 })
         }
     };
@@ -964,5 +990,8 @@ pub fn hurt_knockback(entity: &Entity) -> Option<(f64, f64)> {
     }
 }
 
+#[cfg(test)]
+#[path = "target_tests.rs"]
+mod target_tests;
 #[cfg(test)]
 mod tests;

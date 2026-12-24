@@ -422,6 +422,15 @@ impl ServerState {
                     self.attack_harmless(connection, target, strength);
                 }
             }
+            // A leash knot is block-attached too: the same `skipAttackInteraction`.
+            TargetKind::Inert if self.is_block_attached(target.entity.id()) => {
+                let id = target.entity.id();
+                if self.may_interact_with_static(connection, id)
+                    && !self.hurt_static(connection, id)
+                {
+                    self.attack_harmless(connection, target, strength);
+                }
+            }
             TargetKind::Inert => {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
@@ -439,9 +448,22 @@ impl ServerState {
         }
     }
 
+    /// Whether the record `id` is a `BlockAttachedEntity` (frame, painting, knot, cushion).
+    pub(super) fn is_block_attached(&self, id: i32) -> bool {
+        self.block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|entity| {
+                matches!(entity.kind, EntityKind::Static(_))
+                    && StaticKind::of_type(entity.base.type_id)
+                        .is_some_and(StaticKind::is_block_attached)
+            })
+    }
+
     /// `ServerLevel.mayInteract` of the block the static entity `id` belongs to; `false` for a
     /// record that names no block, which no rule can hurt.
-    fn may_interact_with_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+    pub(super) fn may_interact_with_static(&mut self, connection: ConnectionId, id: i32) -> bool {
         let Some(block) = self
             .block_changes
             .context
@@ -566,7 +588,7 @@ impl ServerState {
 
     /// Hurts the static entity `id` with `player_attack` caused by the player of `connection`
     /// (amount 0: the rules read only the source); whether the hurt counted.
-    fn hurt_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+    pub(super) fn hurt_static(&mut self, connection: ConnectionId, id: i32) -> bool {
         let Some(player) = self.players.get(&connection).map(Player::entity_id) else {
             return false;
         };
@@ -582,20 +604,12 @@ impl ServerState {
         id: i32,
         source: &plank_game::living::damage::DamageSource,
     ) -> bool {
-        // A framed map whose item the hit knocks out (or whose frame it breaks) drops its
-        // marker from the map's saved data.
-        let framed = self.frame_map_id(id);
         let facts = self.player_facts();
         let hurt = {
             let mut world = self.level_blocks().with_players(facts);
             static_entity::hurt(&mut world, id, source)
         };
         self.drain_entity_events();
-        if let Some((map_id, pos)) = framed
-            && self.frame_map_id(id).is_none_or(|(now, _)| now != map_id)
-        {
-            self.map_removed_from_frame(map_id, pos, id);
-        }
         hurt
     }
 

@@ -1511,6 +1511,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
             | EntityEvent::PlayerInsideBlock { .. }
+            | EntityEvent::FramedMapRemoved { .. }
             | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
@@ -1586,6 +1587,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::Portal { .. }
         // The main drain runs the advancement trigger (it needs the game state).
         | EntityEvent::PlayerInsideBlock { .. }
+        // The main drain drops the marker (it needs the maps).
+        | EntityEvent::FramedMapRemoved { .. }
         | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
         // The main drain finds the owner, whatever its level.
