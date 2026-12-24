@@ -794,6 +794,15 @@ pub(crate) fn decode_common(
     Some(base)
 }
 
+/// `getMaxAirSupply()` of the type: what a missing `Air` loads as.
+fn max_air_supply(type_id: i32) -> i32 {
+    match types::type_name(type_id) {
+        Some("minecraft:axolotl") => super::mob::kinds::axolotl::MAX_AIR,
+        Some("minecraft:dolphin") => super::mob::kinds::dolphin::MAX_AIR,
+        _ => super::mob::tick::MAX_AIR,
+    }
+}
+
 /// The common keys of `stored` into a fresh base of type `type_id` (id 0: the caller assigns
 /// one; a missing `UUID` reads as 0). `None` without a valid `Pos`. Keys outside the common
 /// set and `kind_keys` go to the unknown keys, in disk order.
@@ -828,9 +837,9 @@ fn decode_base(stored: &Compound, type_id: i32, kind_keys: &[&str]) -> Option<En
     }
     base.fall_distance = stored.double("fall_distance").unwrap_or(0.0);
     base.remaining_fire_ticks = i32::from(stored.short("Fire").unwrap_or(0));
-    if let Some(air) = stored.short("Air") {
-        base.air = i32::from(air);
-    }
+    base.air = stored
+        .short("Air")
+        .map_or_else(|| max_air_supply(type_id), i32::from);
     base.on_ground = stored.boolean("OnGround").unwrap_or(false);
     base.invulnerable = stored.boolean("Invulnerable").unwrap_or(false);
     base.portal_cooldown = stored.int("PortalCooldown").unwrap_or(0);
@@ -1257,6 +1266,44 @@ mod tests {
                 [(8, DataValue::Int(0))],
                 "{name}"
             );
+        }
+    }
+
+    /// A loaded or summoned wolf without an owner runs `applyTamingSideEffects`: it has the
+    /// `max_health` instance with base 8.
+    #[test]
+    fn a_loaded_wolf_without_owner_has_its_max_health_instance() {
+        let stored = Compound::new().with("id", "minecraft:wolf").with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+        );
+        let Decoded::Record(record) = decode(&stored) else {
+            panic!("a record");
+        };
+        let EntityKind::Mob(mob) = &record.kind else {
+            panic!("not a mob");
+        };
+        let instance = mob.living.attributes.instance("minecraft:max_health");
+        assert!(instance.is_some(), "no instance");
+        assert_eq!(mob.living.attributes.base("minecraft:max_health"), 8.0);
+    }
+
+    /// A missing `Air` loads as the type's `getMaxAirSupply()`.
+    #[test]
+    fn a_missing_air_loads_as_the_types_maximum() {
+        for (name, air) in [
+            ("minecraft:axolotl", 6000),
+            ("minecraft:dolphin", 4800),
+            ("minecraft:cow", 300),
+        ] {
+            let stored = Compound::new().with("id", name).with(
+                "Pos",
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            );
+            let Decoded::Record(record) = decode(&stored) else {
+                panic!("{name} is a record");
+            };
+            assert_eq!(record.base.air, air, "{name}");
         }
     }
 

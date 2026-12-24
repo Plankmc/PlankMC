@@ -1029,22 +1029,8 @@ pub(crate) fn without_open_lines(
     problems
 }
 
-const ARMOR_STAND: &str = "Armor stand head yaw in its spawn";
-const SHEAR_PARTICLE: &str = "Mooshroom shearing particle";
-const WOLF_HEALTH: &str = "Wild wolf loaded from NBT";
-const AXOLOTL_AIR: &str = "Air of a loaded axolotl or dolphin";
-const CART_FUEL: &str = "Furnace minecart fuel flag";
-const CREAKING_HEALTH: &str = "Creaking health sent to the client";
-const WITHER_DEFAULTS: &str = "Wither values sent at their default";
 const OLD_EQUIPMENT: &str = "Equipment of a summoned mob sent again";
-const STRAY_TIME: &str = "Skeleton freezing time";
-const WARDEN_POSES: &str = "Poses of the warden";
-const VILLAGES: &str = "Village cats, zombie sieges and patrols";
 
-const SHEARED: &str = "level_particles explosion at (2.5000, -59.3000, 2.5000) dist (0, 0, 0) \
-    speed (0, 0, 0) count 1";
-const SHEARED_LOW: &str = "level_particles explosion at (2.5000, -59.5000, 2.5000) dist (0, 0, 0) \
-    speed (0, 0, 0) count 1";
 const OLD_MOB_EQUIPMENT: &str = "equipment E1 0=1 iron_sword 5=1 iron_helmet";
 
 const fn old_equipment(test: &'static str) -> OpenLines {
@@ -1057,146 +1043,14 @@ const fn old_equipment(test: &'static str) -> OpenLines {
     )
 }
 
-const fn stray_time(test: &'static str) -> OpenLines {
-    open_lines(
-        test,
-        STRAY_TIME,
-        "skeleton in powder_snow",
-        Some("stray appeared at tick 443"),
-        Some("stray appeared at tick 441"),
-    )
-}
-
-const fn no_village_cat(test: &'static str) -> OpenLines {
-    open_lines(
-        test,
-        VILLAGES,
-        "village cats",
-        Some("cats with five claimed beds: 1"),
-        Some("cats with five claimed beds: 0"),
-    )
-}
-
-/// Plank's siege brings no zombie at all: that any came, and that 12 to 20 did.
-const fn no_siege(test: &'static str) -> [OpenLines; 2] {
-    [
-        open_lines(
-            test,
-            VILLAGES,
-            "night siege",
-            Some("any zombie: true"),
-            Some("any zombie: false"),
-        ),
-        open_lines(
-            test,
-            VILLAGES,
-            "night siege",
-            Some("12 to 20 zombies: true"),
-            Some("12 to 20 zombies: false"),
-        ),
-    ]
-}
-
 /// The open differences of the scenes that compare lines.
 pub(crate) const OPEN_LINES: &[OpenLines] = &[
-    open_lines(
-        "statics_armor_stand",
-        ARMOR_STAND,
-        "stand placement",
-        Some("add_entity E1 armor_stand at (10.5, -60, 8.5) data 0 rot -180 0 head -180"),
-        Some("add_entity E1 armor_stand at (10.5, -60, 8.5) data 0 rot -180 0 head 0"),
-    ),
-    open_lines(
-        "animals_mooshroom",
-        SHEAR_PARTICLE,
-        "a mooshroom sheared",
-        Some(SHEARED),
-        Some(SHEARED_LOW),
-    ),
-    open_lines(
-        "animals_mooshroom",
-        SHEAR_PARTICLE,
-        "a bowl on a mooshroom",
-        Some(SHEARED),
-        Some(SHEARED_LOW),
-    ),
-    open_lines(
-        "pets_summons",
-        WOLF_HEALTH,
-        "pet nbt summons (no AI)",
-        Some("attributes E1 [max_health=8 []]"),
-        None,
-    ),
-    open_lines(
-        "pets_summons",
-        AXOLOTL_AIR,
-        "pet nbt summons (no AI)",
-        None,
-        Some("entity_data E14 [1=304]"),
-    ),
-    open_lines(
-        "vehicles_summons",
-        CART_FUEL,
-        "vehicle nbt summons",
-        Some("entity_data <e> [13=true]"),
-        None,
-    ),
-    open_lines(
-        "bosses_creaking_heart",
-        CREAKING_HEALTH,
-        "heart awake and spawning",
-        None,
-        Some("entity_data E1 [9=1f, 19=(4, -59, 2)]"),
-    ),
-    open_lines(
-        "bosses_creaking_heart",
-        CREAKING_HEALTH,
-        "heart removed",
-        Some("entity_data E1 [9=0f]"),
-        None,
-    ),
-    open_lines(
-        "bosses_wither_build",
-        WITHER_DEFAULTS,
-        "wither built and charging",
-        Some("entity_data E1 [19=219]"),
-        Some("entity_data E1 [5=false, 19=219]"),
-    ),
-    open_lines(
-        "bosses_wither_build",
-        WITHER_DEFAULTS,
-        "wither built and charging",
-        None,
-        Some("entity_data E1 [9=100f, 16=0, 17=0, 18=0, 19=220]"),
-    ),
-    open_lines(
-        "sculk_shrieker_warden",
-        WARDEN_POSES,
-        "shrieks and the warden",
-        Some("entity_data E1 [6=pose 13, 9=500f]"),
-        Some("entity_data E1 [9=500f]"),
-    ),
-    open_lines(
-        "sculk_shrieker_warden",
-        WARDEN_POSES,
-        "shrieks and the warden",
-        Some("entity_data E1 [6=pose 0]"),
-        None,
-    ),
     old_equipment("conversions_zombie"),
     old_equipment("conversions_zombie_26_4"),
     old_equipment("conversions_husk"),
     old_equipment("conversions_husk_26_4"),
     old_equipment("conversions_skeleton"),
     old_equipment("conversions_skeleton_26_4"),
-    stray_time("conversions_skeleton"),
-    stray_time("conversions_skeleton_26_4"),
-    no_village_cat("custom_spawners_cats"),
-    no_village_cat("custom_spawners_cats_26_4"),
-    no_siege("custom_spawners_siege")[0],
-    no_siege("custom_spawners_siege")[1],
-    no_siege("custom_spawners_siege_26_4")[0],
-    no_siege("custom_spawners_siege_26_4")[1],
 ];
 
 #[test]

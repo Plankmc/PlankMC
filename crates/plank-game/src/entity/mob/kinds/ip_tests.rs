@@ -1086,3 +1086,21 @@ fn spawn_patrols_gamerule_stops_the_patrol_spawner() {
     );
     assert!(next_tick > 1000, "the delay restarted: {next_tick}");
 }
+
+#[test]
+fn no_patrolling_monster_spawns_in_peaceful() {
+    let pos = plank_types::BlockPos::new(0, 64, 0);
+    let mut world = MemoryWorld::new();
+    world.put(
+        plank_types::BlockPos::new(0, 63, 0),
+        plank_data::blocks::default_state("minecraft:stone").unwrap(),
+    );
+    let spawns = |world: &mut MemoryWorld| {
+        crate::entity::mob::kinds::pillager::spawn_patrol_member(world, pos, false)
+    };
+    world.context().environment.difficulty = 0;
+    assert!(!spawns(&mut world));
+    assert_eq!(world.context_ref().entities.len(), 0);
+    world.context().environment.difficulty = 2;
+    assert!(spawns(&mut world));
+}

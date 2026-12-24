@@ -726,3 +726,26 @@ fn a_cushion_pairs_with_its_color_and_rider() {
         .collect();
     assert_eq!(seated.last(), Some(&vec![rider]), "{seated:?}");
 }
+
+/// Paper's `snapTo` and `load` set the head yaw with the yaw: a stand's `add_entity` carries
+/// its yaw as the head yaw.
+#[test]
+fn armor_stand_spawns_with_its_yaw_as_head_yaw() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let nbt = Compound::new().with(
+        "Rotation",
+        Tag::List(vec![Tag::Float(90.0), Tag::Float(0.0)]),
+    );
+    let id = summon(
+        &mut state,
+        "minecraft:armor_stand",
+        Vec3::new(2.5, -60.0, 2.5),
+        &nbt,
+    );
+    let sent = about(&recorder, id);
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!(
+        (add.yaw, add.head_yaw),
+        (pack_degrees(90.0), pack_degrees(90.0))
+    );
+}

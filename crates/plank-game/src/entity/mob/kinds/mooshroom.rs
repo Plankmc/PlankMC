@@ -445,7 +445,7 @@ fn shear_with(cx: &mut MobCtx<'_>, source: SoundSource, drops: &[plank_items::It
         particle,
         override_limiter: false,
         always_show: false,
-        pos: [pos.x, pos.y + 0.5, pos.z],
+        pos: [pos.x, pos.y + height * 0.5, pos.z],
         dist: [0.0; 3],
         max_speed: [0.0; 3],
         count: 1,
