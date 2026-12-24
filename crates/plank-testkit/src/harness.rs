@@ -305,17 +305,8 @@ pub fn start_plank_with(
     compression_threshold: Option<usize>,
     plank: PlankConfig,
 ) -> Result<PlankUnderTest> {
-    let server = launch(launch_config_with(
-        &world,
-        settings,
-        config,
-        compression_threshold,
-        plank,
-    )?)?;
-    Ok(PlankUnderTest {
-        server: Some(server),
-        world: Some(world),
-    })
+    let launch_config = launch_config_with(&world, settings, config, compression_threshold, plank)?;
+    start_plank_launch(world, launch_config)
 }
 
 /// Starts Plank in-process on `world` with a complete launch configuration, for example one
@@ -323,10 +314,22 @@ pub fn start_plank_with(
 /// admin folders should be `world`'s.
 pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<PlankUnderTest> {
     let server = launch(config)?;
+    spawn_new_players_at_the_world_spawn(&server);
     Ok(PlankUnderTest {
         server: Some(server),
         world: Some(world),
     })
+}
+
+/// The set-up rule of every Plank under test: `respawn_radius 0`, so a new player starts in
+/// the world spawn's column and not somewhere in the square around it, as the comparisons'
+/// movements and views need. The line is queued before any client can connect. A suite
+/// about the first position sets its own radius afterwards.
+fn spawn_new_players_at_the_world_spawn(server: &plank_server::RunningServer) {
+    server
+        .server()
+        .console_input()
+        .submit("gamerule respawn_radius 0");
 }
 
 /// Starts Plank in-process on a fresh, empty world with the reference settings

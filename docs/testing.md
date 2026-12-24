@@ -123,6 +123,11 @@ the same block; keep players apart unless pushing is the subject (both servers p
 players since M10, and the pushes add motion packets); send
 `client_tick_end` after every position packet and space moves more than a tick apart.
 
+Every Plank started by the harness (`start_plank_launch` and the functions over it) gets
+`respawn_radius 0` before a client can connect, so a new player starts in the world spawn's
+column; a suite about the first position sets its own radius
+(`differential_first_join.rs`).
+
 ## Online mode, proxies and signed chat (M5)
 
 | Suite | File | What it checks |
