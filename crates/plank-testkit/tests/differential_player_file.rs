@@ -8,7 +8,8 @@
 //!
 //! Left out, each with a row "Open" in `docs/known-differences.md`: the bookkeeping keys Paper
 //! adds to a player ([`PAPER_KEYS`]), the motion of a player whose client sends no
-//! movement, the ground flag of the sleeper ([`SLEEPER_SCENES`]), and all but the identity of the ridden entity inside `RootVehicle`.
+//! movement, the ground flag of the sleeper ([`SLEEPER_SCENES`]), and all but the identity of
+//! the ridden entity inside `RootVehicle`.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -567,7 +568,8 @@ impl Run<'_> {
     async fn respawned(&mut self) {
         let mut session = self.join(GONE).await;
         self.cmd(&format!("gamemode survival {GONE}"));
-        self.cmd(&format!("tp {GONE} 12.5 4 8.5 0 0"));
+        // Out of reach of the observer: the dead player throws its sword a random way and far.
+        self.cmd(&format!("tp {GONE} 12.5 4 28.5 0 0"));
         self.pump(&mut session, 500).await;
         self.cmd(&format!(
             "item replace entity {GONE} weapon.mainhand with minecraft:iron_sword"
