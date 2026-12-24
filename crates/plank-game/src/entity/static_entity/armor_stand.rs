@@ -692,22 +692,16 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     }
     let (before, was_on_ground, motion) =
         (entity.base.pos, entity.base.on_ground, entity.base.motion);
-    movement::move_entity(world, id, MoverType::SelfMove, motion);
-    // `travelInAir`: the block's friction on the ground; gravity and drag on Y.
-    let Some(entity) = world.context_ref().entities.get(id) else {
-        return;
-    };
-    let friction = if entity.base.on_ground {
-        let below = support::on_pos(
-            world.as_dyn(),
-            entity.base.pos,
-            entity.base.physics.support.block,
-            support::BELOW_OFFSET,
-        );
+    // `travelInAir`: the friction of the block under a stand that is on the ground before it
+    // moves; gravity and drag on Y.
+    let supported = entity.base.physics.support.block;
+    let friction = if was_on_ground {
+        let below = support::on_pos(world.as_dyn(), before, supported, support::BELOW_OFFSET);
         support::friction(world.state(below)) * 0.91
     } else {
         0.91
     };
+    movement::move_entity(world, id, MoverType::SelfMove, motion);
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };

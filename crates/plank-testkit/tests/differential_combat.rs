@@ -191,6 +191,60 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     },
     KnownCombat {
         test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.2")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.1")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0.0")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion armor_stand (0, ")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0.2")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0.1")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0.0")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion armor_stand (0, ")),
+        why: STAND_SLOT,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst smash on armor_stand*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("sound block.grass.step neutral")),
+        why: STAND_STEPS,
+    },
+    KnownCombat {
+        test: "combat_mace",
         label: "smash 3 victim in the air*",
         fix: Fix::Varies("motion Victim (0,"),
         why: FALL_TICKS,
@@ -238,6 +292,8 @@ const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has nei
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
+const STAND_STEPS: &str = "plank bug, known differences: a pushed armor stand makes a step sound on Paper, Plank's stand makes none";
+const STAND_SLOT: &str = "varies between runs: the stand's velocity goes out every third tick after the push (x 0.377, compared), and which of those ticks depends on when the live server started to track it; both servers' values lie on one path";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
 
 // =============================================================================================

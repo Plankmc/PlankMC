@@ -829,14 +829,11 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                         if !hit {
                             continue;
                         }
-                        base.pos
+                        eyes(entity)
                     }
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
-                    _ => {
-                        let eye = crate::entity::mob::eye_height_of(entity);
-                        Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
-                    }
+                    _ => eyes(entity),
                 };
                 if !is_alive_victim(entity) {
                     continue;
@@ -887,6 +884,13 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         });
     }
     out
+}
+
+/// `Entity.getEyePosition`, which the push of every victim but primed TNT aims at.
+fn eyes(entity: &crate::entity::Entity) -> Vec3 {
+    let pos = entity.base.pos;
+    let eye = crate::entity::mob::eye_height_of(entity);
+    Vec3::new(pos.x, pos.y + f64::from(eye), pos.z)
 }
 
 /// Paper's filter of the victim list, `Entity::isAlive`: not removed, and for a living entity
