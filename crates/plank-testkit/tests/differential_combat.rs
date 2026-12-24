@@ -1630,7 +1630,16 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         .names()
         .id_of_type("fireball")
         .context("the fireball was not announced")?;
-    act(s, r, "hit the fireball", &hit(ball)).await?;
+    // The ball flies for some ticks before it kills: the record stays open for ticks, since a
+    // slow server can be quiet for longer than the record's own wait before the kill.
+    let [attack, punch] = hit(ball);
+    act(
+        s,
+        r,
+        "hit the fireball",
+        &[attack, punch, Act::wait_ticks(5)],
+    )
+    .await?;
     require_lines(r, "hit the fireball")?;
     for (label, value) in &mut r.rows {
         if label.starts_with("hit the fireball @") {
