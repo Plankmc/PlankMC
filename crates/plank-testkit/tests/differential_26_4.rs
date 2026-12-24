@@ -117,8 +117,9 @@ fn wrong_protocol_disconnect(addr: SocketAddr, protocol: i32) -> String {
     format!("packet {id}: {text}")
 }
 
-/// Pins Paper's wrong-version disconnect bodies for both references (26.3 and 26.4): the
-/// 26.3 server sends its configured sentences, the 26.4 server the translation keys.
+/// Pins Paper's wrong-version disconnect bodies for both references (26.3 and 26.4.1): the
+/// 26.3 server sends its configured sentences, the 26.4.1 server the translation keys with its
+/// own release name. 26.4.1 is protocol 779, so the older neighbour is 777 and the newer 780.
 #[test]
 fn paper_wrong_protocol_disconnect_texts() {
     let paper_26_3 = ensure_paper().expect("Paper 26.3 reference server");
@@ -137,16 +138,16 @@ fn paper_wrong_protocol_disconnect_texts() {
             r#"packet 0: "Outdated server! I'm still on 26.3""#,
         ),
         (
-            "26.4 older",
+            "26.4.1 older",
             paper_26_4,
             777,
-            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_client","with":["26.4"]}"#,
+            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_client","with":["26.4.1"]}"#,
         ),
         (
-            "26.4 newer",
+            "26.4.1 newer",
             paper_26_4,
-            779,
-            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_server","with":["26.4"]}"#,
+            780,
+            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_server","with":["26.4.1"]}"#,
         ),
     ] {
         assert_eq!(
@@ -968,8 +969,12 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
             .collect();
         assert_eq!(
             known_packs,
-            [("minecraft".to_owned(), "core".to_owned(), "26.4".to_owned())],
-            "the configuration offers the 26.4 core pack"
+            [(
+                "minecraft".to_owned(),
+                "core".to_owned(),
+                plank_data::GameVersion::V26_4.release_name().to_owned()
+            )],
+            "the configuration offers the core pack of the release the client speaks"
         );
         let chunk = trace
             .in_state(State::Play)
@@ -2618,6 +2623,11 @@ fn compare_one_record(
     // too; the exact comparison's list is empty, so nothing is normalized there.
     let left = normalized_record(&left, allowed);
     let right = normalized_record(&right, allowed);
+    let left = if kind == RecordKind::Chunk {
+        without_cleared_heightmaps(left, &right)
+    } else {
+        left
+    };
     match kind {
         RecordKind::Chunk => {
             let record = format!(
@@ -3166,6 +3176,46 @@ fn compare_heightmaps(
     if worldgen_only > 0 {
         println!("{record}: {worldgen_only} heightmaps present on one side only (run progress)");
     }
+}
+
+/// The four final heightmaps the 5138 fix removes from a stored chunk. The official 26.4.1 fixer
+/// drops exactly these from a record older than 5138 and the chunk computes them again when it
+/// loads, so an upgraded record legitimately lacks them.
+const CLEARED_HEIGHTMAPS: [&str; 4] = [
+    "WORLD_SURFACE",
+    "OCEAN_FLOOR",
+    "MOTION_BLOCKING",
+    "MOTION_BLOCKING_NO_LEAVES",
+];
+
+/// `left` (the source record) without the heightmaps the upgrade from below 5138 to 5138 or later
+/// is meant to clear, and only where `right` really has no such map. A map the result still has is
+/// compared as it was, a source record from 5138 on is never touched, and every other key of
+/// the compound stays.
+fn without_cleared_heightmaps(mut left: Compound, right: &Compound) -> Compound {
+    let from_before = left
+        .int("DataVersion")
+        .is_some_and(|version| version < 5138);
+    let to_after = right
+        .int("DataVersion")
+        .is_some_and(|version| version >= 5138);
+    if !(from_before && to_after) {
+        return left;
+    }
+    let right_maps = right.compound("Heightmaps");
+    let mut emptied = false;
+    if let Some(Tag::Compound(maps)) = left.get_mut("Heightmaps") {
+        for kind in CLEARED_HEIGHTMAPS {
+            if right_maps.is_none_or(|maps| maps.long_array(kind).is_none()) {
+                maps.remove(kind);
+            }
+        }
+        emptied = maps.iter().next().is_none() && right_maps.is_none();
+    }
+    if emptied {
+        left.remove("Heightmaps");
+    }
+    left
 }
 
 /// Compares one section's container: the palettes and data exactly, or every resolved name
@@ -7059,6 +7109,21 @@ async fn advancement_command_rows(
             })
             .collect();
         missing.sort();
+        for (index, update) in updates.iter().enumerate() {
+            println!(
+                "visibility progress update {index}: added {:?}, progress {:?}",
+                update
+                    .added
+                    .iter()
+                    .map(|a| a.id.to_string())
+                    .collect::<Vec<_>>(),
+                update
+                    .progress
+                    .iter()
+                    .map(|p| p.id.to_string())
+                    .collect::<Vec<_>>()
+            );
+        }
         format!(
             "added {added} progress {progress} missing [{}]",
             missing.join(", ")
