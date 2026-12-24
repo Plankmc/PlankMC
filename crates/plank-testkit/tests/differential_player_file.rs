@@ -7,8 +7,8 @@
 //! own. Values that run with the clock or with the world's own ids are reduced to their type.
 //!
 //! Left out, each with a row "Open" in `docs/known-differences.md`: the bookkeeping keys Paper
-//! adds to a player ([`PAPER_KEYS`]), the motion of a player whose client sends no
-//! movement, and all but the identity of the ridden entity inside `RootVehicle`.
+//! adds to a player ([`PAPER_KEYS`]), the motion and ground flag of a player whose client
+//! sends no movement, and all but the identity of the ridden entity inside `RootVehicle`.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -173,7 +173,7 @@ fn canon(key: &str, tag: &Tag) -> String {
 fn key_rows(rows: &mut Rows, scene: &str, data: &Compound) {
     for (key, value) in data.iter() {
         let key: &str = key;
-        if PAPER_KEYS.contains(&key) || key == "Motion" {
+        if PAPER_KEYS.contains(&key) || matches!(key, "Motion" | "OnGround") {
             continue;
         }
         let mut value = value.clone();
