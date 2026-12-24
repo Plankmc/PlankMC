@@ -326,20 +326,21 @@ pub(crate) fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPo
         pitch,
         None,
     );
-    let eggs = get_int(state, "eggs").unwrap_or(1);
-    if eggs <= 1 {
+    let egg_count = get_int(state, "eggs").unwrap_or(1);
+    if egg_count <= 1 {
         destroy_block(world, pos, false, None, UPDATE_LIMIT);
-    } else {
-        world.set_block_default(pos, with_int(state, "eggs", eggs - 1), UpdateFlags::CLIENTS);
-        // One egg is gone though the block stays: the clutch as it was.
-        crate::world::game_event::post_game_event(
-            world,
-            crate::world::game_event::GameEvent::BLOCK_DESTROY,
-            crate::world::game_event::block_center(pos),
-            &crate::world::game_event::GameEventContext::of_state(state),
-        );
-        crate::world::destroy_particles_event(world, silent, pos, state);
+        return;
     }
+    let one_fewer = with_int(state, "eggs", egg_count - 1);
+    world.set_block_default(pos, one_fewer, UpdateFlags::CLIENTS);
+    // One egg is gone though the block stays: the clutch as it was.
+    crate::world::game_event::post_game_event(
+        world,
+        crate::world::game_event::GameEvent::BLOCK_DESTROY,
+        crate::world::game_event::block_center(pos),
+        &crate::world::game_event::GameEventContext::of_state(state),
+    );
+    crate::world::destroy_particles_event(world, silent, pos, state);
 }
 
 #[cfg(test)]
