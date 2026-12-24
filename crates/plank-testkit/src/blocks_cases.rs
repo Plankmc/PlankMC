@@ -48,7 +48,7 @@ use plank_protocol::packets::play::{
     TakeItemEntity,
 };
 use plank_protocol::packets::play::{EntityDataValue, LightData};
-use plank_protocol::types::{BitSet, VarInt};
+use plank_protocol::types::{BitSet, ByteArray, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::BlockPos;
 
@@ -174,6 +174,7 @@ pub fn step_view(packets: &[Captured], from: usize, players: &BTreeMap<i32, Stri
     let mut seen = Seen::default();
     // Each block line with the chunk of its block update (`None` for other lines).
     let mut blocks: Vec<(String, Option<(i32, i32)>)> = Vec::new();
+    let mut light = Vec::new();
     for packet in packets {
         if packet.state != State::Play {
             continue;
@@ -181,7 +182,10 @@ pub fn step_view(packets: &[Captured], from: usize, players: &BTreeMap<i32, Stri
         let body = packet.body.as_slice();
         match kind(packet.id) {
             Kind::Noise => {}
-            Kind::Light => view.light.push(light_line(body)),
+            Kind::Light => match decoded::<LightUpdate>(body) {
+                Ok(update) => join_light(&mut light, update),
+                Err(e) => view.light.push(format!("light {e}")),
+            },
             Kind::Menus => view
                 .menus
                 .push(menu_line(packet, &mut labels, &mut state_ids)),
@@ -199,6 +203,7 @@ pub fn step_view(packets: &[Captured], from: usize, players: &BTreeMap<i32, Stri
     }
     sort_update_runs(&mut blocks);
     view.blocks = blocks.into_iter().map(|(line, _)| line).collect();
+    view.light.extend(light.iter().map(light_text));
     view.light.sort();
     view
 }
@@ -389,21 +394,86 @@ fn fingerprint(light: &LightData) -> u64 {
 /// One `light_update` as `light (x, z) sky[..] block[..] empty_sky[..] empty_block[..] #hash`.
 pub fn light_line(body: &[u8]) -> String {
     match decoded::<LightUpdate>(body) {
-        Ok(update) => {
-            let light = &update.light;
-            format!(
-                "light ({}, {}) sky[{}] block[{}] empty_sky[{}] empty_block[{}] #{:016x}",
-                update.x.0,
-                update.z.0,
-                bits(&light.sky_mask),
-                bits(&light.block_mask),
-                bits(&light.empty_sky_mask),
-                bits(&light.empty_block_mask),
-                fingerprint(light)
-            )
-        }
+        Ok(update) => light_text(&update),
         Err(e) => format!("light {e}"),
     }
+}
+
+fn light_text(update: &LightUpdate) -> String {
+    let light = &update.light;
+    format!(
+        "light ({}, {}) sky[{}] block[{}] empty_sky[{}] empty_block[{}] #{:016x}",
+        update.x.0,
+        update.z.0,
+        bits(&light.sky_mask),
+        bits(&light.block_mask),
+        bits(&light.empty_sky_mask),
+        bits(&light.empty_block_mask),
+        fingerprint(light)
+    )
+}
+
+/// The sections one light layer of a packet can name.
+const LIGHT_SECTIONS: usize = 128;
+
+/// Adds `update` to a step's light updates, as one with an earlier update of the same chunk
+/// when the two name no section twice. The official light engine works on its own thread and
+/// hands every changed layer and section to the server's thread on its own
+/// (`ThreadedLevelLightEngine.onLightUpdate`), so the chunk broadcast can fall between two of
+/// them: how one change is cut into packets is chance, its sections and their light are not.
+fn join_light(updates: &mut Vec<LightUpdate>, update: LightUpdate) {
+    let named = |mask: &BitSet, empty: &BitSet, i| mask.get(i) || empty.get(i);
+    let apart = |a: &LightData, b: &LightData| {
+        !(0..LIGHT_SECTIONS).any(|i| {
+            let sky = named(&a.sky_mask, &a.empty_sky_mask, i)
+                && named(&b.sky_mask, &b.empty_sky_mask, i);
+            let block = named(&a.block_mask, &a.empty_block_mask, i)
+                && named(&b.block_mask, &b.empty_block_mask, i);
+            sky || block
+        })
+    };
+    let Some(earlier) = updates
+        .iter_mut()
+        .find(|e| e.x == update.x && e.z == update.z && apart(&e.light, &update.light))
+    else {
+        updates.push(update);
+        return;
+    };
+    let (a, b) = (&mut earlier.light, update.light);
+    a.sky_light = join_arrays((&a.sky_mask, &a.sky_light), (&b.sky_mask, &b.sky_light));
+    a.block_light = join_arrays(
+        (&a.block_mask, &a.block_light),
+        (&b.block_mask, &b.block_light),
+    );
+    for i in 0..LIGHT_SECTIONS {
+        for (into, from) in [
+            (&mut a.sky_mask, &b.sky_mask),
+            (&mut a.block_mask, &b.block_mask),
+            (&mut a.empty_sky_mask, &b.empty_sky_mask),
+            (&mut a.empty_block_mask, &b.empty_block_mask),
+        ] {
+            if from.get(i) {
+                into.set(i);
+            }
+        }
+    }
+}
+
+/// The arrays of two masks without a common section, in ascending section order.
+fn join_arrays(a: (&BitSet, &[ByteArray]), b: (&BitSet, &[ByteArray])) -> Vec<ByteArray> {
+    let (mut from_a, mut from_b) = (a.1.iter(), b.1.iter());
+    (0..LIGHT_SECTIONS)
+        .filter_map(|i| {
+            if a.0.get(i) {
+                from_a.next()
+            } else if b.0.get(i) {
+                from_b.next()
+            } else {
+                None
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 fn stack_text(stack: &plank_protocol::types::EncodedStack) -> String {
@@ -917,7 +987,6 @@ mod tests {
     use super::*;
     use plank_protocol::Encode;
     use plank_protocol::packets::play::SectionBlockChange;
-    use plank_protocol::types::ByteArray;
     use plank_types::SectionPos;
 
     fn captured<P: Encode>(id: i32, packet: &P) -> Captured {
@@ -1080,6 +1149,49 @@ mod tests {
         );
         assert_eq!(light_before_blocks(&packets), Some(true));
         assert_eq!(light_before_blocks(&packets[2..]), None);
+    }
+
+    #[test]
+    fn a_chunks_light_cut_in_two_reads_as_one() {
+        let update = |sky: &[usize], block: &[usize]| {
+            let mask = |set: &[usize]| {
+                let mut mask = BitSet::new();
+                for &i in set {
+                    mask.set(i);
+                }
+                mask
+            };
+            let arrays = |set: &[usize]| {
+                set.iter()
+                    .map(|&i| ByteArray(vec![u8::try_from(i).unwrap(); 2048]))
+                    .collect()
+            };
+            LightUpdate {
+                x: VarInt(5),
+                z: VarInt(0),
+                light: LightData {
+                    sky_mask: mask(sky),
+                    block_mask: mask(block),
+                    empty_sky_mask: BitSet::new(),
+                    empty_block_mask: BitSet::new(),
+                    sky_light: arrays(sky),
+                    block_light: arrays(block),
+                },
+            }
+        };
+        let lines = |updates: &[LightUpdate]| {
+            let packets: Vec<Captured> = updates
+                .iter()
+                .map(|u| captured(cb::LIGHT_UPDATE, u))
+                .collect();
+            step_view(&packets, 0, &BTreeMap::new()).light
+        };
+        let whole = lines(&[update(&[1], &[1, 2])]);
+        assert_eq!(lines(&[update(&[1], &[]), update(&[], &[1, 2])]), whole);
+        assert_eq!(lines(&[update(&[], &[2]), update(&[1], &[1])]), whole);
+        // A section sent twice stays two packets, and a lost section shows.
+        assert_eq!(lines(&[update(&[1], &[1]), update(&[1], &[2])]).len(), 2);
+        assert_ne!(lines(&[update(&[1], &[1])]), whole);
     }
 
     #[test]
