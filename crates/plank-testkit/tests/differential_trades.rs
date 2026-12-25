@@ -475,12 +475,14 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
         "give Alpha minecraft:emerald 8",
     ])
     .await?;
+    let from_summon = lab.s.records().len();
+    // Not silent: the sound of its work is what shows that it has worked.
     let farmer = lab
         .summon(
             "farmer",
             "villager",
             [3.5, -60.0, 3.5],
-            &format!("{{{FARMER_BRAIN}}}"),
+            &format!("{{{}}}", FARMER_BRAIN.replace("Silent:1b,", "")),
         )
         .await?;
     lab.steps("settle", 5).await?;
@@ -500,6 +502,24 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.run_ticks("claiming the job site", 20).await?;
     }
     anyhow::ensure!(claimed, "the farmer never claimed the composter");
+
+    // The first work check at the job site is open from the start and restocks a traded
+    // offer at once. Wait for the first work, after which the next check is at least 300
+    // ticks away (the server keeps no memory of it that a command could read).
+    let mut worked = false;
+    for _ in 0..100 {
+        worked = lab
+            .require_lines(from_summon, "first work", |line| {
+                line.contains("entity.villager.work_farmer")
+            })
+            .is_ok();
+        if worked {
+            break;
+        }
+        stand_at_site(lab).await?;
+        lab.s.run_ticks("waiting for the first work", 20).await?;
+    }
+    anyhow::ensure!(worked, "the farmer never worked at the composter");
 
     // Trade the offer out (four quick takes at 2 emeralds each).
     let from = lab.s.records().len();
