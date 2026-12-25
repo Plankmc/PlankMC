@@ -2399,6 +2399,53 @@ mod tests {
         assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
     }
 
+    /// The mobs whose class answers `supportQuadLeash` with true, the same in the official
+    /// 26.3 and 26.4 classes: `AbstractHorse` with its subclasses, but not `Llama` (and so
+    /// not the trader llama), and `Sniffer`. Boats and rafts (`AbstractBoat`) do too.
+    const FOUR_POINT_MOBS: [&str; 8] = [
+        "minecraft:camel",
+        "minecraft:camel_husk",
+        "minecraft:donkey",
+        "minecraft:horse",
+        "minecraft:mule",
+        "minecraft:skeleton_horse",
+        "minecraft:sniffer",
+        "minecraft:zombie_horse",
+    ];
+
+    #[test]
+    fn four_leash_points_go_to_the_official_species() {
+        use crate::entity::mob::species::Species;
+        use crate::entity::vehicle::{BoatWood, VehicleKind};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let types = plank_data::registry::static_registry("minecraft:entity_type").unwrap();
+        let mut four = Vec::new();
+        for id in 0..u32::try_from(types.len()).unwrap() {
+            let type_id = i32::try_from(id).unwrap();
+            if Species::for_type(type_id) == Species::Generic {
+                continue;
+            }
+            let name = types.entry(id).unwrap();
+            let mut world = flat();
+            let mob = spawn(&mut world, name, 0.5, 0.5);
+            if supports_quad_leash(&world, mob) {
+                four.push(name);
+            }
+        }
+        four.sort_unstable();
+        assert_eq!(four, FOUR_POINT_MOBS);
+
+        let mut world = flat();
+        let boat = VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: false,
+        }
+        .spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), 0.0)
+        .unwrap();
+        assert!(supports_quad_leash(&world, boat));
+    }
+
     /// A mob in a vehicle: a riding mob keeps its leash (its ride tick still runs the leash
     /// tick), attaching a leash dismounts it (`Leashable.setLeashedTo` stops riding), and a
     /// leash that snaps does not.

@@ -447,18 +447,31 @@ fn m11d_hg_shears_take_the_harness_off() {
 fn m11d_hg_quad_leash_holder_is_notified() {
     use crate::entity::EntityRef;
 
-    let mut world = MemoryWorld::new();
-    let ghast = world.add_mob("minecraft:happy_ghast", AT);
-    let llama = world.add_mob("minecraft:llama", Vec3::new(64.5, 64.0, 66.5));
-    assert!(crate::entity::mob::leash::set_leashed_to(
-        &mut world,
-        llama,
-        EntityRef::Stored(ghast)
-    ));
-    let mut players = world.memory_players().clone();
-    crate::entity::mob::leash::tick(&mut world, &mut players, llama, None);
-    // The happy ghast is a quad-leash holder: it keeps the leash-holder flag for five ticks.
-    assert_eq!(data(mob_in(&world, ghast)).unwrap().leash_holder_time, 5);
+    // `notifyLeashHolder` asks the leashed entity: only one with four attachment points sets
+    // the holder's flag.
+    for (name, ticks) in [
+        ("minecraft:horse", 5),
+        ("minecraft:camel", 5),
+        ("minecraft:llama", 0),
+        ("minecraft:cow", 0),
+    ] {
+        let mut world = MemoryWorld::new();
+        let ghast = world.add_mob("minecraft:happy_ghast", AT);
+        let leashed = world.add_mob(name, Vec3::new(64.5, 64.0, 66.5));
+        assert!(crate::entity::mob::leash::set_leashed_to(
+            &mut world,
+            leashed,
+            EntityRef::Stored(ghast)
+        ));
+        let mut players = world.memory_players().clone();
+        crate::entity::mob::leash::tick(&mut world, &mut players, leashed, None);
+        // The flag lasts five ticks.
+        assert_eq!(
+            data(mob_in(&world, ghast)).unwrap().leash_holder_time,
+            ticks,
+            "{name}"
+        );
+    }
 }
 
 #[test]
