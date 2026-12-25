@@ -1360,7 +1360,9 @@ impl<'a> Script<'a> {
         Ok(())
     }
 
-    /// Waits until the server has handled everything `name` (alive and out of bed) has sent: a
+    /// Waits until the server has handled everything `name` has sent, a use or dig of its own
+    /// excepted: the server acknowledges only the highest sequence of a tick, so this one would
+    /// take the place of theirs. A dead or sleeping player gets no answer. What is sent is a
     /// use of a block far out of its reach, which the server acknowledges in the next tick and
     /// which does nothing else, handled in the order of the connection's packets. Every player
     /// may send it. Without it a step can end before the server has read its packet, whose
