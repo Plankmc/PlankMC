@@ -90,13 +90,61 @@ const SUGGEST_WAIT: Duration = Duration::from_secs(1);
 /// How long a profile lookup may stay unanswered (it asks Mojang's service).
 const LOOKUP_WAIT: Duration = Duration::from_secs(30);
 
+/// The lines of the in-process server's log that report a failed profile lookup.
+static FAILED_LOOKUPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Prints the log like the test writer does and keeps [`FAILED_LOOKUPS`].
+struct LogTee;
+
+impl std::io::Write for LogTee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        print!("{text}");
+        if text.contains("profile lookup failed") {
+            FAILED_LOOKUPS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(text.into_owned());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
     let _ = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
-        .with_test_writer()
+        .with_writer(|| LogTee)
         .try_init();
+}
+
+/// Whether the log says that the outside service refused Plank's lookup by `kind`, or
+/// could not be reached: status 429, a server error or no connection. A lookup by name
+/// asks for the id and then for the profile, a lookup by id for the profile only.
+fn plank_was_refused(kind: &str, log: &[String]) -> bool {
+    let requests: &[&str] = if kind == "name" {
+        &["name", "profile"]
+    } else {
+        &["profile"]
+    };
+    log.iter().any(|line| {
+        requests.iter().any(|request| {
+            let marker = format!("profile lookup failed ({request}): ");
+            line.split_once(&marker).is_some_and(|(_, reason)| {
+                let reason = reason.trim();
+                reason == "no connection"
+                    || reason == "HTTP status 429"
+                    || reason.strip_prefix("HTTP status ").is_some_and(|status| {
+                        status.parse::<u16>().is_ok_and(|s| (500..600).contains(&s))
+                    })
+            })
+        })
+    })
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -1288,9 +1336,12 @@ enum Filter {
     /// each profile with the time it answered and signs it anew, so those two are masked
     /// ([`mask_answer_time`]). When only Paper's lookup failed, the service refused Paper:
     /// Plank's answer then has to be the signed profile of `id` ([`is_signed_profile`]).
+    /// When only Plank's failed, the same holds the other way round, but only if Plank's
+    /// log says that the service refused it ([`plank_was_refused`]).
     Lookup {
         kind: &'static str,
         id: &'static str,
+        plank_refused: bool,
     },
 }
 
@@ -1422,7 +1473,13 @@ fn is_signed_profile(line: &str, id: &str) -> bool {
 }
 
 /// [`Filter::Lookup`] on the two sides' lines; prints whether the answers were compared.
-fn compare_lookup(kind: &str, id: &str, paper: &mut Vec<String>, plank: &mut Vec<String>) {
+fn compare_lookup(
+    kind: &str,
+    id: &str,
+    plank_refused: bool,
+    paper: &mut Vec<String>,
+    plank: &mut Vec<String>,
+) {
     let success = format!("translate: \"commands.fetchprofile.{kind}.success\"");
     let failure = format!("translate: \"commands.fetchprofile.{kind}.failure\"");
     let count = |lines: &[String], key: &str| lines.iter().filter(|l| l.contains(key)).count();
@@ -1436,6 +1493,17 @@ fn compare_lookup(kind: &str, id: &str, paper: &mut Vec<String>, plank: &mut Vec
         plank.retain(|line| !line.contains(&success));
         println!(
             "fetchprofile {kind}: NOT COMPARED, Mojang's service refused Paper; Plank has the signed profile"
+        );
+    } else if plank_refused
+        && outcomes == ((1, 0), (0, 1))
+        && paper
+            .iter()
+            .any(|line| line.contains(&success) && is_signed_profile(line, id))
+    {
+        paper.retain(|line| !line.contains(&success));
+        plank.retain(|line| !line.contains(&failure));
+        println!(
+            "fetchprofile {kind}: NOT COMPARED, Mojang's service refused Plank (see its log); Paper has the signed profile"
         );
     } else if outcomes == ((1, 0), (1, 0)) {
         println!("fetchprofile {kind}: both lookups succeeded, the profiles are compared");
@@ -1508,7 +1576,11 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             }
             plank = split_lines(&joined.replacen(in_plank, in_paper, 1));
         }
-        Filter::Lookup { kind, id } => compare_lookup(kind, id, &mut paper, &mut plank),
+        Filter::Lookup {
+            kind,
+            id,
+            plank_refused,
+        } => compare_lookup(kind, id, plank_refused, &mut paper, &mut plank),
         Filter::ArgsOf(key) => {
             for line in paper.iter_mut().chain(plank.iter_mut()) {
                 if line.contains(key)
@@ -3885,30 +3957,34 @@ async fn commands_2_script(server: &Server) -> Report {
     s.finish().await
 }
 
-/// Narrow exceptions of [`commands_2_differential`].
-const RULES_2: &[Rule] = &[
-    Rule {
-        label: "rcon: op Alpha @Alpha",
-        filter: OP_ROW,
-        why: OP_ORDER,
-    },
-    Rule {
-        label: "Alpha: /fetchprofile name Notch @Alpha",
-        filter: Filter::Lookup {
-            kind: "name",
-            id: NOTCH_ID,
+/// Narrow exceptions of [`commands_2_differential`]; `log` is [`FAILED_LOOKUPS`].
+fn rules_2(log: &[String]) -> [Rule; 3] {
+    [
+        Rule {
+            label: "rcon: op Alpha @Alpha",
+            filter: OP_ROW,
+            why: OP_ORDER,
         },
-        why: LOOKUP_TIME,
-    },
-    Rule {
-        label: "Alpha: /fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5 @Alpha",
-        filter: Filter::Lookup {
-            kind: "id",
-            id: NOTCH_ID,
+        Rule {
+            label: "Alpha: /fetchprofile name Notch @Alpha",
+            filter: Filter::Lookup {
+                kind: "name",
+                id: NOTCH_ID,
+                plank_refused: plank_was_refused("name", log),
+            },
+            why: LOOKUP_TIME,
         },
-        why: LOOKUP_TIME,
-    },
-];
+        Rule {
+            label: "Alpha: /fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5 @Alpha",
+            filter: Filter::Lookup {
+                kind: "id",
+                id: NOTCH_ID,
+                plank_refused: plank_was_refused("id", log),
+            },
+            why: LOOKUP_TIME,
+        },
+    ]
+}
 
 /// The profile both lookups ask for, as the session service writes its id.
 const NOTCH_ID: &str = "069a79f444e94726a5befca90e38aaf5";
@@ -3931,7 +4007,11 @@ fn commands_2_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_2_differential", &all, &[], RULES_2);
+    let log = FAILED_LOOKUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    compare("commands_2_differential", &all, &[], &rules_2(&log));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5612,7 +5692,11 @@ fn invented_answer(timestamp: u64, url: &str, signature: &str) -> String {
 
 #[test]
 fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
-    let lookup = |id| Filter::Lookup { kind: "name", id };
+    let lookup = |id| Filter::Lookup {
+        kind: "name",
+        id,
+        plank_refused: false,
+    };
     let check = |paper: &str, plank: &str| with_rule(lookup("0a1b"), paper, plank).len();
     let paper = invented_answer(1_000_000, "http://invented/a", "AAAA+/aa==");
     let later = invented_answer(2_000_017, "http://invented/a", "BBBB/+bb==");
@@ -5631,6 +5715,33 @@ fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
     assert_eq!(check(failed, failed), 0);
     // Another line of the row is still compared when Paper was refused.
     assert_eq!(check(&format!("{failed} | commands"), &later), 1);
+    // A refused Plank is accepted only with its log saying so, and Paper's answer signed.
+    let refused = Filter::Lookup {
+        kind: "name",
+        id: "0a1b",
+        plank_refused: true,
+    };
+    assert!(with_rule(refused, &paper, failed).is_empty());
+    assert_eq!(with_rule(refused, &unsigned, failed).len(), 1);
+}
+
+#[test]
+fn only_a_refusal_or_no_connection_counts_as_a_refused_lookup() {
+    let line = |request: &str, reason: &str| {
+        vec![format!(
+            "WARN x: profile lookup failed ({request}): {reason}\n"
+        )]
+    };
+    for reason in ["HTTP status 429", "HTTP status 503", "no connection"] {
+        assert!(plank_was_refused("name", &line("name", reason)));
+        assert!(plank_was_refused("name", &line("profile", reason)));
+        assert!(plank_was_refused("id", &line("profile", reason)));
+        assert!(!plank_was_refused("id", &line("name", reason)));
+    }
+    for reason in ["HTTP status 403", "HTTP status 5000", "answer too large"] {
+        assert!(!plank_was_refused("name", &line("name", reason)));
+    }
+    assert!(!plank_was_refused("name", &[]));
 }
 
 #[test]
