@@ -481,6 +481,9 @@ enum ProxyExpect {
     Banned,
     /// The connection is closed (malformed header or no forwarded address).
     Closed,
+    /// A known difference (`docs/known-differences.md`): Paper keeps the connection open
+    /// without an answer until the client gives up, Plank closes it at once.
+    HeldByPaper,
 }
 
 struct ProxyCase {
@@ -586,7 +589,7 @@ fn accepted_cases() -> Vec<ProxyCase> {
     ]
 }
 
-/// Headers both servers close the connection on.
+/// Headers both servers close the connection on, and the missing one.
 fn closed_cases() -> Vec<ProxyCase> {
     // A PROXY command with no address family: Netty builds no source address from it.
     let v2_unspec = b"\r\n\r\n\0\r\nQUIT\n\x21\x00\x00\x00".to_vec();
@@ -602,7 +605,7 @@ fn closed_cases() -> Vec<ProxyCase> {
             label: "no header",
             name: "ProxyMissing",
             header: None,
-            expect: ProxyExpect::Closed,
+            expect: ProxyExpect::HeldByPaper,
             logged_ip: None,
         },
         ProxyCase {
@@ -745,6 +748,9 @@ fn proxy_protocol_matches_paper() {
                     .is_err_and(|error| error.contains("banned_ip"))
             }),
             ProxyExpect::Closed => paper == plank && paper == &Err("closed".to_owned()),
+            ProxyExpect::HeldByPaper => {
+                paper == &Err("timeout".to_owned()) && plank == &Err("closed".to_owned())
+            }
         };
         if !as_expected {
             problems.push(format!("{}: Paper {paper:?}, Plank {plank:?}", case.label));
