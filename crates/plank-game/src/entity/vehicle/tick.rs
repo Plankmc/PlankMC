@@ -96,6 +96,37 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     tick_kind(&mut VehicleCtx { world, players, id });
 }
 
+/// The part of an accepted hit that the vehicle's own record takes: the wobble turns over,
+/// its timer restarts, the damage grows, and the tracker is told. Returns the damage now
+/// stored, or `None` when `id` holds no vehicle.
+fn shake_vehicle(world: &mut dyn BlockWorld, id: i32, amount: f32) -> Option<f32> {
+    let entity = world.context().entities.get_mut(id)?;
+    let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+        return None;
+    };
+    vehicle.hurt_time = HURT_TIME;
+    vehicle.hurt_dir = -vehicle.hurt_dir;
+    vehicle.damage += amount * DAMAGE_SCALE;
+    let damage = vehicle.damage;
+    // `markHurt`: the tracker sends the changed motion; the synched values changed too.
+    entity.base.needs_sync = true;
+    entity.base.sync_velocity = true;
+    Some(damage)
+}
+
+/// `gameEvent(ENTITY_DAMAGE, source.getEntity())` of a hit: at the vehicle, with the causing
+/// entity (if any) as the event's source.
+fn post_damage_event(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    use crate::world::game_event::{GameEvent, GameEventContext};
+    let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
+        return;
+    };
+    let context = source
+        .causing
+        .map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::ENTITY_DAMAGE, pos, &context);
+}
+
 /// `VehicleEntity.hurtServer` on the stored vehicle `id`: `source` deals `amount`, and
 /// `creative` is the attacker's instabuild flag. The hurt wobble flips, the timer resets,
 /// the damage grows by ten times the amount, `entity_damage` posts at the vehicle with
@@ -122,35 +153,11 @@ pub fn hurt(
     if invulnerable_to(entity, source, creative) || holds_locked_stack(world.as_dyn(), id) {
         return false;
     }
-    let damage = {
-        let Some(entity) = world.context().entities.get_mut(id) else {
-            return true;
-        };
-        let base = &mut entity.base;
-        let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
-            return true;
-        };
-        vehicle.hurt_dir = -vehicle.hurt_dir;
-        vehicle.hurt_time = HURT_TIME;
-        vehicle.damage += amount * DAMAGE_SCALE;
-        // `markHurt`: the tracker sends the changed motion; the synched values changed too.
-        base.sync_velocity = true;
-        base.needs_sync = true;
-        vehicle.damage
+    let Some(damage) = shake_vehicle(world, id, amount) else {
+        return true;
     };
-    // `hurtServer`'s `gameEvent(ENTITY_DAMAGE, source.getEntity())`: at the vehicle, with
-    // the causing entity as the source, before the destroy branch below.
-    if let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) {
-        let context = match source.causing {
-            Some(causing) => crate::world::game_event::GameEventContext::of(causing),
-            None => crate::world::game_event::GameEventContext::default(),
-        };
-        world.post_game_event(
-            crate::world::game_event::GameEvent::ENTITY_DAMAGE,
-            pos,
-            &context,
-        );
-    }
+    // The event goes out before anything is removed or destroyed.
+    post_damage_event(world, id, source);
     // `VehicleEntity.hurtServer`: the destroy branch also runs for a source the kind says
     // destroys it (a TNT cart hit by fire or an explosion), even under 40 damage.
     let source_destroys = should_source_destroy(world.as_dyn(), id, source);
