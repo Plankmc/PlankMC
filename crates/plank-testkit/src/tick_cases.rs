@@ -67,10 +67,10 @@
 //!
 //! Block entities (M9b design §3 W4, TB):
 //!
-//! * [`TickScript::click_step`] records a menu click between ticks (shift-clicks fill furnaces
-//!   and brewing stands) and [`TickScript::use_on_step`] a use on a block (campfire food, a
-//!   shovel, flint and steel); [`saved_last_update`] tells whether a save wrote a chunk again
-//!   (the dirty rule).
+//! * [`TickScript::click_step_handled`] records a menu click between ticks (shift-clicks fill
+//!   furnaces and brewing stands) and [`TickScript::use_on_step_handled`] a use on a block
+//!   (campfire food, a shovel, flint and steel); [`saved_last_update`] tells whether a save
+//!   wrote a chunk again (the dirty rule).
 //!
 //! Entities (M10 design §3 W0b, X1):
 //!
@@ -132,9 +132,10 @@ use plank_protocol::packets::play::{
     MoveEntityPos, MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition,
     PositionPath, ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate,
     SetEntityData, SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef,
-    TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
+    TakeItemEntity, TeleportEntity, UpdateMobEffect, UseItemOn, VecDelta, debug_subscription,
+    unpack_degrees,
 };
-use plank_protocol::types::VarInt;
+use plank_protocol::types::{BlockHitResult, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, ChunkPos};
 
@@ -213,13 +214,23 @@ pub const STEP_MAX: Duration = Duration::from_secs(10);
 /// How long a player may take to receive the `ticking_step` of a step.
 pub const DELIMITER_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long [`TickScript::subscribe`] lets frozen ticks run after a subscription request: Paper
-/// installs the neighbour-update listener at the end of the third tick after the request (spike
-/// S1), and frozen ticks still run that part of the tick.
+/// How long a client that is not in a [`TickScript`] lets ticks run after a debug subscription
+/// request: Paper installs the neighbour-update listener at the end of the third tick after the
+/// request (spike S1), and frozen ticks still run that part of the tick.
 pub const SUBSCRIBE_WAIT: Duration = Duration::from_millis(500);
 
-/// What [`TickScript::run_ticks`] allows on top of the ticks' own time at 20 per second.
-pub const RUN_TICKS_MARGIN: Duration = Duration::from_secs(30);
+/// How many server ticks [`TickScript::subscribe`] counts after the server handled a
+/// subscription request. Each count sees one more tick begin, so the fourth proves three whole
+/// ticks (see [`SUBSCRIBE_WAIT`]).
+const SUBSCRIBE_TICKS: u32 = 4;
+
+/// How long [`TickScript::run_ticks`] lets the game time stand still. A slow server only has to
+/// keep advancing: the whole run has no limit of its own.
+pub const RUN_TICKS_STANDSTILL: Duration = Duration::from_secs(30);
+
+/// The sequence number of the use [`TickScript::subscribe`] sends far out of reach; no use or
+/// dig of a script comes near it.
+const BARRIER_SEQUENCE: i32 = 1 << 30;
 
 /// How long the RCON connection waits for a server to accept it.
 const RCON_READY: Duration = Duration::from_secs(60);
@@ -236,6 +247,22 @@ pub const OVERWORLD_REGIONS: &str = "dimensions/minecraft/overworld/region";
 
 /// The overworld's entity region folder inside a 26.3 world folder.
 pub const OVERWORLD_ENTITIES: &str = "dimensions/minecraft/overworld/entities";
+
+/// Adds [`TICK_OBJECTIVE`]; before anyone joins, no operator is told of it.
+pub(crate) fn add_tick_objective(rcon: &mut Rcon) -> Result<()> {
+    let answer = rcon.command(&format!(
+        "scoreboard objectives add {TICK_OBJECTIVE} minecraft.custom:minecraft.play_time"
+    ))?;
+    if !(answer.contains(TICK_OBJECTIVE) || answer.contains("already exists")) {
+        bail!("scoreboard objectives add {TICK_OBJECTIVE} answered {answer:?}");
+    }
+    Ok(())
+}
+
+/// The command whose answer [`parse_score`] reads as `name`'s counted ticks.
+pub(crate) fn player_ticks_command(name: &str) -> String {
+    format!("scoreboard players get {name} {TICK_OBJECTIVE}")
+}
 
 // =============================================================================================
 // Servers
@@ -2392,12 +2419,7 @@ impl<'a> TickScript<'a> {
             bail!("tick freeze answered {answer:?}");
         }
         // Before anyone joins, so no operator is told of it.
-        let answer = rcon.command(&format!(
-            "scoreboard objectives add {TICK_OBJECTIVE} minecraft.custom:minecraft.play_time"
-        ))?;
-        if !(answer.contains(TICK_OBJECTIVE) || answer.contains("already exists")) {
-            bail!("scoreboard objectives add {TICK_OBJECTIVE} answered {answer:?}");
-        }
+        add_tick_objective(&mut rcon)?;
         let mut joined = Vec::new();
         for &name in players {
             let login = crate::client::LoginOptions::for_version(server.addr(), server.version);
@@ -2705,8 +2727,7 @@ impl<'a> TickScript<'a> {
 
     /// `name`'s counter of [`TICK_OBJECTIVE`] (`None` before its first tick).
     async fn counted_ticks(&mut self, name: &str) -> Result<Option<i64>> {
-        let command = format!("scoreboard players get {name} {TICK_OBJECTIVE}");
-        let answer = self.rcon_command(&command).await?;
+        let answer = self.rcon_command(&player_ticks_command(name)).await?;
         Ok(parse_score(&answer))
     }
 
@@ -2802,12 +2823,36 @@ impl<'a> TickScript<'a> {
     }
 
     /// Sends `debug_subscription_request` for `name` with these registry ids (for example
-    /// `debug_subscription::NEIGHBOR_UPDATES`), lets [`SUBSCRIBE_WAIT`] of frozen ticks pass so
-    /// the server starts serving it, then settles. Nothing is recorded.
+    /// `debug_subscription::NEIGHBOR_UPDATES`), waits until the server has handled it and then
+    /// counted enough ticks to serve it, then settles. Nothing is recorded.
     pub async fn subscribe(&mut self, name: &str, ids: &[i32]) -> Result<()> {
         self.session(name)?.request_debug_subscriptions(ids).await?;
-        self.read_all(Some(SUBSCRIBE_WAIT)).await?;
+        self.far_use(name).await?;
+        for _ in 0..SUBSCRIBE_TICKS {
+            self.another_server_tick().await?;
+        }
         self.settle().await
+    }
+
+    /// [`TickScript::handled`] for a player who need not be a gamemaster: a use of a block far
+    /// out of reach, which does nothing but be acknowledged. A dead player gets no answer.
+    async fn far_use(&mut self, name: &str) -> Result<()> {
+        let session = self.session(name)?;
+        let mark = session.mark();
+        session
+            .send(&UseItemOn {
+                hand: InteractionHand::MainHand,
+                hit: BlockHitResult {
+                    pos: BlockPos::new(0, 2000, 0),
+                    face: 1,
+                    cursor: [0.5; 3],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(BARRIER_SEQUENCE),
+            })
+            .await?;
+        self.acked(name, mark, BARRIER_SEQUENCE).await
     }
 
     /// Runs one game tick (`tick step 1`) and records what every player received after its
@@ -2913,7 +2958,8 @@ impl<'a> TickScript<'a> {
     }
 
     /// Runs `n` game ticks at once (`tick step n`, at the normal rate), waits until the game
-    /// time advanced by `n` (at most `n` / 20 s plus [`RUN_TICKS_MARGIN`]) and settles; what
+    /// time advanced by `n` (failing once it stands still for [`RUN_TICKS_STANDSTILL`]) and
+    /// settles; what
     /// every player received meanwhile is recorded as an action labelled `label`. For the long
     /// stretches of a timeline that no one compares tick by tick; [`TickScript::steps_run`]
     /// counts the `n` ticks.
@@ -2936,16 +2982,20 @@ impl<'a> TickScript<'a> {
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step {n} answered {answer:?}");
         }
-        let deadline =
-            std::time::Instant::now() + Duration::from_millis(u64::from(n) * 50) + RUN_TICKS_MARGIN;
+        let (mut seen, mut advanced) = (start, Instant::now());
         loop {
             self.read_all(Some(Duration::from_millis(100))).await?;
             let now = self.game_time_pumped().await?;
             if now >= start + i64::from(n) {
                 break;
             }
-            if std::time::Instant::now() > deadline {
-                bail!("tick step {n}: the game time went from {start} to {now} only");
+            if now > seen {
+                (seen, advanced) = (now, Instant::now());
+            } else if advanced.elapsed() >= RUN_TICKS_STANDSTILL {
+                bail!(
+                    "tick step {n}: the game time went from {start} to {now} and then stood \
+                     still for {RUN_TICKS_STANDSTILL:?}"
+                );
             }
         }
         self.steps_run += n;
@@ -3045,10 +3095,12 @@ impl<'a> TickScript<'a> {
         Ok(id)
     }
 
-    /// `name` closes menu `container_id` between ticks; recorded as `label`.
+    /// `name` (a gamemaster) closes menu `container_id` between ticks; recorded as `label`,
+    /// once the server has handled the close ([`TickScript::handled`]).
     pub async fn close_menu(&mut self, label: &str, name: &str, container_id: i32) -> Result<()> {
         let marks = self.begin();
         self.session(name)?.close(container_id).await?;
+        self.handled(name).await?;
         self.end(label, &marks).await?;
         Ok(())
     }
@@ -3321,24 +3373,10 @@ fn report_records(
 // =============================================================================================
 
 impl TickScript<'_> {
-    /// `name` sends `click` (a `container_click`) between ticks; what every player received
-    /// until quiet is recorded as an action labelled `label` (the block-entity suite fills
-    /// furnaces and brewing stands by shift-clicks in their menus).
-    pub async fn click_step(
-        &mut self,
-        label: &str,
-        name: &str,
-        click: &crate::interaction::Click,
-    ) -> Result<&StepRecord> {
-        let marks = self.begin();
-        self.session(name)?.click(click).await?;
-        self.end(label, &marks).await
-    }
-
-    /// [`TickScript::click_step`] that records only once the server has handled the click
-    /// ([`TickScript::handled`]; `name` must be a gamemaster). A click sent after an
-    /// unhandled one carries a stale menu state id, and the server answers it with a full
-    /// resync.
+    /// `name` (a gamemaster) sends `click` (a `container_click`) between ticks; what every
+    /// player received until quiet is recorded as an action labelled `label`, once the server
+    /// has handled the click ([`TickScript::handled`]): a click sent after an unhandled one
+    /// carries a stale menu state id, and the server answers it with a full resync.
     pub async fn click_step_handled(
         &mut self,
         label: &str,
@@ -3351,8 +3389,10 @@ impl TickScript<'_> {
         self.end(label, &marks).await
     }
 
-    /// [`TickScript::use_on_step`] that records only once the server has handled the use
-    /// ([`TickScript::handled`]; `name` must be a gamemaster).
+    /// `name` (a gamemaster) uses the item in its main hand on the centre of face `face` of
+    /// `pos` between ticks (food on a campfire, a shovel, flint and steel); recorded as
+    /// `label`, once the server has handled the use ([`TickScript::handled`]). Unlike
+    /// [`TickScript::open_menu`] nothing in particular is awaited.
     pub async fn use_on_step_handled(
         &mut self,
         label: &str,
@@ -3365,24 +3405,6 @@ impl TickScript<'_> {
             .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
             .await?;
         self.handled(name).await?;
-        self.end(label, &marks).await
-    }
-
-    /// `name` uses the item in its main hand on the centre of face `face` of `pos` between
-    /// ticks (food on a campfire, a shovel, flint and steel); recorded as `label`. Unlike
-    /// [`TickScript::open_menu`] nothing in particular is awaited: the record ends when every
-    /// player is quiet.
-    pub async fn use_on_step(
-        &mut self,
-        label: &str,
-        name: &str,
-        pos: BlockPos,
-        face: u8,
-    ) -> Result<&StepRecord> {
-        let marks = self.begin();
-        self.session(name)?
-            .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
-            .await?;
         self.end(label, &marks).await
     }
 }
@@ -3839,7 +3861,7 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
 }
 
 /// The score in a `scoreboard players get` answer (`None` when the holder has none yet).
-fn parse_score(answer: &str) -> Option<i64> {
+pub(crate) fn parse_score(answer: &str) -> Option<i64> {
     let (_, rest) = answer.rsplit_once(" has ")?;
     rest.split_whitespace().next()?.parse().ok()
 }
