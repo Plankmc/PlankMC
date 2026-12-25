@@ -488,8 +488,9 @@ type StoredMaps = Vec<(i32, Compound)>;
 /// Every document is kept whole so keys Plank does not own survive; only the documents a save
 /// carried are written, each until one write of it succeeds. A refused or unreadable document
 /// is kept as `None` and never written (D9). The maps are read at open (vanilla reads them on
-/// demand), so a world with many maps pays for them at startup. Maps an older build wrote into a level's own folder are read as
-/// a fallback (the root copy wins) so those worlds keep their maps; new saves go to the root.
+/// demand), so a world with many maps pays for them at startup. Maps an older build wrote into
+/// a level's own folder are read as a fallback (the root copy wins) so those worlds keep their
+/// maps; new saves go to the root.
 #[derive(Debug, Clone, PartialEq)]
 struct MapsDocument {
     /// The root folder holding the map documents (where saves are written).
