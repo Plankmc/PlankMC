@@ -1788,7 +1788,7 @@ fn villager_at_composter(keys: &str) -> (Harness, crate::entity::ai::brain::Brai
         panic!("not a compound");
     };
     let entity = h.world.context().entities.get_mut(own).unwrap();
-    let type_id = entity.type_id;
+    let type_id = entity.base.type_id;
     let EntityKind::Mob(mob) = &mut entity.kind else {
         panic!("not a mob");
     };
@@ -1831,7 +1831,7 @@ fn uses(h: &mut Harness) -> Option<i32> {
         state
             .offers
             .as_ref()
-            .and_then(|offers| offers.iter().next().map(|offer| offer.uses))
+            .and_then(|offers| offers.offers().next().map(|offer| offer.uses))
     })
 }
 
