@@ -30,6 +30,7 @@ mod differential_combat;
 mod differential_command_blocks;
 mod differential_commands;
 mod differential_conversions;
+mod differential_creeper;
 mod differential_custom_spawners;
 mod differential_dimensions;
 mod differential_dispensers;
