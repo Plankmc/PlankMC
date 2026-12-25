@@ -429,15 +429,12 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         )
         .await?;
     let w = opened(s, "brew: the stand's menu", from).await?;
-    s.session("Alpha")?
-        .click(&blind(w, 32, 0, ClickType::QuickMove))
-        .await?;
-    s.session("Alpha")?
-        .click(&blind(w, 33, 0, ClickType::QuickMove))
-        .await?;
-    s.session("Alpha")?
-        .click(&blind(w, 34, 0, ClickType::QuickMove))
-        .await?;
+    // The three bottles, the nether wart and the blaze powder, from the hotbar.
+    for slot in 32..=36 {
+        s.session("Alpha")?
+            .click(&blind(w, slot, 0, ClickType::QuickMove))
+            .await?;
+    }
     // A brew takes 400 ticks: wait for the stand to hold the result, then take the first
     // bottle.
     let deadline = Instant::now() + LIMIT;
