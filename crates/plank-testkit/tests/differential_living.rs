@@ -478,8 +478,9 @@ struct View {
     map: fn(&str) -> String,
     /// Whether a line is kept at all (after `packets` and `skip`).
     keep: fn(&LivingLine) -> bool,
-    /// Of these packets, only the first line.
-    once: &'static [&'static str],
+    /// The record ends with the server tick of the first line that starts with this: later
+    /// lines are left out.
+    until: Option<&'static str>,
 }
 
 /// Every line.
@@ -556,7 +557,7 @@ impl View {
         limit: 0,
         map: str::to_owned,
         keep: any_line,
-        once: &[],
+        until: None,
     };
 
     /// Only these packets, all of them.
@@ -567,7 +568,7 @@ impl View {
             limit: 0,
             map: str::to_owned,
             keep: any_line,
-            once: &[],
+            until: None,
         }
     }
 
@@ -579,7 +580,7 @@ impl View {
             limit,
             map: str::to_owned,
             keep: any_line,
-            once: &[],
+            until: None,
         }
     }
 
@@ -598,7 +599,7 @@ impl View {
             limit: 0,
             map: str::to_owned,
             keep: any_line,
-            once: &[],
+            until: None,
         }
     }
 }
@@ -689,12 +690,18 @@ impl Living {
                 l
             })
             .collect();
-        let mut seen: Vec<String> = Vec::new();
-        lines.retain(|l| {
-            let first = !seen.contains(&l.packet);
-            seen.push(l.packet.clone());
-            first || !view.once.contains(&l.packet.as_str())
-        });
+        if let Some(start) = view.until
+            && let Some(end) = lines.iter().position(|l| l.text.starts_with(start))
+        {
+            let last = lines[end].tick;
+            let mut index = 0;
+            lines.retain(|l| {
+                let kept = index <= end
+                    || (!l.text.starts_with(start) && l.tick.is_some() && l.tick <= last);
+                index += 1;
+                kept
+            });
+        }
         if view.limit > 0 {
             lines.truncate(view.limit);
         }
@@ -1893,6 +1900,9 @@ async fn cooldown_starts(l: &mut Living) -> Result<()> {
 /// The longest wait for the first sound of a meal, in server ticks (it comes after 8).
 const FIRST_BITE: usize = 30;
 
+/// The line of a bite's sound, which the others hear.
+const BITE_SOUND: &str = "sound entity.generic.eat ";
+
 /// Selects the item in hotbar slot `slot` ([`select`]), then uses it and waits `ticks` server
 /// ticks. Returns the marks before the use.
 async fn eat(l: &mut Living, case: &str, slot: i16, ticks: i64) -> Result<Marks> {
@@ -2005,14 +2015,18 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     // step, so what follows it is a part of its own.)
     let m = eat(&mut l, "bread_released", 0, 1).await?;
     for _ in 0..FIRST_BITE {
-        if l.count(&m, "Bravo", "sound")? > 0 {
+        if l.crew
+            .lines(&m, "Bravo")?
+            .iter()
+            .any(|line| line.text.starts_with(BITE_SOUND))
+        {
             break;
         }
         l.crew.wait_server_ticks(1).await?;
     }
-    // A stall can deliver the next bite's sound with the first: only the first counts.
+    // A stall can deliver the next bite with the first: the record ends with the first one.
     let view = View {
-        once: &["sound"],
+        until: Some(BITE_SOUND),
         ..View::ALL
     };
     for name in both {
@@ -2039,7 +2053,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
         limit: 0,
         map: without_positions,
         keep: any_line,
-        once: &[],
+        until: None,
     };
     for name in both {
         l.record("eat:chorus_fruit", &m, name, view)?;
