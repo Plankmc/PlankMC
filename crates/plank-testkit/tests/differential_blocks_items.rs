@@ -93,8 +93,9 @@ fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>
 }
 
 /// Runs `script` on Paper and, at the same time, on Plank (once Paper is up) and fails with
-/// every differing row. Both reports must hold every row named in `required`: a row that one
-/// script never puts on its report would be equal on both sides and compare nothing.
+/// every differing row. Both reports must hold every row named in `required`, with a value: a
+/// row that no script puts on its report, or that finds nothing on either server, would be
+/// equal on both sides and compare nothing. No required row is expected to be empty.
 fn differential(test: &str, setup: &TickSetup, script: Script, required: &[&str]) {
     let t0 = Instant::now();
     let (paper, plank) = side_by_side(
@@ -124,8 +125,12 @@ fn differential(test: &str, setup: &TickSetup, script: Script, required: &[&str]
     }
     for label in required {
         for (name, rows) in [("Paper", &paper_rows), ("Plank", &plank_rows)] {
-            if !rows.contains_key(label) {
-                problems.push(format!("{label}: {name} reported no such row"));
+            match rows.get(label) {
+                None => problems.push(format!("{label}: {name} reported no such row")),
+                Some(&value @ ("" | "-" | "none")) => {
+                    problems.push(format!("{label}: {name} found nothing ({value:?})"));
+                }
+                Some(_) => {}
             }
         }
     }

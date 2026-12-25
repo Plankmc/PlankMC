@@ -330,7 +330,10 @@ async fn away_until_unloaded(lab: &mut Lab<'_>) -> Result<()> {
             lab.s.kind()
         );
     }
-    println!("{:?}: entities unloaded after {ticks} ticks", lab.s.kind());
+    println!("{:?}: entities hidden after {ticks} ticks", lab.s.kind());
+    // Hidden entities are saved when their chunk unloads, which follows: Paper unloads at
+    // least 50 queued chunks each tick, so this is enough for the chunks Alpha left.
+    lab.steps("unloading", 20).await?;
     lab.out.push("unloaded once Alpha left".to_owned());
     Ok(())
 }
