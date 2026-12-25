@@ -644,7 +644,8 @@ impl MapsDocument {
             path: self.dir.clone(),
             source,
         })?;
-        let mut first_error = None;
+        // An I/O error wins over one that no retry mends: the caller retries only the former.
+        let mut worst = None;
         self.unwritten.retain(|id| {
             let Some(Some(document)) = self.documents.get(id) else {
                 return false;
@@ -653,7 +654,7 @@ impl MapsDocument {
             match write_saved_data(&path, document) {
                 Ok(()) => false,
                 Err(error) => {
-                    first_error.get_or_insert(error);
+                    keep_worst(&mut worst, error);
                     true
                 }
             }
@@ -664,11 +665,19 @@ impl MapsDocument {
             match write_saved_data(&self.last_id_path, document) {
                 Ok(()) => self.last_id_unwritten = false,
                 Err(error) => {
-                    first_error.get_or_insert(error);
+                    keep_worst(&mut worst, error);
                 }
             }
         }
-        first_error.map_or(Ok(()), Err)
+        worst.map_or(Ok(()), Err)
+    }
+}
+
+/// Keeps the first error, unless a later one is an I/O error and the kept one is not.
+fn keep_worst(kept: &mut Option<NbtFileError>, error: NbtFileError) {
+    let io = |e: &NbtFileError| matches!(e, NbtFileError::Io { .. });
+    if kept.as_ref().is_none_or(|old| io(&error) && !io(old)) {
+        *kept = Some(error);
     }
 }
 

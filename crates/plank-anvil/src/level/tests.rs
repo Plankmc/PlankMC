@@ -2790,6 +2790,29 @@ fn a_map_is_written_until_it_is_on_disk_and_again_only_when_changed() {
     assert_eq!(doc(&path).compound("data"), Some(&map_data_at(2)));
 }
 
+/// Of several failed documents the I/O error is reported, not an earlier encoding error:
+/// only the former is retried at shutdown. (No document a test can build fails to encode.)
+#[test]
+fn an_io_error_is_not_hidden_by_an_encoding_error() {
+    use crate::error::{EncodeError, NbtFileError};
+    let encode = || NbtFileError::Encode {
+        path: PathBuf::from("encode"),
+        source: EncodeError::Invalid("no".to_owned()),
+    };
+    let io = |name: &str| NbtFileError::Io {
+        path: PathBuf::from(name),
+        source: std::io::ErrorKind::Other.into(),
+    };
+    let mut worst = None;
+    for error in [encode(), io("first"), encode(), io("second")] {
+        keep_worst(&mut worst, error);
+    }
+    assert!(
+        matches!(&worst, Some(NbtFileError::Io { path, .. }) if path == Path::new("first")),
+        "{worst:?}"
+    );
+}
+
 // --- custom boss events ---------------------------------------------------------------------
 
 fn boss_events_data() -> Compound {
