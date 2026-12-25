@@ -32,6 +32,8 @@
 //! The chest boat menu and the item placement are later BT slices; the passenger rotation
 //! clamp is [`after_position_rider`] (a player's through the port).
 
+use std::ops::Range;
+
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
@@ -44,7 +46,7 @@ use crate::entity::physics::movement::{
 use crate::entity::physics::{collide, inside, shapes, support};
 use crate::entity::players::PlayerPort;
 use crate::entity::{EntityRef, index::IndexEntry, riding, types};
-use crate::fluids::state::{fluid_at, fluid_state};
+use crate::fluids::state::{FluidState, fluid_at, fluid_state};
 use crate::world::BlockWorld;
 use crate::world::game_event::{GameEvent, GameEventContext};
 
@@ -363,83 +365,84 @@ pub fn after_position_player_rider(
 // The status machine
 // =============================================================================================
 
+/// The block coordinates a span from `low` to `high` touches.
+fn cells(low: f64, high: f64) -> Range<i32> {
+    floor(low)..ceil(high)
+}
+
+/// The water among the blocks of `xs` by `ys` by `zs`, visited with x outermost and z
+/// innermost.
+fn water_cells(
+    world: &dyn BlockWorld,
+    xs: Range<i32>,
+    ys: Range<i32>,
+    zs: Range<i32>,
+) -> impl Iterator<Item = (BlockPos, FluidState)> {
+    xs.flat_map(move |x| {
+        let zs = zs.clone();
+        ys.clone()
+            .flat_map(move |y| zs.clone().map(move |z| BlockPos::new(x, y, z)))
+    })
+    .map(move |pos| (pos, fluid_at(world, pos)))
+    .filter(|(_, fluid)| fluid.is_water())
+}
+
 /// `isUnderwater()`: the box top (+0.001) under a water top.
 fn is_underwater(world: &dyn BlockWorld, aabb: &Aabb) -> Option<BoatStatus> {
-    let max_y = aabb[4] + 0.001;
-    let (x0, x1) = (floor(aabb[0]), ceil(aabb[3]));
-    let (y0, y1) = (floor(aabb[4]), ceil(max_y));
-    let (z0, z1) = (floor(aabb[2]), ceil(aabb[5]));
-    let mut under_water = false;
-    for x in x0..x1 {
-        for y in y0..y1 {
-            for z in z0..z1 {
-                let pos = BlockPos::new(x, y, z);
-                let fluid = fluid_at(world, pos);
-                if fluid.is_water() && max_y < f64::from(y) + f64::from(fluid.height(world, pos)) {
-                    if !fluid.is_source() {
-                        return Some(BoatStatus::UnderFlowingWater);
-                    }
-                    under_water = true;
-                }
-            }
-        }
-    }
-    under_water.then_some(BoatStatus::UnderWater)
+    let surface_line = aabb[4] + 0.001;
+    let (xs, zs) = (cells(aabb[0], aabb[3]), cells(aabb[2], aabb[5]));
+    let mut covering = water_cells(world, xs, cells(aabb[4], surface_line), zs)
+        .filter(|&(pos, fluid)| {
+            surface_line < f64::from(pos.y) + f64::from(fluid.height(world, pos))
+        })
+        .map(|(_, fluid)| fluid.is_source())
+        .peekable();
+    covering.peek()?;
+    // `all` stops at the first flowing cell, which outweighs any number of sources.
+    Some(if covering.all(|source| source) {
+        BoatStatus::UnderWater
+    } else {
+        BoatStatus::UnderFlowingWater
+    })
 }
 
 /// `checkInWater()`: any water top above the box bottom; updates `waterLevel` to the highest.
 fn check_in_water(world: &dyn BlockWorld, data: &mut BoatData, aabb: &Aabb) -> bool {
-    let (x0, x1) = (floor(aabb[0]), ceil(aabb[3]));
-    let (y0, y1) = (floor(aabb[1]), ceil(aabb[1] + 0.001));
-    let (z0, z1) = (floor(aabb[2]), ceil(aabb[5]));
-    let mut in_water = false;
+    let (xs, zs) = (cells(aabb[0], aabb[3]), cells(aabb[2], aabb[5]));
     data.water_level = -f64::MAX;
-    for x in x0..x1 {
-        for y in y0..y1 {
-            for z in z0..z1 {
-                let pos = BlockPos::new(x, y, z);
-                let fluid = fluid_at(world, pos);
-                if fluid.is_water() {
-                    // Java sums the block Y and the fluid height as floats, then widens.
-                    #[allow(clippy::cast_precision_loss, reason = "a block coordinate")]
-                    let height = f64::from(y as f32 + fluid.height(world, pos));
-                    data.water_level = height.max(data.water_level);
-                    in_water |= aabb[1] < height;
-                }
-            }
-        }
+    for (pos, fluid) in water_cells(world, xs, cells(aabb[1], aabb[1] + 0.001), zs) {
+        // The block Y and the fluid height are added as floats, then widened.
+        #[allow(clippy::cast_precision_loss, reason = "a block coordinate")]
+        let surface = f64::from(pos.y as f32 + fluid.height(world, pos));
+        data.water_level = surface.max(data.water_level);
     }
-    in_water
+    // Some surface is above the bottom exactly when the highest one is.
+    aabb[1] < data.water_level
 }
 
 /// `getWaterLevelAbove()`: the first y above the boat whose water does not fill the block,
 /// as `y + height`; `maxY + 1` when every one is full.
 fn water_level_above(world: &dyn BlockWorld, aabb: &Aabb, last_yd: f64) -> f32 {
-    let (x0, x1) = (floor(aabb[0]), ceil(aabb[3]));
-    let (y0, y1) = (floor(aabb[4]), ceil(aabb[4] - last_yd));
-    let (z0, z1) = (floor(aabb[2]), ceil(aabb[5]));
-    'outer: for y in y0..y1 {
-        let mut block_height = 0.0_f32;
-        for x in x0..x1 {
-            for z in z0..z1 {
-                let pos = BlockPos::new(x, y, z);
-                let fluid = fluid_at(world, pos);
-                if fluid.is_water() {
-                    block_height = block_height.max(fluid.height(world, pos));
-                }
-                if block_height >= 1.0 {
-                    continue 'outer;
-                }
+    let (xs, zs) = (cells(aabb[0], aabb[3]), cells(aabb[2], aabb[5]));
+    let layers = cells(aabb[4], aabb[4] - last_yd);
+    let end = layers.end;
+    for y in layers {
+        let mut highest = 0.0_f32;
+        for (pos, fluid) in water_cells(world, xs.clone(), y..y + 1, zs.clone()) {
+            highest = highest.max(fluid.height(world, pos));
+            // A full cell settles the layer: on to the next one up.
+            if highest >= 1.0 {
+                break;
             }
         }
-        if block_height < 1.0 {
+        if highest < 1.0 {
             #[allow(clippy::cast_precision_loss, reason = "a block coordinate")]
-            return y as f32 + block_height;
+            return y as f32 + highest;
         }
     }
     #[allow(clippy::cast_precision_loss, reason = "a block coordinate")]
-    let top = y1 as f32;
-    top + 1.0
+    let end = end as f32;
+    end + 1.0
 }
 
 /// Whether the block `state` at `pos` has a collision shape meeting `area`.
