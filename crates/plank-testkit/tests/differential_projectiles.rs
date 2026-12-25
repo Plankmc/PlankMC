@@ -2576,15 +2576,12 @@ async fn bows_script(server: &TickServer) -> Result<Report> {
     // a release at once draws nothing, a full draw is a critical arrow.
     let mut powers = Vec::new();
     for ms in [0_u64, 100, 400, 1500] {
-        use_main(
-            &mut s,
-            &format!("draw {ms} ms"),
-            "Alpha",
-            -90.0,
-            -10.0,
-            Some(ms),
-        )
-        .await?;
+        let label = format!("draw {ms} ms");
+        if ms == 0 {
+            released_within_a_tick(&mut s, &label, -10.0).await?;
+        } else {
+            use_main(&mut s, &label, "Alpha", -90.0, -10.0, Some(ms)).await?;
+        }
         let shots = saved_of(&mut s, &chunks, &kinds).await?;
         powers.push(shots.first().map(|e| speed_of(e) / 3.0));
         if ms == 1500 {
@@ -3521,17 +3518,18 @@ fn tridents(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> 
     Box::pin(tridents_script(server))
 }
 
-/// Alpha draws its trident and releases it at once, both within one server tick, recorded as
-/// `label`. A tracker pass sends the newest synched data only, so the using flag set and
-/// cleared within one tick shows once and across two ticks twice: at twenty ticks a second a
-/// tick fell between the two packets on one server and not on the other now and then. At one
-/// tick a second the command returns well inside the gap between two ticks.
-async fn released_within_a_tick(s: &mut TickScript<'_>, label: &str) -> Result<()> {
+/// Alpha draws the trident or bow in its hand at `pitch` and releases it at once, both within
+/// one server tick, recorded as `label`. A tracker pass sends the newest synched data only, so
+/// the using flag set and cleared within one tick shows once and across two ticks twice: at
+/// twenty ticks a second a tick fell between the two packets on one server and not on the
+/// other now and then. At one tick a second the command returns well inside the gap between
+/// two ticks.
+async fn released_within_a_tick(s: &mut TickScript<'_>, label: &str, pitch: f32) -> Result<()> {
     s.command("tick rate 1").await?;
     let marks = s.begin();
-    aim(s, "Alpha", -90.0, 0.0).await?;
+    aim(s, "Alpha", -90.0, pitch).await?;
     s.session("Alpha")?
-        .use_item(InteractionHand::MainHand, -90.0, 0.0)
+        .use_item(InteractionHand::MainHand, -90.0, pitch)
         .await?;
     release_use(s, "Alpha").await?;
     s.end(label, &marks).await?;
@@ -3576,7 +3574,7 @@ async fn tridents_script(server: &TickServer) -> Result<Report> {
 
     // Released at once: nothing is thrown. Held: thrown at Bravo, 8 damage, the trident
     // bounces off.
-    released_within_a_tick(&mut s, "trident released at once").await?;
+    released_within_a_tick(&mut s, "trident released at once", 0.0).await?;
     use_main(
         &mut s,
         "trident thrown at Bravo",
