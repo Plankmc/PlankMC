@@ -4,6 +4,7 @@
 //! thread.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -26,11 +27,22 @@ pub fn set_property(path: &Path, key: &str, value: &str) -> Result<(), ConfigErr
         Err(e) => return Err(io_err(e)),
     };
     props.set(key, value);
-    let mut temp = path.as_os_str().to_owned();
+    replace_file(path, &props.to_file_string()).map_err(io_err)
+}
+
+/// Replaces the file at `path` (creating it when it does not exist) through a temporary file
+/// and a rename, so that a full disk or a crash leaves the old text or the new one. A symbolic
+/// link stays, and its target is replaced.
+pub(crate) fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut temp = target.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
-    fs::write(&temp, props.to_file_string()).map_err(io_err)?;
-    fs::rename(&temp, path).map_err(io_err)
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, &target)
 }
 
 /// Writes `server.properties` updates on a dedicated thread, in submission order. Dropping

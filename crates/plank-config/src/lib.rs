@@ -584,12 +584,19 @@ impl ServerProperties {
                 changed = true;
             }
         }
+        // A read-only file is never replaced (a rename would go around its protection).
+        let read_only = fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
         if changed {
-            fs::write(path, props.to_file_string()).map_err(io_err)?;
+            if read_only {
+                return Err(io_err(std::io::ErrorKind::PermissionDenied.into()));
+            }
+            writer::replace_file(path, &props.to_file_string()).map_err(io_err)?;
         } else if let Some(text) = latin1 {
-            // Later single-key updates expect UTF-8 (the official server rewrites the file
-            // in it at every start). The text itself stays, comments included.
-            if let Err(e) = fs::write(path, text) {
+            // Later single-key updates expect UTF-8 (the official server rewrites the
+            // file in it at every start). The text itself stays, comments included.
+            if read_only {
+                warn!("Can not write to file {}, skipping", path.display());
+            } else if let Err(e) = writer::replace_file(path, &text) {
                 warn!("Can not write to file {}, skipping: {e}", path.display());
             }
         }
@@ -824,6 +831,29 @@ mod tests {
             assert!(text.contains("motd=\u{a7}aOl\u{e9}\n"), "{text}");
             assert_eq!(text.contains("# caf\u{e9}\n"), complete_file, "{text}");
         }
+    }
+
+    /// The file is replaced, never written in place: when the new text cannot be written, the
+    /// old one is still whole.
+    #[test]
+    fn a_failed_write_leaves_the_file_as_it_was() {
+        let dir = TempDir::new("replace");
+        let path = dir.0.join("server.properties");
+        // A folder where the temporary file goes.
+        fs::create_dir(dir.0.join("server.properties.tmp")).unwrap();
+        // Keys to add: the start fails. Not UTF-8 with nothing to add: it goes on.
+        fs::write(&path, "white-list=true\n").unwrap();
+        assert!(ServerProperties::load_or_create(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"white-list=true\n");
+
+        fs::remove_dir(dir.0.join("server.properties.tmp")).unwrap();
+        ServerProperties::load_or_create(&path).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"# caf\xe9\n");
+        fs::write(&path, &bytes).unwrap();
+        fs::create_dir(dir.0.join("server.properties.tmp")).unwrap();
+        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]
