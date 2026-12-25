@@ -38,12 +38,14 @@ use plank_net::RconSettings;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, Animate, BlockChangedAck, BlockEvent, BlockUpdate, ClickType, ContainerClose,
-    ContainerSetData, EntityDataValue, EntityEvent, MountScreenOpen, OpenScreen, PlaceGhostRecipe,
-    RecipeBookAdd, RecipeBookRemove, RecipeBookSettings, RemoveEntities, SetEntityData,
-    SetHeldSlot, Sound, SoundEventRef, SwingAnimation, TakeItemEntity, UpdateAttributes,
+    ContainerSetData, EntityDataValue, EntityEvent, InteractionHand, MountScreenOpen, OpenScreen,
+    PlaceGhostRecipe, RecipeBookAdd, RecipeBookRemove, RecipeBookSettings, RemoveEntities,
+    SetEntityData, SetHeldSlot, Sound, SoundEventRef, SwingAnimation, TakeItemEntity,
+    UpdateAttributes, UseItemOn,
 };
-use plank_protocol::types::{EncodedStack, VarInt};
+use plank_protocol::types::{BlockHitResult, EncodedStack, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
+use plank_types::BlockPos;
 
 use crate::client::{
     Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage, plain_text,
@@ -67,6 +69,10 @@ pub const QUIET: Duration = Duration::from_millis(700);
 pub const MAX: Duration = Duration::from_secs(8);
 /// Long enough for a thrown item (40 ticks of pickup delay) to be picked up again.
 pub const PICKUP_WAIT: Duration = Duration::from_millis(2800);
+/// The sequences of the uses a script sends to learn that the server handled what it had sent
+/// ([`Script::handled`]) start here; a client counts its own from zero. Their
+/// acknowledgements are not rendered.
+const OWN_SEQUENCES: i32 = 1 << 30;
 /// A stone floor around the spawn, laid once a player has loaded the chunks: blocks placed on
 /// grass turn it into dirt and dirt next to grass turns into grass on random ticks, which
 /// would add block updates at random steps ([`Server::prepare`] also turns random ticks off).
@@ -947,6 +953,9 @@ fn render(
         }
         cb::BLOCK_CHANGED_ACK => {
             let ack: BlockChangedAck = body_of(packet)?;
+            if ack.sequence.0 >= OWN_SEQUENCES {
+                return Ok(None);
+            }
             format!("ack {}", ack.sequence.0)
         }
         cb::SYSTEM_CHAT => {
@@ -1165,6 +1174,8 @@ pub struct Script<'a> {
     names: BTreeMap<i32, String>,
     /// How long a player must receive nothing rendered for a step to be complete.
     quiet: Duration,
+    /// The uses [`Script::handled`] sent so far.
+    barriers: i32,
     /// The game version the sessions speak.
     version: plank_data::GameVersion,
 }
@@ -1189,6 +1200,7 @@ impl<'a> Script<'a> {
             options,
             names: BTreeMap::new(),
             quiet: QUIET,
+            barriers: 0,
             version: plank_data::GameVersion::default(),
         })
     }
@@ -1348,6 +1360,48 @@ impl<'a> Script<'a> {
         Ok(())
     }
 
+    /// Waits until the server has handled everything `name` (alive and out of bed) has sent: a
+    /// use of a block far out of its reach, which the server acknowledges in the next tick and
+    /// which does nothing else, handled in the order of the connection's packets. Every player
+    /// may send it. Without it a step can end before the server has read its packet, whose
+    /// consequences then fall into the next step; and a click sent meanwhile carries an old
+    /// state of the menu, which the server answers with the whole menu.
+    ///
+    /// # Errors
+    /// Fails when no acknowledgement arrives within [`MAX`].
+    pub async fn handled(&mut self, name: &str) -> Result<()> {
+        self.barriers += 1;
+        let sequence = OWN_SEQUENCES + self.barriers;
+        let session = self.session(name)?;
+        let mark = session.mark();
+        let (pos, face, cursor) = (BlockPos::new(0, 2000, 0), 1, [0.5; 3]);
+        session
+            .send(&UseItemOn {
+                hand: InteractionHand::MainHand,
+                hit: BlockHitResult {
+                    pos,
+                    face,
+                    cursor,
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(sequence),
+            })
+            .await?;
+        let acked = session
+            .pump_until(MAX, &mut |t| {
+                t.play_since(mark, cb::BLOCK_CHANGED_ACK).any(|p| {
+                    decode_exact::<BlockChangedAck>(&p.body)
+                        .is_ok_and(|ack| ack.sequence.0 == sequence)
+                })
+            })
+            .await?;
+        if !acked {
+            bail!("{name} got no acknowledgement of {sequence} within {MAX:?}");
+        }
+        Ok(())
+    }
+
     /// Where every online player's trace stands.
     pub fn begin(&self) -> Marks {
         self.players
@@ -1485,6 +1539,19 @@ mod tests {
         let mut out = Vec::new();
         value.encode(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn only_the_scripts_own_acknowledgements_are_left_out() {
+        let line = |sequence: i32| {
+            let sequence = VarInt(sequence);
+            let packet = captured(cb::BLOCK_CHANGED_ACK, enc(&BlockChangedAck { sequence }));
+            let mut state = RenderState::default();
+            let names = BTreeMap::new();
+            render(&packet, &mut state, &names, Options::default(), true).unwrap()
+        };
+        assert_eq!(line(3).as_deref(), Some("ack 3"));
+        assert_eq!(line(OWN_SEQUENCES + 1), None);
     }
 
     #[test]
