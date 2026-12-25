@@ -18,17 +18,16 @@ First start
 
        {run}
 
-   It writes server.properties and eula.txt, says that you have to agree to the
-   EULA, and stops. Nothing has been downloaded yet.
+   The first run writes server.properties and eula.txt, says that you have to
+   agree to the Minecraft EULA (https://www.minecraft.net/eula), and stops.
+   Nothing has been downloaded yet. If you agree, change eula=false to eula=true
+   in eula.txt and run the same command again.
 
-3. Read the Minecraft EULA: https://www.minecraft.net/eula
-   If you agree, change eula=false to eula=true in eula.txt.
+3. The server now downloads Mojang's server jar from Mojang into the cache
+   folder, checks it, creates the world and listens on port 25565. The jar is
+   Mojang's and is not part of this archive.
 
-4. Run the same command again. The server downloads Mojang's server jar from
-   Mojang into the cache folder, checks it, creates the world and listens on
-   port 25565. The jar is Mojang's and is not part of this archive.
-
-5. In Minecraft, add the server localhost:25565 (or the address of the machine)
+4. In Minecraft, add the server localhost:25565 (or the address of the machine)
    with a client of version 26.3. For 26.4 or 26.4.1 clients start the server
    with --game-version 26.4.1.
 

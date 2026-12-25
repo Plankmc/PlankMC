@@ -92,6 +92,10 @@ fn a_zip_is_sorted_and_is_the_same_twice_and_sums_name_it() {
         .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
         .collect();
     assert!(names.is_sorted(), "{names:?}");
+    for i in 0..zip.len() {
+        let time = zip.by_index(i).unwrap().last_modified();
+        assert_eq!(time, Some(zip::DateTime::default()));
+    }
     assert_eq!(names.len(), 6);
     fs::write(dir.path().join("unrelated.zip"), b"x").unwrap();
     let sums = write_sums(dir.path(), "1.0.0").unwrap();
@@ -141,6 +145,65 @@ fn a_crate_without_a_licence_text_fails_unless_one_was_reviewed() {
         assert!(document.contains(part), "{part:?} in {document}");
     }
     assert!(!document.contains('\r'));
+}
+
+#[test]
+fn every_file_of_a_licence_folder_is_a_text_and_a_reviewed_one_is_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let reviewed = dir.path().join("reviewed");
+    let root = dir.path().join("crate");
+    for path in [
+        &reviewed,
+        &root.join(".licenses"),
+        &root.join("src/licenses"),
+    ] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(root.join("LICENSE"), "see .licenses").unwrap();
+    fs::write(root.join(".licenses/Someone-MIT"), "someone's terms").unwrap();
+    fs::write(root.join(".licenses/Other-Apache"), "other terms").unwrap();
+    fs::write(root.join("src/licenses/mod.rs"), "code").unwrap();
+    fs::write(reviewed.join("crate-1.2.3.txt"), "added by review").unwrap();
+    let crates = [linked("crate", &root)];
+    let document = licence_document(&crates, &reviewed, "triple").unwrap();
+    for part in [
+        "see .licenses",
+        "--- .licenses/Someone-MIT ---\n\nsomeone's terms\n",
+        "--- .licenses/Other-Apache ---\n\nother terms\n",
+        "added by review",
+    ] {
+        assert!(document.contains(part), "{part:?} in {document}");
+    }
+    assert!(!document.contains("mod.rs"), "{document}");
+
+    fs::write(root.join(".licenses/Empty-MIT"), " \n").unwrap();
+    let error = licence_document(&crates, &reviewed, "triple").unwrap_err();
+    assert!(error.to_string().contains("Empty-MIT"), "{error}");
+}
+
+/// The workspace's own tree: procedural macros and build dependencies are not linked in.
+#[test]
+fn only_what_the_program_links_is_listed() {
+    let root = util::workspace_root();
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(&root)
+        .other_options(vec!["--locked".to_owned()])
+        .exec()
+        .unwrap();
+    let target = Target::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let crates = linked_crates(&root, &metadata, &target).unwrap();
+    let has = |name: &str| crates.iter().any(|linked| linked.name == name);
+    assert!(has("serde") && has("tokio"));
+    // `serde_derive` is a procedural macro, `syn` its dependency and `cc` a build dependency.
+    for name in ["serde_derive", "syn", "cc", "tempfile"] {
+        assert!(!has(name), "{name} is listed");
+    }
+}
+
+#[test]
+fn a_flag_with_a_space_stays_one_shell_word() {
+    assert_eq!(shell_quoted("a b=c"), "'a b=c'");
+    assert_eq!(shell_quoted("it's"), r"'it'\''s'");
 }
 
 #[test]

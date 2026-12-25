@@ -204,19 +204,25 @@ fn check_tag(tag: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+/// The user folders of this machine. Windows names its own in `USERPROFILE`, which `cargo`
+/// uses, and a shell may set `HOME` to another one.
+fn homes() -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = ["USERPROFILE", "HOME"]
+        .into_iter()
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
+        .collect();
+    homes.dedup();
+    homes
 }
 
 /// The build directories to hide, shortest first: the compiler applies the last match, so the
 /// most specific one wins.
 fn remaps(root: &Path, target_dir: &Path) -> Vec<Remap> {
-    let home = home();
+    let homes = homes();
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".cargo")));
+        .or_else(|| homes.first().map(|home| home.join(".cargo")));
     let mut remaps = vec![
         Remap {
             from: root.to_path_buf(),
@@ -228,7 +234,7 @@ fn remaps(root: &Path, target_dir: &Path) -> Vec<Remap> {
         },
     ];
     remaps.extend(cargo_home.map(|from| Remap { from, to: "/cargo" }));
-    remaps.extend(home.map(|from| Remap {
+    remaps.extend(homes.into_iter().map(|from| Remap {
         from,
         to: "/build-home",
     }));
@@ -269,9 +275,13 @@ fn build(root: &Path, target_dir: &Path, target: &Target, remaps: &[Remap]) -> R
         // The C and assembly sources of dependencies record their directories too.
         let flags: Vec<String> = remaps
             .iter()
-            .map(|remap| format!("-ffile-prefix-map={}={}", remap.from.display(), remap.to))
+            .map(|remap| {
+                let flag = format!("-ffile-prefix-map={}={}", remap.from.display(), remap.to);
+                shell_quoted(&flag)
+            })
             .collect();
-        command.env(
+        // The flags are quoted, so that a directory with a space stays one flag.
+        command.env("CC_SHELL_ESCAPED_FLAGS", "1").env(
             format!("CFLAGS_{}", target.triple.replace('-', "_")),
             flags.join(" "),
         );
@@ -281,6 +291,11 @@ fn build(root: &Path, target_dir: &Path, target: &Target, remaps: &[Remap]) -> R
         .join(&target.triple)
         .join("release")
         .join(target.program()))
+}
+
+/// `text` as one word of a POSIX shell.
+fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// The first place of `needle` in `haystack`; ASCII case is ignored when `fold` is set.
@@ -503,16 +518,33 @@ fn is_licence_name(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-/// The licence files anywhere in a crate, so that bundled C sources keep theirs.
-fn licence_files(directory: &Path, found: &mut BTreeSet<PathBuf>) -> Result<()> {
+/// A folder that holds nothing but licence texts, under whatever names.
+fn is_licence_folder(name: &str) -> bool {
+    ["licenses", ".licenses", "licences"]
+        .iter()
+        .any(|folder| name.eq_ignore_ascii_case(folder))
+}
+
+fn is_source_code(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["rs", "c", "h", "cc", "cpp", "hpp", "s", "asm", "py"]
+            .iter()
+            .any(|code| extension.eq_ignore_ascii_case(code))
+    })
+}
+
+/// The licence files anywhere in a crate, so that bundled C sources keep theirs: every file
+/// named like one, and every file in a licence folder.
+fn licence_files(directory: &Path, all: bool, found: &mut BTreeSet<PathBuf>) -> Result<()> {
     for entry in
         fs::read_dir(directory).with_context(|| format!("reading {}", directory.display()))?
     {
         let entry = entry?;
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         if entry.file_type()?.is_dir() {
-            licence_files(&path, found)?;
-        } else if is_licence_name(&entry.file_name().to_string_lossy()) {
+            licence_files(&path, all || is_licence_folder(&name), found)?;
+        } else if is_licence_name(&name) || (all && !is_source_code(&path)) {
             found.insert(path);
         }
     }
@@ -528,7 +560,7 @@ fn licence_document(crates: &[Linked], reviewed: &Path, triple: &str) -> Result<
     let mut missing = Vec::new();
     for linked in crates {
         let mut files = BTreeSet::new();
-        licence_files(&linked.directory, &mut files)?;
+        licence_files(&linked.directory, false, &mut files)?;
         files.extend(linked.licence_file.clone());
         let mut texts: Vec<(String, PathBuf)> = files
             .into_iter()
@@ -538,14 +570,15 @@ fn licence_document(crates: &[Linked], reviewed: &Path, triple: &str) -> Result<
             })
             .collect();
         texts.sort();
-        if texts.is_empty() {
-            let file = format!("{}-{}.txt", linked.name, linked.version);
-            let path = reviewed.join(&file);
-            if !path.is_file() {
-                missing.push(format!("{} {}", linked.name, linked.version));
-                continue;
-            }
+        // A reviewed text completes what a crate ships, so it is added in every case.
+        let file = format!("{}-{}.txt", linked.name, linked.version);
+        let path = reviewed.join(&file);
+        if path.is_file() {
             texts.push((file, path));
+        }
+        if texts.is_empty() {
+            missing.push(format!("{} {}", linked.name, linked.version));
+            continue;
         }
         let rule = "=".repeat(78);
         write!(
@@ -556,6 +589,12 @@ fn licence_document(crates: &[Linked], reviewed: &Path, triple: &str) -> Result<
         for (name, path) in texts {
             let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+            ensure!(
+                !text.trim().is_empty(),
+                "the licence text {name} of {} {} is empty",
+                linked.name,
+                linked.version
+            );
             write!(document, "\n--- {name} ---\n\n{}\n", text.trim_end())?;
         }
     }

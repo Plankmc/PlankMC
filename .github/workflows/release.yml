@@ -19,6 +19,9 @@ jobs:
       matrix:
         # Linux on the oldest system the public runners offer, so that the program asks for
         # as old a glibc as possible.
+        # GitHub has announced that the Ubuntu 22.04 image is deprecated from 17 September 2026
+        # and unsupported from 17 April 2027 (actions/runner-images issue 14254). Before that,
+        # the Linux build has to move to a container with an old glibc on a newer runner.
         os: [ubuntu-22.04, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
