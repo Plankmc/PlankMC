@@ -1,11 +1,12 @@
 //! The English translations Plank renders itself.
 //!
 //! The official server jar ships `assets/minecraft/lang/en_us.json`, the client's English
-//! translations. The server needs the subset that renders command feedback, argument and parse
-//! errors, permission errors, chat formats, disconnect and join/quit messages, game mode and
-//! difficulty names, and item and block names for the console and RCON (clients translate on
-//! their side). [`subset`] filters it by [`LANG_PREFIXES`]; the result is installed into
-//! `plank_data::lang` at startup.
+//! translations. The server needs the subset that renders what
+//! it writes to the console, the log and RCON: command feedback, argument and parse errors,
+//! permission errors, chat formats, disconnect, join/quit and death messages, and the names
+//! those messages carry, such as items, entities, effects, enchantments, attributes and
+//! advancements (clients translate on their side). [`subset`] filters it by
+//! [`LANG_PREFIXES`]; the result is installed into `plank_data::lang` at startup.
 
 use std::collections::BTreeMap;
 
@@ -22,28 +23,40 @@ pub const JAR_ENTRY: &str = "assets/minecraft/lang/en_us.json";
 pub const DEPRECATED_JAR_ENTRY: &str = "assets/minecraft/lang/deprecated.json";
 
 /// Key prefixes of the English translations Plank keeps: what command feedback, argument and
-/// parse errors, permission errors, chat formats, disconnect and join/quit messages, game mode
-/// and difficulty names need when they are rendered for the console or RCON. Item names
-/// (`item.minecraft.`, and `block.minecraft.` for block items) appear in `/give` feedback;
-/// `/clear` fails with `clear.failed.*`. `translation.test.` pins the formatter against the
-/// vanilla test strings.
+/// parse errors, permission errors, chat formats, disconnect, join/quit and death messages,
+/// game mode and difficulty names need when they are rendered for the console or RCON, and the
+/// names those messages take as arguments. Item names (`item.minecraft.`, `block.minecraft.`
+/// for block items, `filled_map.` for explorer maps) appear in `/give` feedback; `/clear`
+/// fails with `clear.failed.*`; `advancements.` holds the titles in announcements.
+/// `translation.test.` pins the formatter against the vanilla test strings.
 pub const LANG_PREFIXES: &[&str] = &[
     "advMode.",
+    "advancement.",
+    "advancements.",
     "argument.",
     "arguments.",
+    "attribute.name.",
     "block.minecraft.",
     "chat.",
     "clear.",
     "command.",
     "commands.",
+    "death.",
     "disconnect.",
-    "entity.minecraft.",
+    "effect.minecraft.",
+    "enchantment.level.",
+    "enchantment.minecraft.",
+    "entity.",
+    "filled_map.",
     "gameMode.",
     "item.minecraft.",
     "multiplayer.",
     "options.difficulty.",
     "parsing.",
+    "particle.",
     "permissions.",
+    "recipe.",
+    "slot.",
     "snbt.",
     "translation.test.",
 ];
@@ -170,5 +183,92 @@ mod tests {
             assert!(wanted(&format!("{prefix}key")), "{prefix}");
         }
         assert!(!wanted("gui.done"));
+    }
+
+    /// Key prefixes that Plank's code names and the table leaves out, with the reason.
+    const LEFT_OUT: &[(&str, &str)] = &[
+        ("build.", "shown above the player's hotbar only"),
+        (
+            "container.",
+            "window titles and notices for one client, and slot names",
+        ),
+        (
+            "event.minecraft.raid",
+            "the raid's boss bar, translated by the client",
+        ),
+        ("inventory.", "slot argument names, not translation keys"),
+        ("sign.", "sent to the player who clicked only"),
+        ("sleep.", "shown above the players' hotbars only"),
+        (
+            "structure_block.",
+            "sent to the player who used the block only",
+        ),
+    ];
+
+    /// The Rust sources under `dir` that are compiled into the server, without their tests.
+    fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "tests" {
+                    sources(&path, out);
+                }
+            } else if name.ends_with(".rs") && !name.starts_with("tests") {
+                let mut text = std::fs::read_to_string(&path).unwrap();
+                if let Some(tests) = text.find("#[cfg(test)]\nmod tests") {
+                    text.truncate(tests);
+                }
+                out.push(text);
+            }
+        }
+    }
+
+    /// The translation key, or the fixed start of one, that a string literal beginning `text`
+    /// names. `keys` are all translation keys.
+    fn named_key<'a>(text: &'a str, keys: &BTreeMap<&str, ()>) -> Option<&'a str> {
+        let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || "_./-{}:".contains(c)))?;
+        if !text[end..].starts_with('"') {
+            return None;
+        }
+        let literal = &text[..end];
+        let stem = literal.split('{').next().unwrap_or(literal);
+        let built = stem.len() < literal.len() || literal.ends_with('.');
+        let starts_a_key = || {
+            keys.range(stem..)
+                .next()
+                .is_some_and(|(key, ())| key.starts_with(stem))
+        };
+        (stem.contains('.') && (keys.contains_key(stem) || (built && starts_a_key())))
+            .then_some(stem)
+    }
+
+    #[test]
+    fn every_key_the_server_names_is_kept_or_left_out_for_a_reason() {
+        let full = crate::testing::assets().unwrap().translations().unwrap();
+        let keys: BTreeMap<&str, ()> = full.keys().map(|key| (key.as_str(), ())).collect();
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut texts = Vec::new();
+        for name in ["app", "data", "game", "items", "server", "types"] {
+            sources(&crates.join(format!("plank-{name}/src")), &mut texts);
+        }
+        let mut missing = std::collections::BTreeSet::new();
+        for text in &texts {
+            for (at, _) in text.match_indices('"') {
+                let Some(stem) = named_key(&text[at + 1..], &keys) else {
+                    continue;
+                };
+                let kept = LANG_PREFIXES
+                    .iter()
+                    .any(|prefix| stem.starts_with(prefix) || prefix.starts_with(stem));
+                if !kept && !LEFT_OUT.iter().any(|(prefix, _)| stem.starts_with(prefix)) {
+                    missing.insert(stem.to_owned());
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "neither kept nor left out: {missing:#?}"
+        );
     }
 }
