@@ -356,15 +356,7 @@ pub fn play_tag_with_other_kids(cx: &mut AiCx<'_, '_>, memories: &mut Memories) 
         .copied()
         .find(|&friend| interaction_target(cx, friend) == Some(me));
     if being_chased_by.is_some() {
-        for _ in 0..10 {
-            let pos = random_pos::land_pos(cx.mob, &*cx.nav, 20, 8);
-            if let Some(pos) = pos
-                && is_village(cx, containing(pos))
-            {
-                memories.set(MemoryId::WalkTarget, walk_to_point(pos, 0.6, 0));
-                break;
-            }
-        }
+        run_from_chaser(cx, memories);
         return true;
     }
     let chased = someone_being_chased(cx, &friends);
@@ -372,6 +364,17 @@ pub fn play_tag_with_other_kids(cx: &mut AiCx<'_, '_>, memories: &mut Memories) 
         chase_kid(cx, memories, kid);
     }
     true
+}
+
+/// A chased kid's escape: up to ten random land positions, walking to the first one that is
+/// in the village. With none there, the walk target stays unset.
+fn run_from_chaser(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let refuge = (0..10).find_map(|_| {
+        random_pos::land_pos(cx.mob, &*cx.nav, 20, 8).filter(|&pos| is_village(cx, containing(pos)))
+    });
+    if let Some(pos) = refuge {
+        memories.set(MemoryId::WalkTarget, walk_to_point(pos, 0.6, 0));
+    }
 }
 
 /// `SetClosestHomeAsWalkTarget.create(speed)`: walks to a reachable home when the villager
