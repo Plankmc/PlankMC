@@ -2591,7 +2591,7 @@ async fn bows_script(server: &TickServer) -> Result<Report> {
     // The draw curve: the power of a shot grows with the use ticks (the hold plus the settle);
     // a release at once draws nothing, a full draw is a critical arrow.
     let mut powers = Vec::new();
-    for ms in [0_u64, 100, 400, 1500] {
+    for ms in [0_u64, 100, 300, 1500] {
         let label = format!("draw {ms} ms");
         if ms == 0 {
             released_within_a_tick(&mut s, &label, -10.0).await?;
@@ -2850,7 +2850,8 @@ async fn crossbows_script(server: &TickServer) -> Result<Report> {
     use_main(&mut s, "Bravo shoots", "Bravo", -90.0, 0.0, None).await?;
     build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
 
-    // One player alone: all three sounds; a partial charge shoots nothing.
+    // One player alone: all three sounds; a partial charge shoots nothing. It is released after
+    // the middle sound (the 14th tick of the use) started the quiet wait again.
     use_main(
         &mut s,
         "Alpha charges alone",
@@ -2862,14 +2863,14 @@ async fn crossbows_script(server: &TickServer) -> Result<Report> {
     .await?;
     use_main(&mut s, "Alpha shoots again", "Alpha", -90.0, 0.0, None).await?;
     build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
-    use_main(&mut s, "partial charge", "Alpha", -90.0, 0.0, Some(300)).await?;
+    use_main(&mut s, "partial charge", "Alpha", -90.0, 0.0, Some(500)).await?;
     use_main(
         &mut s,
         "use after a partial charge",
         "Alpha",
         -90.0,
         0.0,
-        Some(300),
+        Some(500),
     )
     .await?;
 
