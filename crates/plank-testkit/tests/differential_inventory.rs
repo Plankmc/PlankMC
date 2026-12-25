@@ -1358,7 +1358,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     s.command_until(
         "execute if entity @e[type=minecraft:item,x=20.5,y=-60,z=20.5,distance=..8,\
          nbt={OnGround:1b}]",
-        |answer| answer.contains("count: 2"),
+        |answer| answer.contains("Count: 2"),
     )
     .await?;
     s.session("Alpha")?
