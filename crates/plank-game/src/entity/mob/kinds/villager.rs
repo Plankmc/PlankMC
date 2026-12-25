@@ -661,8 +661,13 @@ pub(crate) fn decay_gossip_and_sync(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `AbstractVillager.playCelebrateSound` and the villager's sounds: sleeping is silent (not
-/// modelled: no sleeping state yet), a trading villager sounds its trade.
+/// A sleeping villager's `getAmbientSound` is silent.
+pub fn mutes_ambient(mob: &Mob) -> bool {
+    state(mob).is_some() && mob.mob.sleeping_pos.is_some()
+}
+
+/// `AbstractVillager.playCelebrateSound` and the villager's sounds: a trading villager sounds
+/// its trade (a sleeping one is muted by [`mutes_ambient`]).
 pub fn sounds(mob: &Mob, type_id: i32) -> super::super::sounds::MobSoundSet {
     use super::super::sounds::{MobSoundSet, sound_id};
     let _ = type_id;
