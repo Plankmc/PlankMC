@@ -41,10 +41,8 @@
 //! # Gaps
 //!
 //! The panic check of the close-range follow is not modelled. A player holder's yaw is not in
-//! the level facts (0 until the leash tick asks the player port). The mobs with four
-//! attachment points differ from the official ones: see [`supports_quad_leash`] and
-//! `docs/known-differences.md`. Paper's leash events are `entity.leash` and
-//! `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
+//! the level facts (0 until the leash tick asks the player port). Paper's leash events are
+//! `entity.leash` and `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
 //! cancel, as Paper does).
 
 use std::collections::HashSet;
@@ -546,8 +544,9 @@ fn is_aggravated(mob: &entity::mob::Mob) -> bool {
         })
 }
 
-/// `supportQuadLeash`: the mobs with four leash attachment points (the horses, the llamas,
-/// the sniffer) and the boat.
+/// `supportQuadLeash`: whether `id` has four leash attachment points: the horses, the donkey,
+/// the mule, the camel and the camel husk (`AbstractHorse`), but not the llamas, which switch
+/// it off; the sniffer; and the boats and rafts.
 pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
     use crate::entity::vehicle::record::VehicleKind;
     use entity::mob::species::Species;
@@ -563,8 +562,8 @@ pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
                 | Species::Mule(_)
                 | Species::SkeletonHorse(_)
                 | Species::ZombieHorse(_)
-                | Species::Llama(_)
-                | Species::TraderLlama(_)
+                | Species::Camel(_)
+                | Species::CamelHusk(_)
                 | Species::Sniffer(_)
         ),
         _ => false,
@@ -1066,9 +1065,10 @@ fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
     {
         mob.mob.home = Some((block, 5));
     }
-    // M11d HG: `notifyLeashHolder` of a quad-leash holder (its leash-holder flag lasts five
-    // ticks).
+    // M11d HG: `notifyLeashHolder` of the happy ghast, which asks the leashed entity: one with
+    // four attachment points sets its leash-holder flag for five ticks.
     if holder.quad_holder
+        && supports_quad_leash(world.as_dyn(), id)
         && let crate::entity::EntityRef::Stored(holder_id) = holder.holder
         && let Some(entity) = world.context().entities.get_mut(holder_id)
         && let EntityKind::Mob(mob) = &mut entity.kind
