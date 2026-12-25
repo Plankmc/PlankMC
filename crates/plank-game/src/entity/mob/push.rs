@@ -225,8 +225,6 @@ fn vehicle_of(other: EntityRef, cx: &MobCtx<'_>) -> Option<i32> {
     }
 }
 
-/// `doPush(other)` = `other.push(mob)`: the mob moves away from `other` (when it is still
-/// pushable), and a stored `other` away from the mob.
 /// A player's team id, from the world's player facts.
 fn player_team(world: &dyn BlockWorld, id: i32) -> Option<u16> {
     world
@@ -236,6 +234,8 @@ fn player_team(world: &dyn BlockWorld, id: i32) -> Option<u16> {
         .and_then(|facts| facts.team)
 }
 
+/// `doPush(other)` = `other.push(mob)`: the mob moves away from `other` (when it is still
+/// pushable), and a stored `other` away from the mob.
 fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     let id = cx.id;
     let Some(pos) = cx.entity().map(|entity| entity.base.pos) else {

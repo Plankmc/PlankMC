@@ -855,25 +855,167 @@ fn set_biting(world: &mut dyn BlockWorld, id: i32, biting: bool, sync: &mut Java
     }
 }
 
-/// `catchingFish(blockPos)`: see the module documentation.
-#[allow(
-    clippy::too_many_lines,
-    reason = "vanilla's catchingFish, branch by branch"
-)]
-fn catching_fish(world: &mut dyn BlockWorld, id: i32, block_pos: BlockPos, sync: &mut JavaRandom) {
-    let radians = std::f32::consts::PI / 180.0;
-    let mut fishing_speed = 1;
+/// Degrees to radians, as a float.
+const RADIANS: f32 = std::f32::consts::PI / 180.0;
+
+/// The ticks one update takes off the waits: rain on the hook may add one, a roofed hook may
+/// lose one. Both rolls are drawn every time, the rain's first.
+fn fishing_speed(world: &mut dyn BlockWorld, block_pos: BlockPos) -> i32 {
     let above = BlockPos::new(block_pos.x, block_pos.y + 1, block_pos.z);
+    let mut speed = 1;
     if random(world).next_float() < 0.25
         && crate::world::weather::is_raining_at(world.as_dyn(), above)
     {
-        fishing_speed += 1;
+        speed += 1;
     }
     if random(world).next_float() < 0.5
         && crate::world::light::sky_light(world.as_dyn(), above) < crate::world::light::MAX_LIGHT
     {
-        fishing_speed -= 1;
+        speed -= 1;
     }
+    speed
+}
+
+/// One tick of a fish on the line: when its time is up it lets go and both waits start over.
+fn count_down_bite(world: &mut dyn BlockWorld, id: i32, nibble: i32, sync: &mut JavaRandom) {
+    let left = nibble - 1;
+    let lets_go = left <= 0;
+    if let Some(hook) = state_mut(world, id) {
+        hook.nibble = left;
+        if lets_go {
+            hook.time_until_lured = 0;
+            hook.time_until_hooked = 0;
+        }
+    }
+    if lets_go {
+        set_biting(world, id, false, sync);
+    }
+}
+
+/// The wake of a fish still `ticks_left` away from a hook at `pos`, heading `fish_angle`
+/// degrees: nothing unless it swims in water.
+fn show_wake(world: &mut dyn BlockWorld, pos: Vec3, fish_angle: f32, ticks_left: i32) {
+    let angle = fish_angle * RADIANS;
+    let angle_sin = mth::sin(f64::from(angle));
+    let angle_cos = mth::cos(f64::from(angle));
+    #[allow(clippy::cast_precision_loss, reason = "a tick count as a float")]
+    let distance = ticks_left as f32;
+    let at = [
+        pos.x + f64::from(angle_sin * distance * 0.1_f32),
+        f64::from(floor(pos.y)) + 1.0,
+        pos.z + f64::from(angle_cos * distance * 0.1_f32),
+    ];
+    let [x, y, z] = at;
+    if !is_water_block(world.as_dyn(), x, y - 1.0, z) {
+        return;
+    }
+    if random(world).next_float() < 0.15 {
+        let below = [x, y - f64::from(0.1_f32), z];
+        let drift = [angle_sin, 0.1, angle_cos];
+        particles(world, "minecraft:bubble", below, drift, 0.0, 1);
+    }
+    let across_x = angle_cos * 0.04_f32;
+    let along_z = angle_sin * 0.04_f32;
+    // One spray to each side of the fish's course.
+    for spray in [[across_x, 0.01, -along_z], [-across_x, 0.01, along_z]] {
+        particles(world, "minecraft:fishing", at, spray, 1.0, 0);
+    }
+}
+
+/// The fish takes the hook at `pos`, `width` wide: the splash, its particles, how long it
+/// will stay, and the dip.
+fn start_bite(world: &mut dyn BlockWorld, id: i32, pos: Vec3, width: f32, sync: &mut JavaRandom) {
+    let first = random(world).next_float();
+    let second = random(world).next_float();
+    play_sound(world, id, SPLASH_SOUND, 0.25, 1.0 + (first - second) * 0.4);
+    let surface = [pos.x, pos.y + 0.5, pos.z];
+    #[allow(clippy::cast_possible_truncation, reason = "truncated toward zero")]
+    let count = (1.0_f32 + width * 20.0_f32) as i32;
+    for particle in ["minecraft:bubble", "minecraft:fishing"] {
+        particles(world, particle, surface, [width, 0.0, width], 0.2, count);
+    }
+    let stay = random(world).next_int_in_range(20, 40);
+    if let Some(hook) = state_mut(world, id) {
+        hook.nibble = stay;
+    }
+    set_biting(world, id, true, sync);
+}
+
+/// The chance of a splash showing while `lured` ticks remain: it rises as the wait runs out.
+fn splash_chance(lured: i32) -> f32 {
+    let (limit, step) = if lured < 20 {
+        (20, 0.05_f32)
+    } else if lured < 40 {
+        (40, 0.02_f32)
+    } else if lured < 60 {
+        (60, 0.01_f32)
+    } else {
+        return 0.15;
+    };
+    #[allow(clippy::cast_precision_loss, reason = "a tick count as a float")]
+    let short = (limit - lured) as f32;
+    0.15_f32 + short * step
+}
+
+/// A splash at a random spot around `pos`, shown only when that spot is over water. The
+/// angle is drawn before the distance.
+fn tease_splash(world: &mut dyn BlockWorld, pos: Vec3) {
+    let angle = next_float_between(random(world), 0.0, 360.0) * RADIANS;
+    let distance = next_float_between(random(world), 25.0, 60.0);
+    let x = pos.x + f64::from(mth::sin(f64::from(angle)) * distance) * 0.1;
+    let y = f64::from(floor(pos.y)) + 1.0;
+    let z = pos.z + f64::from(mth::cos(f64::from(angle)) * distance) * 0.1;
+    if is_water_block(world.as_dyn(), x, y - 1.0, z) {
+        let count = 2 + random(world).next_int(2);
+        particles(
+            world,
+            "minecraft:splash",
+            [x, y, z],
+            [0.1, 0.0, 0.1],
+            0.0,
+            count,
+        );
+    }
+}
+
+/// The wait for a fish's interest, now down to `lured` ticks: maybe a splash, and at its end
+/// a fish sets out toward the hook.
+fn run_lure_wait(world: &mut dyn BlockWorld, id: i32, pos: Vec3, lured: i32) {
+    if let Some(hook) = state_mut(world, id) {
+        hook.time_until_lured = lured;
+    }
+    if random(world).next_float() < splash_chance(lured) {
+        tease_splash(world, pos);
+    }
+    if lured > 0 {
+        return;
+    }
+    let fish_angle = next_float_between(random(world), 0.0, 360.0);
+    let approach = random(world).next_int_in_range(MIN_LURE_TIME, MAX_LURE_TIME);
+    if let Some(hook) = state_mut(world, id) {
+        hook.fish_angle = fish_angle;
+        hook.time_until_hooked = approach;
+    }
+}
+
+/// A new wait, shortened by the rod's `lure_speed` (Paper's `resetTimeUntilLured`). A speed
+/// of the longest wait or more leaves one tick; a smaller one can use the wait up, and the
+/// next update then draws again.
+fn restart_lure_wait(world: &mut dyn BlockWorld, id: i32, lure_speed: i32) {
+    let wait = random(world).next_int_in_range(FISHING_MIN_WAIT_TIME, FISHING_MAX_WAIT_TIME);
+    let cut = if lure_speed >= FISHING_MAX_WAIT_TIME {
+        wait - 1
+    } else {
+        lure_speed
+    };
+    if let Some(hook) = state_mut(world, id) {
+        hook.time_until_lured = wait - cut;
+    }
+}
+
+/// `catchingFish(blockPos)`: see the module documentation.
+fn catching_fish(world: &mut dyn BlockWorld, id: i32, block_pos: BlockPos, sync: &mut JavaRandom) {
+    let speed = fishing_speed(world, block_pos);
     let Some(hook) = state(world.as_dyn(), id).copied() else {
         return;
     };
@@ -881,148 +1023,29 @@ fn catching_fish(world: &mut dyn BlockWorld, id: i32, block_pos: BlockPos, sync:
         return;
     };
     let (pos, width) = (entity.base.pos, entity.base.width);
+    // A biting fish comes first, then an approaching one, then the wait for one.
     if hook.nibble > 0 {
-        let nibble = hook.nibble - 1;
-        if let Some(hook) = state_mut(world, id) {
-            hook.nibble = nibble;
-            if nibble <= 0 {
-                hook.time_until_lured = 0;
-                hook.time_until_hooked = 0;
-            }
-        }
-        if nibble <= 0 {
-            set_biting(world, id, false, sync);
-        }
+        count_down_bite(world, id, hook.nibble, sync);
     } else if hook.time_until_hooked > 0 {
-        let hooked = hook.time_until_hooked - fishing_speed;
+        let left = hook.time_until_hooked - speed;
         if let Some(hook) = state_mut(world, id) {
-            hook.time_until_hooked = hooked;
+            hook.time_until_hooked = left;
         }
-        if hooked > 0 {
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        if left > 0 {
+            #[allow(clippy::cast_possible_truncation, reason = "narrowed to a float")]
             let turn = random(world).triangle(0.0, 9.188) as f32;
             let fish_angle = hook.fish_angle + turn;
             if let Some(hook) = state_mut(world, id) {
                 hook.fish_angle = fish_angle;
             }
-            let angle = fish_angle * radians;
-            let angle_sin = mth::sin(f64::from(angle));
-            let angle_cos = mth::cos(f64::from(angle));
-            #[allow(clippy::cast_precision_loss, reason = "vanilla's int times float")]
-            let reach = hooked as f32;
-            let fish_x = pos.x + f64::from(angle_sin * reach * 0.1_f32);
-            let fish_y = f64::from(floor(pos.y)) + 1.0;
-            let fish_z = pos.z + f64::from(angle_cos * reach * 0.1_f32);
-            if is_water_block(world.as_dyn(), fish_x, fish_y - 1.0, fish_z) {
-                if random(world).next_float() < 0.15 {
-                    particles(
-                        world,
-                        "minecraft:bubble",
-                        [fish_x, fish_y - f64::from(0.1_f32), fish_z],
-                        [angle_sin, 0.1, angle_cos],
-                        0.0,
-                        1,
-                    );
-                }
-                let x_movement = angle_sin * 0.04_f32;
-                let z_movement = angle_cos * 0.04_f32;
-                particles(
-                    world,
-                    "minecraft:fishing",
-                    [fish_x, fish_y, fish_z],
-                    [z_movement, 0.01, -x_movement],
-                    1.0,
-                    0,
-                );
-                particles(
-                    world,
-                    "minecraft:fishing",
-                    [fish_x, fish_y, fish_z],
-                    [-z_movement, 0.01, x_movement],
-                    1.0,
-                    0,
-                );
-            }
+            show_wake(world, pos, fish_angle, left);
         } else {
-            let first = random(world).next_float();
-            let second = random(world).next_float();
-            play_sound(world, id, SPLASH_SOUND, 0.25, 1.0 + (first - second) * 0.4);
-            let y = pos.y + 0.5;
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
-            let count = (1.0_f32 + width * 20.0_f32) as i32;
-            particles(
-                world,
-                "minecraft:bubble",
-                [pos.x, y, pos.z],
-                [width, 0.0, width],
-                0.2,
-                count,
-            );
-            particles(
-                world,
-                "minecraft:fishing",
-                [pos.x, y, pos.z],
-                [width, 0.0, width],
-                0.2,
-                count,
-            );
-            let nibble = random(world).next_int_in_range(20, 40);
-            if let Some(hook) = state_mut(world, id) {
-                hook.nibble = nibble;
-            }
-            set_biting(world, id, true, sync);
+            start_bite(world, id, pos, width, sync);
         }
     } else if hook.time_until_lured > 0 {
-        let lured = hook.time_until_lured - fishing_speed;
-        if let Some(hook) = state_mut(world, id) {
-            hook.time_until_lured = lured;
-        }
-        let mut tease = 0.15_f32;
-        #[allow(clippy::cast_precision_loss, reason = "vanilla's int times float")]
-        if lured < 20 {
-            tease += (20 - lured) as f32 * 0.05_f32;
-        } else if lured < 40 {
-            tease += (40 - lured) as f32 * 0.02_f32;
-        } else if lured < 60 {
-            tease += (60 - lured) as f32 * 0.01_f32;
-        }
-        if random(world).next_float() < tease {
-            let angle = next_float_between(random(world), 0.0, 360.0) * radians;
-            let dist = next_float_between(random(world), 25.0, 60.0);
-            let fish_x = pos.x + f64::from(mth::sin(f64::from(angle)) * dist) * 0.1;
-            let fish_y = f64::from(floor(pos.y)) + 1.0;
-            let fish_z = pos.z + f64::from(mth::cos(f64::from(angle)) * dist) * 0.1;
-            if is_water_block(world.as_dyn(), fish_x, fish_y - 1.0, fish_z) {
-                let count = 2 + random(world).next_int(2);
-                particles(
-                    world,
-                    "minecraft:splash",
-                    [fish_x, fish_y, fish_z],
-                    [0.1, 0.0, 0.1],
-                    0.0,
-                    count,
-                );
-            }
-        }
-        if lured <= 0 {
-            let fish_angle = next_float_between(random(world), 0.0, 360.0);
-            let hooked = random(world).next_int_in_range(MIN_LURE_TIME, MAX_LURE_TIME);
-            if let Some(hook) = state_mut(world, id) {
-                hook.fish_angle = fish_angle;
-                hook.time_until_hooked = hooked;
-            }
-        }
+        run_lure_wait(world, id, pos, hook.time_until_lured - speed);
     } else {
-        // Paper's `resetTimeUntilLured`.
-        let wait = random(world).next_int_in_range(FISHING_MIN_WAIT_TIME, FISHING_MAX_WAIT_TIME);
-        let reduction = if hook.lure_speed >= FISHING_MAX_WAIT_TIME {
-            wait - 1
-        } else {
-            hook.lure_speed
-        };
-        if let Some(hook) = state_mut(world, id) {
-            hook.time_until_lured = wait - reduction;
-        }
+        restart_lure_wait(world, id, hook.lure_speed);
     }
 }
 

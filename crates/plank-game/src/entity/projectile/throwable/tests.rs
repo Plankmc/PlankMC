@@ -1293,3 +1293,61 @@ fn ice_ball_break_sound_is_at_the_hit_location() {
         [hit.location().x, hit.location().y, hit.location().z]
     );
 }
+
+// =============================================================================================
+// Making room for a hatchling
+// =============================================================================================
+
+/// A hatchling first takes a place that fits its whole box (moved down by half its height),
+/// falls back to a flat box at its feet, and is refused when even that has no room.
+#[test]
+fn a_hatchling_takes_a_full_place_before_a_flat_one() {
+    let height = f64::from(0.9_f32);
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let fudge = |world: &MemoryWorld| {
+        let mut chick = crate::entity::mob::spawn::create(
+            &mut MemoryWorld::new(),
+            types::type_id("minecraft:chicken").unwrap(),
+            at,
+        );
+        chick.base.width = 0.4;
+        chick.base.height = 0.9;
+        let found = super::fudge_from_zero_size(world, &mut chick);
+        (found, chick.base.pos)
+    };
+
+    let open = MemoryWorld::new();
+    assert_eq!(
+        fudge(&open),
+        (true, Vec3::new(0.5, 64.0 - height / 2.0, 0.5))
+    );
+
+    let mut low = MemoryWorld::new();
+    let slab = default_state("minecraft:stone_slab").unwrap();
+    let top = crate::blocks::families::state::with(slab, "type", "top");
+    for x in -1..=1 {
+        for z in -1..=1 {
+            low.put(
+                BlockPos::new(x, 63, z),
+                default_state("minecraft:stone").unwrap(),
+            );
+            low.put(BlockPos::new(x, 64, z), top);
+        }
+    }
+    let (found, pos) = fudge(&low);
+    assert!(found);
+    assert!((64.0..64.000_01).contains(&pos.y), "{pos:?}");
+
+    let mut shut = MemoryWorld::new();
+    for x in -1..=1 {
+        for y in 62..=65 {
+            for z in -1..=1 {
+                shut.put(
+                    BlockPos::new(x, y, z),
+                    default_state("minecraft:stone").unwrap(),
+                );
+            }
+        }
+    }
+    assert_eq!(fudge(&shut), (false, at));
+}

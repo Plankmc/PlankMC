@@ -10,7 +10,7 @@
 //! spawnable bounds fails with `commands.teleport.invalidPosition`; relative coordinates and
 //! angles become relative `player_position` flags (the value sent is the offset from the
 //! target's own position or angle; the velocity of relative axes is kept); without a rotation
-//! the angles stay (relative 0); the angles are wrapped to Â±180. The player is placed at once
+//! the angles stay (relative 0); the angles are wrapped to ±180. The player is placed at once
 //! and the move awaits the client's confirmation like any teleport. `facing` then turns the
 //! player (`player_look_at`, from the source's anchor). Entity tracking and the locator bar see
 //! the new position.
@@ -18,7 +18,7 @@
 //! A non-player target (`Entity.teleportTo`, in the same level or across levels, then
 //! `performTeleport`'s tail) gets the absolute position and angles (a relative angle adds the
 //! wrapped offset to its
-//! own, the pitch is clamped to Â±90), keeps the lateral motion of relative axes only, loses
+//! own, the pitch is clamped to ±90), keeps the lateral motion of relative axes only, loses
 //! its vertical motion and stands on the ground; a frame, painting or leash knot moves to the
 //! block containing the destination (keeping its offset in its block) and a static record's
 //! stored keys follow (D41). Its viewers get `teleport_entity` at once (absolute, with the
@@ -451,7 +451,7 @@ fn perform_player(
     }
 }
 
-/// `Entity.setXRot`: the pitch modulo 360, clamped to Â±90 (a non-finite value is ignored).
+/// `Entity.setXRot`: the pitch modulo 360, clamped to ±90 (a non-finite value is ignored).
 fn clamp_pitch(pitch: f32, old: f32) -> f32 {
     if pitch.is_finite() {
         (pitch % 360.0).clamp(-90.0, 90.0)

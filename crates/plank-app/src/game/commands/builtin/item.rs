@@ -2060,6 +2060,29 @@ mod tests {
         assert_eq!(data.inventory[4], stack("minecraft:crossbow", 1));
     }
 
+    /// A llama's pack is made anew only when the chest flag changes; anything that is not a
+    /// chest is refused.
+    #[test]
+    fn a_llama_pack_is_rebuilt_only_when_the_chest_changes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let mut data = LlamaData {
+            strength: 3,
+            ..LlamaData::default()
+        };
+        assert!(set_llama_chest(&mut data, &stack("minecraft:chest", 1)));
+        assert!(data.chested);
+        let held = stack("minecraft:stick", 2);
+        data.horse
+            .inventory
+            .set(1, plank_items::ItemSlot::from_stack(held.clone()));
+        assert!(set_llama_chest(&mut data, &stack("minecraft:chest", 3)));
+        assert!(!set_llama_chest(&mut data, &stack("minecraft:stone", 1)));
+        assert_eq!(data.horse.inventory.get(1).stack(), Some(&held));
+        assert!(set_llama_chest(&mut data, &ItemStack::EMPTY));
+        assert!(!data.chested);
+        assert_eq!(data.horse.inventory.get(1).stack(), None);
+    }
+
     #[test]
     fn horse_family_slots() {
         let mut server = server();

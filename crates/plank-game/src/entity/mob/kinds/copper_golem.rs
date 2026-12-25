@@ -620,37 +620,42 @@ pub fn update_weathering(cx: &mut MobCtx<'_>) {
     let Some(golem) = data(cx) else {
         return;
     };
-    if golem.next_weather_age == IGNORE_WEATHERING_TICK {
-        return;
+    match golem.next_weather_age {
+        IGNORE_WEATHERING_TICK => {}
+        UNSET_WEATHERING_TICK => {
+            let due = cx.game_time() + draw_weathering_delay(cx);
+            set_next_weather_age(cx, due);
+        }
+        // The last stage has no aging left, only the statue check, whatever the time.
+        _ if golem.weather_state == WeatherState::Oxidized => {
+            if can_turn_to_statue(cx) {
+                turn_to_statue(cx);
+            }
+        }
+        due if cx.game_time() >= due => age_one_stage(cx, golem.weather_state, due),
+        _ => {}
     }
-    let game_time = cx.game_time();
-    if golem.next_weather_age == UNSET_WEATHERING_TICK {
-        let draw = i64::from(
-            cx.l()
-                .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
-        );
-        set_next_weather_age(cx, game_time + draw);
-        return;
-    }
-    let oxidized = golem.weather_state == WeatherState::Oxidized;
-    if game_time >= golem.next_weather_age && !oxidized {
-        let new_state = golem.weather_state.next();
-        let new_oxidized = new_state == WeatherState::Oxidized;
-        set_weather_state(cx, new_state);
-        let next = if new_oxidized {
-            0
-        } else {
-            let draw = i64::from(
-                cx.l()
-                    .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
-            );
-            golem.next_weather_age + draw
-        };
-        set_next_weather_age(cx, next);
-    }
-    if oxidized && can_turn_to_statue(cx) {
-        turn_to_statue(cx);
-    }
+}
+
+/// The ticks until the next stage, one level-random draw.
+fn draw_weathering_delay(cx: &mut MobCtx<'_>) -> i64 {
+    i64::from(
+        cx.l()
+            .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
+    )
+}
+
+/// Oxidizes one stage past `from`. The next time counts from the one that was due, not from
+/// now; reaching the last stage sets zero and draws nothing.
+fn age_one_stage(cx: &mut MobCtx<'_>, from: WeatherState, due: i64) {
+    let reached = from.next();
+    set_weather_state(cx, reached);
+    let next = if reached == WeatherState::Oxidized {
+        0
+    } else {
+        due + draw_weathering_delay(cx)
+    };
+    set_next_weather_age(cx, next);
 }
 
 /// `canTurnToStatue`: air at the golem's block and `L.nextFloat() <= 0.0058`.

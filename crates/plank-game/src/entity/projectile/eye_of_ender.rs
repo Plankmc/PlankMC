@@ -63,19 +63,23 @@ impl EyeOfEnderState {
     /// farther, a waypoint 12 blocks toward it and 8 above the eye. Resets `life` and
     /// draws the survive roll from `random` (the entity random).
     pub fn signal_to(&mut self, position: Vec3, target: Vec3, random: &mut JavaRandom) {
-        let delta = Vec3::new(target.x - position.x, 0.0, target.z - position.z);
-        let distance = horizontal_distance(delta);
-        self.target = Some(if distance > 12.0 {
-            Vec3::new(
-                position.x + delta.x / distance * 12.0,
-                position.y + 8.0,
-                position.z + delta.z / distance * 12.0,
-            )
-        } else {
-            target
-        });
+        self.target = Some(heading_point(position, target));
         self.life = 0;
         self.survive_after_death = random.next_int(5) > 0;
+    }
+}
+
+/// The point an eye at `position` flies to for `target`: a target more than 12 blocks away
+/// on the ground plane is replaced by a point 12 blocks along the way and 8 above the eye.
+fn heading_point(position: Vec3, target: Vec3) -> Vec3 {
+    let (east, south) = (target.x - position.x, target.z - position.z);
+    let flat = horizontal_distance(Vec3::new(east, 0.0, south));
+    if flat > 12.0 {
+        let x = position.x + east / flat * 12.0;
+        let z = position.z + south / flat * 12.0;
+        Vec3::new(x, position.y + 8.0, z)
+    } else {
+        target
     }
 }
 

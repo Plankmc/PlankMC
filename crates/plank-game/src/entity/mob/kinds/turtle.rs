@@ -206,12 +206,7 @@ impl d1::Hooks for Hooks {
 /// `Turtle.aiStep`: every fifth tick of laying on sand, the sand's break particles and an
 /// entity action.
 fn throw_up_sand(cx: &mut MobCtx<'_>) {
-    let digging = matches!(
-        &cx.mob().species,
-        super::super::species::Species::Turtle(turtle)
-            if turtle.laying_egg && turtle.lay_egg_counter >= 1 && turtle.lay_egg_counter % 5 == 0
-    );
-    if !digging || !cx.is_alive() {
+    if !on_digging_beat(cx) || !cx.is_alive() {
         return;
     }
     let pos = cx.base().block_pos();
@@ -222,6 +217,14 @@ fn throw_up_sand(cx: &mut MobCtx<'_>) {
     let silent = cx.base().silent;
     crate::world::destroy_particles_event(&mut *cx.world, silent, pos, sand);
     cx.game_event(GameEvent::ENTITY_ACTION);
+}
+
+/// Whether this tick is one of the laying turtle's digging beats, every fifth count.
+fn on_digging_beat(cx: &mut MobCtx<'_>) -> bool {
+    let super::super::species::Species::Turtle(turtle) = &cx.mob().species else {
+        return false;
+    };
+    turtle.laying_egg && turtle.lay_egg_counter >= 1 && turtle.lay_egg_counter % 5 == 0
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
