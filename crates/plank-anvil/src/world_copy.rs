@@ -585,6 +585,10 @@ fn sync_dirs(temps: &[(PathBuf, PathBuf)]) -> Result<(), WorldCopyError> {
 }
 
 /// Flushes a folder's entries to disk. A folder cannot be opened for syncing on Windows.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only the Unix part can fail")
+)]
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -599,6 +603,10 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// The free bytes available to the current user under `path`; `None` on platforms where the
 /// check is not implemented (the copy then reports a full disk from its write error).
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only the Unix part can fail")
+)]
 fn available_space(path: &Path) -> io::Result<Option<u64>> {
     #[cfg(unix)]
     {

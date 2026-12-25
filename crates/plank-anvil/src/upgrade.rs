@@ -1310,6 +1310,10 @@ fn write_gzip(path: &Path, root: &Compound) -> Result<(), UpgradeError> {
     })
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only the Unix part can fail")
+)]
 fn sync_dir(path: &Path) -> Result<(), UpgradeError> {
     #[cfg(unix)]
     {

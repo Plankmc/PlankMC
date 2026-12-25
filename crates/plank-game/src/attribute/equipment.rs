@@ -243,8 +243,8 @@ mod tests {
 
     #[test]
     fn enchantment_attributes_per_slot() {
-        // The enchantments' `attributes` effects come from the enchantment evaluator (EN, W1);
-        // until it lands, an enchanted stack gives only its own modifiers.
+        // The enchantments' `attributes` effects come from the enchantment evaluator and are
+        // added after the stack's own modifiers.
         let sword = item("minecraft:diamond_sword");
         let from_enchantments =
             crate::enchant::attribute_modifiers(&sword, EquipmentSlot::Mainhand);

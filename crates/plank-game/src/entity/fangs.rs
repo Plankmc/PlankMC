@@ -9,8 +9,7 @@
 //! with an owner runs the victim's post-attack enchantment effects (Thorns).
 //!
 //! Saved keys (`addAdditionalSaveData`): `Warmup` (an int), then `Owner` (a UUID, omitted
-//! without an owner). Until IS turns [`SIMULATED`] on, a stored fangs entity stays an opaque
-//! record.
+//! without an owner).
 
 use plank_nbt::Compound;
 
