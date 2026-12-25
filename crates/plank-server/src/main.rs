@@ -52,9 +52,9 @@ struct Args {
     /// the console asks, and a non-interactive start acts as `no`.
     #[arg(long, value_name = "yes|no")]
     world_copy: Option<WorldCopyFlag>,
-    /// Accept (`true`) or refuse (`false`) the Minecraft EULA (https://aka.ms/MinecraftEULA)
-    /// for this start; `true` is written to `eula.txt`. Overrides the environment variable
-    /// `EULA`; without either, an interactive console asks.
+    /// Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is
+    /// written to `eula.txt`. Overrides the environment variable `EULA`; without either, an
+    /// interactive console asks.
     #[arg(long, value_name = "true|false", value_parser = parse_eula)]
     eula: Option<bool>,
     /// Accepted for compatibility with Paper start scripts; Plank never opens a GUI.
