@@ -50,6 +50,8 @@ const DIMENSIONS: [&str; 3] = [
 ];
 const QUIET: Duration = Duration::from_millis(1200);
 const MAX: Duration = Duration::from_secs(20);
+/// The longest wait for the `respawn` packet after a death.
+const RESPAWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -307,7 +309,19 @@ async fn play(
         let mark = session.mark();
         let reply = rcon.command(&format!("kill {name}")).unwrap();
         rows.push(("death kill".to_owned(), reply.trim().to_owned()));
-        // The client asks to respawn as soon as it is told it died.
+        // The client asks to respawn as soon as it is told it died; the server answers once the
+        // chunks of the spawn are ready.
+        let back = session
+            .pump_until(RESPAWN, &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.name().trim_start_matches("minecraft:") == "respawn")
+            })
+            .await
+            .unwrap();
+        assert!(back, "no respawn packet for {name} within {RESPAWN:?}");
         settle(&mut session).await;
         let death = seen(&session, mark);
         assert!(
@@ -412,7 +426,8 @@ fn run(
                 ))
             });
             std::thread::sleep(Duration::from_secs(1));
-            let _ = rcon.command("save-all");
+            let saved = rcon.command("save-all").unwrap();
+            assert!(saved.contains("Saved the game"), "save-all: {saved:?}");
             std::thread::sleep(Duration::from_secs(2));
             let stopped = plank.shutdown();
             copy_tree(stopped.path(), &dest).unwrap();
