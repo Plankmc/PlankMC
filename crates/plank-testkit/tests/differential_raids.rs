@@ -338,24 +338,46 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
         "summon minecraft:vindicator 42.5 -60 0.5 {Tags:[\"m\",\"probe\"],PersistenceRequired:1b,CanJoinRaid:1b}",
     ])
     .await?;
-    let record = lab.s.run_ticks("towards the door", 400).await?.clone();
+    // In stretches until it is through, not one fixed length: it walks on to the bed, so a
+    // late look finds it gone again.
     let door = BlockPos::new(40, -60, 0);
-    let openings = lab
-        .s
-        .changes(&record, ALPHA)
-        .iter()
-        .filter(|(pos, state)| *pos == door && state.contains("open=true"))
-        .count();
+    let mut openings = 0;
+    let mut through = false;
+    for stretch in 0..30 {
+        let record = lab
+            .s
+            .run_ticks(&format!("towards the door {stretch}"), 20)
+            .await?
+            .clone();
+        openings += lab
+            .s
+            .changes(&record, ALPHA)
+            .iter()
+            .filter(|(pos, state)| *pos == door && state.contains("open=true"))
+            .count();
+        let x = entity_data(lab, "probe", "Pos[0]").await?;
+        let x: f64 = x
+            .trim_end_matches('d')
+            .parse()
+            .with_context(|| format!("the vindicator's x: {x:?}"))?;
+        // West of the door block, with its whole width.
+        if x < 39.0 {
+            through = true;
+            break;
+        }
+    }
     lab.out.push(format!("{NOTE}door openings: {openings}"));
     let raid = entity_data(lab, "probe", "RaidId").await?;
     anyhow::ensure!(raid != "none", "the vindicator never joined the raid");
     anyhow::ensure!(openings > 0, "the vindicator never opened the door");
+    anyhow::ensure!(
+        through,
+        "towards the door: the vindicator was not beyond the door within 600 ticks"
+    );
     lab.out.push(format!("vindicator's raid: {raid}"));
+    lab.out
+        .push(format!("vindicator beyond the door: {through}"));
     for (what, command) in [
-        (
-            "vindicator beyond the door",
-            "execute if entity @e[tag=probe,x=30,y=-61,z=-4,dx=8,dy=5,dz=8]",
-        ),
         (
             "door open after the run",
             "execute if block 40 -60 0 minecraft:oak_door[open=true]",
