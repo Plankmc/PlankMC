@@ -16,8 +16,7 @@
 //! book each) and decorated pots (one slot). Ender chests hold no container.
 //! Lecterns and shelves count as no container; container
 //! entities (a chest or hopper minecart, M11d MH) are found when the position holds no block
-//! container (`getContainerAt` searches the entities), but a chest boat is not modelled yet
-//! (a known difference).
+//! container (`getContainerAt` searches the entities), chest boats among them.
 //!
 //! # The insertion
 //!
