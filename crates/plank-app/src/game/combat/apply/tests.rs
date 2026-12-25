@@ -1501,7 +1501,8 @@ fn server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows() {
     assert_eq!(grounded, [10, 14]);
 }
 
-/// The Victim, fallen onto the floor without claiming the ground, then ten server ticks: the jump the first move started is over.
+/// The Victim, fallen onto the floor without claiming the ground, then ten server ticks: the
+/// jump the first move started is over.
 fn a_victim_the_server_has_grounded(weapon: &str) -> Arena {
     let mut arena = Arena::new(Some(stack(weapon)), false);
     rest(&mut arena, VICTIM, (2.5, -60.0, 0.5), 90.0);
