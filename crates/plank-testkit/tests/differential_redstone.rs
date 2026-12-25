@@ -309,9 +309,13 @@ async fn build(s: &mut TickScript<'_>, commands: &[String]) -> Result<()> {
 /// Alpha uses its main hand on `face` of `pos`, recorded as an action.
 async fn use_on(s: &mut TickScript<'_>, label: &str, pos: BlockPos, face: u8) -> Result<()> {
     let marks = s.begin();
-    s.session("Alpha")?
+    let session = s.session("Alpha")?;
+    let mark = session.mark();
+    let sequence = session
         .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
         .await?;
+    // A quiet connection says nothing of a use the server has not read yet.
+    s.acked("Alpha", mark, sequence).await?;
     s.end(label, &marks).await?;
     Ok(())
 }
@@ -320,8 +324,10 @@ async fn use_on(s: &mut TickScript<'_>, label: &str, pos: BlockPos, face: u8) ->
 async fn attack(s: &mut TickScript<'_>, label: &str, pos: BlockPos) -> Result<()> {
     let marks = s.begin();
     let session = s.session("Alpha")?;
-    session.start_dig(pos, direction::UP).await?;
+    let mark = session.mark();
+    let sequence = session.start_dig(pos, direction::UP).await?;
     session.abort(pos, direction::UP).await?;
+    s.acked("Alpha", mark, sequence).await?;
     s.end(label, &marks).await?;
     Ok(())
 }

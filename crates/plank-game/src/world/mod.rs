@@ -1020,6 +1020,17 @@ pub trait BlockWorld {
     fn is_loaded(&self, pos: BlockPos) -> bool;
     /// The state at `pos`: air in unloaded chunks and outside the build height.
     fn state(&self, pos: BlockPos) -> u16;
+    /// The highest block of column `(x, z)` in the world surface, ocean floor and motion
+    /// blocking heightmaps, one below the lowest block where none matches; `None` when the
+    /// world keeps no current heightmaps for it (the caller reads the blocks).
+    fn column_tops(&self, _x: i32, _z: i32) -> Option<[i32; 3]> {
+        None
+    }
+    /// Whether stored entities of the chunk of `pos` still wait to join the entity store, so
+    /// that a search for entities would miss them.
+    fn entities_pending(&self, _pos: BlockPos) -> bool {
+        false
+    }
     /// Writes a state into a loaded chunk like [`plank_world::Chunk::set_block_state`].
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite>;
     /// The block entity at `pos`.

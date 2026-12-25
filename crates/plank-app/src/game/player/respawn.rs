@@ -10,7 +10,7 @@
 //!    respawn configuration names, when it is loaded, [`find_respawn`] (a bed's stand-up
 //!    position where beds set the spawn, a forced point, an anchor's charge where anchors
 //!    work); otherwise the world spawn's level (the overworld) at the world spawn — with
-//!    the `respawn_radius` fuzz ([`world_spawn_position`], its radius cut to the world
+//!    the `respawn_radius` fuzz ([`plank_game::living::respawn::SpawnSearch`], its radius cut to the world
 //!    border) unless the default game mode skips the walk (adventure: the height fix-up;
 //!    spectator since 26.4: the spawn block's bottom centre) — and the world spawn's
 //!    angles. A
@@ -50,12 +50,10 @@ use crate::game::levels::holding_player;
 use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
 use plank_game::living::respawn::{
-    RespawnConfig, RespawnTarget, find_respawn_with, fixup_spawn_height, spawn_radius_for_border,
-    world_spawn_position,
+    RespawnConfig, RespawnTarget, find_respawn_with, fixup_spawn_height,
 };
 use plank_game::living::restore;
 use plank_game::living::tick::HealthSync;
-use plank_game::loot::random::RandomSource;
 use plank_game::world::events::SoundSource;
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
@@ -76,7 +74,7 @@ use super::super::inventory::equipment::forget_worn;
 use super::super::world::World;
 use super::dimension::QueuedLevelWork;
 use super::living::max_health_snapshot;
-use super::respawn_hold::RespawnReadiness;
+use super::respawn_hold::{HeldWalk, RespawnReadiness};
 use super::{Player, chunk_of, id};
 use crate::ServerSettings;
 
@@ -139,7 +137,7 @@ impl ServerState {
         }
         // M12 SP: vanilla loads the chunks the respawn position reads before it answers
         // (`managedBlock` on the spawn finder); Plank holds the respawn until they are loaded.
-        let RespawnReadiness::Go(first) = self.respawn_chunks_ready(connection) else {
+        let RespawnReadiness::Go(walk) = self.respawn_chunks_ready(connection) else {
             return;
         };
         if won && let Some(player) = self.players.get_mut(&connection) {
@@ -158,10 +156,8 @@ impl ServerState {
                 state.remove_dead_body(connection, false);
             }
         });
-        let rules = self.world.level_state.rules();
-        let immediate = rules.get_bool("immediate_respawn");
-        let radius = rules.get_int("respawn_radius").unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius, !won, first);
+        let immediate = self.world.level_state.rules().get_bool("immediate_respawn");
+        let destination = self.respawn_destination(connection, !won, walk);
         if destination.level != old_level {
             self.in_level(old_level, true, |state| state.leave_level(connection));
             if let Some(player) = self.players.get_mut(&connection) {
@@ -276,97 +272,6 @@ impl ServerState {
         self.sync_experience(connection);
     }
 
-    /// The first position of a player without a stored one when the walk has a single column
-    /// (`respawn_radius` 0, once its chunk is loaded): the column's surface when a player
-    /// fits there, else the height fix-up from the spawn block. A spawn block inside terrain
-    /// or in the air thus does not place the player there.
-    pub(in crate::game) fn stand_new_player_on_surface(
-        &mut self,
-        spawn: &mut super::super::player_data::PlayerSpawn,
-    ) {
-        if !spawn.search_spawn || self.spawn_walk() != SpawnWalk::Walk {
-            return;
-        }
-        let suggestion = self.world.level_state.spawn().pos;
-        let raw_radius = self
-            .world
-            .level_state
-            .rules()
-            .get_int("respawn_radius")
-            .unwrap_or(10);
-        let found = self.in_level(spawn.level, true, |state| {
-            let border = state.world.border();
-            let radius = spawn_radius_for_border(
-                raw_radius,
-                border.distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
-            );
-            let world = state.level_blocks();
-            (radius == 0).then(|| world_spawn_position(&world, suggestion, 0, |_| 0))
-        });
-        if let Some(Some(pos)) = found {
-            spawn.pos = pos;
-        }
-    }
-
-    /// `PrepareSpawnTask`'s first position for a player without a stored one
-    /// (`PlayerSpawnFinder.findSpawn` with Paper's MC-302446 change): the first candidate of
-    /// the coprime walk over the `(2r + 1)²` columns around the world spawn (`r` is
-    /// `respawn_radius`, at most the distance to the border and at least 1 next to it), from
-    /// a fresh random start, standing on its surface when a player fits there.
-    ///
-    /// Plank runs the search only in a debug level, whose blocks are fixed whatever is stored
-    /// or loaded, so the first candidate always lands on the barrier floor or the grid above
-    /// it. Elsewhere vanilla loads the candidate chunks before the player joins; Plank does
-    /// not delay joins for chunk loads yet, so the player stays at the spawn block's bottom
-    /// centre (a known difference). A default game mode that skips the walk (adventure in
-    /// both versions, spectator since 26.4) stays there too.
-    pub(in crate::game) fn search_new_player_spawn(
-        &mut self,
-        spawn: &mut super::super::player_data::PlayerSpawn,
-    ) {
-        let Some(world) = self.level_world(spawn.level) else {
-            return;
-        };
-        let Some(blocks) = world.debug_blocks() else {
-            return;
-        };
-        if self.spawn_walk() != SpawnWalk::Walk {
-            return;
-        }
-        let (min_y, height) = (world.dimension().min_y, world.dimension().height);
-        let border = world.border();
-        let suggestion = self.world.level_state.spawn().pos;
-        let raw_radius = self
-            .world
-            .level_state
-            .rules()
-            .get_int("respawn_radius")
-            .unwrap_or(10);
-        // The radius cut to the floored distance to the world border.
-        let radius = spawn_radius_for_border(
-            raw_radius,
-            border.distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
-        );
-        let side = i64::from(radius) * 2 + 1;
-        let area = i32::try_from(side * side).unwrap_or(i32::MAX);
-        let offset = self.block_changes.context.random.next_int_bounded(area);
-        let side = i32::try_from(side).unwrap_or(i32::MAX);
-        let column_x = suggestion.x + offset % side - radius;
-        let column_z = suggestion.z + offset / side - radius;
-        let mut column = plank_game::world::memory::MemoryWorld::new();
-        for y in min_y..min_y + height {
-            let state = blocks(column_x, y, column_z);
-            if state != 0 {
-                column.put(BlockPos::new(column_x, y, column_z), state);
-            }
-        }
-        if let Some(feet) =
-            plank_game::living::respawn::spawn_candidate(&column, column_x, column_z)
-        {
-            spawn.pos = feet;
-        }
-    }
-
     /// The op level of the player on `connection`.
     fn op_level_of(&self, connection: ConnectionId) -> u8 {
         self.players
@@ -390,15 +295,13 @@ impl ServerState {
     }
 
     /// The respawn level and position of `connection`'s player (consuming an anchor charge):
-    /// see the module documentation. Runs while no player is parked. `first` is the world
-    /// spawn walk's start when the respawn waited for its chunks (`respawn_hold`); otherwise
-    /// a fresh one is drawn.
+    /// see the module documentation. Runs while no player is parked. `walk` is the world
+    /// spawn walk `respawn_hold` ran to its answer; without one, one is run here.
     fn respawn_destination(
         &mut self,
         connection: ConnectionId,
-        radius: i32,
         use_charge: bool,
-        first: Option<i32>,
+        walk: Option<HeldWalk>,
     ) -> Destination {
         let data = self
             .players
@@ -436,8 +339,8 @@ impl ServerState {
             missing = true;
         }
         // `MinecraftServer.findRespawnDimension`: the world spawn's level.
-        let level = self.spawn_level();
-        let spawn = self.world.level_state.spawn();
+        let level = walk.map_or_else(|| self.spawn_level(), |walk| walk.level);
+        let spawn = walk.map_or_else(|| self.world.level_state.spawn(), |walk| walk.spawn);
         let bottom_centre = Vec3::new(
             f64::from(spawn.pos.x) + 0.5,
             f64::from(spawn.pos.y),
@@ -455,22 +358,9 @@ impl ServerState {
                 .unwrap_or(bottom_centre),
             SpawnWalk::Walk => self
                 .in_level(level, true, |state| {
-                    // The radius cut to the floored distance to the world border.
-                    let radius = spawn_radius_for_border(
-                        radius,
-                        state
-                            .world
-                            .border()
-                            .distance_to_border(f64::from(spawn.pos.x), f64::from(spawn.pos.z)),
-                    );
-                    let side = radius.max(0).saturating_mul(2).saturating_add(1);
-                    let count = side.saturating_mul(side).max(1);
-                    // `RandomSource.create()`: a fresh, unseeded start.
-                    let first = first.unwrap_or_else(|| {
-                        state.block_changes.context.random.next_int_bounded(count)
-                    });
-                    let world = state.level_blocks();
-                    world_spawn_position(&world, spawn.pos, radius, |_| first)
+                    let search =
+                        walk.map_or_else(|| state.new_spawn_search(spawn.pos), |walk| walk.search);
+                    search.position(&state.level_blocks())
                 })
                 .unwrap_or(bottom_centre),
         };
@@ -488,20 +378,14 @@ impl ServerState {
     /// Q2: leaving the end through its portal): the respawn point without consuming an anchor
     /// charge, or the world spawn with the missing-block flag when the point is gone.
     ///
-    /// `first` is the walk's start from the journey's wait ([`ServerState::respawn_reads_ready`]),
-    /// which must have answered `Go`.
+    /// `walk` is the journey's walk from [`ServerState::respawn_reads_ready`], which must have
+    /// answered `Go`.
     pub(in crate::game) fn portal_respawn_transition(
         &mut self,
         connection: ConnectionId,
-        first: Option<i32>,
+        walk: Option<HeldWalk>,
     ) -> super::LevelTransition {
-        let radius = self
-            .world
-            .level_state
-            .rules()
-            .get_int("respawn_radius")
-            .unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius, false, first);
+        let destination = self.respawn_destination(connection, false, walk);
         let mut transition = super::LevelTransition::new(
             destination.level,
             destination.pos,

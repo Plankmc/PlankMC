@@ -37,6 +37,7 @@ mod end;
 mod end_exit;
 /// The shared game event helpers: the player post and the capture.
 mod entity_view;
+mod first_spawn;
 mod game_events_helpers;
 /// Game events posted for interactions, containers and leashes.
 mod game_events_interact;
