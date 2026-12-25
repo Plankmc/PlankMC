@@ -48,7 +48,7 @@ struct Case {
 const AWAY: Case = Case {
     alpha: [0.5, 0.5],
     creeper: [0.5, 3.0],
-    path: &[[0.5, -12.0]],
+    path: &[[0.5, -8.5]],
     step: 0.35,
     hit: Some((2, false)),
     wall: false,
@@ -242,6 +242,18 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
         let records = lab.s.records().len();
         lab.s.step("run").await?;
         dir = direction(lab, records, &victim, dir);
+        // The melee goal's start and stop show as the mob's aggressive flag (data index 15):
+        // noted beside the game ticks since the creeper was summoned.
+        let prefix = format!("entity_data {victim} ");
+        let flags: Vec<String> = (records..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            .filter(|l| l.starts_with(&prefix) && l.contains("15="))
+            .collect();
+        if !flags.is_empty() {
+            let step = waited + tick;
+            lab.out
+                .push(format!("{NOTE}t{tick:02} step {step} {flags:?}"));
+        }
         let row = format!("t{tick:02} alpha ({:.3}, {:.3})", alpha[0], alpha[2]);
         let Some(pos) = get(lab, creeper, "Pos").await? else {
             exploded = Some(tick);
@@ -278,7 +290,7 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
     }
     lab.out.push(format!("exploded: {exploded:?}"));
     lab.out.push(format!(
-        "{NOTE}{waited} ticks to the target, exploded: {exploded:?}"
+        "{NOTE}creeper {attempt}, {waited} ticks to the target, exploded: {exploded:?}"
     ));
     anyhow::ensure!(
         lab.s.kind() != Kind::Paper || exploded.is_some() == case.explodes,
