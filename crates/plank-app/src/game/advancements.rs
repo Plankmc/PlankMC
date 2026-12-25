@@ -3293,7 +3293,7 @@ mod tests {
     fn fires_item_durability_changed() {
         let (mut fx, conn) = adv_fixture();
         // The advancement's player condition: riding a strider.
-        let strider = summon_near(&mut fx.state, conn, "minecraft:strider");
+        let strider = summon_bare_strider(&mut fx.state, conn);
         let player = fx.state.players[&conn].entity_id();
         {
             let (mut world, mut players) = fx.state.entity_phase_parts();
@@ -3314,11 +3314,25 @@ mod tests {
         assert!(adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
     }
 
+    /// A strider without its spawn draws, which may put a rider on it and leave the player
+    /// no seat.
+    fn summon_bare_strider(state: &mut ServerState, conn: ConnectionId) -> i32 {
+        let at = state.players[&conn].pos();
+        let bare = plank_nbt::Compound::new();
+        state
+            .summon_entity(
+                "minecraft:strider",
+                Vec3::new(at.x + 1.5, at.y, at.z),
+                Some(&bare),
+            )
+            .unwrap()
+    }
+
     /// Seats the player on a saddled strider holding `stick`, and uses the stick.
     fn boost_a_strider(state: &mut ServerState, conn: ConnectionId, stick: ItemStack) -> i32 {
         use plank_items::components::equippable::EquipmentSlot;
 
-        let strider = summon_near(state, conn, "minecraft:strider");
+        let strider = summon_bare_strider(state, conn);
         let player = state.players[&conn].entity_id();
         assert!(
             state
@@ -4271,7 +4285,7 @@ mod tests {
     fn fires_ride_entity_in_lava() {
         let (mut fx, conn) = adv_fixture();
         let start = fx.state.players[&conn].pos();
-        let strider = summon_near(&mut fx.state, conn, "minecraft:strider");
+        let strider = summon_bare_strider(&mut fx.state, conn);
         let strider_pos = fx
             .state
             .block_changes
