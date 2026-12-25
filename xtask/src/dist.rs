@@ -184,6 +184,9 @@ pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
     let out = out.map_or_else(|| target_dir.join("dist"), Path::to_path_buf);
     fs::create_dir_all(&out)?;
     let archive = out.join(target.archive(&version));
+    for entry in &entries {
+        println!("{:>12} bytes  {}", entry.data.len(), entry.name);
+    }
     write_archive(&archive, &target.folder(&version), entries, target.system)?;
     let sums = write_sums(&out, &version)?;
     println!("Wrote {}", archive.display());
