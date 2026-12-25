@@ -442,6 +442,9 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("loot pot click", ALPHA, LOOT_POT, SOUTH)
         .await?;
     s.steps("after loot pot", 2).await?;
+    // What the pot holds in memory: the saved row below may still hold the loot table.
+    let live = s.query("data get block 3 -60 0 item")?;
+    s.put("loot pot item", live);
     saved_row(&mut s, "saved loot pot", LOOT_POT).await;
 
     // The used statistics the inserts awarded, read back off the scoreboard.
@@ -770,6 +773,7 @@ const BOOKSHELF_AND_POT_ROWS: &[&str] = &[
     "saved pot at end",
     "saved hopper above at end",
     "saved shelf at end",
+    "loot pot item",
     "saved loot pot",
     "used book score",
     "used stone score",
