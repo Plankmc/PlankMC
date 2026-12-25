@@ -5653,6 +5653,8 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
 
 /// The one chunk removed from the proof world's file.
 const PROOF_HOLE: ChunkPos = ChunkPos::new(5, 5);
+/// The radius in chunks of the played area around chunk (0, 0), which the proof compares.
+const PROOF_PLAYED_RADIUS: i32 = 6;
 
 /// The overworld region folder of a saved world.
 fn proof_region_dir(world: &Path) -> PathBuf {
@@ -5822,15 +5824,49 @@ fn official_26_4_props_for(view: u8) -> (PaperProps, plank_testkit::auth_server:
     with_local_services(props)
 }
 
+/// Pumps `session` until its client has every chunk of the square of `radius` around chunk
+/// (0, 0). A server sends a chunk only once it is full, so each of them is complete; the
+/// chunks a comparison reads must all be, and a player who leaves earlier leaves the far ones
+/// unfinished (measured: heightmaps absent at the edge of the played area, or a chunk the
+/// view alone held never loaded at all). `None` waits for nothing.
+async fn receive_square(
+    session: &mut Session,
+    radius: Option<i32>,
+    server: &str,
+) -> anyhow::Result<()> {
+    let Some(radius) = radius else {
+        return Ok(());
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        let received = session.chunk_positions();
+        let missing: Vec<(i32, i32)> = (-radius..=radius)
+            .flat_map(|x| (-radius..=radius).map(move |z| (x, z)))
+            .filter(|pos| !received.contains(pos))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{server} did not send {} chunks of the compared area in time: {missing:?}",
+            missing.len()
+        );
+        session.pump_for(Duration::from_millis(250)).await?;
+    }
+}
+
 /// Joins a 26.4 server, waits for its spawn area, holds the player for `idle` so the chunks
-/// around it load, and leaves.
-fn join_26_4_for(addr: SocketAddr, idle: Duration) -> usize {
+/// around it load and until it has every chunk within `area` ([`receive_square`]), and
+/// leaves.
+fn join_26_4_for(addr: SocketAddr, idle: Duration, area: Option<i32>) -> usize {
     let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
     runtime()
         .block_on(async {
             let mut session = Session::join_login(addr, "Oracle", &login).await?;
             session.wait_ready().await?;
             session.pump_for(idle).await?;
+            receive_square(&mut session, area, "Plank").await?;
             let chunks = session.trace().chunks;
             session.disconnect().await?;
             Ok::<usize, anyhow::Error>(chunks)
@@ -5909,15 +5945,16 @@ fn start_plank_26_4_frozen(source: &Path, view: u8) -> (PlankUnderTest, Rcon) {
     (server, rcon)
 }
 
-fn plank_26_4_run(source: &Path, view: u8, idle: Duration) -> TempWorld {
+fn plank_26_4_run(source: &Path, view: u8, idle: Duration, area: Option<i32>) -> TempWorld {
     let (plank, _rcon) = start_plank_26_4_frozen(source, view);
-    let chunks = join_26_4_for(plank.local_addr(), idle);
+    let chunks = join_26_4_for(plank.local_addr(), idle, area);
     println!("Plank 26.4 (view {view}): {chunks} chunks arrived");
     plank.shutdown()
 }
 
-/// Opens `source` with the official 26.4 server at `view`, joins a player, waits for
-/// `wait_chunks` and checks `markers` (each `execute if ...` must see its block or entity)
+/// Opens `source` with the official 26.4 server at `view`, joins a player, waits until it
+/// has every chunk within `area` ([`receive_square`], for a world compared afterwards) and
+/// for `wait_chunks`, checks `markers` (each `execute if ...` must see its block or entity)
 /// while the player is online, saves and copies the world to `dest`.
 ///
 /// A far chunk is held by the player's view alone: one that was not full when the player left
@@ -5930,6 +5967,7 @@ fn official_26_4_run(
     allow_datafix: bool,
     wait_chunks: &[ChunkPos],
     markers: &[&str],
+    area: Option<i32>,
 ) {
     let copy = TempWorld::copy_from(source).unwrap();
     let (props, _services) = official_26_4_props_for(view);
@@ -5943,6 +5981,7 @@ fn official_26_4_run(
             let mut session = Session::join_login(server.addr(), "Oracle", &login).await?;
             session.wait_ready().await?;
             session.pump_for(Duration::from_secs(2)).await?;
+            receive_square(&mut session, area, "the official 26.4 server").await?;
             let deadline = std::time::Instant::now() + Duration::from_secs(120);
             for &pos in wait_chunks {
                 while !chunk_is_loaded(&server, "minecraft:overworld", pos) {
@@ -6068,7 +6107,10 @@ fn proof_copy_played_area(source: &Path, dest: &Path) {
                 .unwrap()
                 .unwrap();
             for pos in region.occupied() {
-                if pos == PROOF_HOLE || pos.x.abs() > 6 || pos.z.abs() > 6 {
+                if pos == PROOF_HOLE
+                    || pos.x.abs() > PROOF_PLAYED_RADIUS
+                    || pos.z.abs() > PROOF_PLAYED_RADIUS
+                {
                     let timestamp = region.timestamp(pos);
                     region.clear(pos, timestamp).unwrap();
                 }
@@ -6131,7 +6173,7 @@ fn proof_played_area_complete(world: &Path) -> bool {
     world_scan::chunk_records(&proof_region_dir(world))
         .unwrap()
         .iter()
-        .filter(|(pos, _)| pos.x.abs() <= 6 && pos.z.abs() <= 6)
+        .filter(|(pos, _)| pos.x.abs() <= PROOF_PLAYED_RADIUS && pos.z.abs() <= PROOF_PLAYED_RADIUS)
         .all(|(_, record)| {
             record
                 .nbt()
@@ -6383,7 +6425,12 @@ fn the_26_3_upgrade_proof() {
     )
     .unwrap();
     println!("upgrade report: {report:?}");
-    let a_plank = plank_26_4_run(upgraded_a.path(), 10, Duration::from_secs(30));
+    let a_plank = plank_26_4_run(
+        upgraded_a.path(),
+        10,
+        Duration::from_secs(30),
+        Some(PROOF_PLAYED_RADIUS),
+    );
     let forms = proof_chunk_forms(a_plank.path());
     println!("a Plank forms (kept, owed, full, other): {forms:?}");
     assert!(
@@ -6399,6 +6446,7 @@ fn the_26_3_upgrade_proof() {
         true,
         &marker_chunks,
         &marker_commands,
+        Some(PROOF_PLAYED_RADIUS),
     );
     let allowed = PROOF_UPGRADE_ALLOWED;
     proof_compare(
@@ -6418,7 +6466,7 @@ fn the_26_3_upgrade_proof() {
         plank_data::GameVersion::V26_4,
     )
     .unwrap();
-    let b_half = plank_26_4_run(upgraded_b.path(), 2, Duration::from_secs(5));
+    let b_half = plank_26_4_run(upgraded_b.path(), 2, Duration::from_secs(5), None);
     let forms = proof_chunk_forms(b_half.path());
     println!("b half forms (kept, owed, full, other): {forms:?}");
     assert!(forms.0 > 0, "Plank stopped with chunks in the kept form");
@@ -6433,6 +6481,7 @@ fn the_26_3_upgrade_proof() {
         false,
         &marker_chunks[..1],
         &marker_commands[..4],
+        Some(PROOF_PLAYED_RADIUS),
     );
     proof_compare(
         "official finishing Plank's half to a",
@@ -6451,12 +6500,17 @@ fn the_26_3_upgrade_proof() {
     )
     .unwrap();
     let c_half = scratch.path().join("c-half");
-    official_26_4_run(upgraded_c.path(), &c_half, 2, false, &[], &[]);
+    official_26_4_run(upgraded_c.path(), &c_half, 2, false, &[], &[], None);
     let forms = proof_chunk_forms(&c_half);
     println!("c half forms (kept, owed, full, other): {forms:?}");
     assert!(forms.1 > 0, "the official server left chunks for later");
     assert!(forms.2 > 0, "the official server finished some chunks");
-    let c_plank = plank_26_4_run(&c_half, 10, Duration::from_secs(30));
+    let c_plank = plank_26_4_run(
+        &c_half,
+        10,
+        Duration::from_secs(30),
+        Some(PROOF_PLAYED_RADIUS),
+    );
     let forms = proof_chunk_forms(c_plank.path());
     println!("c Plank forms: {forms:?}");
     assert!(
@@ -6479,7 +6533,15 @@ fn the_26_3_upgrade_proof() {
         plank_builds_in_kept_chunk(b_half.path(), kept_pos, &build, "minecraft:lapis_block");
     let d_official = scratch.path().join("d-official");
     let marker = format!("execute if block {build_x} -61 {build_z} minecraft:lapis_block");
-    official_26_4_run(built.path(), &d_official, 6, false, &[kept_pos], &[&marker]);
+    official_26_4_run(
+        built.path(),
+        &d_official,
+        6,
+        false,
+        &[kept_pos],
+        &[&marker],
+        None,
+    );
 }
 
 /// A throwaway Paper 26.4 on a new flat world from `generator_settings`. Flight is allowed
