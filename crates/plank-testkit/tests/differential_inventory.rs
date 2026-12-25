@@ -1081,16 +1081,20 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
 
     // ---- Shulker box: no shulker boxes inside --------------------------------------------
     open(s, "open shulker box", "Alpha", SHULKER).await?;
-    // Player hotbar 2 (the shulker box item) is menu slot 29 in a 3-row menu.
+    // Player hotbar 2 (the shulker box item) is menu slot 56 in a 3-row menu.
     click(
         s,
         "shulker: take the shulker box item",
         "Alpha",
-        29,
+        56,
         0,
         ClickType::Pickup,
     )
     .await?;
+    anyhow::ensure!(
+        !s.view("Alpha")?.carried.is_empty(),
+        "shulker: the shulker box item is not on the cursor"
+    );
     click(
         s,
         "shulker: try to put it in 1",
@@ -1100,12 +1104,16 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
-    click(s, "shulker: put it back", "Alpha", 29, 0, ClickType::Pickup).await?;
+    anyhow::ensure!(
+        !s.view("Alpha")?.carried.is_empty(),
+        "shulker: the box left the cursor, so it went into the shulker box"
+    );
+    click(s, "shulker: put it back", "Alpha", 56, 0, ClickType::Pickup).await?;
     click(
         s,
         "shulker: quick move the shulker box item",
         "Alpha",
-        29,
+        56,
         0,
         ClickType::QuickMove,
     )
@@ -1267,7 +1275,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         let name = if slot < 9 {
             format!("hotbar.{slot}")
         } else {
-            format!("inventory.{slot}")
+            format!("inventory.{}", slot - 9)
         };
         s.quietly(&format!(
             "item replace entity Alpha {name} with minecraft:dirt 64"
@@ -1304,6 +1312,12 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    anyhow::ensure!(
+        s.report
+            .get("stonecutter: shift the result (one drops) @Bravo")
+            .is_some_and(|row| row.contains("add_entity")),
+        "stonecutter: nothing dropped"
+    );
     close_quietly(s, "Alpha").await?;
 
     // ---- Death with a crafting table open ---------------------------------------------------
