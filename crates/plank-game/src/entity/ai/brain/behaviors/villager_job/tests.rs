@@ -1810,7 +1810,7 @@ fn villager_at_composter(keys: &str) -> (Harness, crate::entity::ai::brain::Brai
             .take(PoiKind::is_job_site, |_, _| true, job, 1, own)
             .is_some()
     );
-    let mut environment = h.world.context_ref().environment.clone();
+    let mut environment = h.world.context_ref().environment;
     environment.day_time = 4000;
     h.world.set_environment(environment);
     h.world.set_game_time(100_000);
