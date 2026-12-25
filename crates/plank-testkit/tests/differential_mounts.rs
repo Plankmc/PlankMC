@@ -155,6 +155,18 @@ async fn throw(lab: &mut Lab<'_>, yaw: f32, pitch: f32) -> Result<()> {
     Ok(())
 }
 
+/// Puts the only `kind` back on `at`, just before it is mounted: a stroll in the settle ticks
+/// moves it on one server only, and mounting sends the rider's exact position. The game is
+/// frozen between steps, so it stays there.
+async fn back_to(lab: &mut Lab<'_>, kind: &str, at: [f64; 3]) -> Result<()> {
+    lab.cmd(&format!(
+        "tp @e[type=minecraft:{kind},limit=1] {} {} {}",
+        at[0], at[1], at[2]
+    ))
+    .await?;
+    Ok(())
+}
+
 // =============================================================================================
 // Pig
 // =============================================================================================
@@ -183,6 +195,7 @@ async fn pig_body(lab: &mut Lab<'_>) -> Result<()> {
         )
         .await?;
     lab.steps("settle", 2).await?;
+    back_to(lab, "pig", [2.5, -60.0, 0.5]).await?;
     let from = lab.s.records().len();
     lab.interact("mount", &pig).await?;
     lab.steps("mounted", 2).await?;
@@ -493,6 +506,7 @@ async fn horse_body(lab: &mut Lab<'_>) -> Result<()> {
         .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
         .await?;
     lab.steps("settle", 2).await?;
+    back_to(lab, "horse", [2.5, -60.0, 0.5]).await?;
     let from = lab.s.records().len();
     lab.interact("mount", &horse).await?;
     lab.steps("mounted", 2).await?;
