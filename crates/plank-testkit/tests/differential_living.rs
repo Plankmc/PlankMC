@@ -72,7 +72,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use plank_protocol::packets::play::{InteractionHand, input_flags};
+use plank_protocol::decode_exact;
+use plank_protocol::ids_26_3::play::clientbound as cb;
+use plank_protocol::packets::play::{InteractionHand, SetEntityData, input_flags};
 use plank_testkit::inventory_cases::Expect::{Between, Has, Is, OneOf};
 use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::living_cases::{
@@ -724,6 +726,19 @@ impl Living {
     /// The server tick of the last packet `name` has received.
     fn tick_now(&self, name: &str) -> Result<Option<i64>> {
         Ok(self.crew.server_ticks(name)?.last().copied().flatten())
+    }
+
+    /// The server tick of the first synced data `name` was sent about itself from trace
+    /// position `mark` on: when the server acted on what the client sent there.
+    fn tick_of_own_data(&self, name: &str, mark: usize) -> Result<Option<i64>> {
+        let player = self.crew.get(name)?;
+        let own = player.entity_id();
+        let at = player.trace().packets.iter().skip(mark).position(|p| {
+            p.id == cb::SET_ENTITY_DATA
+                && decode_exact::<SetEntityData>(&p.body).is_ok_and(|d| d.entity_id.0 == own)
+        });
+        let ticks = self.crew.server_ticks(name)?;
+        Ok(at.and_then(|at| ticks.get(mark + at).copied().flatten()))
     }
 
     /// A check that the first hurt of `name` since `marks` came `expected` server ticks after
@@ -1610,15 +1625,18 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     let hurts = l.count(&m, a, "damage_event")?;
     l.put("magma_sneaking @Alpha damage_events", hurts.to_string());
     let m = l.marks();
-    let from = l.tick_now(a)?;
+    let released = l.crew.player(a)?.mark();
     l.crew.player(a)?.input(0).await?;
     let view = View::first(DAMAGE, 1);
     l.until_full(&m, a, view).await?;
     l.record("magma_released", &m, a, view)?;
+    // Counted from the server's answer to the release, so that a server that reads it late
+    // is not taken for a late hurt.
+    let from = l.tick_of_own_data(a, released)?;
     // Magma hurts in every tick a player stands on it without sneaking (the sneaking has
-    // outlasted the 10-tick hurt window): the hurt comes with the release, plus the client's
-    // way to the server and the clock's last step.
-    l.onset("magma_released", &m, a, from, 0..=6)?;
+    // outlasted the 10-tick hurt window): the hurt comes in the tick that acts on the
+    // release, give or take the order inside that tick.
+    l.onset("magma_released", &m, a, from, -2..=4)?;
     reset_contact(&mut l).await?;
 
     // Sweet berry bush: still (nothing), then moving 0.05 per tick.
