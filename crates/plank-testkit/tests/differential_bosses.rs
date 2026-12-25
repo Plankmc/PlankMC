@@ -455,7 +455,8 @@ async fn crystal_body(lab: &mut Lab<'_>) -> Result<()> {
             || l.starts_with("block_update ")
             || l.starts_with("section_update ")
             || l.starts_with("level_event ");
-        kept.then(|| l.to_owned())
+        // The two servers have spawned other entities before, so the labels differ.
+        kept.then(|| crate::differential_mobs::norm_labels(l, "<none>"))
     });
     Ok(())
 }
