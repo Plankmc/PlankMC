@@ -513,3 +513,47 @@ fn a_caught_item_can_be_picked_up_at_once() {
     assert!(!delays.is_empty());
     assert!(delays.iter().all(|&delay| delay == 0), "{delays:?}");
 }
+
+/// The whole life of the timers over many bites, pinned as one fingerprint: the order of the
+/// draws, the hook's counters and motion, and every particle and sound with its numbers.
+#[test]
+fn the_timer_stream_is_pinned_draw_for_draw() {
+    use std::fmt::Write as _;
+
+    let mut world = pool(8);
+    world.context().entity_random = JavaRandom::new(77);
+    let facts = add_player(&mut world);
+    let id = bobbing(&mut world, &facts);
+    world.context().events.drain().for_each(drop);
+    world.context().events.entities.take();
+    let mut sync = JavaRandom::new(5);
+    let mut trace = String::new();
+    for tick in 0..6000 {
+        catching_fish(&mut world, id, BlockPos::new(0, 64, 0), &mut sync);
+        let now = hook(&world, id);
+        let motion = world.context_ref().entities.get(id).unwrap().base.motion;
+        let random = world.context_ref().entity_random.state();
+        let side: Vec<_> = world.context().events.drain().collect();
+        let entity = world.context().events.entities.take();
+        writeln!(
+            trace,
+            "{tick} {now:?} {motion:?} {random} {side:?} {entity:?}"
+        )
+        .unwrap();
+    }
+    // Every branch ran.
+    for seen in [
+        "Sound",
+        "biting: true",
+        "count: 0 }",
+        "count: 1 }",
+        "count: 2 }",
+        "count: 3 }",
+    ] {
+        assert!(trace.contains(seen), "no {seen}");
+    }
+    let fingerprint = trace.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    assert_eq!(fingerprint, 0xf6c0_538c_e407_0390, "{fingerprint:#x}");
+}

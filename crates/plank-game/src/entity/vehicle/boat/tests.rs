@@ -854,3 +854,92 @@ fn mv_b2_boat_fall_counts_once_in_26_4() {
     assert!(old > 1.0, "the boat fell: {old}");
     assert!((old - new).abs() < 0.5, "26.3 {old}, 26.4 {new}");
 }
+
+// =============================================================================================
+// The water scans
+// =============================================================================================
+
+fn flowing(level: i32) -> u16 {
+    crate::blocks::families::state::with_int(water(), "level", level)
+}
+
+/// One covering flowing cell anywhere decides `UNDER_FLOWING_WATER`, whether the scan meets
+/// sources before or after it.
+#[test]
+fn a_single_flowing_cell_outweighs_the_sources_over_a_boat() {
+    let submerged = box_at(Vec3::new(8.5, 63.0, 8.5));
+    for x in [7, 9] {
+        let mut world = MemoryWorld::new();
+        fill(&mut world, 63, water());
+        fill(&mut world, 64, water());
+        world.put(BlockPos::new(x, 63, 8), flowing(1));
+        world.put(BlockPos::new(x, 64, 8), flowing(1));
+        assert_eq!(
+            super::is_underwater(&world, &submerged),
+            Some(BoatStatus::UnderFlowingWater),
+            "flowing at x={x}"
+        );
+    }
+}
+
+/// The water level is the highest surface among the cells, not the last one, and it forgets
+/// the level of the tick before.
+#[test]
+fn the_water_level_is_the_highest_surface_under_the_boat() {
+    let floating = box_at(Vec3::new(8.5, 63.5, 8.5));
+    for low in [7, 9] {
+        let mut world = MemoryWorld::new();
+        fill(&mut world, 63, flowing(3));
+        world.put(BlockPos::new(16 - low, 63, 8), water());
+        let mut data = BoatData {
+            water_level: 1000.0,
+            ..BoatData::default()
+        };
+        assert!(super::check_in_water(&world, &mut data, &floating));
+        assert_eq!(data.water_level, f64::from(63.0_f32 + 8.0_f32 / 9.0));
+    }
+    let mut data = BoatData {
+        water_level: 1000.0,
+        ..BoatData::default()
+    };
+    assert!(!super::check_in_water(
+        &MemoryWorld::new(),
+        &mut data,
+        &floating
+    ));
+    assert_eq!(data.water_level, -f64::MAX);
+}
+
+/// The surface above the boat is found layer by layer from the bottom: one full cell skips
+/// its whole layer, the first other layer answers with its highest water (0 when dry), and
+/// all full layers give the top of the scan plus one.
+#[test]
+fn the_surface_above_a_boat_is_the_first_layer_that_is_not_full() {
+    let aabb = box_at(Vec3::new(8.5, 63.0, 8.5));
+    let eight_ninths = 8.0_f32 / 9.0;
+
+    let mut world = MemoryWorld::new();
+    fill(&mut world, 63, water());
+    fill(&mut world, 64, water());
+    assert_eq!(
+        super::water_level_above(&world, &aabb, -1.0),
+        64.0 + eight_ninths
+    );
+    // Only the full layer is scanned: the top of the scan (64) plus one.
+    assert_eq!(super::water_level_above(&world, &aabb, 0.0), 65.0);
+
+    // One full cell (water over water) in an otherwise low layer skips it.
+    let mut one = MemoryWorld::new();
+    fill(&mut one, 63, flowing(3));
+    one.put(BlockPos::new(8, 63, 8), water());
+    one.put(BlockPos::new(8, 64, 8), water());
+    assert_eq!(
+        super::water_level_above(&one, &aabb, -1.0),
+        64.0 + eight_ninths
+    );
+
+    assert_eq!(
+        super::water_level_above(&MemoryWorld::new(), &aabb, -1.0),
+        63.0
+    );
+}
