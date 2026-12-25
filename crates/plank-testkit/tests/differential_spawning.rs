@@ -654,7 +654,7 @@ fn trial_spawner_sight_uses_visual_shapes() {
     differential("trial_spawner_sight_uses_visual_shapes", &setup(), |lab| {
         Box::pin(async {
             preamble(lab).await?;
-            lab.cmd("time set 6000").await?;
+            // Night, as the preamble leaves it: the sun would wear a zombie's helmet down at random.
             lab.cmd("gamerule spawn_mobs true").await?;
             lab.cmd("gamemode survival Alpha").await?;
             settle_at(lab, 18).await?;
@@ -692,7 +692,7 @@ fn trial_spawner_equipment() {
     differential("trial_spawner_equipment", &setup(), |lab| {
         Box::pin(async {
             preamble(lab).await?;
-            lab.cmd("time set 6000").await?;
+            // Night, as the preamble leaves it: the sun would wear a zombie's helmet down at random.
             lab.cmd("gamerule spawn_mobs true").await?;
             lab.cmd("gamemode survival Alpha").await?;
             settle_at(lab, 18).await?;
