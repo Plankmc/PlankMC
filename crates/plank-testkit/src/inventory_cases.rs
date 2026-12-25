@@ -1148,9 +1148,6 @@ pub async fn settle(session: &mut Session, quiet: Duration, max: Duration) -> Re
     let deadline = tokio::time::Instant::now() + max;
     loop {
         let now = tokio::time::Instant::now();
-        if now >= deadline {
-            bail!("rendered packets did not stop for {quiet:?} within {max:?}");
-        }
         let mark = session.mark();
         let window = quiet.min(deadline - now);
         let busy = session
@@ -1160,8 +1157,12 @@ pub async fn settle(session: &mut Session, quiet: Duration, max: Duration) -> Re
                     .is_some_and(|new| new.iter().any(is_signal))
             })
             .await?;
-        if !busy {
+        // A window cut short by `max` proves no quiet.
+        if !busy && window == quiet {
             return Ok(());
+        }
+        if window < quiet {
+            bail!("rendered packets did not stop for {quiet:?} within {max:?}");
         }
     }
 }
