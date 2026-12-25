@@ -319,7 +319,7 @@ pub(crate) fn read_custom_boss_bars(data: Option<&Compound>) -> BTreeMap<String,
         let color = entry
             .string("Color")
             .and_then(parse_color)
-            .unwrap_or_default();
+            .unwrap_or(GameColor::White);
         let overlay = entry
             .string("Overlay")
             .and_then(parse_overlay)
@@ -487,6 +487,13 @@ mod custom_bar_tests {
             .next()
             .unwrap();
         assert_eq!(uuid_to_ints(uuid), [0x1234_5678, 0x1234_5678, -1, -2]);
+    }
+
+    #[test]
+    fn a_stored_bar_without_a_color_is_white() {
+        let name = plank_protocol::text::to_nbt(&TextComponent::text("Bar"));
+        let bars = read_custom_boss_bars(Some(&entry(Compound::new().with("Name", name))));
+        assert_eq!(bars["demo:bar"].event.color(), BossBarColor::White);
     }
 
     #[test]
