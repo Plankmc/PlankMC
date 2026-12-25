@@ -278,8 +278,11 @@ fn noisy(session: &Session, mark: usize) -> String {
     format!("{counts:?}")
 }
 
-/// Reads until nothing but periodic packets arrived for [`QUIET`]; fails, naming the calling
-/// line, when that does not happen within [`MAX`].
+/// Reads until nothing but periodic packets and block changes arrived for [`QUIET`]; fails,
+/// naming the calling line, when that does not happen within [`MAX`].
+///
+/// Block changes are the exception: in the nether the lava flows on for minutes, so
+/// `block_update` and `section_blocks_update` never stop on either server.
 #[track_caller]
 fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
     let step = Location::caller();
@@ -289,7 +292,7 @@ fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
             .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
                 !matches!(
                     p.name().trim_start_matches("minecraft:"),
-                    "keep_alive" | "set_time" | "ping"
+                    "keep_alive" | "set_time" | "ping" | "block_update" | "section_blocks_update"
                 )
             })
             .await
