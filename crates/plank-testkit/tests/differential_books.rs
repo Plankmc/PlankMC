@@ -50,6 +50,8 @@ const ALPHA: &str = "Alpha";
 const BRAVO: &str = "Bravo";
 /// How long a join's chunks may pause before their loading counts as done.
 const CHUNK_QUIET: Duration = Duration::from_millis(1500);
+/// How long a kick may take to arrive after the packet that causes it.
+const KICK_WAIT: Duration = Duration::from_secs(10);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -301,6 +303,17 @@ async fn expect_kick<P: plank_protocol::Packet + plank_protocol::Encode>(
         .with_context(|| format!("no player {player} in the script"))?;
     let start = s.players()[index].session.mark();
     s.session(player)?.send(packet).await?;
+    // The wait and the settle may end with the closed connection: the trace decides.
+    let _ = s
+        .session(player)?
+        .pump_until(KICK_WAIT, &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .skip(start)
+                .any(|p| p.state == State::Play && p.id == cb::DISCONNECT)
+        })
+        .await;
     let _ = s.settle().await;
     let labels = s.labels();
     let lines: Vec<String> = s.players()[index]
@@ -314,7 +327,7 @@ async fn expect_kick<P: plank_protocol::Packet + plank_protocol::Encode>(
         .collect();
     ensure!(
         lines.iter().any(|line| line.starts_with("disconnect ")),
-        "{label}: no kick: {lines:?}"
+        "{label}: no kick within {KICK_WAIT:?}: {lines:?}"
     );
     report.put(format!("{label} @{player}"), lines.join(" | "));
     Ok(())
@@ -535,18 +548,20 @@ async fn too_quickly_script(server: &TickServer) -> Result<Report> {
         .await?;
     s.steps("wait", 25).await?;
 
-    // The first edit passes and starts the delay.
-    act(
-        &mut s,
-        ALPHA,
-        "first edit",
-        &EditBook {
+    // The first edit passes and starts the delay. Only the server's answer to a query is
+    // awaited before the second, so no command and no tick stands between the two.
+    s.session(ALPHA)?
+        .send(&EditBook {
             slot: VarInt(0),
             pages: vec!["one".to_owned()],
             title: None,
-        },
-    )
-    .await?;
+        })
+        .await?;
+    s.handled(ALPHA).await?;
+    ensure!(
+        s.session(ALPHA)?.trace().disconnect().is_none(),
+        "first edit: kicked"
+    );
     // Immediately again: less than 20 ticks after the first edit.
     expect_kick(
         &mut s,
