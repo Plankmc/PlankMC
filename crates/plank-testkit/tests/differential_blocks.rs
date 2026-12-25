@@ -10,7 +10,11 @@
 //! * `<step> @<player>`: block updates, acknowledgements, crack stages, level events, sounds,
 //!   swings, block entity data, the sign editor, overlays and the entities a step spawns;
 //! * `<step> @<player> menu`: screens, slots and equipment (only when one side has any);
-//! * `<step> @<player> light`: `light_update`s by content (only when one side has any).
+//! * `<step> @<player> light`: `light_update`s by content (only when one side has any). A
+//!   light row that differs passes only when Paper's packets, folded back where its engine cut
+//!   one change in two, are exactly Plank's ([`light_as_compared`]);
+//! * `hold <item> @<player>`: what putting that item into Alpha's hand brings (the other
+//!   player's view of it, a recipe or an advancement it unlocks), with the same three kinds.
 //!
 //! The script covers the case matrix of BI §9.1: creative breaking (stone, both door halves,
 //! a bed, a refused sword), survival breaking (insta-mine, stone by hand with STOP after and
@@ -61,8 +65,8 @@ use plank_protocol::types::VarInt;
 use plank_protocol::types::direction;
 use plank_protocol::{Decode, State};
 use plank_testkit::blocks_cases::{
-    border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
-    step_view, without_silverfish_ambient,
+    border_chunks, canon, current_chunks, folded_light, is_noise, light_as_compared,
+    light_before_blocks, pos_text, state_name, step_view, without_silverfish_ambient,
 };
 use plank_testkit::client::{Captured, Session};
 use plank_testkit::compare::{ChunkView, OVERWORLD_SECTIONS, chunk_views, diff_light};
@@ -243,12 +247,15 @@ struct Report {
     rows: Vec<(String, String)>,
     /// The touched chunks as a rejoining player saw them.
     world: Option<World>,
+    /// Paper's report only: each light row with the chunk's cut light folded back
+    /// ([`folded_light`]), for the comparison ([`light_as_compared`]).
+    folded: BTreeMap<String, String>,
 }
 
 impl Report {
     /// Adds a row; a label used before gets a ` #n` suffix (both servers run the same script,
     /// so the suffixes line up).
-    fn put(&mut self, label: impl Into<String>, value: impl Into<String>) {
+    fn put(&mut self, label: impl Into<String>, value: impl Into<String>) -> String {
         let base = label.into();
         let mut label = base.clone();
         let mut n = 1;
@@ -256,7 +263,8 @@ impl Report {
             n += 1;
             label = format!("{base} #{n}");
         }
-        self.rows.push((label, value.into()));
+        self.rows.push((label.clone(), value.into()));
+        label
     }
 }
 
@@ -689,8 +697,13 @@ impl<'a> Script<'a> {
                     .put(format!("{label} @{name} menu"), view.menus.join(" | "));
             }
             if !view.light.is_empty() {
-                self.report
+                let row = self
+                    .report
                     .put(format!("{label} @{name} light"), view.light.join(" | "));
+                if self.server.kind() == Kind::Paper {
+                    let folded = folded_light(&session.trace().packets, mark).join(" | ");
+                    self.report.folded.insert(row, folded);
+                }
             }
         }
     }
@@ -2113,6 +2126,16 @@ fn blocks_differential() {
     );
     let mut all = rows(&paper_report, &plank_report);
     for row in &mut all {
+        if let Some(folded) = paper_report.folded.get(&row.label) {
+            let paper = light_as_compared(&row.paper, folded, &row.plank).to_owned();
+            if paper != row.paper {
+                println!(
+                    "{}: Paper's cut light folded, it read {}",
+                    row.label, row.paper
+                );
+                row.paper = paper;
+            }
+        }
         if row.label.starts_with(INFESTED_SILVERFISH) {
             let (paper, plank) = without_silverfish_ambient(&row.paper, &row.plank);
             row.paper = if paper.is_empty() {
