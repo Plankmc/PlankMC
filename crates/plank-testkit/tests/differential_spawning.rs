@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use plank_nbt::Compound;
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{
@@ -671,9 +671,11 @@ fn trial_spawner_sight_uses_visual_shapes() {
                 lab.cmd(&format!("setblock 6 -60 {z} minecraft:{wall}"))
                     .await?;
             }
-            for i in 1..=40 {
+            // A spawn comes forty ticks after the look at the earliest.
+            for i in 1..=70 {
                 lab.steps(&format!("sight {i}"), 1).await?;
             }
+            ensure!(spawned_since(lab, from), "nothing spawned behind the glass");
             lab.window("the spawns through the walls", from, Style::QUIET, &|l| {
                 spawn_shape(l)
             });
@@ -703,15 +705,27 @@ fn trial_spawner_equipment() {
                  equipment:{loot_table:\"minecraft:equipment/trial_chamber_melee\",slot_drop_chances:0.0f}}}]}}",
             )
             .await?;
-            for i in 1..=20 {
+            // A spawn comes forty ticks after the look at the earliest.
+            for i in 1..=70 {
                 lab.steps(&format!("equip {i}"), 1).await?;
             }
+            ensure!(spawned_since(lab, from), "the spawner spawned nothing");
             lab.window("the equipped spawn packets", from, Style::QUIET, &|l| {
                 spawn_shape(l)
             });
             Ok(())
         })
     });
+}
+
+/// Whether an entity spawned in a record from index `from` on.
+fn spawned_since(lab: &Lab<'_>, from: usize) -> bool {
+    (from..lab.s.records().len()).any(|index| {
+        lab.record_lines(index, Style::QUIET)
+            .iter()
+            .filter_map(|l| spawn_shape(l))
+            .any(|l| l.starts_with("add_entity "))
+    })
 }
 
 /// Settles for two to twenty-one ticks until the game time is `phase` ticks past a multiple of
@@ -755,13 +769,7 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     // The spawn position among the candidates is drawn from the level random: step on in tens
     // until the spawner has spawned, so a first miss is not a difference.
     for _ in 0..20 {
-        let spawned = (from..lab.s.records().len()).any(|index| {
-            lab.record_lines(index, Style::QUIET)
-                .iter()
-                .filter_map(|l| spawn_shape(l))
-                .any(|l| l.starts_with("add_entity "))
-        });
-        if spawned {
+        if spawned_since(lab, from) {
             break;
         }
         lab.steps("trial extra", 10).await?;
