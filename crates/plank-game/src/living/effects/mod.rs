@@ -350,6 +350,16 @@ impl Effects {
         &self.data
     }
 
+    /// The effects of `nbt` loaded onto the entity that holds these: the new values are
+    /// compared with the ones it holds already, not with a fresh entity's.
+    pub(crate) fn reloaded(&self, nbt: &Compound) -> Self {
+        let mut effects = Self::from_nbt(nbt);
+        effects.data = self.data.clone();
+        // `effectsDirty` survives a load: a change not synced yet still is.
+        effects.dirty |= self.dirty;
+        effects
+    }
+
     /// `updateDataBeforeSync`: when the effects changed since the last call, the synched
     /// particles, ambience, invisibility and glowing are recomputed (`updateDirtyEffects`,
     /// right before the tracker pass, so an instant effect added and removed between two

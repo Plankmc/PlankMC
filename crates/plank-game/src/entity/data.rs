@@ -62,6 +62,21 @@ impl DataSlot {
         }
     }
 
+    /// This slot's default as a stored value; `None` for a serializer no rule keeps.
+    pub fn default_value(&self) -> Option<DataValue> {
+        match self.default {
+            DataDefault::Byte(v) => Some(DataValue::Byte(v.cast_unsigned())),
+            DataDefault::Int(v) => Some(DataValue::Int(v)),
+            DataDefault::Float(v) => Some(DataValue::Float(v)),
+            DataDefault::Bool(v) => Some(DataValue::Boolean(v)),
+            // The `pose` serializer is the pose's id: standing is 0.
+            DataDefault::Name("standing") if self.serializer_name() == "pose" => {
+                Some(DataValue::Int(0))
+            }
+            _ => self.default_encoded().map(DataValue::Encoded),
+        }
+    }
+
     /// The wire bytes of this slot's default, for the serializers whose values are kept
     /// encoded; `None` for plain numbers and booleans.
     pub fn default_encoded(&self) -> Option<Vec<u8>> {
@@ -360,17 +375,7 @@ impl SynchedData {
             if dirty & (1 << index) == 0 || packed.iter().any(|(i, _)| *i == index) {
                 continue;
             }
-            let default = slot(type_id, index).and_then(|slot| match slot.default {
-                DataDefault::Byte(v) => Some(DataValue::Byte(v.cast_unsigned())),
-                DataDefault::Int(v) => Some(DataValue::Int(v)),
-                DataDefault::Float(v) => Some(DataValue::Float(v)),
-                DataDefault::Bool(v) => Some(DataValue::Boolean(v)),
-                // The `pose` serializer is the pose's id: standing is 0.
-                DataDefault::Name("standing") if slot.serializer_name() == "pose" => {
-                    Some(DataValue::Int(0))
-                }
-                _ => slot.default_encoded().map(DataValue::Encoded),
-            });
+            let default = slot(type_id, index).and_then(|slot| slot.default_value());
             if let Some(value) = default {
                 packed.push((index, value));
             }

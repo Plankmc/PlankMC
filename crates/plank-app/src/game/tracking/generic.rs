@@ -35,6 +35,7 @@
 //!
 //! Split out of `tracking.rs` mechanically in M10 W0 (design D45). EA (W1) and ST (W4) own it.
 
+use super::super::entities::default_item;
 #[allow(
     clippy::wildcard_imports,
     reason = "a part of the tracker split out mechanically: it sees the whole module"
@@ -133,6 +134,9 @@ pub(in crate::game) struct Pairing {
     /// creation set them; Paper resends a thrown item's stack, X1 S2), later updates the
     /// ones that changed. `None` for the other kinds.
     pub kind_values: Option<Vec<EntityDataItem>>,
+    /// The view's data is all the kind's synced state: an update sends what differs from
+    /// the values of the last one, and the default of a value the data no longer holds.
+    pub diff_values: bool,
     /// M11a: a living entity's head yaw (`getYHeadRot`): the pairing's `add_entity` carries
     /// the last one sent, and an update sends `rotate_head` when its packed value moved by at
     /// least one step. `None` for entities without a head (0 in `add_entity`).
@@ -316,13 +320,49 @@ fn merged(base: &[EntityDataItem], extra: &[EntityDataItem]) -> Vec<EntityDataIt
 }
 
 impl EntityTracker {
+    /// The changes of a [`Pairing::diff_values`] view since the last update, against the
+    /// values kept for later pairings; the first update repeats all of them. `None` when
+    /// nothing is due.
+    fn changed_values(&self, view: &EntityView) -> Option<Vec<EntityDataItem>> {
+        let mut changed: Vec<EntityDataItem> = view
+            .data
+            .iter()
+            .filter(|v| self.loaded_dirty || !self.tracked_values.contains(v))
+            .cloned()
+            .collect();
+        let gone = self
+            .tracked_values
+            .iter()
+            .filter(|t| !view.data.iter().any(|v| v.index == t.index));
+        changed.extend(gone.filter_map(|t| default_item(view.kind, t.index)));
+        changed.sort_by_key(|v| v.index);
+        (!changed.is_empty()).then_some(changed)
+    }
+
     /// The kind's values to send with this update ([`Pairing::kind_values`]): at the first
     /// update every non-default one (the view's values at the kind's indices), later the ones
     /// that differ from the last update's; `None` when nothing is due. The memory moves on.
     fn take_kind_dirty(&mut self, view: &EntityView) -> Option<Vec<EntityDataItem>> {
         let current = view.pairing.kind_values.as_ref()?;
         let dirty = match self.kind_values.as_ref() {
-            None => at_indices(&view.data, current),
+            // The first update repeats the values that are not at their default, and sends
+            // those the pairing had that have returned to it since.
+            None => {
+                let mut first = at_indices(&view.data, current);
+                let returned: Vec<EntityDataItem> = current
+                    .iter()
+                    .filter(|v| !view.data.iter().any(|d| d.index == v.index))
+                    .filter(|v| {
+                        self.tracked_values
+                            .iter()
+                            .any(|t| t.index == v.index && t != *v)
+                    })
+                    .cloned()
+                    .collect();
+                first.extend(returned);
+                first.sort_by_key(|v| v.index);
+                first
+            }
             Some(last) => current
                 .iter()
                 .filter(|v| !last.contains(v))
@@ -449,7 +489,7 @@ impl EntityTracker {
         outgoing: &mut Vec<Bytes>,
     ) {
         self.tracked_values.clone_from(&view.data);
-        let items = if view.pairing.kind_values.is_some() {
+        let items = if view.pairing.kind_values.is_some() || view.pairing.diff_values {
             merged(
                 extras.dirty_data.as_deref().unwrap_or_default(),
                 kind_dirty.unwrap_or_default(),
@@ -581,7 +621,11 @@ impl EntityTracker {
             self.tick_count = next_interval(self.tick_count, extras.update_interval);
         }
         // M10b: the kind's own values that are due (the first update's, or the changed ones).
-        let kind_dirty = self.take_kind_dirty(view);
+        let kind_dirty = if view.pairing.diff_values {
+            self.changed_values(view)
+        } else {
+            self.take_kind_dirty(view)
+        };
         let mut data_dirty = view.data_dirty
             || extras.dirty_data.is_some()
             || self.loaded_dirty
