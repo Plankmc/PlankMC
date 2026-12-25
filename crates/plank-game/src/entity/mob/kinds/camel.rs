@@ -616,9 +616,15 @@ fn may_change_pose_at_random(cx: &mut MobCtx<'_>) -> bool {
         && can_change_pose(cx)
 }
 
-/// `Camel.onElasticLeashPull`'s own part: a sitting camel that is not between poses and
-/// has room stands up.
-pub fn stand_up_when_pulled(cx: &mut MobCtx<'_>) {
+/// `Camel.onElasticLeashPull`: a pulled camel stops eating (the horse base), and a sitting
+/// one that is not between poses and has room stands up.
+pub fn on_elastic_pull(cx: &mut MobCtx<'_>) {
+    if state(cx.mob()).is_some_and(|camel| camel.eating) {
+        if let Some(camel) = state_mut(cx.mob_mut()) {
+            camel.eating = false;
+        }
+        refresh(cx);
+    }
     let time = cx.game_time();
     if state(cx.mob()).is_some_and(|camel| camel.sitting() && !camel.in_pose_transition(time))
         && can_change_pose(cx)

@@ -717,7 +717,7 @@ fn m11d_wf_sit_when_ordered_sets_the_pose() {
 fn an_ordered_wolf_does_not_sit_while_its_owner_is_attacked_nearby() {
     use crate::entity::ai::goal::tame::SitWhenOrderedToGoal;
     use crate::entity::ai::test_support::Harness;
-    let owner = 100;
+    let owner: i32 = 100;
     for (distance, hurt, sits) in [(5.0, false, true), (5.0, true, false), (13.0, true, true)] {
         let mut h = Harness::new("minecraft:wolf", AT);
         if let Some(entity) = h.world.context().entities.get_mut(h.id) {

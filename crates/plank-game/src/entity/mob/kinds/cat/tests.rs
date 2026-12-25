@@ -265,6 +265,30 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     assert!(cat_data(&mut h).tame.sitting, "the sit toggle ran");
 }
 
+/// A leashed cat looks for a place for its morning gift around the holder, not itself.
+#[test]
+fn the_morning_gift_of_a_leashed_cat_starts_at_the_holder() {
+    let mut h = Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
+    let floor = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    for x in -8..40 {
+        for z in -8..9 {
+            h.world.put(plank_types::BlockPos::new(x, 61, z), floor);
+        }
+    }
+    let holder = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(30.5, 64.0, 0.5));
+    let id = h.id;
+    assert!(crate::entity::mob::leash::set_leashed_to(
+        &mut h.world,
+        id,
+        crate::entity::EntityRef::Stored(holder),
+    ));
+    h.mob(give_morning_gift);
+    let x = h.world.context_ref().entities.get(id).unwrap().base.pos.x;
+    assert!((x - 30.5).abs() <= 6.0, "{x}");
+}
+
 /// The `except` of every dye-use sound event queued in `world`.
 fn dye_sounds(world: &crate::world::memory::MemoryWorld) -> Vec<Option<i32>> {
     let dye = crate::entity::mob::sounds::sound_id("minecraft:item.dye.use").unwrap();
