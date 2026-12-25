@@ -22,6 +22,7 @@ use plank_worldlab::settings::{
 use plank_worldlab::util;
 
 fn options(tag: &str, radius: u32) -> RunOptions {
+    plank_mojang::testing::install_registries().unwrap();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
