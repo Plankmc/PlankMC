@@ -1256,7 +1256,7 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
             .trace()
             .play_since_name(mark, "minecraft:open_screen")
             .next()
-            .expect("the chest opened"),
+            .unwrap_or_else(|| panic!("{who}: the chest did not open")),
     )
     .unwrap();
     // The chest menu holds 27 chest slots, then the main inventory, then the hotbar at 54.
@@ -1362,7 +1362,7 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     };
     assert!(
         frostbite_spawn_health.contains("24.0f"),
-        "the spawn egg placed a frostbite: {frostbite_spawn_health}"
+        "{who}: the spawn egg placed no frostbite: {frostbite_spawn_health}"
     );
     rcon.command("kill @e[type=minecraft:item]").unwrap();
     rcon.command("gamerule mob_drops true").unwrap();
@@ -7442,6 +7442,9 @@ async fn advancement_command(
     Ok(())
 }
 
+/// The advancement its every-tick trigger grants to every player.
+const CRAFTING_TABLE_RECIPE: &str = "minecraft:recipes/decorations/crafting_table";
+
 /// Revokes everything and waits until the crafting table recipe, which its every-tick
 /// trigger grants again in a later tick, was sent again: its update belongs to this step.
 async fn revoke_everything(rcon: &mut Rcon, session: &mut Session) -> anyhow::Result<()> {
@@ -7449,7 +7452,7 @@ async fn revoke_everything(rcon: &mut Rcon, session: &mut Session) -> anyhow::Re
         rcon,
         session,
         "advancement revoke Adv264 everything",
-        "minecraft:recipes/decorations/crafting_table",
+        CRAFTING_TABLE_RECIPE,
     )
     .await
 }
@@ -7464,6 +7467,17 @@ async fn advancement_command_rows(
     let mut session = Session::join_login(addr, "Adv264", &login).await?;
     session.wait_ready().await?;
     let mut rows: Vec<(String, String)> = Vec::new();
+    // The join's own update names the crafting table recipe too: it must not be taken for
+    // the answer to the first revoke.
+    let joined = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            advancement_since(trace, 0, CRAFTING_TABLE_RECIPE)
+        })
+        .await?;
+    anyhow::ensure!(
+        joined,
+        "the join sent no update naming {CRAFTING_TABLE_RECIPE}"
+    );
     revoke_everything(rcon, &mut session).await?;
 
     // `grant ... everything` is silent: the mass update carries no toasts.
