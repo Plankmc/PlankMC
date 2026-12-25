@@ -866,6 +866,36 @@ fn block_update_at(trace: &JoinTrace, from: usize, pos: BlockPos) -> Option<i32>
         .last()
 }
 
+/// The longest a step of [`play_session`] waits for the server's answer.
+const ANSWER: Duration = Duration::from_secs(30);
+
+/// Pumps until `done` holds; fails naming `step` after [`ANSWER`].
+async fn wait_until(session: &mut Session, step: &str, mut done: impl FnMut(&Session) -> bool) {
+    let deadline = std::time::Instant::now() + ANSWER;
+    while !done(session) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{step}: no answer in {ANSWER:?}"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
+}
+
+/// The stack in `slot` of window `id`, as the server sent it so far.
+fn slot_of(session: &Session, id: i32, slot: usize) -> ItemStack {
+    session.menu_view().unwrap().slot(id, slot)
+}
+
+/// The game time, the last number of the `time query gametime` answer.
+fn game_time(rcon: &mut Rcon) -> i64 {
+    let answer = rcon.command("time query gametime").unwrap();
+    answer
+        .split(|c: char| !c.is_ascii_digit())
+        .rfind(|word| !word.is_empty())
+        .and_then(|word| word.parse().ok())
+        .unwrap_or_else(|| panic!("time query gametime answered {answer:?}"))
+}
+
 /// The protocol-778 session every compared step runs in: join, configuration, chunk, a
 /// corrected movement, chat, creative block place and break, a survival inventory click, a
 /// chest click, and death and respawn. Panics with the step name when a server does not do it.
@@ -1027,6 +1057,10 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     // The signed form too (the 26.4 client sends it for commands typed in chat).
     let mark = session.mark();
     session.send_signed_command("list").await.unwrap();
+    wait_until(&mut session, &format!("{who}: signed /list"), |session| {
+        !session.trace().system_chats_since(mark).unwrap().is_empty()
+    })
+    .await;
     session
         .pump_until_quiet(Duration::from_millis(500), Duration::from_secs(10))
         .await
@@ -1049,6 +1083,15 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     let mark = session.mark();
     session
         .move_to(spawn[0] + 11.0, spawn[1] + 60.0, spawn[2])
+        .await
+        .unwrap();
+    session
+        .pump_until(ANSWER, &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:player_position")
+                .next()
+                .is_some()
+        })
         .await
         .unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
@@ -1115,8 +1158,14 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     rcon.command("clear Alpha").unwrap();
     rcon.command("item replace entity Alpha hotbar.0 with minecraft:dirt 5")
         .unwrap();
-    session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let dirt = stacks::stack("dirt", 5).unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: dirt in the hotbar"),
+        |session| slot_of(session, 0, 36) == dirt,
+    )
+    .await;
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
     assert_eq!(
         session.menu_view().unwrap().slot(0, 36),
         dirt,
@@ -1129,6 +1178,11 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         )
         .await
         .unwrap();
+    wait_until(&mut session, &format!("{who}: shift click"), |session| {
+        let slots = &session.menu_view().unwrap().menus[&0].slots;
+        slots[36] == ItemStack::EMPTY && slots.contains(&dirt)
+    })
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let slots = session.menu_view().unwrap().menus[&0].slots.clone();
     let inventory_hotbar_after = slots[36].clone();
@@ -1146,6 +1200,12 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     rcon.command("setblock 3 -60 3 minecraft:chest").unwrap();
     rcon.command("item replace entity Alpha hotbar.0 with minecraft:dirt 5")
         .unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: dirt for the chest"),
+        |session| slot_of(session, 0, 36) == dirt,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let mark = session.mark();
     session
@@ -1155,6 +1215,15 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
             direction::UP,
             [0.5, 1.0, 0.5],
         )
+        .await
+        .unwrap();
+    session
+        .pump_until(ANSWER, &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:open_screen")
+                .next()
+                .is_some()
+        })
         .await
         .unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
@@ -1167,20 +1236,22 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     )
     .unwrap();
     // The chest menu holds 27 chest slots, then the main inventory, then the hotbar at 54.
+    wait_until(&mut session, &format!("{who}: chest content"), |session| {
+        slot_of(session, open.container_id.0, 54) == dirt
+    })
+    .await;
     session
         .click(&Click::pickup(open.container_id.0, 54, 0).input(ClickType::QuickMove))
         .await
         .unwrap();
     // Wait for the server's answer itself: a quiet gap is not proof that a loaded
     // server has already handled the click.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while session.menu_view().unwrap().slot(open.container_id.0, 0) != dirt {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the shift click never put the dirt into the chest"
-        );
-        session.pump_for(Duration::from_millis(50)).await.unwrap();
-    }
+    wait_until(
+        &mut session,
+        &format!("{who}: dirt into the chest"),
+        |session| slot_of(session, open.container_id.0, 0) == dirt,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let view = session.menu_view().unwrap();
     let chest_slot = view.slot(open.container_id.0, 0);
@@ -1201,19 +1272,32 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         "summon minecraft:iron_golem 3.5 -60 0.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
     )
     .unwrap();
+    let ice_ball = stacks::stack("ice_ball", 1).unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: ice ball in hand"),
+        |session| slot_of(session, 0, 36) == ice_ball,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     session
         .use_item(InteractionHand::MainHand, -90.0, 10.0)
         .await
         .unwrap();
-    session.pump_for(Duration::from_millis(1500)).await.unwrap();
-    let ice_ball_golem_health = rcon
-        .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
-        .unwrap();
-    assert!(
-        !ice_ball_golem_health.contains("100.0f"),
-        "the ice ball hurt the golem: {ice_ball_golem_health}"
-    );
+    let deadline = std::time::Instant::now() + ANSWER;
+    let ice_ball_golem_health = loop {
+        let health = rcon
+            .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
+            .unwrap();
+        if !health.contains("100.0f") {
+            break health;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{who}: the ice ball never hurt the golem: {health}"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    };
     rcon.command("kill @e[type=minecraft:iron_golem]").unwrap();
 
     // The frostbite spawn egg places a frostbite (full 24 health), and twenty killed
@@ -1224,6 +1308,13 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     rcon.command("setblock 2 -60 2 minecraft:stone").unwrap();
     rcon.command("item replace entity Alpha weapon.mainhand with minecraft:frostbite_spawn_egg")
         .unwrap();
+    let egg = stacks::stack("frostbite_spawn_egg", 1).unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: spawn egg in hand"),
+        |session| slot_of(session, 0, 36) == egg,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     session
         .use_item_on(
@@ -1234,10 +1325,17 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         )
         .await
         .unwrap();
-    session.pump_until_quiet(QUIET, MAX).await.unwrap();
-    let frostbite_spawn_health = rcon
-        .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
-        .unwrap();
+    let deadline = std::time::Instant::now() + ANSWER;
+    let frostbite_spawn_health = loop {
+        let health = rcon
+            .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
+            .unwrap();
+        // Until the egg's use was handled there is no frostbite to read.
+        if health.contains("24.0f") || std::time::Instant::now() >= deadline {
+            break health;
+        }
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    };
     assert!(
         frostbite_spawn_health.contains("24.0f"),
         "the spawn egg placed a frostbite: {frostbite_spawn_health}"
@@ -1261,7 +1359,16 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     let killed = rcon
         .command("execute as @e[type=minecraft:frostbite] run damage @s 1000 minecraft:generic")
         .unwrap();
-    session.pump_for(Duration::from_millis(2000)).await.unwrap();
+    // Past the 20 ticks of the death animation every drop is on the ground.
+    let killed_at = game_time(rcon);
+    let deadline = std::time::Instant::now() + ANSWER;
+    while game_time(rcon) < killed_at + 25 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{who}: 25 server ticks after the kill did not pass in {ANSWER:?}"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
     let loot = rcon
         .command("execute as @e[type=minecraft:item] run data get entity @s Item.id")
         .unwrap();
