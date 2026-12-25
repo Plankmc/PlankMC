@@ -1117,7 +1117,7 @@ async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
     // Entities of the freshly generated chunks (animals) and the flat world's leftovers.
     lab.cmd("kill @e[type=!minecraft:player]").await?;
     let mut tick = 0;
-    for _ in 0..3 {
+    for _ in 0..3 + EXTRA_LOOKS {
         lab.s.run_ticks("spawning", 200).await?;
         tick += 200;
         census(lab, tick, "Alpha", (0, 0)).await?;
@@ -1127,6 +1127,10 @@ async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
     }
     Ok(())
 }
+
+/// How many censuses follow the one at 600 ticks, 200 ticks apart. Both servers always take
+/// all of them.
+const EXTRA_LOOKS: u32 = 3;
 
 fn check_natural(paper: &[String], plank: &[String], players: &[&str]) {
     let (p, k) = (samples(paper), samples(plank));
@@ -1153,17 +1157,18 @@ fn check_natural(paper: &[String], plank: &[String], players: &[&str]) {
             kn * 2 >= pn && kn <= pn * 2,
             "{player} at 600 ticks: Plank {kn} monsters against Paper {pn}"
         );
-        // A kind that makes up a tenth of one server's monsters shows on the other too.
+        // A kind that makes up a tenth of one server's monsters at 600 ticks shows on the other
+        // too, there or at one of the extra looks: a kind that comes in packs can be a tenth on
+        // one server while the other has not rolled it yet, but not never.
         for (own, other, name) in [(&p, &k, "Paper"), (&k, &p, "Plank")] {
             let total = own[&key];
             for ((tick, who, kind), n) in own {
                 if *tick == 600 && who == player && kind != "total" && *n * 10 >= total {
-                    let there = other
-                        .get(&(600, who.clone(), kind.clone()))
-                        .copied()
-                        .unwrap_or(0);
+                    let there = (0..=EXTRA_LOOKS).any(|look| {
+                        other.contains_key(&(600 + 200 * look, who.clone(), kind.clone()))
+                    });
                     assert!(
-                        there > 0,
+                        there,
                         "{player}: {name} has {n} {kind} and the other server none"
                     );
                 }
