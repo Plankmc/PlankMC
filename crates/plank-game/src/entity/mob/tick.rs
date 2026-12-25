@@ -1755,29 +1755,30 @@ fn hurt_by_fall(
     hurt_self(world, id, fall.kind, damage as f32)
 }
 
+/// What landing on `state` sounds like: the event, the volume and the pitch. `None` for air
+/// and for a block without physics or, in 26.4, without a fall event.
+fn landing_sound(state: u16) -> Option<(u32, f32, f32)> {
+    if plank_data::blocks::is_air(state) {
+        return None;
+    }
+    let kind = plank_data::physics::state(state)?.sound_type();
+    Some((kind.fall_event()?, kind.volume * 0.5, kind.pitch * 0.75))
+}
+
 /// `LivingEntity.playBlockFallSound`: the block 0.2 below the entity, its fall sound at half
 /// volume and three-quarter pitch.
 fn block_fall_sound(world: &mut dyn BlockWorld, id: i32) {
-    let Some(base) = world.context_ref().entities.get(id).map(|e| &e.base) else {
+    let Some(feet) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
         return;
     };
-    let pos = containing(base.pos.x, base.pos.y - 0.2, base.pos.z);
-    let state = world.state(pos);
-    if plank_data::blocks::is_air(state) {
-        return;
-    }
-    let Some(physics) = plank_data::physics::state(state) else {
-        return;
-    };
-    let sound_type = physics.sound_type();
-    // 26.4's block sound sets have optional events: a missing fall event plays nothing.
-    if let Some(sound) = sound_type.fall_event() {
-        MobCtx {
+    let under = world.state(containing(feet.x, feet.y - 0.2, feet.z));
+    if let Some((sound, volume, pitch)) = landing_sound(under) {
+        let mut mob = MobCtx {
             world,
             players: &mut NoPlayers,
             id,
-        }
-        .sound(sound, sound_type.volume * 0.5, sound_type.pitch * 0.75);
+        };
+        mob.sound(sound, volume, pitch);
     }
 }
 
