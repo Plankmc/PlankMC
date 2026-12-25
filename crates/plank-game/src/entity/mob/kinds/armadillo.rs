@@ -25,7 +25,8 @@
 //! (`rollOut`, when scared): `entity.armadillo.unroll_finish` with the voice pitch, state idle.
 //! Being hurt (Paper: only when the damage went through, the mob has AI and is alive) by a
 //! living entity remembers the danger for 80 ticks and rolls up if it can stay rolled up (not
-//! panicking, not in water, no passenger); an environmental panic cause rolls it out.
+//! panicking, in no liquid, on no lead, neither riding nor ridden); an environmental panic
+//! cause rolls it out.
 //!
 //! **Scutes**: after the activity update, `scuteTime` counts down; at 0, when the armadillo
 //! drops loot (an adult with `mob_drops`), `gameplay/armadillo_shed` drops through
@@ -40,8 +41,8 @@
 //! **While scared**: no ambient sound, the reduced hurt sound, damage `(amount − 1) / 2`, no
 //! falling in love, head yaw limit 0.
 //!
-//! Known differences: the body rotation freeze and the head clamp while scared, lava, leashes
-//! and riding (never tracked for mobs yet) and the game events are not modelled.
+//! Known differences: the body rotation freeze and the head clamp while scared and the game
+//! events are not modelled.
 
 use plank_items::ItemId;
 
@@ -304,11 +305,16 @@ pub fn roll_out(cx: &mut MobCtx<'_>) {
     switch_to_state(cx, ArmadilloState::Idle);
 }
 
-/// `canStayRolledUp`: not panicking (the brain's `is_panicking`), not in water, carrying no
-/// passenger.
+/// `canStayRolledUp`: not panicking (the brain's `is_panicking`), in no liquid, on no lead,
+/// riding nothing and carrying no passenger.
 fn can_stay_rolled_up(cx: &MobCtx<'_>, panicking: bool) -> bool {
     let base = cx.base();
-    !panicking && !base.physics.in_water && base.passengers.is_empty()
+    !panicking
+        && !base.physics.in_water
+        && !crate::entity::mob::leash::in_lava(cx.world.as_dyn(), cx.id)
+        && !crate::entity::mob::leash::is_leashed(cx.mob())
+        && base.vehicle.is_none()
+        && base.passengers.is_empty()
 }
 
 // ---- the species hooks ----
