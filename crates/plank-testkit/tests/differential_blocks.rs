@@ -65,7 +65,7 @@ use plank_protocol::types::VarInt;
 use plank_protocol::types::direction;
 use plank_protocol::{Decode, State};
 use plank_testkit::blocks_cases::{
-    border_chunks, canon, current_chunks, folded_light, is_noise, light_as_compared,
+    OWN_QUERY_IDS, border_chunks, canon, current_chunks, folded_light, is_noise, light_as_compared,
     light_before_blocks, pos_text, state_name, step_view, without_silverfish_ambient,
 };
 use plank_testkit::client::{Captured, Session};
@@ -94,7 +94,7 @@ const SPAWN_PROTECTION: i32 = 16;
 const QUIET: Duration = Duration::from_millis(450);
 /// Upper bound of one drain.
 const MAX: Duration = Duration::from_secs(8);
-/// Upper bound of one wait of [`Script::handled`] for the answer and for the ticks.
+/// Upper bound of one wait of [`Script::handled_and_ticked`] for the answer and for the ticks.
 const HANDLED_MAX: Duration = Duration::from_secs(30);
 /// How long the players are read between two looks at the game time.
 const TICK_POLL: Duration = Duration::from_millis(20);
@@ -435,7 +435,7 @@ struct Script<'a> {
     /// Player entity ids by name, for the normalisation.
     names: BTreeMap<i32, String>,
     report: Report,
-    /// The transaction id of the last tag query ([`Script::handled`]).
+    /// The transaction id of the last tag query ([`Script::handled_and_ticked`]).
     queries: i32,
 }
 
@@ -565,9 +565,9 @@ impl<'a> Script<'a> {
     /// only the two ticks and the quiet drain. Sign text is not ordered behind the query for
     /// either player: the server applies `sign_update` in a later task, after the text filter,
     /// and it too has only the ticks and the drain.
-    async fn handled(&mut self) {
+    async fn handled_and_ticked(&mut self) {
         self.queries += 1;
-        let id = self.queries;
+        let id = OWN_QUERY_IDS + self.queries;
         let mark = self.alpha.mark();
         self.alpha
             .send(&BlockEntityTagQuery {
@@ -614,12 +614,12 @@ impl<'a> Script<'a> {
             .unwrap_or_else(|| panic!("time query gametime answered {answer:?}"))
     }
 
-    /// Waits until what Alpha sent has been handled ([`Script::handled`], which
+    /// Waits until what Alpha sent has been handled ([`Script::handled_and_ticked`], which
     /// also says what that leaves of Bravo's), then drains both
     /// players (at the same time) until each received only connection noise (sliding items,
     /// time, latency) for [`QUIET`].
     async fn settle(&mut self) {
-        self.handled().await;
+        self.handled_and_ticked().await;
         let (a, b) = tokio::join!(drain(&mut self.alpha), drain(&mut self.bravo));
         a.unwrap();
         b.unwrap();

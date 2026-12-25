@@ -94,6 +94,17 @@ impl Labels<'_> {
     }
 }
 
+/// The transaction ids of the data queries a script sends to learn that the server handled
+/// what it had sent start here; a vanilla client counts its own from zero.
+pub const OWN_QUERY_IDS: i32 = 1 << 30;
+
+/// Whether `packet` is the `tag_query` that answers a script's own query ([`OWN_QUERY_IDS`]):
+/// the only one [`step_view`] leaves out.
+fn is_own_answer(packet: &Captured) -> bool {
+    packet.id == cb::TAG_QUERY
+        && VarInt::decode(&mut packet.body.as_slice()).is_ok_and(|id| id.0 >= OWN_QUERY_IDS)
+}
+
 /// Where a packet goes.
 enum Kind {
     Noise,
@@ -131,8 +142,6 @@ fn kind(id: i32) -> Kind {
         | cb::PLAYER_POSITION
         | cb::WAYPOINT
         | cb::COMMANDS
-        // The answer a script's own data query waits for.
-        | cb::TAG_QUERY
         | cb::AWARD_STATS => Kind::Noise,
         cb::OPEN_SCREEN
         | cb::CONTAINER_SET_CONTENT
@@ -177,6 +186,9 @@ pub fn step_view(packets: &[Captured], from: usize, players: &BTreeMap<i32, Stri
     let mut blocks: Vec<(String, Option<(i32, i32)>)> = Vec::new();
     for packet in packets {
         if packet.state != State::Play {
+            continue;
+        }
+        if is_own_answer(packet) {
             continue;
         }
         let body = packet.body.as_slice();
@@ -491,7 +503,7 @@ pub fn folded_light(packets: &[Captured], from: usize) -> Vec<String> {
     // The updates from here on may still take more.
     let mut open = 0;
     for packet in packets.get(from..).unwrap_or_default() {
-        if packet.state != State::Play {
+        if packet.state != State::Play || is_own_answer(packet) {
             continue;
         }
         match kind(packet.id) {
@@ -1292,6 +1304,21 @@ mod tests {
     fn light_both_sides_cut_alike_passes() {
         let halves = [cut(&[1], &[]), cut(&[], &[1, 2])];
         assert!(light_passes(&halves, &halves));
+    }
+
+    #[test]
+    fn only_the_scripts_own_query_answer_is_left_out() {
+        let answer = |id: i32| {
+            let mut body = Vec::new();
+            VarInt(id).encode(&mut body).unwrap();
+            Captured {
+                body,
+                ..captured(cb::TAG_QUERY, &VarInt(0))
+            }
+        };
+        let lines = |id| step_view(&[answer(id)], 0, &BTreeMap::new()).blocks;
+        assert!(lines(OWN_QUERY_IDS + 1).is_empty());
+        assert_eq!(lines(1), ["tag_query"]);
     }
 
     #[test]

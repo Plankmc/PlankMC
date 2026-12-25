@@ -3,8 +3,10 @@
 //! bookshelf / decorated pot (hand use, hoppers, comparators).
 //!
 //! * [`archaeology_brushing`]: a seeded suspicious sand is brushed from the
-//!   `use_item_on` on, each held use inside one stepped run: the first attempt
-//!   (elapsed tick 5) rolls the loot table and shows the item, stages advance, the
+//!   `use_item_on` on, the accepted attempts of each held use inside one stepped run (a frozen
+//!   server ticks its players by wall time, so the attempt after the run is refused and only
+//!   sounds; the record ends on it and the release follows at one tick a second): the first
+//!   attempt (elapsed tick 5) rolls the loot table and shows the item, stages advance, the
 //!   tenth attempt drops the item (pickup delay 0), fires level event 3008 and
 //!   turns the block to sand, and later attempts sound generic; a pig on the view
 //!   ray and a range attribute of 1 both keep the brush from starting, and no dust

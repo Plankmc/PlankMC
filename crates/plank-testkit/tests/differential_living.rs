@@ -2181,13 +2181,12 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
             removed.to_string(),
         );
     }
-    // A death leaves no web when none of the 15 random cells is one with a floor, about 1
-    // death in 440: the check then asks two more deaths, which are not recorded.
+    // A web stays in a random one of 15 cells only with a floor under it, which only the
+    // middle layer of the 3×3×3 cube (the body's own level) has: about 1 death in 440 leaves
+    // none. The check then asks one more death, which is not recorded (both without a web:
+    // about 1 run in 190,000).
     let mut webs = l.cobweb_updates(&m, "Bravo")?;
-    for _ in 0..2 {
-        if webs > 0 {
-            break;
-        }
+    if webs == 0 {
         l.crew.respawn_and_load(a).await?;
         let m = l.marks();
         l.rcons(&weaving_death).await?;
