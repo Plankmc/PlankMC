@@ -734,48 +734,33 @@ fn proxy_protocol_matches_paper() {
     config.proxies.proxy_protocol = true;
     let (plank, plank_log) = on_plank_proxy(config, &cases, &expected);
 
+    // Every case is judged before the test fails, so one difference hides no other.
+    let mut problems = Vec::new();
     for ((case, paper), plank) in cases.iter().zip(&paper).zip(&plank) {
-        match case.expect {
-            ProxyExpect::Login => {
-                assert!(
-                    paper.is_ok(),
-                    "{}: Paper refused the login: {paper:?}",
-                    case.label
-                );
-                assert_eq!(paper, plank, "{}: Paper vs Plank", case.label);
-            }
-            ProxyExpect::Banned => {
-                for (server, result) in [("Paper", paper), ("Plank", plank)] {
-                    let error = result
-                        .as_ref()
-                        .expect_err("a banned forwarded address must refuse the login");
-                    assert!(
-                        error.contains("banned_ip"),
-                        "{} on {server}: {error}",
-                        case.label
-                    );
-                }
-            }
-            ProxyExpect::Closed => {
-                assert_eq!(paper, plank, "{}: Paper vs Plank", case.label);
-                assert_eq!(
-                    paper,
-                    &Err("closed".to_owned()),
-                    "{}: the connection was not closed",
-                    case.label
-                );
-            }
+        let as_expected = match case.expect {
+            ProxyExpect::Login => paper.is_ok() && paper == plank,
+            ProxyExpect::Banned => [paper, plank].iter().all(|result| {
+                result
+                    .as_ref()
+                    .is_err_and(|error| error.contains("banned_ip"))
+            }),
+            ProxyExpect::Closed => paper == plank && paper == &Err("closed".to_owned()),
+        };
+        if !as_expected {
+            problems.push(format!("{}: Paper {paper:?}, Plank {plank:?}", case.label));
         }
         if let Some(ip) = case.logged_ip {
             for (server, log) in [("Paper", &paper_log), ("Plank", &plank_log)] {
-                assert!(
-                    logged_in_from(log, case.name, ip),
-                    "{} on {server}: no `logged in` line for {ip}:\n{log}",
-                    case.label
-                );
+                if !logged_in_from(log, case.name, ip) {
+                    problems.push(format!(
+                        "{} on {server}: no `logged in` line for {ip}",
+                        case.label
+                    ));
+                }
             }
         }
     }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
     // A v2 LOCAL header keeps the socket address; the test client reaches Paper through the
     // Docker bridge and Plank over loopback.
     assert!(
