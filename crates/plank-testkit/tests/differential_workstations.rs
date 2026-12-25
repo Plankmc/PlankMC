@@ -72,11 +72,18 @@ fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>
     report
 }
 
+fn setup() -> TickSetup {
+    TickSetup::default().with_operators(&[ALPHA])
+}
+
 fn differential(test: &str, script: Script) {
-    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    differential_with(&setup(), test, script);
+}
+
+fn differential_with(setup: &TickSetup, test: &str, script: Script) {
     let (paper, plank) = side_by_side(
-        |started| run(Kind::Paper, &setup, script, Some(&|| started.now())),
-        || run(Kind::Plank, &setup, script, None),
+        |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
+        || run(Kind::Plank, setup, script, None),
     );
     let rows = rows(&menu_report(paper), &menu_report(plank));
     for row in &rows {
@@ -312,6 +319,18 @@ async fn anvil_script(server: &TickServer) -> Result<Report> {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn workstations_anvil() {
     differential("workstations_anvil", anvil);
+}
+
+/// [`workstations_anvil`] against Paper 26.4.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper 26.4)"]
+fn workstations_anvil_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..setup()
+    };
+    differential_with(&setup, "workstations_anvil_26_4", anvil);
 }
 
 // =============================================================================================
