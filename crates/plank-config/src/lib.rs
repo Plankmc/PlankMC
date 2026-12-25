@@ -318,6 +318,9 @@ pub const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 1024;
 /// from the origin (vanilla clamps positions to ±3.0E7 blocks), so a larger radius is a typo.
 pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
+/// UTF-8's byte order mark.
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
 /// The whitelist key. Its default is `false`, unlike vanilla's (see the crate docs).
 pub const WHITE_LIST_KEY: &str = "white-list";
 
@@ -549,20 +552,28 @@ impl ServerProperties {
             source,
         };
         // As the official server reads it: UTF-8, and a file that is not UTF-8 as
-        // ISO-8859-1 (every byte is the character of its value).
-        let mut latin1 = None;
+        // ISO-8859-1 (every byte is the character of its value). A byte order mark at the
+        // start (old Windows editors) is skipped: it would become part of the first key.
+        let mut rewrite = None;
         let mut props = match fs::read(path) {
-            Ok(bytes) => {
-                let text = String::from_utf8(bytes).unwrap_or_else(|e| {
-                    info!(
-                        "Failed to load properties as UTF-8 from file {}, trying ISO_8859_1",
-                        path.display()
-                    );
-                    let text: String = e.as_bytes().iter().map(|&b| char::from(b)).collect();
-                    latin1 = Some(text.clone());
-                    text
-                });
-                Properties::parse(&text)
+            Ok(mut bytes) => {
+                let marked = bytes.starts_with(BYTE_ORDER_MARK);
+                if marked {
+                    bytes.drain(..BYTE_ORDER_MARK.len());
+                }
+                let (text, latin1) = match String::from_utf8(bytes) {
+                    Ok(text) => (text, false),
+                    Err(e) => {
+                        info!(
+                            "Failed to load properties as UTF-8 from file {}, trying ISO_8859_1",
+                            path.display()
+                        );
+                        (e.as_bytes().iter().map(|&b| char::from(b)).collect(), true)
+                    }
+                };
+                let props = Properties::parse(&text);
+                rewrite = (marked || latin1).then_some(text);
+                props
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
             Err(e) => return Err(io_err(e)),
@@ -591,8 +602,8 @@ impl ServerProperties {
                 return Err(io_err(std::io::ErrorKind::PermissionDenied.into()));
             }
             writer::replace_file(path, &props.to_file_string()).map_err(io_err)?;
-        } else if let Some(text) = latin1 {
-            // Later single-key updates expect UTF-8 (the official server rewrites the
+        } else if let Some(text) = rewrite {
+            // Later single-key updates expect plain UTF-8 (the official server rewrites the
             // file in it at every start). The text itself stays, comments included.
             if read_only {
                 warn!("Can not write to file {}, skipping", path.display());
@@ -830,6 +841,26 @@ mod tests {
             let text = fs::read_to_string(&path).expect("written back in UTF-8");
             assert!(text.contains("motd=\u{a7}aOl\u{e9}\n"), "{text}");
             assert_eq!(text.contains("# caf\u{e9}\n"), complete_file, "{text}");
+        }
+    }
+
+    /// A byte order mark is not part of the first key: a whitelist turned on by the first
+    /// line stays on, and another first key is read.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_key() {
+        let dir = TempDir::new("mark");
+        let path = dir.0.join("server.properties");
+        for text in ["white-list=true\n", "motd=Marked\nwhite-list=true\n"] {
+            fs::write(&path, format!("\u{feff}{text}")).unwrap();
+            let props = ServerProperties::load_or_create(&path).unwrap();
+            assert!(props.white_list, "{text}");
+            assert_eq!(props.motd == "Marked", text.starts_with("motd"), "{text}");
+            // The same again for the completed file, and for one that only loses the mark.
+            let complete = fs::read_to_string(&path).unwrap();
+            assert!(!complete.contains('\u{feff}'), "{complete}");
+            fs::write(&path, format!("\u{feff}{complete}")).unwrap();
+            assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+            assert_eq!(fs::read_to_string(&path).unwrap(), complete);
         }
     }
 
