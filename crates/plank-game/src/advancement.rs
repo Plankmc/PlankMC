@@ -847,7 +847,7 @@ fn separate_contours(
             ends.right_inner.modifiers += overlap;
             ends.right_outer.modifiers += overlap;
         }
-        // Read after the move, so a modifier it changed is counted as it is now.
+        // Each walk now counts the node it stands on.
         for end in [
             &mut ends.left_inner,
             &mut ends.right_inner,

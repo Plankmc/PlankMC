@@ -998,8 +998,9 @@ fn run_lure_wait(world: &mut dyn BlockWorld, id: i32, pos: Vec3, lured: i32) {
     }
 }
 
-/// A new wait, shortened by the rod's `lure_speed` but never below one tick (Paper's
-/// `resetTimeUntilLured`).
+/// A new wait, shortened by the rod's `lure_speed` (Paper's `resetTimeUntilLured`). A speed
+/// of the longest wait or more leaves one tick; a smaller one can use the wait up, and the
+/// next update then draws again.
 fn restart_lure_wait(world: &mut dyn BlockWorld, id: i32, lure_speed: i32) {
     let wait = random(world).next_int_in_range(FISHING_MIN_WAIT_TIME, FISHING_MAX_WAIT_TIME);
     let cut = if lure_speed >= FISHING_MAX_WAIT_TIME {
