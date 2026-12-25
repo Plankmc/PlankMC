@@ -11,6 +11,8 @@
 //!   item; a tamed horse takes its armour.
 //! * [`leash_fence`]: a lead on a wolf, then on a fence (the knot and the re-link).
 //! * [`leash_holder_quit`]: a player leaves the server holding a cow on a leash.
+//! * [`leash_four_points`]: a camel and a llama leashed to a happy ghast each: the camel is held
+//!   at four points and the llama at one (26.3 and 26.4).
 //! * [`breeding_wolf`]: two tamed wolves fed until a pup (variant masked).
 //!
 //! ```text
@@ -433,6 +435,100 @@ fn chunks() -> Vec<plank_types::ChunkPos> {
         }
     }
     out
+}
+
+// =============================================================================================
+// Leashes on four points
+// =============================================================================================
+
+/// A camel (four attachment points) and a llama (one) on a happy ghast each: the pull, the
+/// turn and whether the ghast counts as holding a leash. All four are `NoAI`, so nothing
+/// walks or draws a random: the leash tick still adds its pull to the motion and turns the
+/// mob.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn leash_four_points() {
+    differential("pets_leash_four_points", |lab| {
+        Box::pin(four_points_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn leash_four_points_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "pets_leash_four_points_26_4", |lab| {
+        Box::pin(four_points_body(lab))
+    });
+}
+
+async fn four_points_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 7.5 -90 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let still = "PersistenceRequired:1b,NoAI:1b,Silent:1b,Rotation:[0f,0f]";
+    let mut ghasts = Vec::new();
+    for (mob, z) in [("camel", 0.5), ("llama", 14.5)] {
+        let ints = uuid_ints(offline_uuid(&format!("ghast of the {mob}")));
+        let ghast = lab
+            .summon(
+                &format!("{mob} ghast"),
+                "happy_ghast",
+                [0.5, -56.0, z],
+                &format!("{{Tags:[\"m\"],{still},UUID:{ints}}}"),
+            )
+            .await?;
+        ghasts.push((mob, ghast, ints, z));
+    }
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    for (mob, _, ints, z) in &ghasts {
+        lab.summon(
+            mob,
+            mob,
+            [7.5, -60.0, *z],
+            &format!("{{Tags:[\"m\"],{still},leash:{{UUID:{ints}}}}}"),
+        )
+        .await?;
+    }
+    for step in 1..=8 {
+        lab.steps(&format!("pull {step}"), 1).await?;
+        for (mob, ..) in &ghasts {
+            for path in ["Rotation", "Motion", "Pos"] {
+                let answer = lab
+                    .cmd(&format!(
+                        "data get entity @e[type={mob},tag=m,limit=1] {path}"
+                    ))
+                    .await?;
+                lab.out.push(format!("pull {step}: {answer}"));
+            }
+        }
+    }
+    // The leashes were on, or the figures above compare two mobs at rest.
+    lab.require_lines(from, "a leash on a ghast", |l| {
+        l.starts_with("leash ") && !l.ends_with(" -> none")
+    })?;
+    let labels: Vec<String> = ghasts
+        .iter()
+        .map(|(_, ghast, ..)| format!("entity_data {ghast} "))
+        .collect();
+    lab.window(
+        "the leash links and the ghasts' data",
+        from,
+        Style::QUIET,
+        &|l| {
+            (l.starts_with("leash ") || labels.iter().any(|label| l.starts_with(label.as_str())))
+                .then(|| l.to_owned())
+        },
+    );
+    Ok(())
 }
 
 // =============================================================================================

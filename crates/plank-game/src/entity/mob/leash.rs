@@ -41,10 +41,8 @@
 //! # Gaps
 //!
 //! The panic check of the close-range follow is not modelled. A player holder's yaw is not in
-//! the level facts (0 until the leash tick asks the player port). The mobs with four
-//! attachment points differ from the official ones: see [`supports_quad_leash`] and
-//! `docs/known-differences.md`. Paper's leash events are `entity.leash` and
-//! `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
+//! the level facts (0 until the leash tick asks the player port). Paper's leash events are
+//! `entity.leash` and `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
 //! cancel, as Paper does).
 
 use std::collections::HashSet;
@@ -546,8 +544,9 @@ fn is_aggravated(mob: &entity::mob::Mob) -> bool {
         })
 }
 
-/// `supportQuadLeash`: the mobs with four leash attachment points (the horses, the llamas,
-/// the sniffer) and the boat.
+/// `supportQuadLeash`: whether `id` has four leash attachment points: the horses, the donkey,
+/// the mule, the camel and the camel husk (`AbstractHorse`), but not the llamas, which switch
+/// it off; the sniffer; and the boats and rafts.
 pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
     use crate::entity::vehicle::record::VehicleKind;
     use entity::mob::species::Species;
@@ -563,8 +562,8 @@ pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
                 | Species::Mule(_)
                 | Species::SkeletonHorse(_)
                 | Species::ZombieHorse(_)
-                | Species::Llama(_)
-                | Species::TraderLlama(_)
+                | Species::Camel(_)
+                | Species::CamelHusk(_)
                 | Species::Sniffer(_)
         ),
         _ => false,
@@ -1066,9 +1065,10 @@ fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
     {
         mob.mob.home = Some((block, 5));
     }
-    // M11d HG: `notifyLeashHolder` of a quad-leash holder (its leash-holder flag lasts five
-    // ticks).
+    // M11d HG: `notifyLeashHolder` of the happy ghast, which asks the leashed entity: one with
+    // four attachment points sets its leash-holder flag for five ticks.
     if holder.quad_holder
+        && supports_quad_leash(world.as_dyn(), id)
         && let crate::entity::EntityRef::Stored(holder_id) = holder.holder
         && let Some(entity) = world.context().entities.get_mut(holder_id)
         && let EntityKind::Mob(mob) = &mut entity.kind
@@ -2397,6 +2397,53 @@ mod tests {
         drop_goals(&mut world, mob);
         assert!(!bind_player_mobs(&mut world, 42, BlockPos::new(2, 64, 2)));
         assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+    }
+
+    /// The mobs whose class answers `supportQuadLeash` with true, the same in the official
+    /// 26.3 and 26.4 classes: `AbstractHorse` with its subclasses, but not `Llama` (and so
+    /// not the trader llama), and `Sniffer`. Boats and rafts (`AbstractBoat`) do too.
+    const FOUR_POINT_MOBS: [&str; 8] = [
+        "minecraft:camel",
+        "minecraft:camel_husk",
+        "minecraft:donkey",
+        "minecraft:horse",
+        "minecraft:mule",
+        "minecraft:skeleton_horse",
+        "minecraft:sniffer",
+        "minecraft:zombie_horse",
+    ];
+
+    #[test]
+    fn four_leash_points_go_to_the_official_species() {
+        use crate::entity::mob::species::Species;
+        use crate::entity::vehicle::{BoatWood, VehicleKind};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let types = plank_data::registry::static_registry("minecraft:entity_type").unwrap();
+        let mut four = Vec::new();
+        for id in 0..u32::try_from(types.len()).unwrap() {
+            let type_id = i32::try_from(id).unwrap();
+            if Species::for_type(type_id) == Species::Generic {
+                continue;
+            }
+            let name = types.entry(id).unwrap();
+            let mut world = flat();
+            let mob = spawn(&mut world, name, 0.5, 0.5);
+            if supports_quad_leash(&world, mob) {
+                four.push(name);
+            }
+        }
+        four.sort_unstable();
+        assert_eq!(four, FOUR_POINT_MOBS);
+
+        let mut world = flat();
+        let boat = VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: false,
+        }
+        .spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), 0.0)
+        .unwrap();
+        assert!(supports_quad_leash(&world, boat));
     }
 
     /// A mob in a vehicle: a riding mob keeps its leash (its ride tick still runs the leash
