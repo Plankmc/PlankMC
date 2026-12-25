@@ -112,9 +112,6 @@ fn channeling() {
 
 async fn channeling_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
-    // A thundering level strikes a chunk by chance only when a player who is no spectator is
-    // near it (`collectSpawningChunks`): as a spectator, Alpha sees the commanded bolt alone.
-    lab.cmd("gamemode spectator Alpha").await?;
     lab.cmds(&["gamerule advance_weather true", "weather thunder 100000"])
         .await?;
     // `isThundering` needs a thunder level above 0.9, which takes 90 ticks.
