@@ -1053,10 +1053,7 @@ fn m11d_wf_wolf_armor_equips_repairs_and_is_sheared_off() {
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
         mob.mob.equipment.set(EquipmentSlot::Body, damaged);
     }
-    edit_wolf(&mut world, id, |wolf| {
-        wolf.tame.sitting = true;
-        wolf.sitting_pose = true;
-    });
+    edit_wolf(&mut world, id, sit);
     world.set_players(vec![facts(item("minecraft:armadillo_scute"))]);
     assert_eq!(
         interact(&mut world, id, Hand::Main),
@@ -1225,10 +1222,7 @@ fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
         "the stage change still bursts"
     );
     // ... nor the repair.
-    edit_wolf(&mut world, id, |wolf| {
-        wolf.tame.sitting = true;
-        wolf.sitting_pose = true;
-    });
+    edit_wolf(&mut world, id, sit);
     world.set_players(vec![facts(item("minecraft:armadillo_scute"))]);
     assert_eq!(
         interact(&mut world, id, Hand::Main),
@@ -1453,6 +1447,12 @@ fn set_wolf(world: &mut MemoryWorld, id: i32, tame: bool, sitting: bool) {
     data.tame.tame = tame;
     data.tame.sitting = sitting;
     data.sitting_pose = sitting;
+}
+
+/// A wolf ordered to sit and showing it.
+fn sit(wolf: &mut WolfData) {
+    wolf.tame.sitting = true;
+    wolf.sitting_pose = true;
 }
 
 /// `Wolf.canMate`: a tamed wolf only, a tamed partner only, and never with a
