@@ -1057,12 +1057,23 @@ fn leashee_alive(world: &dyn BlockWorld, id: i32) -> bool {
     }
 }
 
+/// Whether the species is a `PathfinderMob`: only those set a home and walk after the
+/// holder of their lead.
+fn is_pathfinder_mob(species: &entity::mob::species::Species) -> bool {
+    use entity::mob::species::Species;
+    !matches!(
+        species,
+        Species::Ghast(_) | Species::Phantom(_) | Species::Bat(_) | Species::EnderDragon(_)
+    )
+}
+
 /// `whenLeashedTo` (PathfinderMob): the home becomes the holder's block, its radius one
 /// less than the whole blocks of the elastic distance (5, and 9 for a happy ghast).
 fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
     let block = holder.block;
     if let Some(entity) = world.context().entities.get_mut(id)
         && let EntityKind::Mob(mob) = &mut entity.kind
+        && is_pathfinder_mob(&mob.species)
     {
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's int cast")]
         let radius = elastic_distance(mob) as i32 - 1;
@@ -1094,6 +1105,9 @@ fn close_range(
     };
     // `shouldStayCloseToLeashHolder() && !isPanicking()`: a panicking mob is not steered.
     if crate::entity::ai::goal::animal::is_panicking(ai) {
+        return;
+    }
+    if entity_mob(world.as_dyn(), id).is_some_and(|mob| !is_pathfinder_mob(&mob.species)) {
         return;
     }
     // `shouldStayCloseToLeashHolder` and `followLeashSpeed` of the species.
@@ -2000,6 +2014,18 @@ mod tests {
             let ai = entity_mob(&world, id).unwrap().ai.as_ref().unwrap();
             let moving = (!ai.navigation.is_done()).then(|| ai.navigation.speed_modifier());
             assert_eq!(moving, speed, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_pathfinder_mobs_set_a_home_and_follow() {
+        use crate::entity::ai::Navigator;
+        for name in ["minecraft:ghast", "minecraft:phantom", "minecraft:bat"] {
+            let (mut world, id) = still_on_a_lead(name, 4.0);
+            world.step(1);
+            let mob = entity_mob(&world, id).unwrap();
+            assert!(mob.mob.home.is_none(), "{name}");
+            assert!(mob.ai.as_ref().unwrap().navigation.is_done(), "{name}");
         }
     }
 
