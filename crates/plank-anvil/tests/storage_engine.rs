@@ -31,7 +31,7 @@ use plank_data::registry::static_registry;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
-    LevelId, LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    LevelId, LevelSave, MapsSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
     PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, SideFiles, StorageBacklog, StorageError,
     StorageErrorKind, StoredAbilities, WorldStorage,
 };
@@ -1316,6 +1316,25 @@ fn a_failed_overworld_save_is_retried_at_shutdown_after_a_nether_save() {
     assert_eq!(report.failures, 0);
     assert!(dat.is_file(), "shutdown did not retry the overworld save");
     assert_eq!(time(&dat), 111);
+}
+
+#[test]
+fn a_failed_map_save_is_retried_at_shutdown() {
+    let engine = Engine::new(1);
+    let map = WorldPaths::new(&engine.dir)
+        .saved_data(plank_anvil::DataScope::Root, "minecraft:maps/0")
+        .unwrap();
+    // A folder in the file's place fails the write.
+    fs::create_dir_all(map.join("in the way")).unwrap();
+    engine.storage.save_maps(MapsSave {
+        maps: vec![(0, Compound::new().with("scale", 1_i8))],
+        last_map_id: Some(0),
+    });
+    engine.flush(1);
+    fs::remove_dir_all(&map).unwrap();
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0);
+    assert!(map.is_file(), "shutdown did not write the map");
 }
 
 #[test]

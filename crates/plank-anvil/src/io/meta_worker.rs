@@ -305,7 +305,7 @@ impl MetaWorker {
     }
 
     /// Writes the server-wide map documents at shutdown.
-    fn write_map_documents(&self) -> Result<(), StorageError> {
+    fn write_map_documents(&mut self) -> Result<(), StorageError> {
         self.documents.write_maps().map_err(|e| {
             error!("Failed to save map data to {}: {e}", e.path().display());
             file_error(&e, "map data")
