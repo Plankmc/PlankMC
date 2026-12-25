@@ -298,7 +298,8 @@ impl CommandSource {
         Self::constant(Sender::Console, "Server", level, spawn)
     }
 
-    /// An RCON request: level 4, named `Rcon`, at the world spawn (block corner) of its level.
+    /// An RCON request: level 4, named `Rcon`, in `level` at the position of the world spawn
+    /// (block corner), which may lie in another level.
     pub fn rcon(id: RconId, level: LevelId, spawn: Vec3) -> Self {
         Self::constant(Sender::Rcon(id), "Rcon", level, spawn)
     }
