@@ -657,7 +657,7 @@ fn trial_spawner_sight_uses_visual_shapes() {
             lab.cmd("time set 6000").await?;
             lab.cmd("gamerule spawn_mobs true").await?;
             lab.cmd("gamemode survival Alpha").await?;
-            lab.steps("settle", 2).await?;
+            settle_at(lab, 18).await?;
             let from = lab.s.records().len();
             for (z, wall) in [(0, "glass"), (6, "stone")] {
                 lab.cmd(&format!(
@@ -693,7 +693,7 @@ fn trial_spawner_equipment() {
             lab.cmd("time set 6000").await?;
             lab.cmd("gamerule spawn_mobs true").await?;
             lab.cmd("gamemode survival Alpha").await?;
-            lab.steps("settle", 2).await?;
+            settle_at(lab, 18).await?;
             let from = lab.s.records().len();
             lab.cmd(
                 "setblock 6 -60 0 minecraft:trial_spawner{required_player_range:14,\
@@ -714,6 +714,17 @@ fn trial_spawner_equipment() {
     });
 }
 
+/// Settles for two to twenty-one ticks until the game time is `phase` ticks past a multiple of
+/// twenty. A trial spawner looks for players in every twentieth game tick only, and the two
+/// servers are frozen at different game times: without this the look comes at another step on
+/// each of them. The spawner at [`SPAWNER`] looks when the game time is a multiple of twenty.
+async fn settle_at(lab: &mut Lab<'_>, phase: i64) -> Result<()> {
+    let now = lab.s.game_time()?;
+    let ticks = 2 + (phase - 2 - now).rem_euclid(20);
+    lab.s.run_ticks("settle", u32::try_from(ticks)?).await?;
+    Ok(())
+}
+
 async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmd("time set 6000").await?;
@@ -721,7 +732,7 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("gamerule spawn_mobs true").await?;
     // Trial spawners ignore creative players.
     lab.cmd("gamemode survival Alpha").await?;
-    lab.steps("settle", 2).await?;
+    settle_at(lab, 5).await?;
     let from = lab.s.records().len();
     lab.cmd(
         "setblock 6 -60 0 minecraft:trial_spawner{required_player_range:14,\
@@ -730,6 +741,7 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
          ticks_between_spawn:20,spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}]}}",
     )
     .await?;
+    // The spawner looks at step 15: still waiting at the first sample, active at the second.
     let mut states = Vec::new();
     for i in 1..=80 {
         lab.steps(&format!("trial {i}"), 1).await?;
