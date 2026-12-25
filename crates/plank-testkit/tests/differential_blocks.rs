@@ -1474,13 +1474,21 @@ async fn blocks_script(server: &Server) -> Report {
         let marks = s.marks();
         let target = p(2, FLOOR - 1, 33);
         let cursor = face_centre(direction::UP);
-        let a = s.a();
-        a.use_item_on(InteractionHand::MainHand, target, direction::UP, cursor)
+        // The server acknowledges once a tick, with the highest sequence: the second use
+        // waits for the first one's acknowledgement, or whether a tick falls between the two,
+        // and with it one acknowledgement or two, is chance.
+        let sequence = s
+            .a()
+            .use_item_on(InteractionHand::MainHand, target, direction::UP, cursor)
             .await
             .unwrap();
-        a.use_item_on(InteractionHand::OffHand, target, direction::UP, cursor)
+        s.wait_ack(Who::Alpha, sequence).await;
+        let sequence = s
+            .a()
+            .use_item_on(InteractionHand::OffHand, target, direction::UP, cursor)
             .await
             .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
         s.end("place with the off hand", marks).await;
         s.a().creative_slot(45, &ItemStack::EMPTY).await.unwrap();
         s.settle().await;
@@ -1490,18 +1498,23 @@ async fn blocks_script(server: &Server) -> Report {
         // the item's own use traces the water from the eyes at yaw 0, pitch 62.5.
         s.hold(Some("lily_pad")).await;
         let marks = s.marks();
-        let a = s.a();
-        a.use_item_on(
-            InteractionHand::MainHand,
-            p(0, FLOOR - 2, 31),
-            direction::UP,
-            [0.5, 1.0, 0.69],
-        )
-        .await
-        .unwrap();
-        a.use_item(InteractionHand::MainHand, 0.0, 62.5)
+        let sequence = s
+            .a()
+            .use_item_on(
+                InteractionHand::MainHand,
+                p(0, FLOOR - 2, 31),
+                direction::UP,
+                [0.5, 1.0, 0.69],
+            )
             .await
             .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
+        let sequence = s
+            .a()
+            .use_item(InteractionHand::MainHand, 0.0, 62.5)
+            .await
+            .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
         s.end("lily pad on water (use_item)", marks).await;
     }
     s.hold(Some("stone")).await;
@@ -1714,6 +1727,10 @@ async fn blocks_script(server: &Server) -> Report {
             border.len()
         ),
     );
+    // One tick a second for the light steps: Paper's light thread hands over each changed
+    // section on its own, and at twenty ticks a second a slow host now and then broadcasts
+    // between two of them. A second is far more than it needs for all of them.
+    s.setup(&["tick rate 1".to_owned()]).await;
     s.rcon_step(
         "light: glowstone in an interior chunk (rcon)",
         "setblock 40 -60 8 minecraft:glowstone",
@@ -1736,6 +1753,7 @@ async fn blocks_script(server: &Server) -> Report {
         &format!("setblock {bx} -60 8 minecraft:air"),
     )
     .await;
+    s.setup(&["tick rate 20".to_owned()]).await;
 
     // ---- What a rejoining player sees -----------------------------------------------------
     let Script {
