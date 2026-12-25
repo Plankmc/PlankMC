@@ -979,7 +979,7 @@ impl<'a> CombatScript<'a> {
     /// (an arrival wakes it). A tick falls between the two when the queue runs empty at a
     /// tick's start between their arrivals.
     ///
-    /// Before anything is sent every client is read for [`LEAD_IN`]. The action before ended on
+    /// Before anything is sent every client is read for 15 ms. The action before ended on
     /// an answer that a server with long ticks gives as it empties its queue at a tick's start;
     /// this moves the first packets away from that moment.
     pub async fn act(&mut self, label: &str, steps: &[Act]) -> Result<CombatRecord> {
