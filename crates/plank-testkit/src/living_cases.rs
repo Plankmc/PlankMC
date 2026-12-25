@@ -1697,6 +1697,45 @@ pub fn server_tick_row(lines: &[LivingLine], own_respawn: bool) -> Result<String
     Ok(out.join(" "))
 }
 
+/// Folds Paper's resend of a completed use's stack in the `set_equipment` values of one viewer,
+/// in order: the entry before the last (the last is the change the completion causes).
+///
+/// Paper resends the used hand to the trackers just before it finishes a use, around the live
+/// stack; its network thread writes the packet while the server thread shrinks that stack, so
+/// the entry reads as the used stack or as that stack with one less (`=-` for the last one).
+/// Only that second form is rewritten, as the used stack (the entry before it). Plank writes
+/// the packet at once, so its values are left alone.
+pub fn fold_used_stack_resend<S: AsRef<str> + Clone>(kind: Kind, entries: &mut [S]) {
+    let n = entries.len();
+    if kind == Kind::Paper && n >= 3 && is_shrunk(entries[n - 3].as_ref(), entries[n - 2].as_ref())
+    {
+        entries[n - 2] = entries[n - 3].clone();
+    }
+}
+
+/// Whether `resend` is `used` (a `set_equipment … <slot>=<count> <item>…` line) shrunk by one:
+/// the same slot emptied (`=-`) or the same stack with one less.
+fn is_shrunk(used: &str, resend: &str) -> bool {
+    let (Some((head, stack)), Some((resend_head, resend_stack))) =
+        (used.split_once('='), resend.split_once('='))
+    else {
+        return false;
+    };
+    if head != resend_head {
+        return false;
+    }
+    let Some((count, item)) = stack.split_once(' ') else {
+        return false;
+    };
+    let Ok(count) = count.parse::<u32>() else {
+        return false;
+    };
+    if count == 1 {
+        return resend_stack == "-";
+    }
+    resend_stack == format!("{} {item}", count - 1)
+}
+
 /// The tick of each line after the first (milliseconds / 50, rounded).
 pub fn tick_offsets(lines: &[LivingLine]) -> Vec<i64> {
     let Some(first) = lines.first().map(|l| l.ms) else {
@@ -2266,6 +2305,38 @@ mod tests {
         captured(&RemoveEntities {
             entity_ids: ids.iter().copied().map(VarInt).collect(),
         })
+    }
+
+    #[test]
+    fn the_resend_fold_changes_only_papers_shrunk_resend() {
+        const USED: &str = "set_equipment Alpha 0=4 bread";
+        const LEFT: &str = "set_equipment Alpha 0=3 bread";
+        let fold = |kind, entries: &[&'static str]| {
+            let mut entries = entries.to_vec();
+            fold_used_stack_resend(kind, &mut entries);
+            entries
+        };
+        assert_eq!(fold(Kind::Paper, &[USED, LEFT, LEFT]), [USED, USED, LEFT]);
+        let last = "set_equipment Alpha 0=1 potion";
+        let (empty, bottle) = (
+            "set_equipment Alpha 0=-",
+            "set_equipment Alpha 0=1 glass_bottle",
+        );
+        assert_eq!(
+            fold(Kind::Paper, &[last, empty, bottle]),
+            [last, last, bottle]
+        );
+        let kept: [&[&str]; 5] = [
+            &[USED, USED, LEFT],
+            &[USED, LEFT],
+            &[USED, "set_equipment Alpha 0=3 apple", LEFT],
+            &[USED, "set_equipment Alpha 0=2 bread", LEFT],
+            &[USED, "set_equipment Alpha 1=3 bread", LEFT],
+        ];
+        for entries in kept {
+            assert_eq!(fold(Kind::Paper, entries), entries);
+        }
+        assert_eq!(fold(Kind::Plank, &[USED, LEFT, LEFT]), [USED, LEFT, LEFT]);
     }
 
     #[test]
