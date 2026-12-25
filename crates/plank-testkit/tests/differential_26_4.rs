@@ -7050,7 +7050,10 @@ async fn late_joiner_pairing_26_4(addr: SocketAddr) -> anyhow::Result<LatePairin
     let mut alpha = Session::join_op_login(addr, "Alpha", 4, &login).await?;
     alpha.pump_for(Duration::from_millis(700)).await?;
     let spawn = alpha.position().context("Alpha has no position")?;
-    alpha.run_command("gamemode creative Alpha").await?;
+    // Silent when the saved player is already creative.
+    alpha
+        .run_unanswered_command("gamemode creative Alpha")
+        .await?;
     quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
