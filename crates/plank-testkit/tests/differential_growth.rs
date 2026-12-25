@@ -2351,7 +2351,7 @@ fn ice_mechanics_26_4() {
                     set(p(26, 63, 36), "stone"),
                     set(p(38, 63, 36), "stone"),
                     "summon minecraft:iron_golem 38.5 64.0 36.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}".to_owned(),
-                    "summon minecraft:frostbite 26.5 64.0 36.5 {PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
+                    "summon minecraft:frostbite 26.5 64.0 36.5 {Tags:[\"shooter\"],PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
                 ],
             )
             .await?;
@@ -2359,8 +2359,10 @@ fn ice_mechanics_26_4() {
             let mut hurt_from = None;
             for _ in 0..40 {
                 s.run_ticks(&format!("{RAW}frostbite_attack"), 5).await?;
-                let frostbite =
-                    s.query("data get entity @e[type=minecraft:frostbite,limit=1] Pos")?;
+                // Tagged: the converted zombie of step 5 is a frostbite too and still there.
+                let frostbite = s.query(
+                    "data get entity @e[type=minecraft:frostbite,tag=shooter,limit=1] Pos",
+                )?;
                 let health =
                     s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
                 if health != full {
