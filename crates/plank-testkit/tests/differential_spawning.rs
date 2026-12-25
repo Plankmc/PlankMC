@@ -1101,6 +1101,8 @@ fn samples(lines: &[String]) -> BTreeMap<(u32, String, String), u32> {
 }
 
 async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
+    // Only saved entities are read, and a full night of walking mobs never falls quiet.
+    lab.s.set_movement_quiet(true);
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",

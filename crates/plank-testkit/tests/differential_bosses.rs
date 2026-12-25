@@ -437,11 +437,14 @@ async fn crystal_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("settle", 5).await?;
     let from = lab.s.records().len();
-    lab.cmd(
-        "execute in minecraft:the_end run summon minecraft:end_crystal 100.5 78 5.5 \
-         {ShowBottom:0b,beam_target:[0,128,0]}",
-    )
-    .await?;
+    // As a recorded action: what a set-up command sends is in no record.
+    lab.s
+        .command_step(
+            "summon",
+            "execute in minecraft:the_end run summon minecraft:end_crystal 100.5 78 5.5 \
+             {ShowBottom:0b,beam_target:[0,128,0]}",
+        )
+        .await?;
     lab.steps("crystal", 3).await?;
     lab.require_lines(from, "the crystal spawned", |l| {
         l.starts_with("add_entity ") && l.contains("end_crystal")
@@ -998,6 +1001,8 @@ fn strafe_needs_sight() {
 /// the dragon to strafing Alpha. Officially the fireball charge only rises with line of
 /// sight, so no dragon fireball is ever shot at the sealed player.
 async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
+    // Only spawns and saved values are read, and the dragon moves all the time.
+    lab.s.set_movement_quiet(true);
     preamble(lab).await?;
     lab.cmds(&[
         "execute in minecraft:the_end run gamerule spawn_monsters false",
