@@ -25,7 +25,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use plank_testkit::comparison_rules::without_random_pitch;
 use plank_testkit::harness::ensure_paper_26_4;
 use plank_testkit::tick_cases::TickSetup;
@@ -310,6 +310,31 @@ async fn marker_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The most ticks the chunk of the entities may take to unload once Alpha left it.
+const UNLOAD_MAX_TICKS: u32 = 600;
+
+/// Steps the game until neither server finds the tagged entities any more, then puts that on
+/// the trace: what is shown on the way back is then what a load shows.
+async fn away_until_unloaded(lab: &mut Lab<'_>) -> Result<()> {
+    let mut ticks = 0;
+    loop {
+        lab.steps("away", 20).await?;
+        ticks += 20;
+        let answer = lab.s.query("execute if entity @e[tag=r]")?;
+        if answer.starts_with("Test failed") {
+            break;
+        }
+        ensure!(
+            ticks < UNLOAD_MAX_TICKS,
+            "{:?}: the chunk of the entities was not unloaded within {ticks} ticks: {answer}",
+            lab.s.kind()
+        );
+    }
+    println!("{:?}: entities unloaded after {ticks} ticks", lab.s.kind());
+    lab.out.push("unloaded once Alpha left".to_owned());
+    Ok(())
+}
+
 async fn reload_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     for command in [
@@ -322,7 +347,7 @@ async fn reload_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("settle", 3).await?;
     lab.cmd("tp Alpha 1000.5 -60 1000.5").await?;
-    lab.steps("away", 100).await?;
+    away_until_unloaded(lab).await?;
     let from = lab.s.records().len();
     lab.cmd("tp Alpha 10.5 -60 5.5 0 0").await?;
     lab.steps("back", 20).await?;
