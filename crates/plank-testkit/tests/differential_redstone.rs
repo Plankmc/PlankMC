@@ -985,6 +985,7 @@ async fn diodes_script(server: &TickServer) -> Result<Outcome> {
         )
         .await?;
     let window = wait_menu(&mut s).await?;
+    s.handled("Alpha").await?;
     s.end("S9: chest opened", &marks).await?;
     s.step("S9 opened").await?;
     let stone = stacks::stack("stone", 64)?;
@@ -996,6 +997,7 @@ async fn diodes_script(server: &TickServer) -> Result<Outcome> {
                 .carrying(stone.clone()),
         )
         .await?;
+    s.handled("Alpha").await?;
     s.end("S9: stone picked up from the hotbar", &marks).await?;
     let marks = s.begin();
     s.session("Alpha")?
@@ -1005,6 +1007,7 @@ async fn diodes_script(server: &TickServer) -> Result<Outcome> {
                 .carrying(ItemStack::EMPTY),
         )
         .await?;
+    s.handled("Alpha").await?;
     s.end("S9: stone put into the chest", &marks).await?;
     s.steps("S9 filled", 3).await?;
     let marks = s.begin();
@@ -1015,10 +1018,12 @@ async fn diodes_script(server: &TickServer) -> Result<Outcome> {
                 .carrying(stone.clone()),
         )
         .await?;
+    s.handled("Alpha").await?;
     s.end("S9: stone taken out of the chest", &marks).await?;
     s.steps("S9 emptied", 6).await?;
     let marks = s.begin();
     s.session("Alpha")?.close(window).await?;
+    s.handled("Alpha").await?;
     s.end("S9: menu closed", &marks).await?;
     s.steps("S9 closed", 6).await?;
     s.set_options(RenderOptions::default());
