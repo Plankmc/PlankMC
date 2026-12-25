@@ -219,7 +219,10 @@ impl AuthClient {
     /// properties (`unsigned=false`, the cached resolver's secure
     /// `fetchProfile(id, true)`).
     fn fetch_profile_document(&self, id: Uuid) -> Option<ResolvedProfile> {
-        let discovery = self.discover()?;
+        let Some(discovery) = self.discover() else {
+            tracing::warn!("profile lookup failed (discovery): no usable service document");
+            return None;
+        };
         let base = discovery
             .verify
             .strip_suffix("/hasJoined")
@@ -228,11 +231,31 @@ impl AuthClient {
                 None => &discovery.verify,
             });
         let url = format!("{base}/profile/{}?unsigned=false", id.simple());
-        let response = crate::http::get(&self.agent, &url).ok()?;
-        if !(200..300).contains(&response.status) {
-            return None;
+        let body = self.lookup_body("profile", &url)?;
+        resolved_profile_from_body(&body)
+    }
+
+    /// The body of a successful lookup request. A failure is logged with the kind of
+    /// request and the HTTP status, or that no answer came: never the URL, which holds
+    /// the name or id asked for. A 404 is how the service says "no such profile".
+    fn lookup_body(&self, request: &str, url: &str) -> Option<Vec<u8>> {
+        match crate::http::get(&self.agent, url) {
+            Ok(response) if (200..300).contains(&response.status) => Some(response.body),
+            Ok(response) if response.status == 404 => None,
+            Ok(response) => {
+                let status = response.status;
+                tracing::warn!("profile lookup failed ({request}): HTTP status {status}");
+                None
+            }
+            Err(crate::http::HttpError::Request) => {
+                tracing::warn!("profile lookup failed ({request}): no connection");
+                None
+            }
+            Err(crate::http::HttpError::BodyTooLarge) => {
+                tracing::warn!("profile lookup failed ({request}): answer too large");
+                None
+            }
         }
-        resolved_profile_from_body(&response.body)
     }
 
     /// The name-lookup document of the lower-cased `key` from the configured
@@ -248,11 +271,8 @@ impl AuthClient {
             .filter(|url| !url.is_empty())
             .unwrap_or(PROFILE_LOOKUP_URL);
         let url = template.replace("{name}", &encode_path_segment(key));
-        let response = crate::http::get(&self.agent, &url).ok()?;
-        if !(200..300).contains(&response.status) {
-            return None;
-        }
-        serde_json::from_slice(&response.body).ok()
+        let body = self.lookup_body("name", &url)?;
+        serde_json::from_slice(&body).ok()
     }
 
     /// The profile named `name` by the name-lookup endpoint alone (the profile
@@ -571,6 +591,7 @@ pub(crate) mod fake_http {
     }
 
     /// A canned response for one request.
+    #[derive(Clone)]
     pub(crate) struct FakeResponse {
         status: u16,
         body: Vec<u8>,
@@ -1382,6 +1403,65 @@ mod tests {
         let client = AuthClient::new(resolver_settings(&discovery, &target));
         let id = Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid");
         assert_eq!(client.fetch_by_id(id), None);
+    }
+
+    /// The warnings logged on this thread while `run` runs.
+    fn warnings(run: impl FnOnce()) -> Vec<String> {
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<Mutex<Vec<String>>>);
+        struct Message<'a>(&'a Warnings);
+        impl tracing::field::Visit for Message<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    let line = format!("{value:?}");
+                    self.0.0.lock().expect("warnings").push(line);
+                }
+            }
+        }
+        impl tracing::Subscriber for Warnings {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                event.record(&mut Message(self));
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let seen = Warnings::default();
+        tracing::subscriber::with_default(seen.clone(), run);
+        let lines = seen.0.lock().expect("warnings").clone();
+        lines
+    }
+
+    #[test]
+    fn a_failed_lookup_logs_the_kind_and_status_without_the_name() {
+        let id = Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid");
+        for (response, expected) in [
+            (FakeResponse::new(429, Vec::new()), Some("HTTP status 429")),
+            (FakeResponse::new(503, Vec::new()), Some("HTTP status 503")),
+            (FakeResponse::closed(), Some("no connection")),
+            (FakeResponse::new(404, Vec::new()), None),
+        ] {
+            let target = FakeServer::start(move |_| response.clone());
+            let discovery = discovery_for(&target);
+            let client = AuthClient::new(resolver_settings(&discovery, &target));
+            let logged = warnings(|| {
+                assert_eq!(client.lookup_by_name("Notch"), None);
+                assert_eq!(client.fetch_by_id(id), None);
+            });
+            let expected: Vec<String> = expected.map_or_else(Vec::new, |reason| {
+                ["name", "profile"]
+                    .map(|request| format!("profile lookup failed ({request}): {reason}"))
+                    .to_vec()
+            });
+            assert_eq!(logged, expected);
+        }
     }
 
     // --- the cached name resolver (admin commands) ---------------------------
