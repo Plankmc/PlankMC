@@ -2,13 +2,13 @@
 
 use std::ffi::OsString;
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -69,8 +69,7 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
-    std::fs::create_dir_all(&args.dir)?;
-    let _log_guard = logging::init(&args.dir)?;
+    let _log_guard = open_server_dir(&args.dir)?;
 
     let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
         Ok(config) => config,
@@ -165,6 +164,16 @@ fn main() -> Result<ExitCode> {
     }
     info!("Goodbye");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Creates the server folder and opens its log files. A refused folder is named in the
+/// error: nothing is logged yet, and the system's own message has no path.
+fn open_server_dir(dir: &Path) -> Result<impl Drop + use<>> {
+    let shown = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating the server folder {}", shown.display()))?;
+    logging::init(dir)
+        .with_context(|| format!("opening the log files in {}", shown.join("logs").display()))
 }
 
 /// Parses the command line; an argument error is printed with a hint and exits the process.
@@ -500,6 +509,22 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         let queued = console.lock().expect("console").queued.clone();
         assert_eq!(queued, ["say \u{fffd}", long.as_str(), "say last"]);
+    }
+
+    #[test]
+    fn a_refused_server_folder_is_named() {
+        let dir = std::env::temp_dir().join(format!("plank-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join("logs"), "a file").expect("file");
+        for refused in [dir.join("logs"), dir.clone()] {
+            let error = open_server_dir(&refused).map(drop).expect_err("refused");
+            let text = format!("{error:#}");
+            assert!(
+                text.contains(&dir.join("logs").display().to_string()),
+                "{text}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     #[test]
