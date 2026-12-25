@@ -93,8 +93,9 @@ fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>
 }
 
 /// Runs `script` on Paper and, at the same time, on Plank (once Paper is up) and fails with
-/// every differing row.
-fn differential(test: &str, setup: &TickSetup, script: Script) {
+/// every differing row. Both reports must hold every row named in `required`: a row that one
+/// script never puts on its report would be equal on both sides and compare nothing.
+fn differential(test: &str, setup: &TickSetup, script: Script, required: &[&str]) {
     let t0 = Instant::now();
     let (paper, plank) = side_by_side(
         |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
@@ -119,6 +120,13 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
                 a.map_or("(none)", |v| *v),
                 b.map_or("(none)", |v| *v)
             ));
+        }
+    }
+    for label in required {
+        for (name, rows) in [("Paper", &paper_rows), ("Plank", &plank_rows)] {
+            if !rows.contains_key(label) {
+                problems.push(format!("{label}: {name} reported no such row"));
+            }
         }
     }
     problems.sort();
@@ -167,11 +175,11 @@ async fn start(server: &TickServer) -> Result<TickScript<'_>> {
 }
 
 /// Puts one saved block entity row for `pos` on the report.
-async fn saved_row(s: &mut TickScript<'_>, report: &mut Report, label: &str, pos: BlockPos) {
+async fn saved_row(s: &mut TickScript<'_>, label: &str, pos: BlockPos) {
     let records = s.saved(&chunks_of(&[pos])).await.expect("saved chunks");
     match saved_block_entity(&records, pos) {
-        Some(entity) => report.put(label.to_owned(), block_entity_text(entity)),
-        None => report.put(label.to_owned(), "-".to_owned()),
+        Some(entity) => s.put(label, block_entity_text(entity)),
+        None => s.put(label, "-"),
     }
 }
 
@@ -249,7 +257,6 @@ async fn release(s: &mut TickScript<'_>) -> Result<()> {
 /// Brushing a seeded suspicious sand to completion.
 async fn archaeology_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
-    let mut report = Report::default();
     s.commands(&[
         "clear Alpha",
         "give Alpha minecraft:brush 1",
@@ -282,7 +289,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
             entity.string("LootTable").is_none(),
             "the loot table is forgotten: {entity:?}"
         );
-        report.put(
+        s.put(
             "saved brushable after first brush".to_owned(),
             block_entity_text(entity),
         );
@@ -296,7 +303,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     s.end("release", &marks).await?;
     s.run_ticks("reset", 70).await?;
     let states = s.saved_states(&[SAND]).await?;
-    report.put(
+    s.put(
         "saved sand state".to_owned(),
         states.get(&SAND).cloned().unwrap_or_default(),
     );
@@ -307,7 +314,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
         .find(|e| e.string("id") == Some("minecraft:item"))
         .and_then(|e| e.short("PickupDelay"))
         .map_or_else(|| "none".to_owned(), |v| v.to_string());
-    report.put("dropped item pickup delay".to_owned(), delay);
+    s.put("dropped item pickup delay".to_owned(), delay);
 
     // A pig on the view ray: the brush never starts, the block is untouched.
     s.commands(&[
@@ -319,7 +326,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("brush behind pig", ALPHA, SAND, SOUTH)
         .await?;
     s.steps("brush behind pig ticks", 15).await?;
-    saved_row(&mut s, &mut report, "saved brushable behind pig", SAND).await;
+    saved_row(&mut s, "saved brushable behind pig", SAND).await;
     let marks = s.begin();
     release(&mut s).await?;
     s.end("release pig", &marks).await?;
@@ -343,21 +350,18 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("brush out of range", ALPHA, SAND, SOUTH)
         .await?;
     s.steps("brush out of range ticks", 15).await?;
-    saved_row(&mut s, &mut report, "saved brushable out of range", SAND).await;
+    saved_row(&mut s, "saved brushable out of range", SAND).await;
     let marks = s.begin();
     release(&mut s).await?;
     s.end("release range", &marks).await?;
 
     // The server sends no brush dust particles (the client draws its own).
-    let particles_id = plank_protocol::ids_26_3::play::clientbound::LEVEL_PARTICLES;
     let sent = s
         .session(ALPHA)?
         .trace()
-        .packets
-        .iter()
-        .filter(|packet| packet.id == particles_id && packet.state == plank_protocol::State::Play)
+        .play_since_name(0, "minecraft:level_particles")
         .count();
-    report.put("brush particle packets".to_owned(), sent.to_string());
+    s.put("brush particle packets".to_owned(), sent.to_string());
     s.finish().await
 }
 
@@ -371,7 +375,6 @@ const HOPPER_ABOVE: BlockPos = BlockPos::new(2, -59, 0);
 /// The bookshelf and the pot by hand and by hopper.
 async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
-    let mut report = Report::default();
     s.commands(&[
         "clear Alpha",
         "give Alpha minecraft:book 2",
@@ -394,14 +397,14 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("put book", ALPHA, SHELF, SOUTH)
         .await?;
     s.steps("after put", 2).await?;
-    saved_row(&mut s, &mut report, "saved shelf after put", SHELF).await;
+    saved_row(&mut s, "saved shelf after put", SHELF).await;
 
     // The hopper below pulls the book out and pushes it into the chest.
     s.steps("hopper pull", 24).await?;
-    saved_row(&mut s, &mut report, "saved shelf after pull", SHELF).await;
-    saved_row(&mut s, &mut report, "saved chest after pull", CHEST).await;
+    saved_row(&mut s, "saved shelf after pull", SHELF).await;
+    saved_row(&mut s, "saved chest after pull", CHEST).await;
     let states = s.saved_states(&[SHELF, COMPARATOR]).await?;
-    report.put(
+    s.put(
         "saved shelf+comparator after pull".to_owned(),
         format!("{} | {}", states[&SHELF], states[&COMPARATOR]),
     );
@@ -430,22 +433,16 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
 
     // The hopper above pushes its stones into the pot.
     s.steps("hopper push", 24).await?;
-    saved_row(&mut s, &mut report, "saved pot at end", POT).await;
-    saved_row(
-        &mut s,
-        &mut report,
-        "saved hopper above at end",
-        HOPPER_ABOVE,
-    )
-    .await;
-    saved_row(&mut s, &mut report, "saved shelf at end", SHELF).await;
+    saved_row(&mut s, "saved pot at end", POT).await;
+    saved_row(&mut s, "saved hopper above at end", HOPPER_ABOVE).await;
+    saved_row(&mut s, "saved shelf at end", SHELF).await;
 
     // A hand click on the loot pot unpacks its table (with no player as looter).
     s.session(ALPHA)?.set_carried_item(0).await?;
     s.use_on_step_handled("loot pot click", ALPHA, LOOT_POT, SOUTH)
         .await?;
     s.steps("after loot pot", 2).await?;
-    saved_row(&mut s, &mut report, "saved loot pot", LOOT_POT).await;
+    saved_row(&mut s, "saved loot pot", LOOT_POT).await;
 
     // The used statistics the inserts awarded, read back off the scoreboard.
     for (label, objective) in [
@@ -458,7 +455,7 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
             .filter_map(|word| word.parse::<i32>().ok())
             .next_back()
             .map_or_else(|| "?".to_owned(), |value| value.to_string());
-        report.put(label.to_owned(), score);
+        s.put(label.to_owned(), score);
     }
     s.finish().await
 }
@@ -571,12 +568,9 @@ fn sign_editor_lock_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Resu
 }
 
 /// Puts the cauldron's saved state on the report.
-async fn cauldron_state(s: &mut TickScript<'_>, report: &mut Report, label: &str) {
+async fn cauldron_state(s: &mut TickScript<'_>, label: &str) {
     let states = s.saved_states(&[CAULDRON]).await.expect("saved cauldron");
-    report.put(
-        label.to_owned(),
-        states.get(&CAULDRON).cloned().unwrap_or_default(),
-    );
+    s.put(label, states.get(&CAULDRON).cloned().unwrap_or_default());
 }
 
 /// Cauldrons by hand: a water bucket in and out, a glass bottle out of level 1, a
@@ -584,7 +578,6 @@ async fn cauldron_state(s: &mut TickScript<'_>, report: &mut Report, label: &str
 /// water washing dyed leather, a banner layer and a dyed shulker box.
 async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
-    let mut report = Report::default();
     s.commands(&[
         "clear Alpha",
         "give Alpha minecraft:water_bucket 1",
@@ -596,12 +589,12 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("water bucket in", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after water bucket in", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after water in").await;
+    cauldron_state(&mut s, "saved after water in").await;
 
     s.use_on_step_handled("bucket out", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after bucket out", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after bucket out").await;
+    cauldron_state(&mut s, "saved after bucket out").await;
 
     s.commands(&[
         "clear Alpha",
@@ -613,7 +606,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("bottle out", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after bottle out", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after bottle out").await;
+    cauldron_state(&mut s, "saved after bottle out").await;
 
     s.commands(&[
         "clear Alpha",
@@ -624,7 +617,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("potion in", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after potion in", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after potion in").await;
+    cauldron_state(&mut s, "saved after potion in").await;
 
     s.commands(&[
         "clear Alpha",
@@ -636,7 +629,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("lava bucket out", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after lava out", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after lava out").await;
+    cauldron_state(&mut s, "saved after lava out").await;
 
     // A lava bucket under water is consumed with no change.
     s.commands(&[
@@ -650,7 +643,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("lava under water", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after lava under water", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after lava under water").await;
+    cauldron_state(&mut s, "saved after lava under water").await;
 
     s.commands(&[
         "clear Alpha",
@@ -662,7 +655,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("powder in", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after powder in", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after powder in").await;
+    cauldron_state(&mut s, "saved after powder in").await;
 
     // Washing: dyed leather, a banner layer, a dyed shulker box. No sound, one level.
     s.commands(&[
@@ -675,7 +668,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("wash leather", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after leather", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after leather").await;
+    cauldron_state(&mut s, "saved after leather").await;
 
     s.commands(&[
         "clear Alpha",
@@ -687,7 +680,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("wash banner", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after banner", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after banner").await;
+    cauldron_state(&mut s, "saved after banner").await;
 
     s.commands(&[
         "clear Alpha",
@@ -699,7 +692,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("wash shulker", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after shulker", 2).await?;
-    cauldron_state(&mut s, &mut report, "saved after shulker").await;
+    cauldron_state(&mut s, "saved after shulker").await;
     s.finish().await
 }
 
@@ -715,7 +708,6 @@ fn archaeology_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Re
 /// contents become empty) and lies in the world as an item entity.
 async fn dyed_bundle_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
-    let mut report = Report::default();
     s.commands(&[
         "clear Alpha",
         r#"give Alpha minecraft:red_bundle[minecraft:bundle_contents=[{id:"minecraft:dirt",count:1}]] 1"#,
@@ -746,7 +738,7 @@ async fn dyed_bundle_script(server: &TickServer) -> Result<Report> {
         ])
         .await?;
     for (i, row) in rows.iter().enumerate() {
-        report.put(format!("row {i}"), row.clone());
+        s.put(format!("row {i}"), row.clone());
     }
     s.finish().await
 }
@@ -761,23 +753,68 @@ fn bookshelf_and_pot_run(
     Box::pin(bookshelf_and_pot_script(server))
 }
 
+/// The rows each script reads from the saved world or asks the server for.
+const ARCHAEOLOGY_ROWS: &[&str] = &[
+    "saved brushable after first brush",
+    "saved sand state",
+    "dropped item pickup delay",
+    "saved brushable behind pig",
+    "saved brushable out of range",
+    "brush particle packets",
+];
+const BOOKSHELF_AND_POT_ROWS: &[&str] = &[
+    "saved shelf after put",
+    "saved shelf after pull",
+    "saved chest after pull",
+    "saved shelf+comparator after pull",
+    "saved pot at end",
+    "saved hopper above at end",
+    "saved shelf at end",
+    "saved loot pot",
+    "used book score",
+    "used stone score",
+];
+const CAULDRON_ROWS: &[&str] = &[
+    "saved after water in",
+    "saved after bucket out",
+    "saved after bottle out",
+    "saved after potion in",
+    "saved after lava out",
+    "saved after lava under water",
+    "saved after powder in",
+    "saved after leather",
+    "saved after banner",
+    "saved after shulker",
+];
+const DYED_BUNDLE_ROWS: &[&str] = &["row 0", "row 1", "row 2"];
+
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn archaeology_brushing() {
-    differential("archaeology_brushing", &setup(), archaeology_run);
+    differential(
+        "archaeology_brushing",
+        &setup(),
+        archaeology_run,
+        ARCHAEOLOGY_ROWS,
+    );
 }
 
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn bookshelf_and_pot() {
-    differential("bookshelf_and_pot", &setup(), bookshelf_and_pot_run);
+    differential(
+        "bookshelf_and_pot",
+        &setup(),
+        bookshelf_and_pot_run,
+        BOOKSHELF_AND_POT_ROWS,
+    );
 }
 
 /// Cauldrons by hand against Paper (see the module documentation).
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn cauldrons() {
-    differential("cauldrons", &setup(), cauldrons_run);
+    differential("cauldrons", &setup(), cauldrons_run, CAULDRON_ROWS);
 }
 
 fn setup_26_4() -> TickSetup {
@@ -792,7 +829,12 @@ fn setup_26_4() -> TickSetup {
 #[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
 fn archaeology_brushing_26_4() {
     plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
-    differential("archaeology_brushing_26_4", &setup_26_4(), archaeology_run);
+    differential(
+        "archaeology_brushing_26_4",
+        &setup_26_4(),
+        archaeology_run,
+        ARCHAEOLOGY_ROWS,
+    );
 }
 
 /// The bookshelf and pot against Paper 26.4.
@@ -804,6 +846,7 @@ fn bookshelf_and_pot_26_4() {
         "bookshelf_and_pot_26_4",
         &setup_26_4(),
         bookshelf_and_pot_run,
+        BOOKSHELF_AND_POT_ROWS,
     );
 }
 
@@ -811,7 +854,12 @@ fn bookshelf_and_pot_26_4() {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn compass_lodestone_26_3() {
-    differential("compass_lodestone_26_3", &setup(), compass_lodestone_run);
+    differential(
+        "compass_lodestone_26_3",
+        &setup(),
+        compass_lodestone_run,
+        &[],
+    );
 }
 
 /// A compass on a lodestone in 26.4.
@@ -823,14 +871,14 @@ fn compass_lodestone_26_4() {
         version: plank_data::GameVersion::V26_4,
         ..setup()
     };
-    differential("compass_lodestone_26_4", &setup, compass_lodestone_run);
+    differential("compass_lodestone_26_4", &setup, compass_lodestone_run, &[]);
 }
 
 /// A stale sign editor claim in 26.3.
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn sign_editor_lock_26_3() {
-    differential("sign_editor_lock_26_3", &setup(), sign_editor_lock_run);
+    differential("sign_editor_lock_26_3", &setup(), sign_editor_lock_run, &[]);
 }
 
 /// A stale sign editor claim in 26.4.
@@ -842,12 +890,17 @@ fn sign_editor_lock_26_4() {
         version: plank_data::GameVersion::V26_4,
         ..setup()
     };
-    differential("sign_editor_lock_26_4", &setup, sign_editor_lock_run);
+    differential("sign_editor_lock_26_4", &setup, sign_editor_lock_run, &[]);
 }
 
 /// A dyed bundle's throw against Paper (see the module documentation).
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn dyed_bundle_throws_its_contents() {
-    differential("dyed_bundle_throws_its_contents", &setup(), dyed_bundle_run);
+    differential(
+        "dyed_bundle_throws_its_contents",
+        &setup(),
+        dyed_bundle_run,
+        DYED_BUNDLE_ROWS,
+    );
 }
