@@ -101,9 +101,8 @@ use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_config::PlankConfig;
 use plank_net::RconSettings;
 use plank_protocol::packets::play::{
-    AddEntity, BlockUpdate, ClientCommand, ClientCommandAction, Explode, GameEvent,
-    InitializeBorder, InteractionHand, PlayerPosition, Respawn, SectionBlocksUpdate,
-    SetDefaultSpawnPosition, SetTime,
+    AddEntity, BlockUpdate, Explode, GameEvent, InitializeBorder, InteractionHand, PlayerPosition,
+    Respawn, SectionBlocksUpdate, SetDefaultSpawnPosition, SetTime,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{Captured, JoinTrace, Session, decode};
@@ -567,6 +566,38 @@ async fn settle(session: &mut Session) {
         .unwrap();
 }
 
+/// Presses the death screen's (or the credits') respawn button and reads until the client
+/// holds the chunks around its arrival and the packets are quiet.
+async fn respawn_button(players: &mut Players<'_>, step: &str) {
+    let mark = players[0].1.mark();
+    players[0]
+        .1
+        .press_respawn(ARRIVAL)
+        .await
+        .unwrap_or_else(|e| panic!("{step}: {e}"));
+    let ready = pump_all_until(players, ARRIVAL, &|players| {
+        arrival_ready(&players[0].1, mark)
+    })
+    .await;
+    assert!(ready, "{step}: the chunks around the arrival never came");
+    settle(&mut players[0].1).await;
+}
+
+/// Puts the first player into the end portal with `command` and reads until the credits are
+/// shown, after which the server waits for the client's respawn request.
+async fn leave_to_credits(rcon: &mut Rcon, command: &str, players: &mut Players<'_>) {
+    let mark = players[0].1.mark();
+    rcon.command(command).unwrap();
+    let shown = pump_all_until(players, ARRIVAL, &|players| {
+        players[0].1.trace().packets[mark..]
+            .iter()
+            .any(|p| short_name(p) == "game_event" && row(p).starts_with("game_event 4 "))
+    })
+    .await;
+    assert!(shown, "`{command}`: no credits within {ARRIVAL:?}");
+    settle(&mut players[0].1).await;
+}
+
 /// Compares what two runs recorded and fails listing every difference.
 fn assert_same(paper: &[(String, String)], plank: &[(String, String)]) {
     let out = differences(paper, plank);
@@ -734,7 +765,7 @@ async fn step_showing(
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
-    step_inner(rcon, label, commands, extra, None, players, out).await;
+    step_inner(rcon, label, commands, extra, Until::Nothing, players, out).await;
 }
 
 /// Like [`step`] for a command that sends `traveller` through a portal: the rows start
@@ -748,10 +779,36 @@ async fn step_travel(
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
-    step_inner(rcon, label, &[command], &[], Some(traveller), players, out).await;
+    let until = Until::Travel(traveller);
+    step_inner(rcon, label, &[command], &[], until, players, out).await;
 }
 
-/// Sends `commands`, waits for `traveller`'s level change (when given) and for every player
+/// Like [`step`] for a command that makes an item appear for `watcher`, possibly in another
+/// level: the rows start settling once `watcher` received the item's `add_entity`.
+async fn step_item(
+    rcon: &mut Rcon,
+    label: &str,
+    command: &str,
+    watcher: &str,
+    players: &mut [(&str, Session)],
+    out: &mut Vec<(String, String)>,
+) {
+    let until = Until::Item(watcher);
+    step_inner(rcon, label, &[command], &[], until, players, out).await;
+}
+
+/// What a step waits for before it settles.
+#[derive(Clone, Copy)]
+enum Until<'a> {
+    /// The commands' answers only.
+    Nothing,
+    /// The named player's level change.
+    Travel(&'a str),
+    /// The named player receiving an item entity.
+    Item(&'a str),
+}
+
+/// Sends `commands`, waits for what `until` names and for every player
 /// that changed level to hold the chunks around its arrival ([`arrival_ready`]), reading all
 /// players meanwhile, then settles each player and records its rows.
 async fn step_inner(
@@ -759,7 +816,7 @@ async fn step_inner(
     label: &str,
     commands: &[&str],
     extra: &[&str],
-    traveller: Option<&str>,
+    until: Until<'_>,
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
@@ -775,7 +832,20 @@ async fn step_inner(
 ",
         ),
     ));
-    if let Some(traveller) = traveller {
+    if let Until::Item(watcher) = until {
+        let item = format!("add_entity type {} ", item_entity_type());
+        let arrived = pump_all_until(players, ARRIVAL, &|players| {
+            players.iter().zip(&marks).any(|((name, session), mark)| {
+                *name == watcher
+                    && session.trace().packets[*mark..]
+                        .iter()
+                        .any(|p| short_name(p) == "add_entity" && row(p).starts_with(&item))
+            })
+        })
+        .await;
+        assert!(arrived, "{label}: {watcher} never received the item");
+    }
+    if let Until::Travel(traveller) = until {
         let arrived = pump_all_until(players, ARRIVAL, &|players| {
             players.iter().zip(&marks).any(|((name, session), mark)| {
                 *name == traveller && respawn_since(session, *mark).is_some()
@@ -1191,6 +1261,8 @@ fn death_and_respawn_from_the_nether() {
         runtime().block_on(async {
             let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
             alpha.wait_ready().await.unwrap();
+            // The death screen stays until its button is pressed.
+            alpha.stay_dead();
             rcon.command("gamemode creative Alpha").unwrap();
             settle(&mut alpha).await;
             let mut players = [("Alpha", alpha)];
@@ -1209,39 +1281,32 @@ fn death_and_respawn_from_the_nether() {
             step(&mut rcon, "2 kill", "kill Alpha", &mut players, &mut out).await;
             // The death screen's button.
             let mark = players[0].1.mark();
-            players[0]
-                .1
-                .send(&ClientCommand {
-                    action: ClientCommandAction::PerformRespawn,
-                })
-                .await
-                .unwrap();
-            settle(&mut players[0].1).await;
+            respawn_button(&mut players, "3 respawn").await;
             out.push((
                 "3 respawn".to_owned(),
                 rows(players[0].1.trace(), mark).join("\n"),
             ));
             // Dying in the end respawns in the overworld too.
-            step_many(
+            step(
                 &mut rcon,
-                "4 into the end and kill",
-                &[
-                    "execute in minecraft:the_end run tp Alpha 100.5 80.0 0.5",
-                    "kill Alpha",
-                ],
+                "4 into the end",
+                "execute in minecraft:the_end run tp Alpha 100.5 80.0 0.5",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            // Past the invulnerability of a client that has not loaded the level.
+            players[0].1.pump_for(Duration::from_secs(4)).await.unwrap();
+            step(
+                &mut rcon,
+                "5 kill in the end",
+                "kill Alpha",
                 &mut players,
                 &mut out,
             )
             .await;
             let mark = players[0].1.mark();
-            players[0]
-                .1
-                .send(&ClientCommand {
-                    action: ClientCommandAction::PerformRespawn,
-                })
-                .await
-                .unwrap();
-            settle(&mut players[0].1).await;
+            respawn_button(&mut players, "6 respawn").await;
             out.push((
                 "6 respawn".to_owned(),
                 rows(players[0].1.trace(), mark).join("\n"),
@@ -1864,11 +1929,12 @@ fn nether_portal_item_crosses() {
                 &mut out,
             )
             .await;
-            step(
+            step_item(
                 &mut rcon,
                 "4 an item in the overworld portal",
                 "execute in minecraft:overworld run summon minecraft:item 1.5 101.0 0.5 \
                  {Item:{id:\"minecraft:stone\",count:1}}",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
@@ -1947,18 +2013,10 @@ fn end_portal_arrival_and_credits() {
             )
             .await;
             let mark = players[0].1.mark();
-            rcon.command("execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5")
-                .unwrap();
-            settle(&mut players[0].1).await;
+            let exit = "execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5";
+            leave_to_credits(&mut rcon, exit, &mut players).await;
             // The credits screen's end: the client asks to respawn.
-            players[0]
-                .1
-                .send(&ClientCommand {
-                    action: ClientCommandAction::PerformRespawn,
-                })
-                .await
-                .unwrap();
-            settle(&mut players[0].1).await;
+            respawn_button(&mut players, "4 leave the end").await;
             out.push((
                 "4 leave the end".to_owned(),
                 rows(players[0].1.trace(), mark).join("\n"),
@@ -2022,6 +2080,15 @@ fn a_later_end_exit_reaches_a_far_bed() {
                 &mut out,
             )
             .await;
+            // No level change, so quiet alone would not show that the far chunks are there.
+            let loaded = pump_all_until(&mut players, ARRIVAL, &|players| {
+                let received = players[0].1.chunk_positions();
+                view_chunks((250, 250))
+                    .iter()
+                    .all(|chunk| received.contains(chunk))
+            })
+            .await;
+            assert!(loaded, "2 go far: the chunks around the arrival never came");
             step_many(
                 &mut rcon,
                 "3 build the bed",
@@ -2067,18 +2134,10 @@ fn a_later_end_exit_reaches_a_far_bed() {
                 &mut out,
             )
             .await;
-            rcon.command("execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5")
-                .unwrap();
-            settle(&mut players[0].1).await;
             // The first exit: the credits, then the respawn request.
-            players[0]
-                .1
-                .send(&ClientCommand {
-                    action: ClientCommandAction::PerformRespawn,
-                })
-                .await
-                .unwrap();
-            settle(&mut players[0].1).await;
+            let exit = "execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5";
+            leave_to_credits(&mut rcon, exit, &mut players).await;
+            respawn_button(&mut players, "the first exit").await;
             step_travel(
                 &mut rcon,
                 "7 into the end again",
@@ -2325,11 +2384,12 @@ fn item_leaves_the_end_at_the_spawn_height() {
                 &mut out,
             )
             .await;
-            step(
+            step_item(
                 &mut rcon,
                 "3 an item in the end portal",
                 "execute in minecraft:the_end run summon minecraft:item 100.5 49.5 0.5 \
                  {Item:{id:\"minecraft:stone\",count:1}}",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
