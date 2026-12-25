@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,7 +101,7 @@ fn main() -> Result<ExitCode> {
     // The official server checks the agreement before it opens world storage: an
     // unaccepted EULA stops the start here, before any world copy could run. The launch
     // path checks again for library callers.
-    match agree_to_eula(&args.dir, args.eula) {
+    match agree_to_eula(&args.dir, args.eula, config.net.bind) {
         Ok(true) => {}
         Ok(false) => return Ok(ExitCode::SUCCESS),
         Err(e) => {
@@ -189,10 +190,11 @@ fn parse_eula(value: &str) -> Result<bool, &'static str> {
 
 /// The EULA gate with this process's environment and console. It asks only when both the
 /// input and the output that shows the question are terminals.
-fn agree_to_eula(dir: &Path, option: Option<bool>) -> Result<bool> {
+fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<bool> {
     let variable = std::env::var_os(eula::VARIABLE);
     let given = eula::given_answer(option, variable.as_deref());
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    check_port_before_question(interactive && given.is_none(), bind)?;
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout());
     let console: Option<eula::Console<'_>> = if interactive {
         Some((&mut input, &mut output))
@@ -200,6 +202,16 @@ fn agree_to_eula(dir: &Path, option: Option<bool>) -> Result<bool> {
         None
     };
     eula::settle(dir, given, console)
+}
+
+/// Nobody should answer a question for a start that cannot work: a busy port stops the
+/// start before the console is asked. A start that asks nothing keeps the official order,
+/// the agreement first.
+fn check_port_before_question(may_ask: bool, bind: SocketAddr) -> Result<()> {
+    if may_ask {
+        plank_server::check_port(bind)?;
+    }
+    Ok(())
 }
 
 /// Creates the server folder and opens its log files. A refused folder is named in the
@@ -525,6 +537,14 @@ mod tests {
         for argv in [vec!["--eula"], vec!["--eula", "yes"], vec!["--eula="]] {
             assert!(parse(&argv).is_err(), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn a_busy_port_stops_only_a_start_that_would_ask() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let bind = taken.local_addr().expect("address");
+        assert!(check_port_before_question(true, bind).is_err());
+        assert!(check_port_before_question(false, bind).is_ok());
     }
 
     /// The vanilla launcher also takes a bare `nogui`; any other positional is unknown.
