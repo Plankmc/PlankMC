@@ -7273,6 +7273,53 @@ fn system_chats_since(trace: &JoinTrace, from: usize) -> Vec<String> {
         .collect()
 }
 
+/// Whether an advancement update since `from` adds `id` or sends its progress.
+fn advancement_since(trace: &JoinTrace, from: usize, id: &str) -> bool {
+    trace
+        .play_since_name(from, "minecraft:update_advancements")
+        .filter_map(|packet| decode::<UpdateAdvancements>(packet).ok())
+        .any(|update| {
+            update.added.iter().any(|added| added.id.to_string() == id)
+                || update
+                    .progress
+                    .iter()
+                    .any(|entry| entry.id.to_string() == id)
+        })
+}
+
+/// Runs an advancement command and waits for the update that names `id`.
+async fn advancement_command(
+    rcon: &mut Rcon,
+    session: &mut Session,
+    command: &str,
+    id: &str,
+) -> anyhow::Result<()> {
+    let from = session.mark();
+    rcon.command(command)?;
+    let seen = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            advancement_since(trace, from, id)
+        })
+        .await?;
+    anyhow::ensure!(seen, "{command}: no advancement update named {id} in 30 s");
+    session
+        .pump_until_quiet(Duration::from_millis(300), Duration::from_secs(8))
+        .await?;
+    Ok(())
+}
+
+/// Revokes everything and waits until the crafting table recipe, which its every-tick
+/// trigger grants again in a later tick, was sent again: its update belongs to this step.
+async fn revoke_everything(rcon: &mut Rcon, session: &mut Session) -> anyhow::Result<()> {
+    advancement_command(
+        rcon,
+        session,
+        "advancement revoke Adv264 everything",
+        "minecraft:recipes/decorations/crafting_table",
+    )
+    .await
+}
+
 /// The `/advancement` command rows of one 26.4 server: grant everything's toast flag, a
 /// grant of a done advancement, and the progress entries of newly visible advancements.
 async fn advancement_command_rows(
@@ -7283,11 +7330,17 @@ async fn advancement_command_rows(
     let mut session = Session::join_login(addr, "Adv264", &login).await?;
     session.wait_ready().await?;
     let mut rows: Vec<(String, String)> = Vec::new();
-    rcon_command(rcon, &mut session, "advancement revoke Adv264 everything").await?;
+    revoke_everything(rcon, &mut session).await?;
 
     // `grant ... everything` is silent: the mass update carries no toasts.
     let from = session.mark();
-    rcon_command(rcon, &mut session, "advancement grant Adv264 everything").await?;
+    advancement_command(
+        rcon,
+        &mut session,
+        "advancement grant Adv264 everything",
+        "minecraft:story/root",
+    )
+    .await?;
     let toasts = {
         let trace = session.trace();
         trace
@@ -7327,12 +7380,13 @@ async fn advancement_command_rows(
     rows.push(("command: already-done grant".to_owned(), value));
 
     // A newly visible advancement gets its (empty) progress entry in the same packet.
-    rcon_command(rcon, &mut session, "advancement revoke Adv264 everything").await?;
+    revoke_everything(rcon, &mut session).await?;
     let from = session.mark();
-    rcon_command(
+    advancement_command(
         rcon,
         &mut session,
         "advancement grant Adv264 only minecraft:story/root",
+        "minecraft:story/root",
     )
     .await?;
     let value = {
