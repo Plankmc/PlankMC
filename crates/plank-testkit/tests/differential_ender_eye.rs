@@ -257,7 +257,6 @@ const SOUTH_MID: BlockPos = BlockPos::new(2, -60, 4);
 /// An insertion into an incomplete ring, then the completing insertion.
 async fn frame_script(server: &TickServer) -> Result<Report> {
     let mut s = start_flat(server).await?;
-    let mut report = Report::default();
     let mut commands = vec![
         "clear Alpha".to_owned(),
         "give Alpha minecraft:ender_eye 3".to_owned(),
@@ -279,7 +278,8 @@ async fn frame_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("insert eye", ALPHA, NORTH_MID, UP)
         .await?;
     s.steps("after insert", 1).await?;
-    report.put("ring after insert".to_owned(), ring_row(&mut s).await?);
+    let row = ring_row(&mut s).await?;
+    s.put("ring after insert", row);
 
     // The second insertion completes the ring and opens the portal. Bravo watches
     // from 100 blocks east (past the 4-chunk view distance, so the completion step
@@ -292,7 +292,8 @@ async fn frame_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("complete ring", ALPHA, SOUTH_MID, UP)
         .await?;
     s.steps("after complete", 1).await?;
-    report.put("ring after complete".to_owned(), ring_row(&mut s).await?);
+    let row = ring_row(&mut s).await?;
+    s.put("ring after complete", row);
     s.finish().await
 }
 
@@ -623,8 +624,10 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         })
         .context("no count in the clear answer")?;
     report.put("eyes left after the throw".to_owned(), left.to_string());
-    // No per-step packet rows: movement packets ride the wall clock on Paper.
-    s.finish_with(|_| Vec::new()).await
+    // Only the script's own rows: movement packets ride the wall clock on Paper, and how many
+    // records there are depends on how each server's use and save timing landed.
+    s.finish().await?;
+    Ok(report)
 }
 
 fn throw_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
