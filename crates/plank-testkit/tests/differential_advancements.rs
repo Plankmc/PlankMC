@@ -442,7 +442,10 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     // bottle.
     let deadline = Instant::now() + LIMIT;
     loop {
-        let items = s.quietly("data get block 4 -60 2 Items").await?;
+        // The first bottle only: the whole list is too long for one RCON answer.
+        let items = s
+            .quietly("data get block 4 -60 2 Items[0].components")
+            .await?;
         if items.contains("minecraft:awkward") {
             break;
         }
@@ -451,7 +454,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             let fuel = s.quietly("data get block 4 -60 2 Fuel").await?;
             anyhow::bail!(
                 "brew: nothing brewed within {LIMIT:?} (BrewTime: {brew_time}; Fuel: {fuel}; \
-                 Items: {items})"
+                 first item: {items})"
             );
         }
     }
