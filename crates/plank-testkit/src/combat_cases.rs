@@ -5,7 +5,8 @@
 //! scenarios run at real time: the script places two to five operator clients at exact positions
 //! and rotations, sends attack, punch, interact, hotbar, sprint, drop, move, item use, release,
 //! STAB, hand-swap and shift-click packets, and records what every client receives until the
-//! server goes quiet.
+//! server has handled what was sent and then run [`COMBAT_QUIET_TICKS`] ticks without a combat
+//! packet.
 //!
 //! * [`CombatServer`] is a [`TickServer`] (a throwaway Paper or an in-process Plank, flat, no
 //!   structures, no mobs, every player an operator) with the combat rules on top: difficulty
@@ -18,8 +19,11 @@
 //!   waits for the teleport to be confirmed and sends one on-ground move there (servers only learn
 //!   `on_ground` from moves). [`CombatScript::act`] runs a list of [`Act`]s in order (packets sent
 //!   at once unless an [`Act::Wait`] separates them; every client is read while waiting) and
-//!   records every client's packets until no combat packet arrived for the quiet period, as a
-//!   [`CombatRecord`].
+//!   records every client's packets, as a [`CombatRecord`], until the server has handled them
+//!   (each client's `block_entity_tag_query` is answered) and no combat packet arrived for the
+//!   quiet ticks. The ticks are the players' play time, read over RCON from the objective
+//!   `plank_ticks`; an `attack` and a `punch` that follow each other leave in one write (which
+//!   does not promise that the server handles them in one tick, see [`CombatScript::act`]).
 //! * [`render_packet`] turns one clientbound packet into a line: `damage_event`, `hurt_animation`,
 //!   `set_health`, `entity_event`, `set_entity_motion`, `sound`, `sound_entity`, `animate`,
 //!   `swing_animation`, `level_particles`, `update_attributes`, `set_entity_data`,
@@ -67,6 +71,7 @@ use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, Vec3};
 
+use crate::blocks_cases::OWN_QUERY_IDS;
 use crate::client::{ADD_ENTITY_MOTION, Captured, Kicked, LoginOptions, Session, SystemMessage};
 use crate::comparison_rules::{spawn_rotation, without_random_pitch};
 use crate::interaction::Click;
@@ -74,14 +79,24 @@ pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::{Row, clip, encoded_text};
 use crate::rcon::{Rcon, RconTarget};
 use crate::stacks;
-use crate::tick_cases::{OPERATOR_LEVEL, TickServer, TickSetup};
+use crate::tick_cases::{OPERATOR_LEVEL, TICK_OBJECTIVE, TickServer, TickSetup, session_handled};
 
-/// How long every client must receive no combat packet for an action to be complete. A hit's
-/// packets all leave within the tick that handles the attack and the next tracker pass (two
-/// ticks); the rest is margin for slow ticks and slowed tick rates.
-pub const COMBAT_QUIET: Duration = Duration::from_millis(400);
+/// How many server ticks in which no client receives a combat packet end an action (400 ms at
+/// 20 ticks a second), counted from when the server has handled everything the clients sent. A
+/// hit's packets all leave within the tick that handles the attack and the next tracker pass
+/// (two ticks); the rest is margin. Ticks and not wall time: a server that is held up, runs
+/// late or catches up ends its record at the same point as one that keeps time.
+pub const COMBAT_QUIET_TICKS: u32 = 8;
 
-/// The longest an action may keep sending combat packets.
+/// How long the players' tick counters may stand still before the game time is asked too: a
+/// dead player whose body has left its level has no tick of its own.
+const COUNTER_STANDSTILL: Duration = Duration::from_secs(1);
+
+/// How long every client is read between two looks at the server's tick count.
+const END_POLL: Duration = Duration::from_millis(10);
+
+/// The longest an action may keep sending combat packets, and the longest the server may take
+/// to answer that it has handled them.
 pub const COMBAT_MAX: Duration = Duration::from_secs(10);
 
 /// How long [`CombatScript::place`] waits for the teleport to be confirmed.
@@ -313,6 +328,19 @@ pub enum Act {
         /// Feet position.
         pos: [f64; 3],
     },
+    /// Runs `tick step` with this many ticks on the frozen game, then reads every client until
+    /// the server's game time advanced by them.
+    StepTicks(u32),
+    /// Reads every client until `who` saw this many lines starting with `prefix` since the
+    /// start of the action; after `SEEN_TIMEOUT` the script fails.
+    UntilSeen {
+        /// The client that must see them.
+        who: String,
+        /// The start of the rendered line.
+        prefix: String,
+        /// How many such lines.
+        count: usize,
+    },
     /// Reads every client until each of them was told that the player raised its hand (the
     /// "using an item" flag) and then that it lowered it, both since the start of the action;
     /// after `LOWERED_TIMEOUT` the script fails.
@@ -339,6 +367,9 @@ pub enum Act {
 
 /// How long [`Act::UntilLowered`] waits.
 const LOWERED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long [`Act::UntilSeen`] waits.
+const SEEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The synched data index of the living entity flags, and the flag of a hand in use.
 const LIVING_FLAGS: (u8, u8) = (8, 1);
@@ -493,6 +524,20 @@ impl Act {
         }
     }
 
+    /// [`Act::StepTicks`] of `ticks` ticks.
+    pub fn step_ticks(ticks: u32) -> Self {
+        Self::StepTicks(ticks)
+    }
+
+    /// [`Act::UntilSeen`]: `count` lines starting with `prefix`, seen by `who`.
+    pub fn until_seen(who: &str, prefix: &str, count: usize) -> Self {
+        Self::UntilSeen {
+            who: who.to_owned(),
+            prefix: prefix.to_owned(),
+            count,
+        }
+    }
+
     /// [`Act::UntilLowered`].
     pub fn until_lowered(who: &str) -> Self {
         Self::UntilLowered {
@@ -510,6 +555,17 @@ impl Act {
             mask,
             limit: Duration::from_millis(limit_ms),
         }
+    }
+
+    /// Whether `self` and `next` are the two halves of one click: an `attack` and a `punch` of
+    /// the same player.
+    fn swings_with(&self, next: &Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Attack { who, .. }, Self::Punch { who: other })
+                | (Self::Punch { who }, Self::Attack { who: other, .. })
+                if who == other
+        )
     }
 
     /// A short description for reports.
@@ -563,6 +619,10 @@ impl Act {
                     "wait until {who} is at ({}, {}, {})",
                     pos[0], pos[1], pos[2]
                 )
+            }
+            Self::StepTicks(ticks) => format!("step {ticks} ticks"),
+            Self::UntilSeen { who, prefix, count } => {
+                format!("wait until {who} saw {count} of {prefix:?}")
             }
             Self::UntilLowered { who } => format!("wait until {who} lowered the hand"),
             Self::WaitEntityData {
@@ -698,13 +758,81 @@ pub struct Fighter {
     pub entity_id: i32,
 }
 
+/// How many ticks the server has run at least when packets that do not stop end a record at
+/// [`COMBAT_MAX`] (see [`CombatScript::set_endless`]): half of what a server on time runs.
+const ENDLESS_TICKS: i64 = 100;
+
+/// The end of a record: `quiet` server ticks without a new recorded packet.
+#[derive(Debug)]
+struct QuietWindow {
+    quiet: i64,
+    /// The tick count at which the last new packets were noticed.
+    since: i64,
+    seen: usize,
+}
+
+impl QuietWindow {
+    /// A window of `quiet` ticks opening at tick 0, with `seen` packets already read.
+    fn new(quiet: u32, seen: usize) -> Self {
+        Self {
+            quiet: i64::from(quiet),
+            since: 0,
+            seen,
+        }
+    }
+
+    /// Whether the window is over: `seen` packets had been read, and then `ticks` server ticks
+    /// had passed since it opened.
+    fn observe(&mut self, seen: usize, ticks: i64) -> bool {
+        if seen != self.seen {
+            self.seen = seen;
+            self.since = ticks;
+        }
+        ticks - self.since >= self.quiet
+    }
+
+    /// Whether the server ran `ticks` ticks, enough to say that the packets, and not the
+    /// server, kept the window open.
+    fn endless(ticks: i64) -> bool {
+        ticks >= ENDLESS_TICKS
+    }
+
+    /// Why the window is not over `ticks` server ticks after it opened: the server ran too
+    /// few (held up, or very slow), or packets kept coming.
+    fn unended(&self, ticks: i64) -> String {
+        format!(
+            "the server ran {ticks} ticks, of which {} followed the last packet; {} quiet \
+             ticks end a record",
+            ticks - self.since,
+            self.quiet
+        )
+    }
+}
+
+/// The score of `name` in an answer of `scoreboard players get` (one of several run together).
+fn counter(answer: &str, name: &str) -> Option<i64> {
+    let (_, rest) = answer.split_once(&format!("{name} has "))?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// The server ticks passed since the clock was started. Each player's play time goes up by one
+/// in every server tick, frozen or not.
+struct TickClock {
+    first: BTreeMap<String, i64>,
+    game_time: i64,
+    ticks: i64,
+    moved: Instant,
+}
+
 /// Players on a running server, driven in real time (see the module documentation).
 pub struct CombatScript<'a> {
     server: &'a CombatServer,
     rcon: Rcon,
     fighters: Vec<Fighter>,
     names: Names,
-    quiet: Duration,
+    quiet: u32,
+    endless: bool,
+    queries: i32,
     extra: Vec<i32>,
     records: Vec<CombatRecord>,
 }
@@ -712,13 +840,22 @@ pub struct CombatScript<'a> {
 impl<'a> CombatScript<'a> {
     /// Joins every player of the server's setup as an operator, in order, and settles.
     pub async fn start(server: &'a CombatServer) -> Result<Self> {
-        let rcon = server.connect()?;
+        let mut rcon = server.connect()?;
+        // Before anyone joins, so no operator is told of it. It counts the server's ticks.
+        let answer = rcon.command(&format!(
+            "scoreboard objectives add {TICK_OBJECTIVE} minecraft.custom:minecraft.play_time"
+        ))?;
+        if !(answer.contains(TICK_OBJECTIVE) || answer.contains("already exists")) {
+            bail!("scoreboard objectives add {TICK_OBJECTIVE} answered {answer:?}");
+        }
         let mut script = Self {
             server,
             rcon,
             fighters: Vec::new(),
             names: Names::default(),
-            quiet: COMBAT_QUIET,
+            quiet: COMBAT_QUIET_TICKS,
+            endless: false,
+            queries: 0,
             extra: Vec::new(),
             records: Vec::new(),
         };
@@ -736,10 +873,16 @@ impl<'a> CombatScript<'a> {
         Ok(script)
     }
 
-    /// Uses `quiet` instead of [`COMBAT_QUIET`] for the next actions (longer for slowed tick
-    /// rates).
-    pub fn set_quiet(&mut self, quiet: Duration) {
-        self.quiet = quiet;
+    /// Uses `ticks` instead of [`COMBAT_QUIET_TICKS`] for the next actions.
+    pub fn set_quiet(&mut self, ticks: u32) {
+        self.quiet = ticks;
+    }
+
+    /// While `endless` is set, an action whose packets never stop (a player under water sends
+    /// its air supply in every tick) ends at [`COMBAT_MAX`] instead of failing. A server that
+    /// did not run half of the ticks of a server on time by then still fails it.
+    pub fn set_endless(&mut self, endless: bool) {
+        self.endless = endless;
     }
 
     /// Also records (and waits on) the clientbound play packets `ids` that combat scripts leave
@@ -810,8 +953,12 @@ impl<'a> CombatScript<'a> {
         self.settle().await
     }
 
-    /// Runs `steps` in order, then reads every client until no combat packet arrived for the
-    /// quiet period, and records it all as `label`.
+    /// Runs `steps` in order, then reads every client until the server has handled what they
+    /// sent and no combat packet arrived for the quiet ticks, and records it all as `label`.
+    /// An `attack` and a `punch` of one player that follow each other leave in one write. That
+    /// makes a server tick between them rare, but does not exclude it: the official server's
+    /// network thread queues each packet on its own for the server thread, which takes what is
+    /// queued at the start of a tick.
     pub async fn act(&mut self, label: &str, steps: &[Act]) -> Result<CombatRecord> {
         let marks: Vec<Option<usize>> = self
             .fighters
@@ -821,18 +968,28 @@ impl<'a> CombatScript<'a> {
         let start = Instant::now();
         let mut texts = Vec::new();
         let mut kicks: BTreeMap<String, String> = BTreeMap::new();
-        for step in steps {
+        let mut sent_with_the_last = false;
+        for (index, step) in steps.iter().enumerate() {
             let at = millis(start, Instant::now());
             let mut text = step.text(&self.names);
             match step {
+                // Already on its way.
+                _ if sent_with_the_last => sent_with_the_last = false,
                 Act::Wait(duration) => {
-                    kicks.extend(self.read_all(Some(*duration)).await);
+                    kicks.extend(self.read_all(*duration).await);
                 }
                 Act::WaitTicks(ticks) => {
                     kicks.extend(self.wait_server_ticks(*ticks).await?);
                 }
                 Act::UntilAt { who, pos } => {
                     kicks.extend(self.wait_position(who, *pos).await?);
+                }
+                Act::StepTicks(ticks) => {
+                    kicks.extend(self.step_ticks(*ticks).await?);
+                }
+                Act::UntilSeen { who, prefix, count } => {
+                    let waited = self.wait_seen(who, prefix, *count, &marks).await;
+                    kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
                 }
                 Act::UntilLowered { who } => {
                     let waited = self.wait_lowered(who, &marks).await;
@@ -853,14 +1010,20 @@ impl<'a> CombatScript<'a> {
                     let _ = write!(text, " -> {}", answer.trim());
                 }
                 other => {
-                    if let Err(e) = self.send_step(other).await {
+                    let next = steps.get(index + 1);
+                    sent_with_the_last = next.is_some_and(|next| other.swings_with(next));
+                    let sent = match next {
+                        Some(next) if sent_with_the_last => self.send_swing(other, next).await,
+                        _ => self.send_step(other).await,
+                    };
+                    if let Err(e) = sent {
                         let _ = write!(text, " (send failed: {e:#})");
                     }
                 }
             }
             texts.push((at, text));
         }
-        kicks.extend(self.read_all(None).await);
+        self.quiet_end(label, &mut kicks).await?;
         let record = self.collect(label, start, &marks, texts, &kicks);
         for name in kicks.keys() {
             if let Ok(fighter) = self.fighter_mut(name) {
@@ -883,9 +1046,11 @@ impl<'a> CombatScript<'a> {
         self.settle().await
     }
 
-    /// Reads every client until quiet.
+    /// Reads every client until the server has handled what they sent and the quiet ticks
+    /// passed.
     pub async fn settle(&mut self) -> Result<()> {
-        let kicks = self.read_all(None).await;
+        let mut kicks = BTreeMap::new();
+        self.quiet_end("settling", &mut kicks).await?;
         if let Some((name, reason)) = kicks.into_iter().next() {
             bail!("{name} lost its connection while settling: {reason}");
         }
@@ -894,7 +1059,7 @@ impl<'a> CombatScript<'a> {
 
     /// Lets `duration` pass while reading every client, then settles.
     pub async fn wait(&mut self, duration: Duration) -> Result<()> {
-        let kicks = self.read_all(Some(duration)).await;
+        let kicks = self.read_all(duration).await;
         if let Some((name, reason)) = kicks.into_iter().next() {
             bail!("{name} lost its connection while waiting: {reason}");
         }
@@ -973,10 +1138,22 @@ impl<'a> CombatScript<'a> {
     /// Reads every client until the server advanced `ticks` ticks, returning any kicks.
     async fn wait_server_ticks(&mut self, ticks: u32) -> Result<BTreeMap<String, String>> {
         let start = self.game_time()?;
+        self.wait_game_time(start, ticks).await
+    }
+
+    /// [`Act::StepTicks`]: the game time is read before the step, while it stands still.
+    async fn step_ticks(&mut self, ticks: u32) -> Result<BTreeMap<String, String>> {
+        let start = self.game_time()?;
+        self.rcon.command(&format!("tick step {ticks}"))?;
+        self.wait_game_time(start, ticks).await
+    }
+
+    /// Reads every client until the game time reached `start + ticks`, returning any kicks.
+    async fn wait_game_time(&mut self, start: i64, ticks: u32) -> Result<BTreeMap<String, String>> {
         let deadline = Instant::now()
             + Duration::from_secs(u64::from(ticks).saturating_mul(2).saturating_add(30));
         loop {
-            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            let kicks = self.read_all(Duration::from_millis(50)).await;
             if !kicks.is_empty() {
                 return Ok(kicks);
             }
@@ -1002,12 +1179,48 @@ impl<'a> CombatScript<'a> {
             if answer.trim_end().ends_with(&expected) {
                 return Ok(BTreeMap::new());
             }
-            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            let kicks = self.read_all(Duration::from_millis(50)).await;
             if !kicks.is_empty() {
                 return Ok(kicks);
             }
             if Instant::now() >= deadline {
                 bail!("{who} is not at {expected} within {PLACE_TIMEOUT:?}: {answer}");
+            }
+        }
+    }
+
+    /// [`Act::UntilSeen`]: the packets of the action start at `marks`.
+    async fn wait_seen(
+        &mut self,
+        who: &str,
+        prefix: &str,
+        count: usize,
+        marks: &[Option<usize>],
+    ) -> Result<BTreeMap<String, String>> {
+        let index = self
+            .fighters
+            .iter()
+            .position(|f| f.name == who)
+            .with_context(|| format!("no player {who}"))?;
+        let deadline = Instant::now() + SEEN_TIMEOUT;
+        loop {
+            let (Some(session), Some(from)) = (&self.fighters[index].session, marks[index]) else {
+                bail!("{who} is not connected");
+            };
+            let seen = session.trace().packets[from..]
+                .iter()
+                .filter_map(|p| render_packet_with(p, &self.names, &self.extra))
+                .filter(|line| line.starts_with(prefix))
+                .count();
+            if seen >= count {
+                return Ok(BTreeMap::new());
+            }
+            if Instant::now() >= deadline {
+                bail!("{who} saw {seen} of {count} lines {prefix:?} within {SEEN_TIMEOUT:?}");
+            }
+            let kicks = self.read_all(Duration::from_millis(50)).await;
+            if !kicks.is_empty() {
+                return Ok(kicks);
             }
         }
     }
@@ -1044,7 +1257,7 @@ impl<'a> CombatScript<'a> {
                     waiting.join(", ")
                 );
             }
-            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            let kicks = self.read_all(Duration::from_millis(50)).await;
             if !kicks.is_empty() {
                 return Ok(kicks);
             }
@@ -1173,46 +1386,196 @@ impl<'a> CombatScript<'a> {
             Act::Command(_)
             | Act::Wait(_)
             | Act::WaitTicks(_)
+            | Act::StepTicks(_)
+            | Act::UntilSeen { .. }
             | Act::UntilAt { .. }
             | Act::UntilLowered { .. }
             | Act::WaitEntityData { .. } => Ok(()),
         }
     }
 
-    /// Reads every connected client at the same time: for `duration`, or until no combat
-    /// packet arrived for the quiet period (`None`). Returns the players whose connection
-    /// ended, with the reason.
-    async fn read_all(&mut self, duration: Option<Duration>) -> BTreeMap<String, String> {
-        let quiet = self.quiet;
-        let extra = &self.extra;
+    /// Reads every connected client at the same time for `duration`. Returns the players whose
+    /// connection ended, with the reason.
+    async fn read_all(&mut self, duration: Duration) -> BTreeMap<String, String> {
+        self.read_except(duration, &BTreeMap::new()).await
+    }
+
+    /// [`Self::read_all`] without the players in `gone`, whose connection has ended already.
+    async fn read_except(
+        &mut self,
+        duration: Duration,
+        gone: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
         let reads = self.fighters.iter_mut().filter_map(|fighter| {
+            if gone.contains_key(&fighter.name) {
+                return None;
+            }
             let session = fighter.session.as_mut()?;
             let name = fighter.name.clone();
-            Some(async move {
-                let read = match duration {
-                    Some(duration) => session.pump_for(duration).await,
-                    None => session
-                        .pump_until_signal_quiet(quiet, COMBAT_MAX, &mut |p| {
-                            p.state == State::Play
-                                && (is_combat_packet(p.id) || extra.contains(&p.id))
-                        })
-                        .await
-                        .map(drop),
-                };
-                (name, read)
-            })
+            Some(async move { (name, session.pump_for(duration).await) })
         });
         let mut ended = BTreeMap::new();
         for (name, read) in join_all(reads).await {
             if let Err(e) = read {
-                let reason = e
-                    .chain()
-                    .find_map(|c| c.downcast_ref::<Kicked>().map(ToString::to_string))
-                    .unwrap_or_else(|| format!("{e:#}"));
-                ended.insert(name, reason);
+                ended.insert(name, ended_by(&e));
             }
         }
         ended
+    }
+
+    /// Waits until the server has handled everything every client sent, so that what it sent
+    /// while doing so has been read; players whose connection ends go to `gone`. Fails when a
+    /// connected client gets no answer within [`COMBAT_MAX`].
+    async fn handled(&mut self, gone: &mut BTreeMap<String, String>) -> Result<()> {
+        self.queries += 1;
+        let id = OWN_QUERY_IDS + self.queries;
+        let asks = self.fighters.iter_mut().filter_map(|fighter| {
+            if gone.contains_key(&fighter.name) {
+                return None;
+            }
+            let session = fighter.session.as_mut()?;
+            let name = fighter.name.clone();
+            Some(async move { (name, session_handled(session, id, COMBAT_MAX).await) })
+        });
+        for (name, answered) in join_all(asks).await {
+            match answered {
+                Ok(true) => {}
+                Ok(false) => bail!("the server did not answer {name} within {COMBAT_MAX:?}"),
+                Err(e) => {
+                    gone.insert(name, ended_by(&e));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of an action: the server has handled what was sent, and then the quiet ticks
+    /// passed without a recorded packet. No record is cut short silently: when that has not
+    /// happened after [`COMBAT_MAX`], because the server did not run the ticks or packets did
+    /// not stop, this fails. The one exception is a script that said its packets do not stop
+    /// ([`CombatScript::set_endless`]) on a server that did run.
+    async fn quiet_end(&mut self, label: &str, gone: &mut BTreeMap<String, String>) -> Result<()> {
+        let marks: Vec<usize> = self
+            .fighters
+            .iter()
+            .map(|f| f.session.as_ref().map_or(0, Session::mark))
+            .collect();
+        self.handled(gone).await?;
+        let deadline = Instant::now() + COMBAT_MAX;
+        let mut clock = TickClock {
+            first: BTreeMap::new(),
+            game_time: self.game_time()?,
+            ticks: 0,
+            moved: Instant::now(),
+        };
+        self.server_ticks(&mut clock)?;
+        let mut window = QuietWindow::new(self.quiet, self.recorded_since(&marks));
+        loop {
+            for (name, reason) in self.read_except(END_POLL, gone).await {
+                gone.entry(name).or_insert(reason);
+            }
+            // Counted before the ticks are asked for: the tick is never earlier than a packet.
+            let seen = self.recorded_since(&marks);
+            let ticks = self.server_ticks(&mut clock)?;
+            if window.observe(seen, ticks) {
+                // RCON is another connection: its tick count does not prove that the packets
+                // of those ticks have been read.
+                self.handled(gone).await?;
+                if self.recorded_since(&marks) == seen {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                if self.endless && QuietWindow::endless(ticks) {
+                    return Ok(());
+                }
+                bail!(
+                    "{label}: no end within {COMBAT_MAX:?}: {}; the last packets: {}",
+                    window.unended(ticks),
+                    self.last_recorded(&marks).join(" | ")
+                );
+            }
+        }
+    }
+
+    /// How many packets that are recorded arrived since `marks`.
+    fn recorded_since(&self, marks: &[usize]) -> usize {
+        self.fighters
+            .iter()
+            .zip(marks)
+            .filter_map(|(fighter, &from)| fighter.session.as_ref().map(|s| (s, from)))
+            .map(|(session, from)| {
+                session
+                    .trace()
+                    .packets
+                    .iter()
+                    .skip(from)
+                    .filter(|p| {
+                        p.state == State::Play
+                            && (is_combat_packet(p.id) || self.extra.contains(&p.id))
+                    })
+                    .count()
+            })
+            .sum()
+    }
+
+    /// The last lines recorded since `marks`, a few per player, to say what kept a record open.
+    fn last_recorded(&self, marks: &[usize]) -> Vec<String> {
+        self.fighters
+            .iter()
+            .zip(marks)
+            .filter_map(|(fighter, &from)| fighter.session.as_ref().map(|s| (fighter, s, from)))
+            .flat_map(|(fighter, session, from)| {
+                let packets = session.trace().packets.get(from..).unwrap_or_default();
+                packets
+                    .iter()
+                    .rev()
+                    .filter_map(|p| render_packet_with(p, &self.names, &self.extra))
+                    .take(3)
+                    .map(move |line| format!("{}: {line}", fighter.name))
+            })
+            .collect()
+    }
+
+    /// The server ticks since `clock` was started: the most any player's counter moved. When
+    /// no counter moves (no player has a tick of its own), the game time counts instead.
+    fn server_ticks(&mut self, clock: &mut TickClock) -> Result<i64> {
+        let answer = self.rcon.command(&format!(
+            "execute as @a run scoreboard players get @s {TICK_OBJECTIVE}"
+        ))?;
+        let mut ticks = clock.ticks;
+        for fighter in &self.fighters {
+            if let Some(now) = counter(&answer, &fighter.name) {
+                let first = *clock.first.entry(fighter.name.clone()).or_insert(now);
+                ticks = ticks.max(now - first);
+            }
+        }
+        if ticks > clock.ticks {
+            clock.moved = Instant::now();
+        } else if clock.moved.elapsed() >= COUNTER_STANDSTILL {
+            ticks = ticks.max(self.game_time()? - clock.game_time);
+        }
+        clock.ticks = ticks;
+        Ok(ticks)
+    }
+
+    /// Sends an `attack` and a `punch` of one player in one write (see [`Act::swings_with`]).
+    async fn send_swing(&mut self, first: &Act, second: &Act) -> Result<()> {
+        match (first, second) {
+            (Act::Attack { who, target }, Act::Punch { .. }) => {
+                let attack = Attack {
+                    entity_id: VarInt(*target),
+                };
+                self.session(who)?.send_two(&attack, &Punch).await
+            }
+            (Act::Punch { who }, Act::Attack { target, .. }) => {
+                let attack = Attack {
+                    entity_id: VarInt(*target),
+                };
+                self.session(who)?.send_two(&Punch, &attack).await
+            }
+            _ => bail!("not an attack and a punch"),
+        }
     }
 
     /// Builds the record of an action from the trace marks taken before it.
@@ -1260,6 +1623,14 @@ impl<'a> CombatScript<'a> {
             players,
         }
     }
+}
+
+/// Why reading a connection failed: the kick's reason when the server gave one.
+fn ended_by(error: &anyhow::Error) -> String {
+    error
+        .chain()
+        .find_map(|c| c.downcast_ref::<Kicked>().map(ToString::to_string))
+        .unwrap_or_else(|| format!("{error:#}"))
 }
 
 /// A `player_action` without a block (release, stab): origin, face down, sequence 0, as the
@@ -2073,6 +2444,68 @@ mod tests {
             body,
             version: plank_data::GameVersion::V26_3,
         }
+    }
+
+    #[test]
+    fn a_record_ends_after_quiet_server_ticks() {
+        // Nothing has come yet: the window runs from where it opened.
+        let mut window = QuietWindow::new(8, 0);
+        assert!(!window.observe(0, 0));
+        assert!(!window.observe(0, 7));
+        assert!(window.observe(0, 8));
+        // A packet starts the count again at the tick it was noticed in, however many ticks
+        // went by at once (a server that was held up and catches up).
+        let mut window = QuietWindow::new(8, 0);
+        assert!(!window.observe(5, 7));
+        assert!(!window.observe(5, 14));
+        assert!(!window.observe(6, 30));
+        assert!(!window.observe(6, 37));
+        assert!(window.observe(6, 38));
+    }
+
+    #[test]
+    fn a_record_that_cannot_end_says_why() {
+        // The server was held up: three ticks in all.
+        let mut window = QuietWindow::new(8, 0);
+        assert!(!window.observe(0, 3));
+        assert_eq!(
+            window.unended(3),
+            "the server ran 3 ticks, of which 3 followed the last packet; 8 quiet ticks end \
+             a record"
+        );
+        // Packets that do not stop.
+        let mut window = QuietWindow::new(8, 0);
+        assert!(!window.observe(40, 200));
+        assert_eq!(
+            window.unended(201),
+            "the server ran 201 ticks, of which 1 followed the last packet; 8 quiet ticks end \
+             a record"
+        );
+    }
+
+    #[test]
+    fn only_a_server_that_ran_ends_packets_that_never_stop() {
+        assert!(!QuietWindow::endless(0));
+        assert!(!QuietWindow::endless(99));
+        assert!(QuietWindow::endless(100));
+    }
+
+    #[test]
+    fn the_tick_counters_are_read_from_one_answer() {
+        let answer = "Attacker has 12 [plank_ticks]Victim has 7 [plank_ticks]";
+        assert_eq!(counter(answer, "Attacker"), Some(12));
+        assert_eq!(counter(answer, "Victim"), Some(7));
+        assert_eq!(counter(answer, "Observer"), None);
+    }
+
+    #[test]
+    fn only_an_attack_and_a_punch_of_one_player_leave_together() {
+        assert!(Act::attack("A", 1).swings_with(&Act::punch("A")));
+        assert!(Act::punch("A").swings_with(&Act::attack("A", 1)));
+        assert!(!Act::attack("A", 1).swings_with(&Act::punch("B")));
+        assert!(!Act::attack("A", 1).swings_with(&Act::attack("A", 1)));
+        assert!(!Act::punch("A").swings_with(&Act::punch("A")));
+        assert!(!Act::stab("A").swings_with(&Act::punch("A")));
     }
 
     fn names() -> Names {

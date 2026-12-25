@@ -171,11 +171,41 @@ pub const STEP_QUIET: Duration = Duration::from_millis(400);
 /// The objective [`TickScript::another_server_tick`] counts server ticks with: each player's
 /// play time, which goes up by one in the player's own tick, once in every server tick, frozen
 /// or not. It is in no display slot, so no client hears of it.
-const TICK_OBJECTIVE: &str = "plank_ticks";
+pub(crate) const TICK_OBJECTIVE: &str = "plank_ticks";
 
 /// How long [`TickScript::another_server_tick`] sees no counter move before it asks whether
 /// any player still has a tick of its own.
 const TICK_STANDSTILL: Duration = Duration::from_secs(1);
+
+/// Sends a `block_entity_tag_query` with transaction id `id` and reads `session` (a
+/// gamemaster's) until its `tag_query` came, for at most `timeout`; returns whether it did. The
+/// server answers on its own thread in the order of the connection's packets, so what the
+/// connection sent before has been handled then.
+pub(crate) async fn session_handled(
+    session: &mut Session,
+    id: i32,
+    timeout: Duration,
+) -> Result<bool> {
+    let mark = session.mark();
+    // A connection that has ended fails the read below, which says why.
+    let sent = session
+        .send(&plank_protocol::packets::play::BlockEntityTagQuery {
+            transaction_id: VarInt(id),
+            pos: BlockPos::new(0, -64, 0),
+        })
+        .await;
+    let version = session.trace().version;
+    let answered = session
+        .pump_until(timeout, &mut |t| {
+            t.packets.get(mark..).unwrap_or_default().iter().any(|p| {
+                p.name_for(version) == "minecraft:tag_query"
+                    && VarInt::decode(&mut p.body.as_slice()).is_ok_and(|answer| answer.0 == id)
+            })
+        })
+        .await?;
+    sent?;
+    Ok(answered)
+}
 
 /// The longest a step or an action may keep sending rendered packets.
 pub const STEP_MAX: Duration = Duration::from_secs(10);
@@ -2934,24 +2964,7 @@ impl<'a> TickScript<'a> {
     pub async fn handled(&mut self, name: &str) -> Result<()> {
         self.queries += 1;
         let id = OWN_QUERY_IDS + i32::try_from(self.queries)?;
-        let session = self.session(name)?;
-        let mark = session.mark();
-        session
-            .send(&plank_protocol::packets::play::BlockEntityTagQuery {
-                transaction_id: VarInt(id),
-                pos: BlockPos::new(0, -64, 0),
-            })
-            .await?;
-        let version = session.trace().version;
-        let answered = session
-            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
-                t.packets.get(mark..).unwrap_or_default().iter().any(|p| {
-                    p.name_for(version) == "minecraft:tag_query"
-                        && VarInt::decode(&mut p.body.as_slice()).is_ok_and(|answer| answer.0 == id)
-                })
-            })
-            .await?;
-        if !answered {
+        if !session_handled(self.session(name)?, id, DELIMITER_TIMEOUT).await? {
             bail!("{name} got no tag_query {id} within {DELIMITER_TIMEOUT:?}");
         }
         Ok(())
