@@ -786,7 +786,9 @@ fn sound_line(body: &[u8]) -> String {
                 SoundEventRef::Direct { location, .. } => location.to_string(),
             };
             let pitch = if random_pitch(&sound, s.source.0 == 4, s.volume, s.pitch) {
-                format!("{:.1}", (f64::from(s.pitch) * 10.0 + 1e-3).floor() / 10.0)
+                // The nudge is for a tenth that no `f32` holds (0.9 reads 0.89999998); any
+                // wider and a draw just under 1 would leave its range as 1.0.
+                format!("{:.1}", (f64::from(s.pitch) * 10.0 + 1e-6).floor() / 10.0)
             } else {
                 // The shortest form that gives the exact value back (`1.0`, `0.8`).
                 format!("{:?}", s.pitch)
@@ -1485,6 +1487,9 @@ mod tests {
         assert!(line("minecraft:block.lever.click", 0.55).ends_with("pitch 0.55"));
         assert!(line("minecraft:block.lever.click", 1.0).ends_with("pitch 1.0"));
         assert!(line("minecraft:block.piston.extend", 0.62).ends_with("pitch 0.6"));
+        // A drawn pitch of the range [0.9, 1.0) reads 0.9 at both of its ends.
+        assert!(line("minecraft:block.chest.open", 0.9).ends_with("pitch 0.9"));
+        assert!(line("minecraft:block.chest.open", 0.999_95).ends_with("pitch 0.9"));
     }
 
     #[test]
