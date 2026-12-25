@@ -2133,22 +2133,10 @@ fn match_smokey(value: &Value, context: &TriggerContext<'_>) -> bool {
     is_smokey_pos(blocks, block_pos(context.position)) == Some(want)
 }
 
-/// `CampfireBlock.isSmokeyPos`: the first lit campfire within five blocks below, unless
-/// a smoke-blocking block intervenes (then only the block below the blocker counts).
+/// `CampfireBlock.isSmokeyPos` as the predicates read it: see
+/// [`campfire_smoke_reaches`](crate::block_entity::beehive::campfire_smoke_reaches).
 fn is_smokey_pos(blocks: &dyn BlockSource, pos: BlockPos) -> Option<bool> {
-    use crate::blocks::support::{is_lit_campfire, smoke_blocked};
-    for i in 1..=5 {
-        let check_pos = BlockPos::new(pos.x, pos.y - i, pos.z);
-        let state = blocks.block_at(check_pos)?;
-        if is_lit_campfire(state) {
-            return Some(true);
-        }
-        if smoke_blocked(state) {
-            let below = BlockPos::new(pos.x, pos.y - i - 1, pos.z);
-            return Some(blocks.block_at(below).is_some_and(is_lit_campfire));
-        }
-    }
-    Some(false)
+    crate::block_entity::beehive::campfire_smoke_reaches(pos, |at| blocks.block_at(at))
 }
 
 fn match_position(value: &Value, pos: Vec3) -> bool {
