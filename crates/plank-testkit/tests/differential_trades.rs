@@ -327,11 +327,22 @@ async fn trade_take_body(lab: &mut Lab<'_>) -> Result<()> {
 
 /// A brain-active farmer with one fixed offer: emerald x2 to bread x3, `priceMultiplier`
 /// 0.25 so a demand of 4 raises the cost from 2 to 4.
+/// With no trade experience and no job site yet, the brain would take the profession and
+/// its offers away on its first tick: a villager that must keep an offer has Xp:1.
 const FARMER_BRAIN: &str = "Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,\
     VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:farmer\",level:1},\
-    VillagerDataFinalized:1b,Xp:0,RestocksToday:0,\
+    VillagerDataFinalized:1b,Xp:1,RestocksToday:0,\
     Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},sell:{id:\"minecraft:bread\",count:3},\
     maxUses:4,xp:2,priceMultiplier:0.25f}]}";
+
+/// Whether the saved villager still holds the fixed bread offer it was summoned with.
+fn keeps_bread_offer(entity: &Compound) -> bool {
+    entity
+        .compound("Offers")
+        .and_then(|offers| offers.list("Recipes")?.first()?.as_compound())
+        .and_then(|offer| offer.compound("sell")?.string("id"))
+        == Some("minecraft:bread")
+}
 
 /// One offer field of the saved farmer (`uses`, `demand`, ...), canonicalized as decimal.
 fn offer_int(entity: &Compound, key: &str) -> Option<i32> {
@@ -547,6 +558,11 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.close_menu("close", ALPHA, window).await?;
     lab.steps("closed", 2).await?;
     let saved = saved_farmer(lab).await?;
+    anyhow::ensure!(
+        keeps_bread_offer(&saved) && offer_int(&saved, "uses") == Some(4),
+        "the fixed offer was not traded out: {:?}",
+        key_lines(&saved, &["Offers"])
+    );
     push(
         lab,
         "saved after trades",
@@ -564,7 +580,10 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.run_ticks("waiting for the restock", 20).await?;
         let saved = saved_farmer(lab).await?;
         // Zero uses are omitted from the saved offer, like the codec's default.
-        if offer_int(&saved, "uses").unwrap_or(0) == 0 {
+        if keeps_bread_offer(&saved)
+            && offer_int(&saved, "uses").unwrap_or(0) == 0
+            && saved.int("RestocksToday") == Some(1)
+        {
             restocked = true;
             break;
         }
@@ -587,6 +606,12 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
         "saved after restock",
         key_lines(&saved, &["Xp", "Offers", "RestocksToday"]),
     );
+    // Without a demand here, the wait below would end before the new day did anything.
+    anyhow::ensure!(
+        offer_int(&saved, "demand").unwrap_or(0) > 0,
+        "the restock left no demand: {:?}",
+        key_lines(&saved, &["Offers"])
+    );
 
     // Idle across the next day (day 5): with one restock used yesterday, the new-day
     // catch-up drops the demand back by maxUses and resets the count, with no trades.
@@ -597,7 +622,8 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
         stand_at_site(lab).await?;
         lab.s.run_ticks("waiting for the idle day", 20).await?;
         let saved = saved_farmer(lab).await?;
-        if offer_int(&saved, "demand").unwrap_or(0) == 0
+        if keeps_bread_offer(&saved)
+            && offer_int(&saved, "demand").unwrap_or(0) == 0
             && saved.int("RestocksToday").unwrap_or(-1) == 0
             && saved.compound("Brain").is_some()
         {
@@ -649,7 +675,7 @@ async fn sleeping_trade_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     let librarian = "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,\
          VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:librarian\",level:1},\
-         VillagerDataFinalized:1b,Xp:0,\
+         VillagerDataFinalized:1b,Xp:1,\
          Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},\
          sell:{id:\"minecraft:bread\",count:3},maxUses:4,xp:2,priceMultiplier:0.05f}]}}";
     let farmer = lab
@@ -734,6 +760,11 @@ async fn sleeping_trade_body(lab: &mut Lab<'_>) -> Result<()> {
     lines.sort();
     push(lab, "offers around the sleeper attempts", lines);
     let saved = saved_farmer(lab).await?;
+    anyhow::ensure!(
+        keeps_bread_offer(&saved),
+        "the librarian lost its fixed offer: {:?}",
+        key_lines(&saved, &["Offers"])
+    );
     push(
         lab,
         "saved librarian",
