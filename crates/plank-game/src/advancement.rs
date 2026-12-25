@@ -766,50 +766,120 @@ fn next_or_thread(nodes: &[Position], index: usize) -> Option<usize> {
         .or_else(|| nodes[index].children.last().copied())
 }
 
-#[allow(clippy::too_many_lines)] // vanilla's apportion loop
+/// How far one facing contour has been walked: the node reached and the modifiers summed on
+/// the way down to it.
+#[derive(Clone, Copy)]
+struct ContourEnd {
+    node: usize,
+    modifiers: f32,
+}
+
+impl ContourEnd {
+    fn start(nodes: &[Position], node: usize) -> Self {
+        Self {
+            node,
+            modifiers: nodes[node].modifier,
+        }
+    }
+
+    /// Moves to `next` if there is one, without counting its modifier yet.
+    fn step(&mut self, next: Option<usize>) {
+        self.node = next.unwrap_or(self.node);
+    }
+}
+
+/// The four contour walks between a subtree and its earlier siblings. "Left" is the
+/// siblings' side, "right" the subtree's; "inner" faces the other side.
+struct Contours {
+    left_inner: ContourEnd,
+    left_outer: ContourEnd,
+    right_inner: ContourEnd,
+    right_outer: ContourEnd,
+}
+
+/// Places the subtree at `index` clear of its earlier siblings (vanilla
+/// `TreeNodePosition.apportion`) and returns the default ancestor for the next child.
 fn apportion(nodes: &mut [Position], index: usize, default_ancestor: usize) -> usize {
-    let Some(previous_sibling) = nodes[index].previous_sibling else {
+    let Some(sibling) = nodes[index].previous_sibling else {
         return default_ancestor;
     };
-    let mut vir = index;
-    let mut vor = index;
-    let mut vil = previous_sibling;
-    let mut vol = nodes[nodes[index].parent.unwrap_or(index)].children[0];
-    let mut sir = nodes[index].modifier;
-    let mut sor = nodes[index].modifier;
-    let mut sil = nodes[vil].modifier;
-    let mut sol = nodes[vol].modifier;
-    while let (Some(vil_next), Some(vir_prev)) =
-        (next_or_thread(nodes, vil), previous_or_thread(nodes, vir))
-    {
-        vil = vil_next;
-        vir = vir_prev;
-        vol = previous_or_thread(nodes, vol).unwrap_or(vol);
-        vor = next_or_thread(nodes, vor).unwrap_or(vor);
-        nodes[vor].ancestor = index;
-        let shift = nodes[vil].y + sil - (nodes[vir].y + sir) + 1.0;
-        if shift > 0.0 {
-            let ancestor = get_ancestor(nodes, vil, index, default_ancestor);
-            move_subtree(nodes, ancestor, index, shift);
-            sir += shift;
-            sor += shift;
-        }
-        sil += nodes[vil].modifier;
-        sir += nodes[vir].modifier;
-        sol += nodes[vol].modifier;
-        sor += nodes[vor].modifier;
-    }
-    if next_or_thread(nodes, vil).is_some() && next_or_thread(nodes, vor).is_none() {
-        nodes[vor].thread = next_or_thread(nodes, vil);
-        nodes[vor].modifier += sil - sor;
+    let eldest = nodes[nodes[index].parent.unwrap_or(index)].children[0];
+    let mut ends = Contours {
+        left_inner: ContourEnd::start(nodes, sibling),
+        left_outer: ContourEnd::start(nodes, eldest),
+        right_inner: ContourEnd::start(nodes, index),
+        right_outer: ContourEnd::start(nodes, index),
+    };
+    separate_contours(nodes, &mut ends, index, default_ancestor);
+    if join_contours(nodes, &ends) {
+        index
     } else {
-        if previous_or_thread(nodes, vir).is_some() && previous_or_thread(nodes, vol).is_none() {
-            nodes[vol].thread = previous_or_thread(nodes, vir);
-            nodes[vol].modifier += sir - sol;
-        }
-        return index;
+        default_ancestor
     }
-    default_ancestor
+}
+
+/// Walks both sides level by level while each inner contour goes on, pushing the subtree
+/// down wherever the two come closer than one row.
+fn separate_contours(
+    nodes: &mut [Position],
+    ends: &mut Contours,
+    index: usize,
+    default_ancestor: usize,
+) {
+    while let (Some(left), Some(right)) = (
+        next_or_thread(nodes, ends.left_inner.node),
+        previous_or_thread(nodes, ends.right_inner.node),
+    ) {
+        ends.left_inner.node = left;
+        ends.right_inner.node = right;
+        ends.left_outer
+            .step(previous_or_thread(nodes, ends.left_outer.node));
+        ends.right_outer
+            .step(next_or_thread(nodes, ends.right_outer.node));
+        nodes[ends.right_outer.node].ancestor = index;
+        // Float order matters: each side is its height plus its sum, then one row on top.
+        let overlap = nodes[left].y + ends.left_inner.modifiers
+            - (nodes[right].y + ends.right_inner.modifiers)
+            + 1.0;
+        if overlap > 0.0 {
+            let from = get_ancestor(nodes, left, index, default_ancestor);
+            move_subtree(nodes, from, index, overlap);
+            ends.right_inner.modifiers += overlap;
+            ends.right_outer.modifiers += overlap;
+        }
+        // Read after the move, so a modifier it changed is counted as it is now.
+        for end in [
+            &mut ends.left_inner,
+            &mut ends.right_inner,
+            &mut ends.left_outer,
+            &mut ends.right_outer,
+        ] {
+            end.modifiers += nodes[end.node].modifier;
+        }
+    }
+}
+
+/// Threads the outer contour of the shallower side onto the deeper one. Returns whether the
+/// subtree now becomes the default ancestor: it does unless it was the shallower side.
+fn join_contours(nodes: &mut [Position], ends: &Contours) -> bool {
+    let Contours {
+        left_inner,
+        left_outer,
+        right_inner,
+        right_outer,
+    } = *ends;
+    let left_goes_on = next_or_thread(nodes, left_inner.node);
+    if left_goes_on.is_some() && next_or_thread(nodes, right_outer.node).is_none() {
+        nodes[right_outer.node].thread = left_goes_on;
+        nodes[right_outer.node].modifier += left_inner.modifiers - right_outer.modifiers;
+        return false;
+    }
+    let right_goes_on = previous_or_thread(nodes, right_inner.node);
+    if right_goes_on.is_some() && previous_or_thread(nodes, left_outer.node).is_none() {
+        nodes[left_outer.node].thread = right_goes_on;
+        nodes[left_outer.node].modifier += right_inner.modifiers - left_outer.modifiers;
+    }
+    true
 }
 
 fn get_ancestor(nodes: &[Position], vil: usize, index: usize, default_ancestor: usize) -> usize {
