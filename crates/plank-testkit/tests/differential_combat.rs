@@ -695,6 +695,9 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
 
     // Scenario 15: ranges, with the fist (the Attacker's eye at y -58.38 is inside the Victim's
     // box height, so the eye-to-box distance is the lateral gap).
+    // The Victim's combat ends 300 ticks after the last hit on it, and the steps since then take
+    // about that long: let it end on both servers, so the next hit starts a combat on both.
+    s.wait_ticks(320).await?;
     act(s, r, "hold nothing again", &[Act::hotbar(A, 4)]).await?;
     for (x, label) in [(6.7, "range 5.9 survival"), (6.9, "range 6.1 survival")] {
         s.place(V, [x, GROUND, 0.5], 90.0, 0.0).await?;
