@@ -1028,8 +1028,21 @@ fn app_ports(
     }
 }
 
+/// Refuses an address the network cannot bind, so that a busy port is found before the long
+/// work of a first start. The listener is closed at once: nobody connects to a server that
+/// cannot answer yet, and the world is guarded by its `session.lock` as before.
+pub fn check_port(bind: SocketAddr) -> Result<()> {
+    drop(std::net::TcpListener::bind(bind).with_context(|| {
+        format!("starting the network on {bind} (is a server already running on that port?)")
+    })?);
+    Ok(())
+}
+
 /// Starts a server like [`launch`], but stops early when `cancel` is set (Ctrl-C or `stop`
 /// while starting).
+///
+/// An address the network cannot bind (a port in use) is refused at once, and the start
+/// binds it for good only when it is ready for players.
 ///
 /// Returns `Ok(None)` when `cancel` was set before the network bound (during the download of
 /// the server jar, which then keeps no file and opens no world, or normally during
@@ -1093,6 +1106,8 @@ pub fn launch_cancellable(
     if config.plank.proxies.proxy_protocol {
         warn!("Using HAProxy, please ensure the server port is adequately firewalled.");
     }
+
+    check_port(config.net.bind)?;
 
     let inbox = GameInbox::new();
     let assets = match load_jar_and_registries(&config, true, &cancel) {
@@ -2046,6 +2061,19 @@ mod tests {
             !config.world.dir.join("level.dat").exists(),
             "the world was opened"
         );
+    }
+
+    /// A port in use is reported before the server jar is loaded and before the world opens.
+    #[test]
+    fn a_busy_port_is_refused_before_the_world_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut config = accepted_config(dir.path());
+        config.net.bind = held.local_addr().unwrap();
+        let error = launch(config.clone()).err().expect("the port is in use");
+        let message = format!("{error:#}");
+        assert!(message.contains("starting the network on"), "{message}");
+        assert!(!config.world.dir.exists(), "the world was opened");
     }
 
     /// [`config`] with the EULA accepted in its server folder, for tests that start a server.

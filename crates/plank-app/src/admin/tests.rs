@@ -330,7 +330,11 @@ fn whitelist_changes_and_enforcement() {
 
 #[test]
 fn no_kicks_without_enforcement() {
-    let mut f = fixture(AdminLists::default(), &ServerSettings::default());
+    let settings = ServerSettings {
+        white_list: true,
+        ..ServerSettings::default()
+    };
+    let mut f = fixture(AdminLists::default(), &settings);
     assert!(!f.admin.enforce_whitelist());
     assert!(
         f.admin

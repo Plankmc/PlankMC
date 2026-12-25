@@ -109,6 +109,8 @@ pub struct PlayerBody {
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
     pub last_block: Option<BlockPos>,
+    /// The game time of the last player tick, to notice a frozen game.
+    pub last_game_time: Option<i64>,
     /// The equipment stacks of the last `detectEquipmentUpdates` (`lastEquipmentItems`
     /// beside `lastArmorItemStacks`/`lastHandItemStacks`), in [`EQUIPMENT_ORDER`]: a slot
     /// whose stack differs stops its old location effects and runs the new stack's at once.
@@ -141,6 +143,7 @@ impl PlayerBody {
             extinguish_sound_cooldown: 0,
             location: LocationEffectState::default(),
             last_block: None,
+            last_game_time: None,
             applied_equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         }
     }
@@ -351,6 +354,8 @@ pub fn player_tick(
     let mut input = input.clone();
     let input = &mut input;
 
+    follow_frozen_clock(state, body, ctx.world().game_time());
+
     base_tick(state, body, ctx, input, &equipment, &mut report);
 
     report.steps.push(TickStep::Effects);
@@ -387,6 +392,16 @@ pub fn player_tick(
         report.hurts.push(hurt);
     }
     report
+}
+
+/// The combat tracker officially counts the player's own ticks, and a player goes on ticking
+/// while `/tick freeze` stops the game time the tracker is stamped with here: a player tick
+/// at an unchanged game time moves the fight's stamps one tick into the past.
+fn follow_frozen_clock(state: &mut LivingState, body: &mut PlayerBody, game_time: i64) {
+    if body.last_game_time.replace(game_time) == Some(game_time) && state.combat.taking_damage {
+        state.combat.last_damage_time -= 1;
+        state.combat.combat_start_time -= 1;
+    }
 }
 
 /// The living base tick: the enchantments' `tick` effects, `Entity.baseTick` (powder-snow
