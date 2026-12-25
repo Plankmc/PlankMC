@@ -601,6 +601,32 @@ pub struct RandomSitting;
 /// `minimalPoseTicks`.
 const MINIMAL_POSE_TICKS: i64 = 20 * 20;
 
+/// The start conditions of `RandomSitting`. A camel on a lead keeps its pose.
+fn may_change_pose_at_random(cx: &mut MobCtx<'_>) -> bool {
+    let time = cx.game_time();
+    let Some(camel) = state(cx.mob()) else {
+        return false;
+    };
+    let base = cx.base();
+    !base.physics.in_water
+        && camel.pose_time(time) >= MINIMAL_POSE_TICKS
+        && !crate::entity::mob::leash::is_leashed(cx.mob())
+        && base.on_ground
+        && crate::entity::mount::controlling_passenger(cx.world.as_dyn(), cx.id).is_none()
+        && can_change_pose(cx)
+}
+
+/// `Camel.onElasticLeashPull`'s own part: a sitting camel that is not between poses and
+/// has room stands up.
+pub fn stand_up_when_pulled(cx: &mut MobCtx<'_>) {
+    let time = cx.game_time();
+    if state(cx.mob()).is_some_and(|camel| camel.sitting() && !camel.in_pose_transition(time))
+        && can_change_pose(cx)
+    {
+        stand_up(cx);
+    }
+}
+
 impl RandomSitting {
     /// `entryCondition`: none.
     pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
@@ -615,17 +641,7 @@ impl RandomSitting {
         memories: &mut Memories,
     ) -> bool {
         let _ = (self, memories);
-        let time = cx.mob.game_time();
-        let Some(camel) = state(cx.mob.mob()) else {
-            return false;
-        };
-        let base = cx.mob.base();
-        !base.physics.in_water
-            && camel.pose_time(time) >= MINIMAL_POSE_TICKS
-            && base.on_ground
-            && crate::entity::mount::controlling_passenger(cx.mob.world.as_dyn(), cx.mob.id)
-                .is_none()
-            && can_change_pose(cx.mob)
+        may_change_pose_at_random(cx.mob)
     }
 
     /// `start`: stands up when sitting, else sits down unless panicking.
@@ -832,6 +848,7 @@ pub fn move_control_tick(cx: &mut MobCtx<'_>, moves: &crate::entity::ai::control
         return;
     };
     if moves.has_wanted()
+        && !crate::entity::mob::leash::is_leashed(cx.mob())
         && camel.sitting()
         && !camel.in_pose_transition(time)
         && can_change_pose(cx)
@@ -1531,6 +1548,90 @@ mod tests {
     ) -> plank_types::Vec3 {
         let entity = world.context_ref().entities.get(camel).unwrap();
         passenger_attachment(entity, index, count, animal, world.game_time()).unwrap()
+    }
+
+    /// A grounded camel that sat (or stood) 500 ticks ago, leashed to a still holder
+    /// `distance` blocks away.
+    fn leashed_camel(sitting: bool, distance: f64) -> (crate::world::memory::MemoryWorld, i32) {
+        use crate::world::BlockWorld;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in -4..16 {
+            for z in -4..4 {
+                world.put(plank_types::BlockPos::new(x, 63, z), stone);
+            }
+        }
+        let camel = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        let holder = world.add_mob(
+            "minecraft:chicken",
+            plank_types::Vec3::new(0.5 + distance, 64.0, 0.5),
+        );
+        for id in [camel, holder] {
+            m11d_mob_mut(&mut world, id).mob.no_ai = true;
+        }
+        world
+            .context()
+            .entities
+            .get_mut(camel)
+            .unwrap()
+            .base
+            .on_ground = true;
+        state_mut(m11d_mob_mut(&mut world, camel))
+            .unwrap()
+            .last_pose_tick = if sitting { -500 } else { 500 };
+        assert!(crate::entity::mob::leash::set_leashed_to(
+            &mut world,
+            camel,
+            crate::entity::EntityRef::Stored(holder),
+        ));
+        (world, camel)
+    }
+
+    fn is_sitting(world: &crate::world::memory::MemoryWorld, id: i32) -> bool {
+        state(m11d_mob(world, id)).unwrap().sitting()
+    }
+
+    #[test]
+    fn a_leashed_camel_does_not_change_pose_at_random() {
+        for sitting in [false, true] {
+            let (mut world, id) = leashed_camel(sitting, 2.0);
+            let mut players = world.memory_players().clone();
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            assert!(!may_change_pose_at_random(&mut cx), "sitting {sitting}");
+            cx.mob_mut().mob.leash = None;
+            assert!(may_change_pose_at_random(&mut cx), "sitting {sitting}");
+        }
+    }
+
+    #[test]
+    fn a_leashed_camel_does_not_stand_up_to_walk() {
+        let (mut world, id) = leashed_camel(true, 2.0);
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let mut moves = crate::entity::ai::control::MoveControl::default();
+        moves.set_wanted_position(5.0, 64.0, 0.5, 1.0);
+        move_control_tick(&mut cx, &moves);
+        assert!(state(cx.mob()).unwrap().sitting());
+        cx.mob_mut().mob.leash = None;
+        move_control_tick(&mut cx, &moves);
+        assert!(!state(cx.mob()).unwrap().sitting());
+    }
+
+    #[test]
+    fn the_elastic_pull_stands_a_sitting_camel_up() {
+        let (mut world, id) = leashed_camel(true, 8.0);
+        assert!(is_sitting(&world, id));
+        world.step(1);
+        assert!(!is_sitting(&world, id));
     }
 
     #[test]

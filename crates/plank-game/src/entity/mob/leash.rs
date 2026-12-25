@@ -1012,7 +1012,7 @@ pub fn tick(
     if distance > elastic - f64::from(view.width) - f64::from(width)
         && check_elastic(world, id, &view, &mut data)
     {
-        check_fall_distance_accumulation(world, id);
+        on_elastic_pull(world, players, id);
     } else {
         close_range(world, players, id, &view, ai);
     }
@@ -1228,7 +1228,26 @@ fn dampened_spring(
     }
 }
 
-/// `onElasticLeashPull`: `checkFallDistanceAccumulation`.
+/// `isLeashed`: the lead has a holder that was found at least once. A saved holder still to
+/// be restored does not count.
+pub fn is_leashed(mob: &entity::mob::Mob) -> bool {
+    mob.mob
+        .leash
+        .as_ref()
+        .is_some_and(|data| data.is_resolved() && data.holder().is_some())
+}
+
+/// `onElasticLeashPull`: the fall distance is limited for every leashed entity, then the
+/// species react. A sitting camel stands up when it is not between poses and has room.
+fn on_elastic_pull(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    check_fall_distance_accumulation(world, id);
+    if entity_mob(world.as_dyn(), id).is_some() {
+        let mut cx = crate::entity::mob::MobCtx { world, players, id };
+        entity::mob::kinds::camel::stand_up_when_pulled(&mut cx);
+    }
+}
+
+/// `checkFallDistanceAccumulation`.
 fn check_fall_distance_accumulation(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
