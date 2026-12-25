@@ -3534,6 +3534,13 @@ fn compare_documents(
                         data.insert(key, 0i32);
                     }
                 }
+                if relative.ends_with("raids.dat") {
+                    // The raid manager's tick counter; the raids and `next_id` are compared.
+                    let data = root.compound_entry("data");
+                    if data.get("tick").is_some() {
+                        data.insert("tick", 0i32);
+                    }
+                }
                 if relative.ends_with("world_clocks.dat") {
                     let data = root.compound_entry("data");
                     let keys: Vec<String> = data.iter().map(|(key, _)| key.to_owned()).collect();
