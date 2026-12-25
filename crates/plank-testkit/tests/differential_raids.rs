@@ -367,6 +367,15 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
         }
     }
     lab.out.push(format!("{NOTE}door openings: {openings}"));
+    // The raider's open-door goal shuts the door at its next full goal pass, two ticks at
+    // most, and may open it again while the mob is still in reach: look well after that.
+    let record = lab.s.run_ticks("past the door", 40).await?.clone();
+    openings += lab
+        .s
+        .changes(&record, ALPHA)
+        .iter()
+        .filter(|(pos, state)| *pos == door && state.contains("open=true"))
+        .count();
     let raid = entity_data(lab, "probe", "RaidId").await?;
     anyhow::ensure!(raid != "none", "the vindicator never joined the raid");
     anyhow::ensure!(openings > 0, "the vindicator never opened the door");
