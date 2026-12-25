@@ -1005,6 +1005,9 @@ async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
         "execute in minecraft:the_end run gamerule mob_griefing false",
         "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
         "gamemode survival Alpha",
+        // The open box leaves him under the dragon's fire for as long as it takes; nothing of
+        // his is compared here.
+        "effect give Alpha minecraft:resistance infinite 4 true",
     ])
     .await?;
     lab.steps("arrival", 20).await?;
@@ -1029,6 +1032,7 @@ async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
         lab.s.run_ticks("wait", 10).await?;
     }
+    let phase_before = dragon_phase(lab).await?;
     let before = health(lab, "d").await?;
     let from = lab.s.records().len();
     lab.s
