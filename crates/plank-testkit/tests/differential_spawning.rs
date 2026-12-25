@@ -3,7 +3,7 @@
 //! The structural scenarios use the lab of `differential_mobs` (both servers run the same
 //! script, what Alpha received is normalised, the texts must be equal):
 //!
-//! * [`new_kinds_summons`]: `/summon` with NBT (values compared) and bare (shapes) of the fifteen
+//! * [`new_kinds_summons`]: `/summon` with NBT (values compared) and with an empty tag (shapes) of the fifteen
 //!   new kinds: pairing metadata, attributes as sets, equipment.
 //! * [`creeper_explosion`]: an ignited creeper's wire sequence (no block damage).
 //! * [`slime_split`]: a killed slime's children.
@@ -1128,6 +1128,9 @@ async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
     Ok(())
 }
 
+/// The kinds that make up most of a night on flat grass.
+const COMMON_MONSTERS: [&str; 4] = ["spider", "zombie", "skeleton", "creeper"];
+
 fn check_natural(paper: &[String], plank: &[String], players: &[&str]) {
     let (p, k) = (samples(paper), samples(plank));
     for player in players {
@@ -1153,11 +1156,18 @@ fn check_natural(paper: &[String], plank: &[String], players: &[&str]) {
             kn * 2 >= pn && kn <= pn * 2,
             "{player} at 600 ticks: Plank {kn} monsters against Paper {pn}"
         );
-        // A kind that makes up a tenth of one server's monsters shows on the other too.
+        // A common kind that makes up a tenth of one server's monsters shows on the other too;
+        // any other kind also needs more than one pack of four, or one group of endermen on a
+        // small total decides it.
         for (own, other, name) in [(&p, &k, "Paper"), (&k, &p, "Plank")] {
             let total = own[&key];
             for ((tick, who, kind), n) in own {
-                if *tick == 600 && who == player && kind != "total" && *n * 10 >= total {
+                if *tick == 600
+                    && who == player
+                    && kind != "total"
+                    && *n * 10 >= total
+                    && (COMMON_MONSTERS.contains(&kind.as_str()) || *n > 4)
+                {
                     let there = other
                         .get(&(600, who.clone(), kind.clone()))
                         .copied()
