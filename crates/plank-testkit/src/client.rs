@@ -839,8 +839,9 @@ impl TestClient {
             .serverbound_to_session(self.state, &canonical)?)
     }
 
-    /// Sends `packets` in one socket write, so the server reads them together (and handles
-    /// them in the same tick) instead of as separate segments that a tick may split.
+    /// Sends `packets` in one socket write, so the server reads them together instead of as
+    /// separate segments: it then nearly always handles them in the same tick (each is queued
+    /// for the server thread on its own, so a tick can still fall between them).
     pub(crate) async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         let mut frames = Vec::new();
         for packet in packets {
@@ -848,6 +849,20 @@ impl TestClient {
                 .encode(&self.session_packet(packet)?, &mut frames)?;
         }
         // The cipher is a stream cipher: one call over the frames equals one call per frame.
+        self.write_frame(frames).await
+    }
+
+    /// [`Self::send_batch`] for two packets of different kinds.
+    pub(crate) async fn send_two<A: Packet + Encode, B: Packet + Encode>(
+        &mut self,
+        first: &A,
+        second: &B,
+    ) -> Result<()> {
+        let mut frames = Vec::new();
+        self.encoder
+            .encode(&self.session_packet(first)?, &mut frames)?;
+        self.encoder
+            .encode(&self.session_packet(second)?, &mut frames)?;
         self.write_frame(frames).await
     }
 
@@ -2470,10 +2485,19 @@ impl Session {
         self.client.send(packet).await
     }
 
-    /// Sends serverbound play packets in one socket write, so the server handles them in the
-    /// same tick (for bursts such as a drop limit).
+    /// Sends serverbound play packets in one socket write, so the server nearly always handles
+    /// them in the same tick (for bursts such as a drop limit).
     pub async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         self.client.send_batch(packets).await
+    }
+
+    /// Sends two serverbound play packets of different kinds in one socket write.
+    pub(crate) async fn send_two<A: Packet + Encode, B: Packet + Encode>(
+        &mut self,
+        first: &A,
+        second: &B,
+    ) -> Result<()> {
+        self.client.send_two(first, second).await
     }
 
     /// Where the client stands: the last teleport received or the last move sent.

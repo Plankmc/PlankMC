@@ -661,7 +661,9 @@ impl ServerState {
             attack_knockback: attributes.value(names::ATTACK_KNOCKBACK),
             strength,
             fall_distance: living.fall_distance,
-            on_ground: player.on_ground(),
+            // `Player.canCriticalAttack`, `isSweepAttack` and the enchantments' flags read
+            // the one `onGround` field, which the player's own server tick writes too.
+            on_ground: player.facts_on_ground(),
             on_climbable,
             in_water,
             blind: living.effects.has(effect_id("minecraft:blindness")),

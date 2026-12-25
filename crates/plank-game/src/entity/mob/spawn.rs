@@ -1108,30 +1108,38 @@ impl Finalize<'_, '_> {
         }
     }
 
-    /// `Mob.populateDefaultEquipmentSlots`.
-    pub(crate) fn armour(&mut self) {
-        let multiplier = self.difficulty.special_multiplier();
-        if self.l().next_float() >= 0.15 * multiplier {
-            return;
-        }
+    /// The material tier of spawn armour: one of the three lowest, then three chances of a
+    /// step up, all drawn.
+    fn armour_tier(&mut self) -> i32 {
         let mut tier = self.l().next_int_bounded(3);
         for _ in 0..3 {
             if self.l().next_float() < 0.1087 {
                 tier += 1;
             }
         }
-        let partial = if self.hard { 0.1 } else { 0.25 };
-        let mut first = true;
-        for slot in [
+        tier
+    }
+
+    /// `Mob.populateDefaultEquipmentSlots`.
+    pub(crate) fn armour(&mut self) {
+        let gate = 0.15 * self.difficulty.special_multiplier();
+        if self.l().next_float() >= gate {
+            return;
+        }
+        let tier = self.armour_tier();
+        let stop_chance = if self.hard { 0.1 } else { 0.25 };
+        let pieces = [
             EquipmentSlot::Head,
             EquipmentSlot::Chest,
             EquipmentSlot::Legs,
             EquipmentSlot::Feet,
-        ] {
-            if !first && self.l().next_float() < partial {
+        ];
+        for (index, slot) in pieces.into_iter().enumerate() {
+            // Every piece after the first is preceded by a roll that may end the set, drawn
+            // whether or not the slot is free.
+            if index > 0 && self.l().next_float() < stop_chance {
                 break;
             }
-            first = false;
             if self.mob.mob.equipment.get(slot).is_empty()
                 && let Some(item) = armour_item(slot, tier)
             {

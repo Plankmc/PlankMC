@@ -1348,3 +1348,221 @@ fn ridden_mount_knockback_syncs_to_the_rider_on_26_4() {
         "26.3 keeps the knocked motion: {after:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The attacker's and the victim's ground: the one `onGround` field of the official server,
+// written by the move packet and by the player's own server tick (`facts_on_ground`).
+// ---------------------------------------------------------------------------------------------
+
+/// Teleports `connection` to `at` and confirms it, so its move packets count; then rests it.
+fn rest(arena: &mut Arena, connection: ConnectionId, at: (f64, f64, f64), yaw: f32) {
+    arena.take_all();
+    let name = arena.player(connection).name().to_owned();
+    let (x, y, z) = at;
+    console(&mut arena.state, &format!("tp {name} {x} {y} {z} {yaw} 0"));
+    let teleport_id = decoded::<play::PlayerPosition>(&arena.take(connection))
+        .last()
+        .unwrap()
+        .teleport_id;
+    send(
+        &mut arena.state,
+        connection,
+        play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+            teleport_id,
+            x,
+            y,
+            z,
+            yaw,
+            pitch: 0.0,
+        }),
+    );
+    arena.ticks(30);
+    arena.reset_victims();
+    arena.take_all();
+}
+
+/// One client tick of `connection`: a move to `at`, never claiming the ground.
+fn walk(arena: &mut Arena, connection: ConnectionId, (x, y, z): (f64, f64, f64)) {
+    send(
+        &mut arena.state,
+        connection,
+        play::Serverbound::MovePlayerPos(play::MovePlayerPos { x, y, z, flags: 0 }),
+    );
+    send(
+        &mut arena.state,
+        connection,
+        play::Serverbound::ClientTickEnd(play::ClientTickEnd),
+    );
+}
+
+/// The Attacker's `attack` packet on the Victim: the sounds it and the Observer hear.
+fn attack_packet(arena: &mut Arena) -> Vec<String> {
+    let victim = arena.entity_id(VICTIM);
+    arena.take_all();
+    send(
+        &mut arena.state,
+        ATTACKER,
+        play::Serverbound::Attack(play::Attack {
+            entity_id: VarInt(victim),
+        }),
+    );
+    let mut names = sound_names(&arena.take(ATTACKER));
+    names.extend(sound_names(&arena.take(OBSERVER)));
+    names
+}
+
+fn heard(names: &[String], sound: &str) -> bool {
+    names.iter().any(|name| name == sound)
+}
+
+/// The Attacker with a sword, fallen two blocks onto the floor by move packets that never
+/// claim the ground; `ticks` server ticks pass before it attacks.
+fn fall_to_the_floor_and_attack(ticks: usize) -> Vec<String> {
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    rest(&mut arena, ATTACKER, (0.5, -60.0, 0.5), -90.0);
+    walk(&mut arena, ATTACKER, (0.5, -58.0, 0.5));
+    walk(&mut arena, ATTACKER, (0.5, -60.0, 0.5));
+    arena.ticks(ticks);
+    attack_packet(&mut arena)
+}
+
+/// No server tick between the last move and the attack: the client's flag is the ground, so
+/// the hit is critical and does not sweep.
+#[test]
+fn an_attack_before_the_next_server_tick_reads_the_client_flag() {
+    let names = fall_to_the_floor_and_attack(0);
+    assert!(heard(&names, "entity.player.attack.crit"), "{names:?}");
+    assert!(!heard(&names, "entity.player.attack.sweep"), "{names:?}");
+}
+
+/// `Player.canCriticalAttack` and `isSweepAttack` read `onGround()`, which the player's own
+/// server tick sets when its travel meets the floor: no critical, and the sword sweeps.
+#[test]
+fn a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep() {
+    let names = fall_to_the_floor_and_attack(10);
+    assert!(!heard(&names, "entity.player.attack.crit"), "{names:?}");
+    assert!(heard(&names, "entity.player.attack.sweep"), "{names:?}");
+}
+
+/// [`a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep`] in 26.4.
+#[test]
+fn a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep_26_4() {
+    plank_data::game_data::with_version(
+        plank_data::GameVersion::V26_4,
+        a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep,
+    );
+}
+
+/// Ticks between two move packets far above the ground change nothing: the fall of those
+/// ticks does not reach the floor. Both versions.
+#[test]
+fn a_jump_attack_well_above_the_ground_is_critical() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+            rest(&mut arena, ATTACKER, (0.5, -60.0, 0.5), -90.0);
+            walk(&mut arena, ATTACKER, (0.5, -56.0, 0.5));
+            walk(&mut arena, ATTACKER, (0.5, -58.0, 0.5));
+            arena.ticks(8);
+            let names = attack_packet(&mut arena);
+            assert!(
+                heard(&names, "entity.player.attack.crit"),
+                "{version:?} {names:?}"
+            );
+        });
+    }
+}
+
+/// A high ping: several server ticks pass between two move packets. Each tick moves the
+/// player from the last packet's position by the motion, which gravity and drag keep
+/// changing, and puts it back; the ground is met in exactly the ticks whose fall is longer
+/// than the height left, and a tick that met it starts the motion again. Here the jump's 0.42
+/// and a quarter block: the ticks 10 and 14, not the ones between.
+#[test]
+fn server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows() {
+    const HEIGHT: f64 = 0.25;
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    rest(&mut arena, ATTACKER, (0.5, -60.0, 0.5), -90.0);
+    walk(&mut arena, ATTACKER, (0.5, -59.0, 0.5));
+    walk(&mut arena, ATTACKER, (0.5, -60.0 + HEIGHT, 0.5));
+    let mut motion = f64::from(0.42_f32);
+    let mut grounded = Vec::new();
+    for tick in 1..=14 {
+        let lands = -motion > HEIGHT;
+        motion = (if lands { 0.0 } else { motion } - 0.08) * f64::from(0.98_f32);
+        arena.ticks(1);
+        let attacker = arena.state.attacker_snapshot(ATTACKER, 1.0).unwrap();
+        let target = arena.target(VICTIM);
+        assert_eq!(attacker.on_ground, lands, "tick {tick}");
+        assert_eq!(
+            attack::can_critical_attack(&attacker, &target),
+            !lands,
+            "tick {tick}"
+        );
+        assert_eq!(attacker.fall_distance, 1.0 - HEIGHT, "tick {tick}");
+        if lands {
+            grounded.push(tick);
+        }
+    }
+    assert_eq!(grounded, [10, 14]);
+}
+
+/// [`server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows`] in 26.4.
+#[test]
+fn server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows_26_4() {
+    plank_data::game_data::with_version(
+        plank_data::GameVersion::V26_4,
+        server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows,
+    );
+}
+
+/// The Victim, fallen onto the floor without claiming the ground, then ten server ticks: the
+/// jump the first move started is over.
+fn a_victim_the_server_has_grounded(weapon: &str) -> Arena {
+    let mut arena = Arena::new(Some(stack(weapon)), false);
+    rest(&mut arena, VICTIM, (2.5, -60.0, 0.5), 90.0);
+    walk(&mut arena, VICTIM, (2.5, -58.0, 0.5));
+    walk(&mut arena, VICTIM, (2.5, -60.0, 0.5));
+    arena.ticks(10);
+    arena.take_all();
+    arena
+}
+
+/// `MaceItem.hurtEnemy`: the smash sound reads a player victim's `onGround()` too.
+#[test]
+fn the_mace_smash_sound_reads_the_player_victim_server_ground() {
+    let mut arena = a_victim_the_server_has_grounded("mace");
+    let mut attacker = arena.attacker(1.0);
+    attacker.fall_distance = 6.0;
+    attacker.on_ground = false;
+    arena.hit_with(&attacker, VICTIM);
+    let names = sound_names(&arena.take(OBSERVER));
+    assert!(heard(&names, "item.mace.smash_ground_heavy"), "{names:?}");
+}
+
+/// [`the_mace_smash_sound_reads_the_player_victim_server_ground`] in 26.4.
+#[test]
+fn the_mace_smash_sound_reads_the_player_victim_server_ground_26_4() {
+    plank_data::game_data::with_version(
+        plank_data::GameVersion::V26_4,
+        the_mace_smash_sound_reads_the_player_victim_server_ground,
+    );
+}
+
+/// `LivingEntity.knockback` of a player victim lifts it when the server has it on the ground,
+/// whatever its last packet claimed.
+#[test]
+fn knockback_reads_the_player_victim_server_ground() {
+    let mut arena = a_victim_the_server_has_grounded("diamond_sword");
+    let victim = EntityRef::Player(arena.entity_id(VICTIM));
+    let before = arena.body(VICTIM).motion;
+    arena.state.knock_back(victim, 0.4, -1.0, 0.0);
+    let after = arena.body(VICTIM).motion;
+    assert!(
+        (after.y - (before.y / 2.0 + 0.4).min(0.4)).abs() < 1e-9,
+        "{before:?} to {after:?}"
+    );
+}

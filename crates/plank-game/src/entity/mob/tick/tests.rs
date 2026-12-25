@@ -1417,3 +1417,34 @@ fn a_first_tick_sends_no_value_at_its_default() {
         }
     }
 }
+
+/// A landing plays the fall sound of the block 0.2 below at half its volume and three
+/// quarters of its pitch, and nothing over air.
+#[test]
+fn the_fall_sound_is_the_block_below_at_reduced_volume_and_pitch() {
+    let mut world = floor_world();
+    let on = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let above = add(&mut world, "cow", Vec3::new(0.5, 70.0, 0.5), |_| {});
+    world.context().events.entities.take();
+
+    block_fall_sound(&mut world, above);
+    assert!(world.context().events.entities.take().is_empty());
+
+    block_fall_sound(&mut world, on);
+    let sounds = world.context().events.entities.take();
+    let [
+        crate::entity::events::EntityEvent::Sound {
+            sound,
+            volume,
+            pitch,
+            ..
+        },
+    ] = sounds.as_slice()
+    else {
+        panic!("one sound: {sounds:?}");
+    };
+    let stone = plank_data::physics::state(stone()).unwrap().sound_type();
+    assert_eq!(Some(*sound), stone.fall_event());
+    assert_eq!(*volume, stone.volume * 0.5);
+    assert_eq!(*pitch, stone.pitch * 0.75);
+}

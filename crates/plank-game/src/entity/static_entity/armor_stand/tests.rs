@@ -175,3 +175,59 @@ fn a_stand_leaves_other_carts_and_distant_ones_alone() {
         assert_eq!(motion_of(&world, id).x, 0.0, "{kind:?} {offset}");
     }
 }
+
+/// An empty-handed click picks a worn slot by its height, in the order feet, chest, legs,
+/// head where the bands overlap, else a hand. A small stand's bands are read at double the
+/// clicked height.
+#[test]
+fn a_click_height_picks_the_slot_in_a_fixed_order() {
+    use EquipmentSlot::{Chest, Feet, Head, Legs, Mainhand, Offhand};
+    use plank_items::components::equippable::EquipmentSlot;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let item = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:stone").unwrap(),
+        1,
+    );
+    let holding = |small: bool, slots: &[EquipmentSlot]| {
+        let mut stored = stand(&[("Small", Tag::Byte(i8::from(small)))]);
+        for &slot in slots {
+            super::set_item_in(&mut stored, slot, &item);
+        }
+        stored
+    };
+    let at = |stored: &StaticEntity, y: f64| super::clicked_slot(stored, Vec3::new(0.0, y, 0.0));
+
+    let full = holding(false, &[Feet, Chest, Legs, Head, Offhand]);
+    for (y, slot) in [
+        (0.05, Offhand),
+        (0.1, Feet),
+        (0.5, Feet),
+        (0.55, Legs),
+        (0.89, Legs),
+        (0.9, Chest),
+        (1.19, Chest),
+        (1.59, Chest),
+        (1.6, Head),
+        (9.0, Head),
+    ] {
+        assert_eq!(at(&full, y), slot, "y={y}");
+    }
+    assert_eq!(at(&holding(false, &[Legs, Chest]), 0.5), Legs);
+    assert_eq!(at(&holding(false, &[Legs, Head]), 1.0), Legs);
+    assert_eq!(at(&holding(false, &[Feet, Chest]), 1.7), Mainhand);
+    assert_eq!(at(&holding(false, &[Mainhand, Offhand]), 0.05), Mainhand);
+
+    let small = holding(true, &[Feet, Chest, Legs, Head]);
+    for (y, slot) in [
+        (0.2, Feet),
+        (0.44, Feet),
+        (0.46, Legs),
+        (0.6, Chest),
+        (0.85, Chest),
+        (0.94, Chest),
+        (0.96, Head),
+    ] {
+        assert_eq!(at(&small, y), slot, "small y={y}");
+    }
+}
