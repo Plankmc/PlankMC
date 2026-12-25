@@ -340,7 +340,7 @@ impl ServerState {
         }
         // `MinecraftServer.findRespawnDimension`: the world spawn's level.
         let level = walk.map_or_else(|| self.spawn_level(), |walk| walk.level);
-        let spawn = self.world.level_state.spawn();
+        let spawn = walk.map_or_else(|| self.world.level_state.spawn(), |walk| walk.spawn);
         let bottom_centre = Vec3::new(
             f64::from(spawn.pos.x) + 0.5,
             f64::from(spawn.pos.y),

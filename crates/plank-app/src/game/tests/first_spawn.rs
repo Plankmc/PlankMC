@@ -486,22 +486,27 @@ impl Server {
     /// stored chunk is ready as soon as it is delivered, before the entity phase takes its
     /// records.
     fn store_boat(&mut self) {
-        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        let mut chunk = Fixed(floor).generate(ChunkPos::new(0, 0), dimension);
+        self.store_boat_in(LevelId::OVERWORLD, "minecraft:overworld", floor, -60.0);
+    }
+
+    /// [`Server::store_boat`] in `level` of dimension type `dimension`, the chunk as
+    /// `terrain` and the boat at height `y`.
+    fn store_boat_in(&mut self, level: LevelId, dimension: &str, terrain: Terrain, y: f64) {
+        let dimension = plank_data::dimension::dimension_type(dimension).unwrap();
+        let mut chunk = Fixed(terrain).generate(ChunkPos::new(0, 0), dimension);
         chunk.mark_saved();
-        self.storage.script_chunk(
-            plank_ports::ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0)),
-            plank_ports::ChunkLoadResult::Loaded(Box::new(chunk)),
-        );
+        let key = plank_ports::ChunkKey::new(level, ChunkPos::new(0, 0));
+        self.storage
+            .script_chunk(key, plank_ports::ChunkLoadResult::Loaded(Box::new(chunk)));
         let double = plank_nbt::Tag::Double;
         let boat = plank_nbt::Compound::new()
             .with("id", "minecraft:oak_boat")
             .with(
                 "Pos",
-                plank_nbt::Tag::List(vec![double(0.5), double(-60.0), double(0.5)]),
+                plank_nbt::Tag::List(vec![double(0.5), double(y), double(0.5)]),
             );
         self.storage.script_entities(
-            plank_ports::ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0)),
+            key,
             plank_ports::EntityLoadResult::Loaded(Box::new(plank_ports::StoredEntities {
                 entities: vec![boat],
                 raw: Arc::new(plank_nbt::Compound::new()),
@@ -519,6 +524,46 @@ fn a_join_sees_the_stored_boat_of_a_column_it_waited_for() {
     server.command("setworldspawn 0 -60 0");
     let pos = server.join_new("Alex");
     assert!(pos.y > -60.0, "not inside the boat: {pos:?}");
+}
+
+/// The wait for the stored entities ends on a server paused for being empty, whose ticks
+/// run the chunk lifecycle and the entity lifecycle and nothing else.
+#[test]
+fn the_entity_wait_ends_while_the_server_is_paused() {
+    let mut server = Server::new(floor);
+    Arc::make_mut(&mut server.state.settings).pause_when_empty_seconds = 1;
+    server.command("gamerule respawn_radius 0");
+    server.command("setworldspawn 0 -60 0");
+    for _ in 0..30 {
+        server.step();
+    }
+    assert_eq!(server.state.tick_count, 19, "paused");
+    server.store_boat();
+    let pos = server.join_new("Alex");
+    assert!(pos.y > -60.0, "not inside the boat: {pos:?}");
+}
+
+#[test]
+fn the_entity_wait_ends_while_the_game_is_frozen() {
+    let mut server = Server::new(floor);
+    server.command("tick freeze");
+    server.command("gamerule respawn_radius 0");
+    server.command("setworldspawn 0 -60 0");
+    server.step();
+    server.store_boat();
+    let pos = server.join_new("Alex");
+    assert!(pos.y > -60.0, "not inside the boat: {pos:?}");
+}
+
+/// The world spawn in a level no player was ever in.
+#[test]
+fn the_entity_wait_ends_in_a_level_without_players() {
+    let mut server = Server::new(floor);
+    server.command("gamerule respawn_radius 0");
+    server.command("execute in minecraft:the_nether run setworldspawn 0 41 0");
+    server.store_boat_in(LevelId::NETHER, "minecraft:the_nether", cavern, 41.0);
+    let pos = server.join_new("Alex");
+    assert!(pos.y > 41.0, "not inside the boat: {pos:?}");
 }
 
 #[test]
@@ -566,5 +611,85 @@ fn a_join_does_not_draw_from_the_level_random() {
     assert_eq!(
         server.state.block_changes.context.random.next_long(),
         LegacyRandom::new(5).next_long()
+    );
+}
+
+/// The official respawn answers in one request: a world spawn moved while the chunks load
+/// changes neither the place nor the angles.
+#[test]
+fn a_held_respawn_keeps_the_world_spawn_it_began_with() {
+    let mut server = Server::unloading_after(floor, 0);
+    server.command("gamerule respawn_radius 0");
+    server.command("setworldspawn 0 -60 0 0 0");
+    let (connection, gate) = server.prepare("Alex");
+    server.finish(connection, &gate, "Alex");
+    server.command("tp Alex 8000 -60 8000");
+    for _ in 0..30 {
+        server.step();
+    }
+    server.die_and_ask(connection, "Alex");
+    assert!(
+        server.state.respawn_held(connection),
+        "the spawn is unloaded"
+    );
+    server.command("setworldspawn 4000 -60 4000 90 30");
+    assert_eq!(
+        server.respawned(connection, 200),
+        Vec3::new(0.5, -60.0, 0.5)
+    );
+    let player = &server.state.players[&connection];
+    assert_eq!((player.yaw(), player.pitch()), (0.0, 0.0));
+}
+
+/// The heightmaps a level keeps answer like a scan of the blocks, from its negative lowest
+/// layer up; stale or missing ones answer nothing.
+#[test]
+fn column_tops_answer_like_the_blocks_or_not_at_all() {
+    use plank_game::living::respawn::column_tops_of_blocks;
+    use plank_game::world::BlockWorld;
+    use plank_world::HeightmapKind;
+
+    fn columns(x: i32, y: i32, z: i32) -> u16 {
+        match (x, y) {
+            (1, -64) | (2 | 3, -61) | (4, 10) if z == 0 => block("stone"),
+            (2, -60) if z == 0 => block("water"),
+            (3, -60) if z == 0 => block("oak_leaves"),
+            _ => 0,
+        }
+    }
+    // World surface, ocean floor, motion blocking; -65 is one below the lowest block.
+    let expected = [
+        [-65, -65, -65],
+        [-64, -64, -64],
+        [-60, -61, -60],
+        [-60, -60, -60],
+        [10, 10, 10],
+    ];
+    let mut server = Server::new(columns);
+    server.command("forceload add 0 0 31 0");
+    for _ in 0..40 {
+        server.step();
+    }
+    for (x, tops) in (0..).zip(expected) {
+        let world = server.state.level_blocks();
+        assert_eq!(column_tops_of_blocks(&world, x, 0), tops, "blocks {x}");
+        assert_eq!(world.column_tops(x, 0), Some(tops), "heightmaps {x}");
+    }
+    let origin = ChunkPos::new(0, 0);
+    let chunk = server.state.world.chunks.get_mut(origin).unwrap();
+    assert!(chunk.section_mut(0).is_some());
+    assert_eq!(server.state.level_blocks().column_tops(4, 0), None, "stale");
+    let next = ChunkPos::new(1, 0);
+    let chunk = server.state.world.chunks.get_mut(next).unwrap();
+    assert!(
+        chunk
+            .heightmaps_mut()
+            .remove(HeightmapKind::OceanFloor)
+            .is_some()
+    );
+    assert_eq!(
+        server.state.level_blocks().column_tops(16, 0),
+        None,
+        "missing"
     );
 }

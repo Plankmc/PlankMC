@@ -539,7 +539,7 @@ pub(crate) struct ServerState {
     pending_by_conn: FxHashMap<ConnectionId, Uuid>,
     /// Player loads requested and not yet completed, per UUID (see [`PendingJoin::skip`]).
     outstanding_loads: FxHashMap<Uuid, u32>,
-    /// Respawns waiting for their chunks, with the world spawn walk's start once drawn
+    /// Respawns waiting for their chunks, with their world spawn walk once begun
     /// (M12 SP, `player::respawn_hold`).
     held_respawns: FxHashMap<ConnectionId, Option<player::HeldWalk>>,
     /// The last computed sleep counts (`SleepStatus`: active, sleeping) the level worked

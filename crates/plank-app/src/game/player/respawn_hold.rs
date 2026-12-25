@@ -26,7 +26,7 @@
 
 use plank_game::living::respawn::{RespawnTarget, SpawnSearch, SpawnStep, find_respawn_with};
 use plank_game::world::BlockWorld;
-use plank_ports::{ConnectionId, LevelId};
+use plank_ports::{ConnectionId, LevelId, SpawnPoint};
 use plank_types::{BlockPos, ChunkPos};
 
 use super::super::ServerState;
@@ -37,16 +37,20 @@ use super::respawn::SpawnWalk;
 const BLOCK_REACH: i32 = 2;
 
 /// A respawn's world spawn walk, kept while its chunks load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::game) struct HeldWalk {
     /// The level walked, the world spawn's when the walk began.
     pub(super) level: LevelId,
+    /// The world spawn when the walk began: the official respawn computes its whole answer
+    /// in one request (`TeleportTransition.createDefault`), so position, fallback and angles
+    /// all come from it.
+    pub(super) spawn: SpawnPoint,
     /// The walk, as far as it got.
     pub(super) search: SpawnSearch,
 }
 
 /// Whether a respawn may run now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::game) enum RespawnReadiness {
     /// The chunks it reads are loaded; the world spawn walk, when it ran.
     Go(Option<HeldWalk>),
@@ -136,6 +140,7 @@ impl ServerState {
             SpawnWalk::Walk => {}
         }
         let level = held.map_or(level, |walk| walk.level);
+        let point = held.map_or_else(|| self.world.level_state.spawn(), |walk| walk.spawn);
         let waiting = self.in_level(level, true, |state| {
             let mut search = held.map_or_else(|| state.new_spawn_search(spawn), |walk| walk.search);
             let step = search.advance(&state.level_blocks());
@@ -144,7 +149,11 @@ impl ServerState {
                 let storage = std::sync::Arc::clone(&state.storage);
                 state.world.chunks.issue_loads_now(storage.as_ref());
             }
-            let walk = HeldWalk { level, search };
+            let walk = HeldWalk {
+                level,
+                spawn: point,
+                search,
+            };
             (walk, matches!(step, SpawnStep::NeedsChunk(_)))
         });
         match waiting {

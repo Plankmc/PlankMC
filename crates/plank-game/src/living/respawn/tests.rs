@@ -565,3 +565,16 @@ fn a_top_face_is_read_from_the_whole_shape() {
         }
     }
 }
+
+/// A top face that only several boxes of the shape together cover is full: an upside-down
+/// stair carries the feet.
+#[test]
+fn a_top_face_covered_by_two_boxes_holds_a_player() {
+    let stair = sw("oak_stairs", &[("half", "top")]);
+    let mut world = floored();
+    world.put(BlockPos::new(0, -60, 0), stair);
+    assert_eq!(
+        spawn_candidate(&world, 0, 0, None),
+        Some(Vec3::new(0.5, -59.0, 0.5))
+    );
+}

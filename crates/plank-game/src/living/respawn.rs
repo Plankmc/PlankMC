@@ -17,7 +17,7 @@
 //! * [`bed_rule`] and [`respawn_anchor_works`] read a dimension type's attributes (vanilla's
 //!   `EnvironmentAttributes.BED_RULE`, `STRAW_BED_RULE` and `RESPAWN_ANCHOR_WORKS`; no vanilla
 //!   biome overrides them, so the dimension's value holds everywhere).
-//! * [`world_spawn_position`] is the world spawn with the `respawn_radius` fuzz: the
+//! * [`SpawnSearch`] is the world spawn with the `respawn_radius` fuzz: the
 //!   `(2r + 1)²` columns around the spawn visited in a coprime stride from a random start, the
 //!   first with a standing surface and room for a player.
 
@@ -959,7 +959,7 @@ pub enum SpawnStep {
 
 /// The walk of `PlayerSpawnFinder` over the `(2r + 1)²` columns around a suggested spawn
 /// block: sampled from a random start below the area in a stride coprime to the whole area
-/// (Paper, MC-302446), for at most [`MAX_SPAWN_ATTEMPTS`] attempts, the first whose surface
+/// (Paper, MC-302446), for at most 1024 attempts, the first whose surface
 /// a player can stand on with room above; [`fixup_spawn_height`] at the suggestion when
 /// none fits. First joins and world-spawn respawns both run it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1104,8 +1104,8 @@ fn surface(world: &dyn BlockWorld, x: i32, z: i32, ceiling: Option<i32>) -> Opti
     None
 }
 
-/// [`BlockWorld::column_tops`] read from the blocks, for a world without heightmaps.
-fn column_tops_of_blocks(world: &dyn BlockWorld, x: i32, z: i32) -> [i32; 3] {
+/// [`BlockWorld::column_tops`] read from the blocks, for a world without current heightmaps.
+pub fn column_tops_of_blocks(world: &dyn BlockWorld, x: i32, z: i32) -> [i32; 3] {
     let min = world.min_y();
     let (mut world_surface, mut ocean_floor, mut motion) = (min - 1, min - 1, min - 1);
     for y in (min..min + world.height()).rev() {
