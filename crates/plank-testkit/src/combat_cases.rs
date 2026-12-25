@@ -785,6 +785,17 @@ impl QuietWindow {
         }
         ticks - self.since >= self.quiet
     }
+
+    /// Why the window is not over `ticks` server ticks after it opened: the server ran too
+    /// few (held up, or very slow), or packets kept coming.
+    fn unended(&self, ticks: i64) -> String {
+        format!(
+            "the server ran {ticks} ticks, of which {} followed the last packet; {} quiet \
+             ticks end a record",
+            ticks - self.since,
+            self.quiet
+        )
+    }
 }
 
 /// The score of `name` in an answer of `scoreboard players get` (one of several run together).
@@ -990,7 +1001,7 @@ impl<'a> CombatScript<'a> {
             }
             texts.push((at, text));
         }
-        self.quiet_end(&mut kicks).await?;
+        self.quiet_end(label, &mut kicks).await?;
         let record = self.collect(label, start, &marks, texts, &kicks);
         for name in kicks.keys() {
             if let Ok(fighter) = self.fighter_mut(name) {
@@ -1017,7 +1028,7 @@ impl<'a> CombatScript<'a> {
     /// passed.
     pub async fn settle(&mut self) -> Result<()> {
         let mut kicks = BTreeMap::new();
-        self.quiet_end(&mut kicks).await?;
+        self.quiet_end("settling", &mut kicks).await?;
         if let Some((name, reason)) = kicks.into_iter().next() {
             bail!("{name} lost its connection while settling: {reason}");
         }
@@ -1417,9 +1428,10 @@ impl<'a> CombatScript<'a> {
     }
 
     /// The end of an action: the server has handled what was sent, and then the quiet ticks
-    /// passed without a recorded packet. After [`COMBAT_MAX`] of packets that do not stop the
-    /// action ends all the same.
-    async fn quiet_end(&mut self, gone: &mut BTreeMap<String, String>) -> Result<()> {
+    /// passed without a recorded packet. No record is cut short silently: when that has not
+    /// happened after [`COMBAT_MAX`], because the server did not run the ticks or packets did
+    /// not stop, this fails.
+    async fn quiet_end(&mut self, label: &str, gone: &mut BTreeMap<String, String>) -> Result<()> {
         let marks: Vec<usize> = self
             .fighters
             .iter()
@@ -1435,7 +1447,7 @@ impl<'a> CombatScript<'a> {
         };
         self.server_ticks(&mut clock)?;
         let mut window = QuietWindow::new(self.quiet, self.recorded_since(&marks));
-        while Instant::now() < deadline {
+        loop {
             for (name, reason) in self.read_except(END_POLL, gone).await {
                 gone.entry(name).or_insert(reason);
             }
@@ -1447,11 +1459,16 @@ impl<'a> CombatScript<'a> {
                 // of those ticks have been read.
                 self.handled(gone).await?;
                 if self.recorded_since(&marks) == seen {
-                    break;
+                    return Ok(());
                 }
             }
+            if Instant::now() >= deadline {
+                bail!(
+                    "{label}: no end within {COMBAT_MAX:?}: {}",
+                    window.unended(ticks)
+                );
+            }
         }
-        Ok(())
     }
 
     /// How many packets that are recorded arrived since `marks`.
@@ -2399,6 +2416,26 @@ mod tests {
         assert!(!window.observe(6, 30));
         assert!(!window.observe(6, 37));
         assert!(window.observe(6, 38));
+    }
+
+    #[test]
+    fn a_record_that_cannot_end_says_why() {
+        // The server was held up: three ticks in all.
+        let mut window = QuietWindow::new(8, 0);
+        assert!(!window.observe(0, 3));
+        assert_eq!(
+            window.unended(3),
+            "the server ran 3 ticks, of which 3 followed the last packet; 8 quiet ticks end \
+             a record"
+        );
+        // Packets that do not stop.
+        let mut window = QuietWindow::new(8, 0);
+        assert!(!window.observe(40, 200));
+        assert_eq!(
+            window.unended(201),
+            "the server ran 201 ticks, of which 1 followed the last packet; 8 quiet ticks end \
+             a record"
+        );
     }
 
     #[test]
