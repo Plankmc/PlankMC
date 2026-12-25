@@ -406,7 +406,7 @@ async fn s17(notes: &mut Notes) -> Result<()> {
     let v = s.id(V)?;
     let answer = s.command("tick rate 4")?;
     notes.line(format!("tick rate 4 -> {}", answer.trim()));
-    s.set_quiet(Duration::from_millis(900));
+    s.set_quiet(4); // 900 ms at 4 ticks a second
     s.wait(Duration::from_millis(3000)).await?;
     let heal_slow = |s: &mut CombatScript<'_>| -> Result<()> {
         s.command("effect give Victim minecraft:instant_health 1 5 true")?;
@@ -530,7 +530,7 @@ async fn s17(notes: &mut Notes) -> Result<()> {
     // Frozen game at 20 TPS: does the attack strength recharge?
     let answer = s.command("tick rate 20")?;
     notes.line(format!("tick rate 20 -> {}", answer.trim()));
-    s.set_quiet(plank_testkit::combat_cases::COMBAT_QUIET);
+    s.set_quiet(plank_testkit::combat_cases::COMBAT_QUIET_TICKS);
     s.act("s17_to_diamond", &[Act::hotbar(A, 0)]).await?;
     s.wait(Duration::from_millis(1500)).await?;
     let answer = s.command("tick freeze")?;
@@ -737,7 +737,7 @@ async fn s19(notes: &mut Notes) -> Result<()> {
     // Timing at one tick per second.
     let answer = s.command("tick rate 1")?;
     notes.line(format!("tick rate 1 -> {}", answer.trim()));
-    s.set_quiet(Duration::from_millis(2500));
+    s.set_quiet(3); // 2500 ms at 1 tick a second
     s.wait(Duration::from_millis(2500)).await?;
     for i in 0..6 {
         let slot = i16::from(i % 2 == 0);
@@ -752,7 +752,7 @@ async fn s19(notes: &mut Notes) -> Result<()> {
     }
     let answer = s.command("tick rate 20")?;
     notes.line(format!("tick rate 20 -> {}", answer.trim()));
-    s.set_quiet(plank_testkit::combat_cases::COMBAT_QUIET);
+    s.set_quiet(plank_testkit::combat_cases::COMBAT_QUIET_TICKS);
     s.act("s19_back_to_empty", &[Act::hotbar(A, 0)]).await?;
     s.wait(Duration::from_millis(1000)).await?;
 

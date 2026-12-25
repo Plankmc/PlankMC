@@ -851,6 +851,20 @@ impl TestClient {
         self.write_frame(frames).await
     }
 
+    /// [`Self::send_batch`] for two packets of different kinds.
+    pub(crate) async fn send_two<A: Packet + Encode, B: Packet + Encode>(
+        &mut self,
+        first: &A,
+        second: &B,
+    ) -> Result<()> {
+        let mut frames = Vec::new();
+        self.encoder
+            .encode(&self.session_packet(first)?, &mut frames)?;
+        self.encoder
+            .encode(&self.session_packet(second)?, &mut frames)?;
+        self.write_frame(frames).await
+    }
+
     /// Sends a packet given as its id and body bytes, for the serverbound packets
     /// `plank-protocol` does not model yet.
     async fn send_raw(&mut self, id: i32, body: &[u8]) -> Result<()> {
@@ -2474,6 +2488,15 @@ impl Session {
     /// same tick (for bursts such as a drop limit).
     pub async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         self.client.send_batch(packets).await
+    }
+
+    /// Sends two serverbound play packets of different kinds in one socket write.
+    pub(crate) async fn send_two<A: Packet + Encode, B: Packet + Encode>(
+        &mut self,
+        first: &A,
+        second: &B,
+    ) -> Result<()> {
+        self.client.send_two(first, second).await
     }
 
     /// Where the client stands: the last teleport received or the last move sent.

@@ -104,7 +104,7 @@ use anyhow::{Context, Result};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
-    Act, COMBAT_QUIET, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind,
+    Act, COMBAT_QUIET_TICKS, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind,
     KnownCombat, assert_combat, comparable_log, healths,
 };
 use plank_testkit::inventory_cases::{Report, rows, side_by_side};
@@ -1337,7 +1337,7 @@ const CRIT: &str = "entity.player.attack.crit";
 const SWEEP: &str = "entity.player.attack.sweep";
 
 /// The quiet period of the Wind Burst's record (see where it is used).
-const WIND_BURST_QUIET: Duration = Duration::from_millis(1500);
+const WIND_BURST_QUIET_TICKS: u32 = 30;
 
 /// The mace script; `bystanders` are the entities its last Wind Bursts hit.
 async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> Result<()> {
@@ -1438,9 +1438,9 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> 
     // The pushed players step half a second later, as their server travel comes down. A
     // client's record closes after a quiet period of its own, and no earlier sound holds the
     // Victim's open (its own steps are not sent to it), so this action waits longer.
-    s.set_quiet(WIND_BURST_QUIET);
+    s.set_quiet(WIND_BURST_QUIET_TICKS);
     smash(s, r, "wind burst 1 smash 3", v, 3.0).await?;
-    s.set_quiet(COMBAT_QUIET);
+    s.set_quiet(COMBAT_QUIET_TICKS);
     heal_ticks(s, &[A, V, O], 40).await?;
 
     // The same mace on what is neither player nor mob: the burst on both, and on the armor
@@ -1459,9 +1459,9 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> 
             .find_entity(kind)
             .with_context(|| format!("no client saw the {kind}"))?;
         heal_ticks(s, &[A, V, O], 40).await?;
-        s.set_quiet(WIND_BURST_QUIET);
+        s.set_quiet(WIND_BURST_QUIET_TICKS);
         smash(s, r, &format!("wind burst smash on {kind}"), target, 3.0).await?;
-        s.set_quiet(COMBAT_QUIET);
+        s.set_quiet(COMBAT_QUIET_TICKS);
         s.command(&format!("kill @e[type=minecraft:{kind}]"))?;
         heal_ticks(s, &[A, V, O], 40).await?;
     }
@@ -1746,14 +1746,30 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         .names()
         .id_of_type("fireball")
         .context("the fireball was not announced")?;
-    // The ball flies for some ticks before it kills: the record stays open for ticks, since a
-    // slow server can be quiet for longer than the record's own wait before the kill.
+    // The record ends with the tick of the kill, by ticks: the game is frozen and stepped, so
+    // that the ghast's death, 20 ticks later, and the drops' own movement stay outside it on a
+    // server that runs late or catches up as on one that keeps time.
+    s.command("tick freeze")?;
+    s.settle().await?;
     let [attack, punch] = hit(ball);
     act(
         s,
         r,
         "hit the fireball",
-        &[attack, punch, Act::wait_ticks(5)],
+        &[
+            attack,
+            punch,
+            // The server handled both packets: nothing is stepped before (the step is an RCON
+            // command on a connection of its own).
+            Act::until_seen(V, "swing Attacker", 1),
+            Act::until_seen(V, "motion fireball", 1),
+            // The ball flies in the first tick and kills in the second. The tracker sends its
+            // new velocity every 10 server ticks, frozen or not, and whether such a pass falls
+            // right after the first step is chance: wait for it, so both records hold it.
+            Act::step_ticks(1),
+            Act::until_seen(V, "motion fireball", 2),
+            Act::step_ticks(1),
+        ],
     )
     .await?;
     require_lines(r, "hit the fireball")?;
@@ -1770,6 +1786,7 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     for name in [V, O] {
         s.command(&format!("gamemode spectator {name}"))?;
     }
+    s.command("tick unfreeze")?;
     s.wait_ticks(50).await?;
     collect_orbs(s).await?;
     // What the orbs were worth, the count of a merged one included: the advancements' own
