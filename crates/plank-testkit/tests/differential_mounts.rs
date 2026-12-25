@@ -751,6 +751,49 @@ fn horse_fall_line(l: &str, last_flags: &std::cell::Cell<i32>) -> Option<String>
     })
 }
 
+/// The line `l` of the horse's data without a health value that is one point above `health`,
+/// the last one: a hurt horse heals one point with a chance of 1 in 900 in each of its ticks
+/// (`AbstractHorse.aiStep`, both versions), and a mob that carries a player ticks in wall time
+/// while the game is frozen (`TickRateManager.isEntityFrozen`). Any other health still compares.
+fn without_horse_heal(l: &str, health: &std::cell::Cell<f64>) -> Option<String> {
+    let Some(value) = horse_health(l) else {
+        return Some(l.to_owned());
+    };
+    let healed = (value - health.get() - 1.0).abs() < 1.0e-3;
+    health.set(value);
+    if !healed {
+        return Some(l.to_owned());
+    }
+    let line = crate::differential_mobs::without_data_entry(l, "9");
+    (!line.ends_with("[]")).then_some(line)
+}
+
+/// The health in an `entity_data` line (`[9=12.0f, 18=b34]`).
+fn horse_health(l: &str) -> Option<f64> {
+    l.split_once("[9=")
+        .or_else(|| l.split_once(", 9="))
+        .and_then(|(_, value)| value.split([',', ']']).next())
+        .and_then(|value| value.trim_end_matches('f').parse().ok())
+}
+
+#[test]
+fn only_a_heal_of_one_point_leaves_the_horses_health() {
+    let health = std::cell::Cell::new(53.0);
+    let line = |l: &str| without_horse_heal(l, &health);
+    let hurt = "entity_data E1 [9=52.0f]";
+    assert_eq!(line(hurt).as_deref(), Some(hurt));
+    assert_eq!(line("entity_data E1 [9=53.0f]"), None);
+    // Hurt again after the heal: compared, like a rise of more than one point.
+    let again = "entity_data E1 [9=50.0f, 18=b34]";
+    assert_eq!(line(again).as_deref(), Some(again));
+    let more = "entity_data E1 [9=52.0f]";
+    assert_eq!(line(more).as_deref(), Some(more));
+    assert_eq!(
+        line("entity_data E1 [9=53.0f, 18=b2]").as_deref(),
+        Some("entity_data E1 [18=b2]")
+    );
+}
+
 #[test]
 fn horse_fall_flags_only_the_rear_bit_is_ignored() {
     let last = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
@@ -780,7 +823,7 @@ fn horse_fall_flags_only_the_rear_bit_is_ignored() {
 /// position, ground flag and fall distance as the server holds them now.
 async fn horse_state(lab: &mut Lab<'_>) -> Result<String> {
     let mut state = format!("game time {}", lab.s.game_time()?);
-    for path in ["Pos", "OnGround", "fall_distance"] {
+    for path in ["Health", "Pos", "OnGround", "fall_distance"] {
         let answer = lab
             .cmd(&format!(
                 "execute at @a[name=Alpha] run data get entity \
@@ -838,33 +881,27 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
     );
     move_vehicle(lab, "drop", [2.5, -60.0, 0.5], true).await?;
     lab.steps("landed", 4).await?;
-    let after = lab
-        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
-        .await?;
-    let health_after = answer_number(&after)
-        .with_context(|| format!("the horse health after the fall: {after:?}"))?;
-    if health_after >= health_before {
-        // Asked only now: a green run has no command between the drop and the landing.
-        let state = horse_state(lab).await?;
-        anyhow::bail!(
-            "the horse took no fall damage: {health_before} -> {health_after}; afterwards: {state}"
-        );
-    }
     lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
-    lab.require_lines(from, "the horse's fall damage", |l| {
+    // Not the health left: one point of damage may have healed by now ([`without_horse_heal`]).
+    let hurt = lab.require_lines(from, "the horse's fall damage", |l| {
         l.starts_with(&format!("damage_event {horse} "))
             || l.starts_with(&format!("hurt_animation {horse} "))
             || (l.starts_with(&format!("entity_data {horse} ["))
-                && l.split("9=")
-                    .nth(1)
-                    .and_then(|value| value.split([',', ']']).next())
-                    .and_then(|value| value.trim_end_matches('f').parse::<f64>().ok())
-                    .is_some_and(|health| health < health_before))
-    })?;
+                && horse_health(l).is_some_and(|health| health < health_before))
+    });
+    if let Err(e) = hurt {
+        // Asked only now: a green run has no command between the drop and the landing.
+        let state = horse_state(lab).await?;
+        anyhow::bail!("{e:#}; {health_before} before, afterwards: {state}");
+    }
     // The flags the client holds when the window starts: the state tracked for the rear bit.
     let last_flags = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
+    let health = std::cell::Cell::new(health_before);
     lab.window("a ridden horse fell", from, Style::QUIET, &|l| {
-        horse_fall_line(l, &last_flags)
+        if !l.starts_with(&format!("entity_data {horse} [")) {
+            return horse_fall_line(l, &last_flags);
+        }
+        horse_fall_line(&without_horse_heal(l, &health)?, &last_flags)
     });
     Ok(())
 }

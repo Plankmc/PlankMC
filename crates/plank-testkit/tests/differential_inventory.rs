@@ -869,7 +869,7 @@ async fn close_quietly(s: &mut Script<'_>, who: &str) -> Result<()> {
     s.settle().await
 }
 
-/// A blind click in the menu `who` has open.
+/// A blind click in the menu `who` has open, recorded once the server has handled it.
 async fn click(
     s: &mut Script<'_>,
     label: &str,
@@ -880,9 +880,12 @@ async fn click(
 ) -> Result<()> {
     // Without an open menu the click goes to window 0, like a client with its inventory.
     let window = s.view(who)?.open.unwrap_or(0);
-    step!(s, label, who, |p| p
-        .click(&blind(window, slot, button, input)));
-    Ok(())
+    let marks = s.begin();
+    s.session(who)?
+        .click(&blind(window, slot, button, input))
+        .await?;
+    s.handled(who).await?;
+    s.end(label, &marks).await
 }
 
 async fn containers(s: &mut Script<'_>) -> Result<()> {

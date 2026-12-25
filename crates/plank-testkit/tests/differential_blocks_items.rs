@@ -391,7 +391,8 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     s.steps("settle", 5).await?;
 
     // A book into the centre slot (slot 4) by hand; the comparator reads 5.
-    s.use_on_step("put book", ALPHA, SHELF, SOUTH).await?;
+    s.use_on_step_handled("put book", ALPHA, SHELF, SOUTH)
+        .await?;
     s.steps("after put", 2).await?;
     saved_row(&mut s, &mut report, "saved shelf after put", SHELF).await;
 
@@ -407,19 +408,24 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
 
     // A book in by hand again and out by hand (the held book stays, the shelf's
     // returns to the inventory).
-    s.use_on_step("put book again", ALPHA, SHELF, SOUTH).await?;
+    s.use_on_step_handled("put book again", ALPHA, SHELF, SOUTH)
+        .await?;
     s.steps("after put again", 2).await?;
-    s.use_on_step("take book", ALPHA, SHELF, SOUTH).await?;
+    s.use_on_step_handled("take book", ALPHA, SHELF, SOUTH)
+        .await?;
     s.steps("after take", 2).await?;
 
     // Stone into the pot by hand twice, then a dirt refusal.
     s.session(ALPHA)?.set_carried_item(1).await?;
-    s.use_on_step("pot insert 1", ALPHA, POT, SOUTH).await?;
+    s.use_on_step_handled("pot insert 1", ALPHA, POT, SOUTH)
+        .await?;
     s.steps("after pot insert 1", 1).await?;
-    s.use_on_step("pot insert 2", ALPHA, POT, SOUTH).await?;
+    s.use_on_step_handled("pot insert 2", ALPHA, POT, SOUTH)
+        .await?;
     s.steps("after pot insert 2", 1).await?;
     s.session(ALPHA)?.set_carried_item(2).await?;
-    s.use_on_step("pot dirt refusal", ALPHA, POT, SOUTH).await?;
+    s.use_on_step_handled("pot dirt refusal", ALPHA, POT, SOUTH)
+        .await?;
     s.steps("after refusal", 1).await?;
 
     // The hopper above pushes its stones into the pot.
@@ -436,7 +442,7 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
 
     // A hand click on the loot pot unpacks its table (with no player as looter).
     s.session(ALPHA)?.set_carried_item(0).await?;
-    s.use_on_step("loot pot click", ALPHA, LOOT_POT, SOUTH)
+    s.use_on_step_handled("loot pot click", ALPHA, LOOT_POT, SOUTH)
         .await?;
     s.steps("after loot pot", 2).await?;
     saved_row(&mut s, &mut report, "saved loot pot", LOOT_POT).await;
@@ -473,18 +479,19 @@ async fn compass_lodestone_script(server: &TickServer) -> Result<Report> {
     .await?;
     s.steps("settle", 2).await?;
     // One compass: the held stack itself becomes the bound compass.
-    s.use_on_step("bind one", ALPHA, LODESTONE, SOUTH).await?;
+    s.use_on_step_handled("bind one", ALPHA, LODESTONE, SOUTH)
+        .await?;
     s.steps("after bind one", 2).await?;
     // A stack of two: one is used and a bound compass goes to the inventory (slot 2).
     s.commands(&["give Alpha minecraft:compass 2"]).await?;
     s.session(ALPHA)?.set_carried_item(1).await?;
-    s.use_on_step("bind stacked", ALPHA, LODESTONE, SOUTH)
+    s.use_on_step_handled("bind stacked", ALPHA, LODESTONE, SOUTH)
         .await?;
     s.steps("after bind stacked", 2).await?;
     // Another block: the compass is not bound there.
     s.commands(&["setblock 1 -60 0 minecraft:stone"]).await?;
     s.session(ALPHA)?.set_carried_item(0).await?;
-    s.use_on_step("compass on stone", ALPHA, BlockPos::new(1, -60, 0), SOUTH)
+    s.use_on_step_handled("compass on stone", ALPHA, BlockPos::new(1, -60, 0), SOUTH)
         .await?;
     s.steps("after stone", 2).await?;
     // The lodestone is gone: the inventory tick clears both targets, and the slot updates
@@ -506,17 +513,20 @@ const SIGN: BlockPos = BlockPos::new(0, -60, 0);
 
 /// Clicks the sign with `who` and returns how many `open_sign_editor` packets they got.
 async fn click_sign(s: &mut TickScript<'_>, who: &str, label: &str) -> Result<usize> {
-    let marks = s.begin();
-    s.session(who)?
-        .use_item_on(InteractionHand::MainHand, SIGN, SOUTH, [0.5, 0.5, 1.0])
-        .await?;
-    s.end(label, &marks).await?;
     let index = s
         .players()
         .iter()
         .position(|player| player.name == who)
         .expect("the player");
+    let marks = s.begin();
     let mark = marks[index];
+    let sequence = s
+        .session(who)?
+        .use_item_on(InteractionHand::MainHand, SIGN, SOUTH, [0.5, 0.5, 1.0])
+        .await?;
+    // Bravo is no operator, so the script's own query is not there for it.
+    s.acked(who, mark, sequence).await?;
+    s.end(label, &marks).await?;
     Ok(s.session(who)?
         .trace()
         .play_since_name(mark, "minecraft:open_sign_editor")
@@ -583,12 +593,13 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     .await?;
     s.steps("settle", 5).await?;
 
-    s.use_on_step("water bucket in", ALPHA, CAULDRON, SOUTH)
+    s.use_on_step_handled("water bucket in", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after water bucket in", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after water in").await;
 
-    s.use_on_step("bucket out", ALPHA, CAULDRON, SOUTH).await?;
+    s.use_on_step_handled("bucket out", ALPHA, CAULDRON, SOUTH)
+        .await?;
     s.steps("after bucket out", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after bucket out").await;
 
@@ -599,7 +610,8 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle bottle", 2).await?;
-    s.use_on_step("bottle out", ALPHA, CAULDRON, SOUTH).await?;
+    s.use_on_step_handled("bottle out", ALPHA, CAULDRON, SOUTH)
+        .await?;
     s.steps("after bottle out", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after bottle out").await;
 
@@ -609,7 +621,8 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle potion", 2).await?;
-    s.use_on_step("potion in", ALPHA, CAULDRON, SOUTH).await?;
+    s.use_on_step_handled("potion in", ALPHA, CAULDRON, SOUTH)
+        .await?;
     s.steps("after potion in", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after potion in").await;
 
@@ -620,7 +633,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle lava", 2).await?;
-    s.use_on_step("lava bucket out", ALPHA, CAULDRON, SOUTH)
+    s.use_on_step_handled("lava bucket out", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after lava out", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after lava out").await;
@@ -634,7 +647,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle under water", 2).await?;
-    s.use_on_step("lava under water", ALPHA, CAULDRON, SOUTH)
+    s.use_on_step_handled("lava under water", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after lava under water", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after lava under water").await;
@@ -646,7 +659,8 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle powder", 2).await?;
-    s.use_on_step("powder in", ALPHA, CAULDRON, SOUTH).await?;
+    s.use_on_step_handled("powder in", ALPHA, CAULDRON, SOUTH)
+        .await?;
     s.steps("after powder in", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after powder in").await;
 
@@ -658,7 +672,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle leather", 2).await?;
-    s.use_on_step("wash leather", ALPHA, CAULDRON, SOUTH)
+    s.use_on_step_handled("wash leather", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after leather", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after leather").await;
@@ -670,7 +684,8 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle banner", 2).await?;
-    s.use_on_step("wash banner", ALPHA, CAULDRON, SOUTH).await?;
+    s.use_on_step_handled("wash banner", ALPHA, CAULDRON, SOUTH)
+        .await?;
     s.steps("after banner", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after banner").await;
 
@@ -681,7 +696,7 @@ async fn cauldrons_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     s.steps("settle shulker", 2).await?;
-    s.use_on_step("wash shulker", ALPHA, CAULDRON, SOUTH)
+    s.use_on_step_handled("wash shulker", ALPHA, CAULDRON, SOUTH)
         .await?;
     s.steps("after shulker", 2).await?;
     cauldron_state(&mut s, &mut report, "saved after shulker").await;
