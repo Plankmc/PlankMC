@@ -1449,19 +1449,23 @@ async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
         (
             "pig scale 2",
             "pig",
-            "{Tags:[\"m\",\"s1\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b,Attributes:[{id:\"minecraft:scale\",base:2.0d}]}".to_owned(),
+            "{Tags:[\"m\",\"s1\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b,attributes:[{id:\"minecraft:scale\",base:2.0d}]}".to_owned(),
         ),
         (
             "piglet scale 2",
             "pig",
             format!(
-                "{nbt},Age:-24000,Attributes:[{{id:\"minecraft:scale\",base:1.0d,modifiers:[{{id:\"minecraft:generic.scale_test\",amount:1.0d,operation:\"add_value\"}}]}}]}}"
+                "{},Age:-24000,attributes:[{{id:\"minecraft:scale\",base:1.0d,modifiers:[{{id:\"minecraft:generic.scale_test\",amount:1.0d,operation:\"add_value\"}}]}}]}}",
+                nbt.replace("\"m\"", "\"m\",\"s2\"")
             ),
         ),
         (
             "zombie baby scale half",
             "zombie",
-            format!("{nbt},IsBaby:1b,Attributes:[{{id:\"minecraft:scale\",base:0.5d}}]}}"),
+            format!(
+                "{},IsBaby:1b,attributes:[{{id:\"minecraft:scale\",base:0.5d}}]}}",
+                nbt.replace("\"m\"", "\"m\",\"s3\"")
+            ),
         ),
     ];
     for (i, (label, kind, tag)) in cases.iter().enumerate() {
@@ -1469,6 +1473,19 @@ async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.summon(label, kind, [x, -60.0, 0.5], tag).await?;
     }
     lab.steps("scaled ticks", 3).await?;
+    // The scale each server holds: an ignored tag would leave all three at normal size, alike.
+    for (tag, scale) in [("s1", "2.0"), ("s2", "2.0"), ("s3", "0.5")] {
+        let answer = lab
+            .cmd(&format!(
+                "attribute @e[tag={tag},limit=1] minecraft:scale get"
+            ))
+            .await?;
+        anyhow::ensure!(
+            answer.ends_with(&format!(" {scale}")),
+            "{tag}: the scale is not {scale}: {answer:?}"
+        );
+        lab.out.push(format!("{tag} scale {scale}"));
+    }
     lab.cmd("attribute @e[tag=s1] minecraft:scale base set 3")
         .await?;
     lab.steps("scaled set", 3).await?;
