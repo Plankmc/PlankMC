@@ -273,26 +273,45 @@ fn saved_players(tag: &Tag) -> Vec<u128> {
 }
 
 /// The `custom_boss_events` saved-data compound vanilla writes, from the custom bars
-/// (`CustomBossEvent.Packed.CODEC`: every field, the viewers as the official list of int streams).
+/// (`CustomBossEvent.Packed.CODEC`: the name, every other field unless it is at its default,
+/// the viewers as the official list of int streams).
 pub(crate) fn write_custom_boss_bars(bars: &BTreeMap<String, CustomBossBar>) -> Compound {
     let mut root = Compound::new();
     for (id, bar) in bars {
-        let players: Vec<Tag> = bar
-            .players
-            .iter()
-            .map(|uuid| Tag::IntArray(uuid_to_ints(*uuid)))
-            .collect();
-        let entry = Compound::new()
-            .with("Name", plank_protocol::text::to_nbt(bar.event.name()))
-            .with("Visible", bar.event.visible())
-            .with("Value", bar.value)
-            .with("Max", bar.max)
-            .with("Color", color_name(bar.event.color()))
-            .with("Overlay", overlay_name(bar.event.overlay()))
-            .with("DarkenScreen", bar.event.darken_screen())
-            .with("PlayBossMusic", bar.event.play_boss_music())
-            .with("CreateWorldFog", bar.event.create_world_fog())
-            .with("Players", Tag::List(players));
+        let mut entry =
+            Compound::new().with("Name", plank_protocol::text::to_nbt(bar.event.name()));
+        for (key, set) in [
+            ("Visible", bar.event.visible()),
+            ("DarkenScreen", bar.event.darken_screen()),
+            ("PlayBossMusic", bar.event.play_boss_music()),
+            ("CreateWorldFog", bar.event.create_world_fog()),
+        ] {
+            if set {
+                entry.insert(key, true);
+            }
+        }
+        if bar.value != 0 {
+            entry.insert("Value", bar.value);
+        }
+        if bar.max != 100 {
+            entry.insert("Max", bar.max);
+        }
+        let color = color_name(bar.event.color());
+        if color != "white" {
+            entry.insert("Color", color);
+        }
+        let overlay = overlay_name(bar.event.overlay());
+        if overlay != "progress" {
+            entry.insert("Overlay", overlay);
+        }
+        if !bar.players.is_empty() {
+            let players = bar
+                .players
+                .iter()
+                .map(|uuid| Tag::IntArray(uuid_to_ints(*uuid)))
+                .collect();
+            entry.insert("Players", Tag::List(players));
+        }
         root.insert(id.clone(), entry);
     }
     root
@@ -487,6 +506,24 @@ mod custom_bar_tests {
             .next()
             .unwrap();
         assert_eq!(uuid_to_ints(uuid), [0x1234_5678, 0x1234_5678, -1, -2]);
+    }
+
+    #[test]
+    fn a_bar_at_its_defaults_saves_only_its_name() {
+        let mut bar = CustomBossBar::new(
+            custom_boss_bar_id("demo:bar"),
+            TextComponent::text("Bar"),
+            BossBarColor::White,
+            BossBarOverlay::Progress,
+        );
+        bar.event.set_visible(false);
+        bar.set_max(100);
+        bar.set_value(0);
+        let bars = BTreeMap::from([("demo:bar".to_owned(), bar)]);
+        let saved = write_custom_boss_bars(&bars);
+        let name = plank_protocol::text::to_nbt(&TextComponent::text("Bar"));
+        assert_eq!(saved, entry(Compound::new().with("Name", name)));
+        assert_eq!(read_custom_boss_bars(Some(&saved)), bars);
     }
 
     #[test]
