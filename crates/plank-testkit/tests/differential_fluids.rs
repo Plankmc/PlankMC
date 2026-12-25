@@ -1468,10 +1468,13 @@ async fn use_bucket(
     Ok(())
 }
 
-/// Sends Alpha's movement keys (`flags`) and lets a few frozen ticks pass so the pose follows.
+/// Sends Alpha's movement keys (`flags`), waits until the server has handled them and then
+/// for one more server tick, in which the pose follows. Nothing of it is compared.
 async fn input(s: &mut TickScript<'_>, flags: u8) -> Result<()> {
     s.session(ALPHA)?.send(&PlayerInput { flags }).await?;
-    s.wait(Duration::from_millis(300)).await
+    s.handled(ALPHA).await?;
+    let marks = s.begin();
+    s.end_unreported(&marks).await
 }
 
 /// Adds `<label> client @<player>` rows for every action: the acknowledgements and the menu
