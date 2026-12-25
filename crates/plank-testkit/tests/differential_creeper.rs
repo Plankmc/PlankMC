@@ -88,8 +88,10 @@ const SPRINT_HIT: Case = Case {
     ..AWAY
 };
 
-/// The ticks followed after the swell starts: the fuse is 30.
-const TICKS: u32 = 45;
+/// The ticks followed after the swell starts (the fuse is 30). Later the creeper that lost
+/// its swell may be back: when it starts to chase follows the melee goal's twenty-tick check,
+/// whose phase is the tick the creeper was summoned in, not the tick it saw Alpha.
+const TICKS: u32 = 36;
 
 fn point(case: &Case, tick: u32) -> [f64; 2] {
     let mut at = case.alpha;
@@ -119,11 +121,12 @@ fn vector(answer: &str) -> Option<[f64; 3]> {
     ])
 }
 
-/// The last swell direction in the records from `from`, or `dir`.
-fn direction(lab: &Lab<'_>, from: usize, dir: i32) -> i32 {
+/// The last swell direction of `victim` in the records from `from`, or `dir`.
+fn direction(lab: &Lab<'_>, from: usize, victim: &str, dir: i32) -> i32 {
+    let prefix = format!("entity_data {victim} ");
     (from..lab.s.records().len())
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
-        .filter(|l| l.starts_with("entity_data E1 "))
+        .filter(|l| l.starts_with(&prefix))
         .fold(dir, |dir, l| {
             if l.contains("[16=1") || l.contains(" 16=1") {
                 1
@@ -185,26 +188,40 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
         lab.cmd("fill -4 -60 1 0 -58 1 minecraft:stone").await?;
     }
     lab.steps("settle", 2).await?;
-    let from = lab.s.records().len();
-    let victim = lab
-        .summon(
-            "creeper",
-            "creeper",
-            [case.creeper[0], -60.0, case.creeper[1]],
-            "{Tags:[\"m\"],PersistenceRequired:1b,Rotation:[180f,0f]}",
-        )
-        .await?;
-    // The target is drawn: step until the creeper swells; that tick is tick 0.
-    let mut dir = direction(lab, from, -1);
-    let mut waited = 0;
-    while dir != 1 {
-        anyhow::ensure!(waited < 80, "waiting for the creeper to start swelling");
-        let at = lab.s.records().len();
-        lab.s.step("target").await?;
-        waited += 1;
-        dir = direction(lab, at, dir);
-    }
-    let creeper = "@e[tag=m,limit=1]";
+    // The target is drawn: step until the creeper swells; that tick is tick 0. Now and then
+    // it strolls off before it has its target (its own random draw): another one is tried.
+    let mut attempt = 0;
+    let (victim, mut dir, waited, creeper) = loop {
+        attempt += 1;
+        anyhow::ensure!(attempt <= 6, "no creeper stayed put until it swelled");
+        let from = lab.s.records().len();
+        let victim = lab
+            .summon(
+                &format!("creeper {attempt}"),
+                "creeper",
+                [case.creeper[0], -60.0, case.creeper[1]],
+                &format!("{{Tags:[\"m{attempt}\"],PersistenceRequired:1b,Rotation:[180f,0f]}}"),
+            )
+            .await?;
+        let mut dir = direction(lab, from, &victim, -1);
+        let mut waited = 0;
+        while dir != 1 {
+            anyhow::ensure!(waited < 80, "waiting for the creeper to start swelling");
+            let at = lab.s.records().len();
+            lab.s.step("target").await?;
+            waited += 1;
+            dir = direction(lab, at, &victim, dir);
+        }
+        let creeper = format!("@e[tag=m{attempt},limit=1]");
+        let pos = get(lab, &creeper, "Pos").await?.context("the creeper")?;
+        if (pos[0] - case.creeper[0]).hypot(pos[2] - case.creeper[1]) < 0.001 {
+            break (victim, dir, waited, creeper);
+        }
+        lab.cmd(&format!("tp {creeper} 40 -60 40")).await?;
+        lab.cmd(&format!("kill {creeper}")).await?;
+        lab.steps("retry", 2).await?;
+    };
+    let creeper = creeper.as_str();
     let mut chasing = false;
     let mut exploded = None;
     let mut before = get(lab, creeper, "Pos").await?.context("the creeper")?;
@@ -217,15 +234,14 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
             }
             let records = lab.s.records().len();
             lab.attack("hit", &victim).await?;
-            lab.require_lines(records, "the creeper is hit", |l| {
-                l.starts_with("damage_event E1 ")
-            })?;
+            let hurt = format!("damage_event {victim} ");
+            lab.require_lines(records, "the creeper is hit", |l| l.starts_with(&hurt))?;
         }
         move_to(lab, point(case, tick)).await?;
         let alpha = get(lab, ALPHA, "Pos").await?.context("Alpha")?;
         let records = lab.s.records().len();
         lab.s.step("run").await?;
-        dir = direction(lab, records, dir);
+        dir = direction(lab, records, &victim, dir);
         let row = format!("t{tick:02} alpha ({:.3}, {:.3})", alpha[0], alpha[2]);
         let Some(pos) = get(lab, creeper, "Pos").await? else {
             exploded = Some(tick);
@@ -234,7 +250,9 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
         };
         let motion = get(lab, creeper, "Motion").await?.context("the creeper")?;
         let targets = lab
-            .cmd("execute as @e[tag=m] on target if entity @s[name=Alpha]")
+            .cmd(&format!(
+                "execute as {creeper} on target if entity @s[name=Alpha]"
+            ))
             .await?;
         let targets = targets.to_ascii_lowercase().contains("passed");
         // What the goals of this tick measured: the creeper before it moved, Alpha after.
@@ -271,6 +289,9 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
 }
 
 fn scene(test: &str, version: plank_data::GameVersion, body: crate::differential_mobs::Body) {
+    if version == plank_data::GameVersion::V26_4 {
+        plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    }
     let mut setup = setup();
     setup.version = version;
     differential_with(&setup, test, body);
