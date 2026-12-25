@@ -1638,6 +1638,25 @@ fn a_golem_moved_away_from_its_chest_travels_again() {
     assert_eq!(behavior.interaction_state, None);
 }
 
+/// A golem that ages late (it was not ticked at its time) counts the next stage from the time
+/// that was due, not from now.
+#[test]
+fn late_aging_counts_from_the_time_that_was_due() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = 1_000;
+        data.weather_state = WeatherState::Unaffected;
+    });
+    h.world.set_game_time(1_037);
+    h.world.context().random = LegacyRandom::new(7);
+    h.mob(update_weathering);
+    let draw = i64::from(504_000 + LegacyRandom::new(7).next_int_bounded(48_001));
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.weather_state, WeatherState::Exposed);
+    assert_eq!(data.next_weather_age, 1_000 + draw);
+}
+
 /// The statue check does not wait for the aging time: an oxidized golem whose time is still
 /// ahead turns all the same.
 #[test]

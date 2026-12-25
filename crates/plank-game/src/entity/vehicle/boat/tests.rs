@@ -928,6 +928,17 @@ fn the_surface_above_a_boat_is_the_first_layer_that_is_not_full() {
     // Only the full layer is scanned: the top of the scan (64) plus one.
     assert_eq!(super::water_level_above(&world, &aabb, 0.0), 65.0);
 
+    // Within a layer the highest water answers, wherever it stands in the scan.
+    for x in 7..=9 {
+        let mut mixed = MemoryWorld::new();
+        fill(&mut mixed, 63, flowing(3));
+        mixed.put(BlockPos::new(x, 63, 8), water());
+        assert_eq!(
+            super::water_level_above(&mixed, &aabb, -1.0),
+            63.0 + eight_ninths
+        );
+    }
+
     // One full cell (water over water) in an otherwise low layer skips it.
     let mut one = MemoryWorld::new();
     fill(&mut one, 63, flowing(3));

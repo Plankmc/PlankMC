@@ -557,3 +557,28 @@ fn the_timer_stream_is_pinned_draw_for_draw() {
     });
     assert_eq!(fingerprint, 0xf6c0_538c_e407_0390, "{fingerprint:#x}");
 }
+
+/// The rain roll comes first and the roof roll second: under a roof and without rain only the
+/// second one slows the waits.
+#[test]
+fn the_roof_roll_is_the_second_one() {
+    let hook_at = BlockPos::new(0, 64, 0);
+    let mut world = pool(8);
+    for (level, slowed) in [(15, false), (0, true)] {
+        world.set_sky_light(BlockPos::new(0, 65, 0), level);
+        for first_is_low in [true, false] {
+            // Spread out, since neighbouring seeds have nearly the same first roll.
+            let seed = (0..1_000)
+                .map(|n| n * 0x9E37_79B9_7F4A_i64)
+                .find(|&seed| {
+                    let mut rolls = JavaRandom::new(seed);
+                    let (first, second) = (rolls.next_float(), rolls.next_float());
+                    (first < 0.25) == first_is_low && (second < 0.5) != first_is_low
+                })
+                .unwrap();
+            world.context().entity_random = JavaRandom::new(seed);
+            let stands_still = fishing_speed(&mut world, hook_at) == 0;
+            assert_eq!(stands_still, slowed && !first_is_low);
+        }
+    }
+}
