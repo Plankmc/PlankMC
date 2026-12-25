@@ -2171,11 +2171,12 @@ pub fn state_key(line: &str) -> Option<String> {
 pub fn comparable_log(log: &PlayerLog) -> String {
     // Item entities' own motion (a dropped item's random throw, its slide and landing) is not
     // combat: the entity suite compares it; here the item's spawn and data are enough.
+    // The operators are told of each `tick rate` a script runs to pace itself: no combat.
     let all: Vec<String> = log
         .lines
         .iter()
         .map(|(_, l)| comparable(l))
-        .filter(|l| !l.starts_with("motion item "))
+        .filter(|l| !l.starts_with("motion item ") && !l.contains("commands.tick.rate.success"))
         .collect();
     let (mut state, mut lines): (Vec<String>, Vec<String>) =
         all.into_iter().partition(|l| state_key(l).is_some());
