@@ -1237,7 +1237,7 @@ fn combat_mace_26_4() {
     let known: Vec<KnownCombat> = KNOWN_COMBAT
         .iter()
         .filter(|pin| !pin.label.contains("armor_stand"))
-        .cloned()
+        .copied()
         .collect();
     differential_with("combat_mace", &setup, &known, |s, r| {
         Box::pin(mace(s, r, &["oak_boat"]))
