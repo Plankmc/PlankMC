@@ -158,6 +158,21 @@ pub struct PlankUnderTest {
     reason = "both fields are present from construction until shutdown or drop takes them; an accessor call after that is a harness bug"
 )]
 impl PlankUnderTest {
+    /// Sets `respawn_radius 0`, so a new player starts in the world spawn's column and not
+    /// somewhere in the square around it, as the comparisons' movements and views need. The
+    /// line is queued before any client that connects after this call. The harness does it
+    /// for a new world; a world that has a `level.dat` keeps its stored rules (a world
+    /// another server made, or a restart), and a suite that needs the centre there calls
+    /// this itself.
+    pub fn spawn_new_players_at_the_world_spawn(&self) {
+        if let Some(server) = &self.server {
+            server
+                .server()
+                .console_input()
+                .submit("gamerule respawn_radius 0");
+        }
+    }
+
     fn server(&self) -> &RunningServer {
         self.server.as_ref().expect("the server is still running")
     }
@@ -316,26 +331,14 @@ pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<Plan
     // Asked before the launch writes one.
     let new_world = !config.world.dir.join("level.dat").exists();
     let server = launch(config)?;
-    if new_world {
-        spawn_new_players_at_the_world_spawn(&server);
-    }
-    Ok(PlankUnderTest {
+    let plank = PlankUnderTest {
         server: Some(server),
         world: Some(world),
-    })
-}
-
-/// The set-up rule of a Plank under test on a new world: `respawn_radius 0`, so a new player
-/// starts in the world spawn's column and not somewhere in the square around it, as the
-/// comparisons' movements and views need. The line is queued before any client can connect.
-/// A world that has a `level.dat` keeps its stored rules (a world another server made, or a
-/// restart): a suite that needs the centre there sets the rule itself. A suite about the
-/// first position sets its own radius afterwards.
-fn spawn_new_players_at_the_world_spawn(server: &plank_server::RunningServer) {
-    server
-        .server()
-        .console_input()
-        .submit("gamerule respawn_radius 0");
+    };
+    if new_world {
+        plank.spawn_new_players_at_the_world_spawn();
+    }
+    Ok(plank)
 }
 
 /// Starts Plank in-process on a fresh, empty world with the reference settings
