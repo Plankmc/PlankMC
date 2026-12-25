@@ -53,9 +53,10 @@ use plank_protocol::packets::login::{
 };
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, ArgumentSignatures, Chat, ChatCommand, ChatCommandSigned,
-    ChatSessionUpdate, ChunkBatchReceived, CommandSuggestion, CommandSuggestions, Commands,
-    DebugEvent, DebugSubscriptionRequest, EntityEvent, LastSeenUpdate, MessageSignature,
-    PlayerLoaded, ProfilePublicKeyData, RemoteChatSessionData, TickingState, TickingStep,
+    ChatSessionUpdate, ChunkBatchReceived, ClientCommand, ClientCommandAction, CommandSuggestion,
+    CommandSuggestions, Commands, DebugEvent, DebugSubscriptionRequest, EntityEvent,
+    LastSeenUpdate, MessageSignature, PlayerLoaded, ProfilePublicKeyData, RemoteChatSessionData,
+    TickingState, TickingStep,
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
 use plank_protocol::session_crypto::{
@@ -2363,14 +2364,74 @@ impl Session {
             .await
     }
 
-    /// Sends `chat_command`, reads until the server is quiet for [`COMMAND_QUIET`] (at most
-    /// 10 s) and returns the `system_chat` messages that arrived meanwhile.
+    /// Sends `chat_command`, reads until a `system_chat` answered it and the server is then
+    /// quiet for [`COMMAND_QUIET`] (each at most 10 s), and returns the `system_chat` messages
+    /// that arrived meanwhile.
+    ///
+    /// # Errors
+    /// Fails when no `system_chat` arrives. A command that may answer nothing (`/me`, a game
+    /// mode the player already has, feedback switched off) goes through
+    /// [`Session::run_unanswered_command`].
     pub async fn run_command(&mut self, command: &str) -> Result<Vec<SystemMessage>> {
+        let mark = self.mark();
+        self.send_command(command).await?;
+        // Sending answers what was already waiting; an answer to this command comes later.
+        let mut checked = self.mark();
+        let version = self.trace.version;
+        let answered = self
+            .pump_until(COMMAND_MAX_WAIT, &mut |t| {
+                let new = t.packets.get(checked..).unwrap_or_default();
+                checked = t.packets.len();
+                new.iter()
+                    .any(|p| p.name_for(version) == "minecraft:system_chat")
+            })
+            .await?;
+        if !answered {
+            bail!("no system_chat within {COMMAND_MAX_WAIT:?} after `/{command}`");
+        }
+        self.pump_until_quiet(COMMAND_QUIET, COMMAND_MAX_WAIT)
+            .await?;
+        self.trace.system_chats_since(mark)
+    }
+
+    /// [`Session::run_command`] for a command that may answer nothing: reads until the server
+    /// is quiet for [`COMMAND_QUIET`] (at most 10 s). Nothing shows that the server has read
+    /// the command when this returns.
+    pub async fn run_unanswered_command(&mut self, command: &str) -> Result<Vec<SystemMessage>> {
         let mark = self.mark();
         self.send_command(command).await?;
         self.pump_until_quiet(COMMAND_QUIET, COMMAND_MAX_WAIT)
             .await?;
         self.trace.system_chats_since(mark)
+    }
+
+    /// Presses the death screen's respawn button (`client_command` `PERFORM_RESPAWN`, for a
+    /// session that called [`Session::stay_dead`] before it died) and reads until the
+    /// `respawn` packet arrived.
+    ///
+    /// # Errors
+    /// Fails when none arrives within `timeout`.
+    pub async fn press_respawn(&mut self, timeout: Duration) -> Result<()> {
+        let mark = self.mark();
+        self.client
+            .send(&ClientCommand {
+                action: ClientCommandAction::PerformRespawn,
+            })
+            .await?;
+        let version = self.trace.version;
+        let back = self
+            .pump_until(timeout, &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.name_for(version) == "minecraft:respawn")
+            })
+            .await?;
+        if !back {
+            bail!("no respawn packet within {timeout:?}");
+        }
+        Ok(())
     }
 
     /// Sends a `command_suggestion` request for `text` (typed in chat, so usually starting with
