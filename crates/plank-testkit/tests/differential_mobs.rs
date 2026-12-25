@@ -56,7 +56,9 @@ use plank_protocol::packets::play::{
     RemoveEntities, RotateHead, SetEntityLink, SetPassengers, UpdateAttributes,
 };
 use plank_protocol::types::{LpVec3, VarInt};
-use plank_protocol::{Decode, decode_exact};
+use plank_protocol::{Decode, Encode, decode_exact};
+use plank_testkit::blocks_cases::OWN_QUERY_IDS;
+use plank_testkit::client::Captured;
 use plank_testkit::comparison_rules::{data_entries, data_line, particle_line};
 use plank_testkit::fixtures::target_dir;
 use plank_testkit::inventory_cases::side_by_side;
@@ -223,6 +225,13 @@ pub(crate) fn packet_line(
         return None;
     }
     let body = packet.body.as_slice();
+    // The answer to the script's own data query ([`TickScript::handled`]) is no behaviour of
+    // the scene. A `tag_query` with another id stays visible.
+    if packet.id == cb::TAG_QUERY
+        && VarInt::decode(&mut &*body).is_ok_and(|id| id.0 >= OWN_QUERY_IDS)
+    {
+        return None;
+    }
     let own = match packet.id {
         cb::TICKING_STEP => Some("~tick~".to_owned()),
         cb::ROTATE_HEAD => {
@@ -385,6 +394,23 @@ pub(crate) fn packet_line(
     } else {
         Some(format!("other {name}"))
     }
+}
+
+#[test]
+fn only_the_scripts_own_query_answer_leaves_the_lines() {
+    let line = |id: i32| {
+        let mut body = Vec::new();
+        VarInt(id).encode(&mut body).unwrap();
+        let answer = Captured {
+            state: plank_protocol::State::Play,
+            id: cb::TAG_QUERY,
+            body,
+            version: plank_data::GameVersion::V26_3,
+        };
+        packet_line(&answer, &mut EntityLabels::default(), Style::FULL)
+    };
+    assert_eq!(line(OWN_QUERY_IDS + 1), None);
+    assert_eq!(line(1).as_deref(), Some("other minecraft:tag_query"));
 }
 
 // =============================================================================================
