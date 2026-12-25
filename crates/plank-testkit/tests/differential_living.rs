@@ -76,10 +76,10 @@ use plank_protocol::packets::play::{InteractionHand, input_flags};
 use plank_testkit::inventory_cases::Expect::{Between, Has, Is, OneOf};
 use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::living_cases::{
-    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, fold_used_stack_resend,
-    server_tick_row, server_ticks_close, tick_offsets, ticks_close,
+    LANDING_WATCH, LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy,
+    fold_used_stack_resend, server_tick_row, server_ticks_close, tick_offsets, ticks_close,
 };
-use plank_testkit::tick_cases::{Kind, TickServer, TickSetup};
+use plank_testkit::tick_cases::{Kind, TickServer, TickSetup, parse_game_time};
 use plank_types::BlockPos;
 
 // =============================================================================================
@@ -478,6 +478,8 @@ struct View {
     map: fn(&str) -> String,
     /// Whether a line is kept at all (after `packets` and `skip`).
     keep: fn(&LivingLine) -> bool,
+    /// Of these packets, only the first line.
+    once: &'static [&'static str],
 }
 
 /// Every line.
@@ -554,6 +556,7 @@ impl View {
         limit: 0,
         map: str::to_owned,
         keep: any_line,
+        once: &[],
     };
 
     /// Only these packets, all of them.
@@ -564,6 +567,7 @@ impl View {
             limit: 0,
             map: str::to_owned,
             keep: any_line,
+            once: &[],
         }
     }
 
@@ -575,6 +579,7 @@ impl View {
             limit,
             map: str::to_owned,
             keep: any_line,
+            once: &[],
         }
     }
 
@@ -593,6 +598,7 @@ impl View {
             limit: 0,
             map: str::to_owned,
             keep: any_line,
+            once: &[],
         }
     }
 }
@@ -683,10 +689,73 @@ impl Living {
                 l
             })
             .collect();
+        let mut seen: Vec<String> = Vec::new();
+        lines.retain(|l| {
+            let first = !seen.contains(&l.packet);
+            seen.push(l.packet.clone());
+            first || !view.once.contains(&l.packet.as_str())
+        });
         if view.limit > 0 {
             lines.truncate(view.limit);
         }
         Ok(lines)
+    }
+
+    /// Pumps until `name` has received as many lines as `view` keeps at most since `marks`:
+    /// a record with a fixed number of lines must not end before its last one.
+    async fn until_full(
+        &mut self,
+        case: &str,
+        marks: &Marks,
+        name: &str,
+        view: View,
+    ) -> Result<()> {
+        let deadline = std::time::Instant::now() + secs(60.0);
+        while self.kept(marks, name, view)?.len() < view.limit {
+            if std::time::Instant::now() > deadline {
+                bail!(
+                    "RUN ERROR: {case}: fewer than {} lines within 60 s",
+                    view.limit
+                );
+            }
+            self.pump(0.1).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads until the game time advanced by `ticks` (for a script without the tick clock).
+    async fn game_ticks(&mut self, ticks: i64) -> Result<()> {
+        let start = parse_game_time(&self.rcon("time query gametime").await?)?;
+        let deadline = std::time::Instant::now() + secs(60.0);
+        while parse_game_time(&self.rcon("time query gametime").await?)? < start + ticks {
+            if std::time::Instant::now() > deadline {
+                bail!("RUN ERROR: the game time did not advance {ticks} ticks within 60 s");
+            }
+        }
+        Ok(())
+    }
+
+    /// [`LivingCrew::fall`] with a server tick between the last move in the air and the
+    /// landing move: a fall through a climbable block is harmless only when a tick clears the
+    /// fall distance before the landing.
+    async fn fall_with_tick(
+        &mut self,
+        name: &str,
+        x: f64,
+        z: f64,
+        top: f64,
+        land_y: f64,
+    ) -> Result<()> {
+        self.crew.teleport(name, x, top, z).await?;
+        let mut y = top;
+        while y > land_y {
+            y = (y - 1.0).max(land_y);
+            self.crew.player(name)?.move_to(x, y, z, false).await?;
+            self.crew.ticks(1).await?;
+        }
+        self.game_ticks(2).await?;
+        self.crew.player(name)?.move_to(x, land_y, z, true).await?;
+        self.pump(LANDING_WATCH.as_secs_f64()).await
     }
 
     /// The rows of `name` per packet kind (values of synched data and attributes count as
@@ -698,7 +767,9 @@ impl Living {
         let mut lines = self.kept(marks, name, view)?;
         let mut rows = Vec::new();
         if case.starts_with("respawn:") {
-            rows.push((label(case, name, "sync"), sync_summary(&mut lines)));
+            let (counts, values) = sync_summary(&mut lines);
+            rows.push((label(case, name, "sync"), counts));
+            rows.push((label(case, name, "sync values"), values));
         }
         let own_respawn = self
             .crew
@@ -946,10 +1017,14 @@ fn is_sync(line: &LivingLine) -> bool {
         )
 }
 
-/// Removes the [`is_sync`] lines from `lines` and returns them as a sorted count:
-/// `<who> <kind> ×<n>, …`.
-fn sync_summary(lines: &mut Vec<LivingLine>) -> String {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+/// Synced kinds whose last value legitimately differs between the servers, each with its
+/// reason: only their number is compared.
+const VARYING_SYNC: &[(&str, &str)] = &[];
+
+/// Removes the [`is_sync`] lines from `lines` and returns them twice, each sorted: as a count
+/// (`<who> <kind> ×<n>, …`) and as the last value of each (`<who> <kind>: <text> | …`).
+fn sync_summary(lines: &mut Vec<LivingLine>) -> (String, String) {
+    let mut kinds: BTreeMap<String, (usize, String)> = BTreeMap::new();
     lines.retain(|line| {
         if !is_sync(line) {
             return true;
@@ -959,14 +1034,39 @@ fn sync_summary(lines: &mut Vec<LivingLine>) -> String {
         } else {
             "-"
         };
-        *counts.entry(format!("{who} {}", line.packet)).or_default() += 1;
+        let entry = kinds.entry(format!("{who} {}", line.packet)).or_default();
+        entry.0 += 1;
+        let varies = VARYING_SYNC.iter().any(|(kind, _)| *kind == line.packet);
+        entry.1 = if varies {
+            "(varies)".to_owned()
+        } else {
+            line.text.clone()
+        };
         false
     });
-    counts
+    let counts: Vec<String> = kinds
         .iter()
-        .map(|(k, n)| format!("{k} x{n}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|(k, (n, _))| format!("{k} x{n}"))
+        .collect();
+    let values: Vec<String> = kinds
+        .iter()
+        .map(|(k, (_, last))| format!("{k}: {last}"))
+        .collect();
+    (counts.join(", "), values.join(" | "))
+}
+
+#[test]
+fn sync_summary_tells_a_changed_value_apart() {
+    let line = |text: &str| LivingLine {
+        ms: 0,
+        tick: None,
+        packet: "set_entity_data/1".to_owned(),
+        text: text.to_owned(),
+    };
+    let (counts, values) = sync_summary(&mut vec![line("self 1=300")]);
+    let (other_counts, other_values) = sync_summary(&mut vec![line("self 1=299")]);
+    assert_eq!(counts, other_counts);
+    assert_ne!(values, other_values);
 }
 
 /// Whether an RCON answer refused the command.
@@ -1014,12 +1114,14 @@ async fn damage_script(server: &TickServer) -> Result<Report> {
     // The cooldown branch: 5, 5, 7 at once (the second refused, the third takes 2 silently).
     l.heal("Alpha").await?;
     let m = l.marks();
-    l.rcons(&[
-        "damage Alpha 5 minecraft:generic",
-        "damage Alpha 5 minecraft:generic",
-        "damage Alpha 7 minecraft:generic",
-    ])
-    .await?;
+    // Back to back: the second and third hit must fall into the first one's window.
+    l.crew
+        .rcon_burst(&[
+            "damage Alpha 5 minecraft:generic",
+            "damage Alpha 5 minecraft:generic",
+            "damage Alpha 7 minecraft:generic",
+        ])
+        .await?;
     l.pump(1.2).await?;
     let events = l.count(&m, "Alpha", "damage_event")?;
     l.put("cooldown_burst @Alpha damage_events", events.to_string());
@@ -1192,9 +1294,13 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
     for (case, x, land, height) in falls {
         l.heal(a).await?;
         let m = l.marks();
-        l.crew
-            .fall(a, x, -9.5, land + height, land, 1.0, false)
-            .await?;
+        if case == "vine_11" {
+            l.fall_with_tick(a, x, -9.5, land + height, land).await?;
+        } else {
+            l.crew
+                .fall(a, x, -9.5, land + height, land, 1.0, false)
+                .await?;
+        }
         if case == "stone_10" {
             l.case(case, &m, &[a, "Bravo"])?;
         } else {
@@ -1476,8 +1582,9 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     l.put("magma_sneaking @Alpha damage_events", hurts.to_string());
     let m = l.marks();
     l.crew.player(a)?.input(0).await?;
-    l.pump(0.4).await?;
-    l.record("magma_released", &m, a, View::first(DAMAGE, 1))?;
+    let view = View::first(DAMAGE, 1);
+    l.until_full("magma_released", &m, a, view).await?;
+    l.record("magma_released", &m, a, view)?;
     reset_contact(&mut l).await?;
 
     // Sweet berry bush: still (nothing), then moving 0.05 per tick.
@@ -1505,10 +1612,11 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     // Powder snow: frozen ticks to 140, then freeze damage; out, they thaw.
     let m = l.marks();
     l.crew.teleport(a, 28.5, -60.0, 10.5).await?;
-    l.pump(9.5).await?;
+    let view = View::first(DAMAGE, 1);
+    l.until_full("powder_snow", &m, a, view).await?;
     let frozen = max_data(&l, &m, a, "7")?;
     l.put("powder_snow @Alpha frozen ticks max", frozen);
-    l.record("powder_snow", &m, a, View::first(DAMAGE, 1))?;
+    l.record("powder_snow", &m, a, view)?;
     let modifier = l
         .crew
         .lines(&m, a)?
@@ -1524,6 +1632,9 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
 
     // Submersion at the surface: standing on the detector, the eyes are above the source's
     // 8/9 surface, so the air stays full (the official eye test).
+    // The reset left Alpha under water: the air refills first.
+    l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
+    l.pump(2.0).await?;
     l.crew.teleport(a, 48.5, -60.625, 10.5).await?;
     l.pump(0.25).await?;
     let answer = l.rcon("data get entity Alpha Air").await?;
@@ -1539,13 +1650,9 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     // Drowning: air down to 0, then -20 → bubbles and 2.0, every 20 ticks.
     let m = l.marks();
     l.crew.teleport(a, 36.5, -63.0, 10.5).await?;
-    l.pump(17.5).await?;
-    l.record(
-        "drowning",
-        &m,
-        a,
-        View::first(&["damage_event", "entity_event", "set_health"], 6),
-    )?;
+    let view = View::first(&["damage_event", "entity_event", "set_health"], 6);
+    l.until_full("drowning", &m, a, view).await?;
+    l.record("drowning", &m, a, view)?;
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
     l.pump(2.0).await?;
     reset_contact(&mut l).await?;
@@ -1903,7 +2010,14 @@ async fn food_script(server: &TickServer) -> Result<Report> {
         }
         l.crew.wait_server_ticks(1).await?;
     }
-    l.case("eat:bread_released", &m, &both)?;
+    // A stall can deliver the next bite's sound with the first: only the first counts.
+    let view = View {
+        once: &["sound"],
+        ..View::ALL
+    };
+    for name in both {
+        l.record("eat:bread_released", &m, name, view)?;
+    }
     let m = l.marks();
     l.crew.player(a)?.release_use().await?;
     l.crew.wait_server_ticks(20).await?;
@@ -1925,6 +2039,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
         limit: 0,
         map: without_positions,
         keep: any_line,
+        once: &[],
     };
     for name in both {
         l.record("eat:chorus_fruit", &m, name, view)?;
@@ -2145,7 +2260,8 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.pump(0.3).await?;
     let m = l.marks();
     l.rcon("damage Alpha 100 minecraft:generic").await?;
-    l.pump(1.5).await?;
+    // Regeneration heals in ticks 1 and 26, again in 51.
+    l.crew.wait_server_ticks(35).await?;
     l.case("totem:main_hand", &m, &both)?;
     l.rcon("effect clear Alpha").await?;
     l.heal(a).await?;
@@ -2155,7 +2271,8 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.pump(0.5).await?;
     let m = l.marks();
     l.rcon("damage Alpha 100 minecraft:generic").await?;
-    l.pump(1.5).await?;
+    // Regeneration heals in ticks 1 and 26, again in 51.
+    l.crew.wait_server_ticks(35).await?;
     l.case("totem:off_hand", &m, &both)?;
     l.rcon("effect clear Alpha").await?;
     l.heal(a).await?;
@@ -2246,7 +2363,8 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     let m = l.marks();
     // Rising amounts: equal hits inside the damage cooldown are refused before they
     // land; rising ones each exceed `lastHurt` and land (Resistance V still deals 0).
-    let hits: Vec<String> = (1..=60)
+    // 150 hits: none lets a silverfish out about once in 7 million runs per server.
+    let hits: Vec<String> = (1..=150)
         .map(|n| format!("damage {infested_pig} {n} minecraft:generic"))
         .collect();
     let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
