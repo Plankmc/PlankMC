@@ -2312,7 +2312,7 @@ impl Session {
     }
 
     /// Sends `chat_command` (unsigned). A leading `/` is removed, as the vanilla client does.
-    /// Packets already waiting are answered first ([`Session::drain_available`]), as a real
+    /// Packets already waiting are answered first (`Session::drain_available`), as a real
     /// client would have answered them before the command was typed.
     pub async fn send_command(&mut self, command: &str) -> Result<()> {
         self.drain_available().await?;

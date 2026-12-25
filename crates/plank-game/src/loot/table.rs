@@ -351,7 +351,7 @@ pub enum FunctionKind {
     SetComponents(plank_items::ComponentPatch),
     /// A function the trade data's item modifiers model too (`enchant_with_levels`,
     /// `set_stew_effect`, `exploration_map`, `filtered`, `discard`), applied by
-    /// [`crate::village::trade_tables::functions::apply`].
+    /// `crate::village::trade_tables::functions::apply`.
     Item(ItemModifierRef),
 }
 

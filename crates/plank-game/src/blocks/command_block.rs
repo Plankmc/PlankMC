@@ -12,7 +12,7 @@
 //! The tick and neighbour behaviour that reads these fields lives in this module too
 //! (`neighbor_changed`, `tick`, `set_placed_by`); running a command needs the application's
 //! dispatcher, so an execution is queued as
-//! [`EntityEvent::CommandBlockRun`](crate::entity::events::EntityEvent::CommandBlockRun)
+//! [`EntityEvent::CommandBlockRun`]
 //! and the application performs the block's command and its chain.
 //!
 //! Whether command blocks run is the `command_blocks_work` game rule (the official

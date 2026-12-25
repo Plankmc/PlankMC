@@ -27,9 +27,9 @@
 //! shaped pattern, and items, item tags, potions, trim patterns and component types
 //! that exist), and sorts the entries in registry order. The same pass reads every
 //! advancement (`data/minecraft/advancement/**`, the hidden `recipes/` tree included),
-//! verifies it (see [`advancement`]) and sorts the entries by plain identifier.
+//! verifies it (see `advancement`) and sorts the entries by plain identifier.
 //! The same pass reads the loot tables, the predicates they name and the trial spawner
-//! configs, verifies them (see [`loot`]) and packs them.
+//! configs, verifies them (see `loot`) and packs them.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts

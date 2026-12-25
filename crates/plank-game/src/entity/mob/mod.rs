@@ -411,7 +411,7 @@ pub fn box_dimensions(mob: &Mob, type_id: i32) -> (f32, f32) {
 
 /// The box of `mob` when its `minecraft:scale` is `scale`: `LivingEntity.getDimensions`
 /// (the default dimensions times the scale; a shulker's height follows its peek; a sleeping
-/// body is [`SLEEPING_SIZE`], unscaled).
+/// body is `SLEEPING_SIZE`, unscaled).
 pub fn box_dimensions_at(mob: &Mob, type_id: i32, scale: f32) -> (f32, f32) {
     if mob.mob.sleeping_pos.is_some() {
         return (SLEEPING_SIZE, SLEEPING_SIZE);

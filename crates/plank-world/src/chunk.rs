@@ -280,9 +280,9 @@ impl Section {
         u16::try_from(raw).unwrap_or_default()
     }
 
-    /// Fills `out` (bottom first) with the flags ([`block_flags`]) of the 16 blocks of column
-    /// `(x, z)`: the surface and heightmap passes walk whole columns and only ask for flags,
-    /// so they read a section once instead of resolving one block at a time.
+    /// Fills `out` (bottom first) with the flags ([`block_flags`](crate::block_flags())) of the
+    /// 16 blocks of column `(x, z)`: the surface and heightmap passes walk whole columns and
+    /// only ask for flags, so they read a section once instead of resolving one block at a time.
     pub fn column_flags(&self, x: usize, z: usize, out: &mut [u8; 16]) {
         let kind = ContainerKind::BlockStates;
         let table = flags_table();

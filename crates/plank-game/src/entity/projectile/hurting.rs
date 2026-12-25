@@ -49,7 +49,8 @@
 //!
 //! Paper's constructors store the fire permission: `LargeFireball`'s always, `SmallFireball`'s
 //! mob one only (its other ones stay true). Plank does the same on the mob launch
-//! ([`launch_from_mob`]), on `/summon` and on a chunk load ([`Projectile::on_constructed`]).
+//! ([`launch_from_mob`]), on `/summon` and on a chunk load
+//! ([`Projectile::on_constructed`](super::Projectile::on_constructed)).
 //!
 //! # Not modelled
 //!
