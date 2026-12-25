@@ -1641,6 +1641,10 @@ async fn spears(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     act(s, r, "stab on a raised shield", &steps).await?;
     heal_for(s, &[V], 1300).await?;
 
+    // The Victim's last hurt is near the 300 ticks at which its combat ends: let it end on both
+    // servers before the creative stab, which then starts a combat on both.
+    s.wait_ticks(320).await?;
+
     // The creative reach (2 to 6.5): near face 6.1.
     act(
         s,
