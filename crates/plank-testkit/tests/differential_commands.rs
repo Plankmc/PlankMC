@@ -59,7 +59,7 @@ use plank_protocol::packets::play::{
     ResetScore, SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
     SetBorderWarningDistance, SetCamera, SetDisplayObjective, SetObjective, SetPassengers,
     SetPlayerTeam, SetScore, ShowDialog, Sound, SoundEventRef, StopSound, SwingAnimation,
-    TickingState, TickingStep, Waypoint, input_flags,
+    TickingState, TickingStep, Waypoint, game_event, input_flags,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -88,7 +88,7 @@ const MAX: Duration = Duration::from_secs(5);
 /// (measured answers: Paper within 10 ms, Plank within 50 ms). The wait ends with the
 /// answer, so only a request that is never answered takes this long.
 const SUGGEST_WAIT: Duration = Duration::from_secs(10);
-/// How long the rain may take to start or stop after a command: it takes about 80 ticks,
+/// How long the rain may take to stop after a command: it takes about 80 ticks,
 /// which a slow server does not run within [`MAX`].
 const WEATHER_WAIT: Duration = Duration::from_secs(30);
 /// How long the chunk of a player who left it may stay loaded (both servers keep it for
@@ -1842,28 +1842,29 @@ impl<'a> Script<'a> {
         self.record(&format!("{name}: /{command}"), &marks, false);
     }
 
-    /// [`Script::run`] for a command that stops the rain: the start or stop event comes
-    /// only when the rain level has moved far enough, so it is awaited before settling and
-    /// stays in its own row.
-    async fn run_until_rain_changes(&mut self, name: &str, command: &str) {
+    /// [`Script::run`] for a command that stops the rain: the stop event comes only when
+    /// the rain level has fallen far enough, so it is awaited before settling and stays in
+    /// its own row. Only the stop event ends the wait: the start of the rain may still be
+    /// on its way from an earlier command.
+    async fn run_until_rain_stops(&mut self, name: &str, command: &str) {
         let input = self.server.input(command);
         let marks = self.marks();
         let mark = marks[self.index(name)].unwrap();
         self.session(name).send_command(&input).await.unwrap();
-        let changed = self
+        let stopped = self
             .session(name)
             .pump_until(WEATHER_WAIT, &mut |trace| {
                 trace.packets.iter().skip(mark).any(|packet| {
                     packet.state == State::Play
                         && packet.id == cb::GAME_EVENT
-                        && matches!(packet.body.first(), Some(1 | 2))
+                        && packet.body.first() == Some(&game_event::STOP_RAINING)
                 })
             })
             .await
             .unwrap();
         assert!(
-            changed,
-            "{name}: /{command}: no rain event in {WEATHER_WAIT:?}"
+            stopped,
+            "{name}: /{command}: no rain stop event in {WEATHER_WAIT:?}"
         );
         self.settle().await;
         self.record(&format!("{name}: /{command}"), &marks, false);
@@ -2271,7 +2272,7 @@ async fn feedback_script(server: &Server) -> Report {
         "forceload query 0 0",
     ] {
         if command == "weather clear" {
-            s.run_until_rain_changes("Alpha", command).await;
+            s.run_until_rain_stops("Alpha", command).await;
         } else {
             s.run("Alpha", command).await;
         }
