@@ -196,13 +196,29 @@ fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<b
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     check_port_before_question(interactive && given.is_none(), bind)?;
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout());
-    let console: Option<eula::Console<'_>> = if interactive {
-        Some((&mut input, &mut output))
+    let mut discard = discard_typed_input;
+    let console = if interactive {
+        Some(eula::Console {
+            input: &mut input,
+            output: &mut output,
+            discard_typed: &mut discard,
+        })
     } else {
         None
     };
     eula::settle(dir, given, console)
 }
+
+/// Drops the input the terminal holds that nobody has read yet, such as the rest of a pasted
+/// block of lines. A failure leaves it there.
+#[cfg(unix)]
+fn discard_typed_input() {
+    let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
+}
+
+/// Without a safe call for it, what was typed before the question stays and answers it.
+#[cfg(not(unix))]
+fn discard_typed_input() {}
 
 /// Nobody should answer a question for a start that cannot work: a busy port stops the
 /// start before the console is asked. A start that asks nothing keeps the official order,

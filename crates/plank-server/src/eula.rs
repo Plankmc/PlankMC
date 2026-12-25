@@ -90,15 +90,22 @@ pub fn given_answer(option: Option<bool>, variable: Option<&OsStr>) -> Option<bo
     option.or(variable)
 }
 
-/// The console of an interactive start: where the answer is typed and where the question
-/// is shown.
-pub type Console<'a> = (&'a mut dyn BufRead, &'a mut dyn Write);
+/// The console of an interactive start.
+pub struct Console<'a> {
+    /// Where the answer is typed.
+    pub input: &'a mut dyn BufRead,
+    /// Where the question is shown.
+    pub output: &'a mut dyn Write,
+    /// Drops what was typed before the question, so that it does not count as the answer.
+    pub discard_typed: &'a mut dyn FnMut(),
+}
 
 /// The EULA gate of a start by an operator: whether the server may start, after `given`
 /// (see [`given_answer`]) or, with a `console` and no other acceptance, a question there.
 ///
 /// An acceptance writes `eula=true` to the file, so that the later [`check`] of the launch
-/// sees it. A refusal (`given` false) changes no existing file.
+/// sees it. A refusal writes no `eula=true`; as in [`check`], a missing or unreadable file
+/// is replaced with the defaults.
 ///
 /// # Errors
 ///
@@ -117,7 +124,8 @@ fn settle_with(
     let path = file_path(dir);
     match given {
         Some(true) => {
-            if !read_or_default(&path) {
+            // A file that is not there yet is no load failure to report.
+            if !(path.exists() && read_or_default(&path)) {
                 accept(&path)?;
             }
             Ok(true)
@@ -138,10 +146,10 @@ fn settle_with(
             if check_with(dir, agreed_by_property) {
                 return Ok(true);
             }
-            let Some((input, output)) = console else {
+            let Some(console) = console else {
                 return Ok(false);
             };
-            let accepted = ask(input, output);
+            let accepted = ask(console);
             if accepted {
                 accept(&path)?;
             }
@@ -152,7 +160,13 @@ fn settle_with(
 
 /// Shows the EULA link and the question, and reads one line. Only `true` accepts; anything
 /// else, the end of the input or a failed read refuses.
-fn ask(input: &mut dyn BufRead, output: &mut dyn Write) -> bool {
+fn ask(console: Console<'_>) -> bool {
+    let Console {
+        input,
+        output,
+        discard_typed,
+    } = console;
+    discard_typed();
     // A question that could not be shown is not answered.
     let shown = write!(
         output,
@@ -538,9 +552,18 @@ mod tests {
         let dir = dir();
         let path = dir.path().join(EULA_FILE);
         fs::write(&path, "eula=false\n").unwrap();
-        let (mut input, mut output) = (typed, Vec::new());
-        let accepted =
-            settle_with(dir.path(), None, false, Some((&mut input, &mut output))).unwrap();
+        let (mut input, mut output, mut discarded) = (typed, Vec::new(), 0);
+        let mut discard = || discarded += 1;
+        let console = Console {
+            input: &mut input,
+            output: &mut output,
+            discard_typed: &mut discard,
+        };
+        let accepted = settle_with(dir.path(), None, false, Some(console)).unwrap();
+        assert_eq!(
+            discarded, 1,
+            "typed-ahead input is dropped once, at the question"
+        );
         // The launch's own check agrees with the answer, so nothing asks twice.
         assert_eq!(check_with(dir.path(), false), accepted);
         (
@@ -599,10 +622,17 @@ mod tests {
 
         fs::write(dir1.path().join(EULA_FILE), "eula=true\n").unwrap();
         for (given, property) in [(None, false), (None, true), (Some(true), false)] {
-            let (mut input, mut output) = (&b""[..], Vec::new());
-            let console: Console<'_> = (&mut input, &mut output);
+            let (mut input, mut output, mut discarded) = (&b""[..], Vec::new(), 0);
+            let mut discard = || discarded += 1;
+            let console = Console {
+                input: &mut input,
+                output: &mut output,
+                discard_typed: &mut discard,
+            };
             assert!(settle_with(dir1.path(), given, property, Some(console)).unwrap());
             assert!(output.is_empty());
+            // Nothing is asked, so what was typed stays for the server console.
+            assert_eq!(discarded, 0);
         }
     }
 
@@ -610,10 +640,10 @@ mod tests {
     fn a_given_true_writes_the_file() {
         let dir = dir();
         let path = dir.path().join(EULA_FILE);
-        let (mut input, mut output) = (&b""[..], Vec::new());
-        let console: Console<'_> = (&mut input, &mut output);
-        assert!(settle_with(dir.path(), Some(true), false, Some(console)).unwrap());
-        assert!(output.is_empty());
+        let text = captured(|| {
+            assert!(settle_with(dir.path(), Some(true), false, None).unwrap());
+        });
+        assert!(!text.contains("Failed to load"), "{text}");
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
@@ -628,7 +658,11 @@ mod tests {
         for (text, property) in [("eula=true\n", false), ("eula=false\n", true)] {
             fs::write(&path, text).unwrap();
             let (mut input, mut output) = (&b"true\n"[..], Vec::new());
-            let console: Console<'_> = (&mut input, &mut output);
+            let console = Console {
+                input: &mut input,
+                output: &mut output,
+                discard_typed: &mut || {},
+            };
             assert!(!settle_with(dir.path(), Some(false), property, Some(console)).unwrap());
             assert!(output.is_empty());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
@@ -660,7 +694,11 @@ mod tests {
         fs::create_dir(&path).unwrap();
         for typed in [false, true] {
             let (mut input, mut output) = (&b"true\n"[..], Vec::new());
-            let console: Console<'_> = (&mut input, &mut output);
+            let console = Console {
+                input: &mut input,
+                output: &mut output,
+                discard_typed: &mut || {},
+            };
             let result = if typed {
                 settle_with(dir.path(), None, false, Some(console))
             } else {

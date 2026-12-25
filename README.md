@@ -65,10 +65,11 @@ The first start writes `eula.txt` in the server directory (the folder with
 `server.properties`: `.` unless `--dir` says otherwise) and logs that the
 [Minecraft EULA](https://www.minecraft.net/eula) must be agreed to. At a console it then shows
 the link and asks `EULA=`: type `true` to accept, which writes `eula=true` to the file and
-starts the server; anything else stops it. Without a console (a service, a container, a
+starts the server; anything else stops it (a terminal nobody can type into waits at the
+question; `--eula` or `EULA` avoids it). Without a console (a service, a container, a
 script) there is no question and the server stops: set `eula=true` in that file, pass
-`--eula true`, or set the environment variable `EULA=true` (each accepts the EULA; the option
-wins over the variable, and a `false` in either refuses the start). Then add
+`--eula true`, or set the environment variable `EULA=true` (each accepts the EULA). The
+option counts, without it the variable; `false` refuses the start. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
 (26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
 
