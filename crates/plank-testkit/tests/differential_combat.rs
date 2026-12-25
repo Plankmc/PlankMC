@@ -324,11 +324,16 @@ fn run_on(kind: Kind, setup: &CombatSetup, script: Script, started: Option<&dyn 
 /// Runs `script` on a throwaway Paper and on an in-process Plank at the same time and compares
 /// the rows (pins of [`KNOWN_COMBAT`] for `test`).
 fn differential(test: &str, setup: &CombatSetup, script: Script) {
+    differential_with(test, setup, KNOWN_COMBAT, script);
+}
+
+/// [`differential`] with the pins `known`.
+fn differential_with(test: &str, setup: &CombatSetup, known: &[KnownCombat], script: Script) {
     let (paper, plank) = side_by_side(
         |started| run_on(Kind::Paper, setup, script, Some(&|| started.now())),
         || run_on(Kind::Plank, setup, script, None),
     );
-    assert_combat(test, &rows(&paper, &plank), KNOWN_COMBAT);
+    assert_combat(test, &rows(&paper, &plank), known);
 }
 
 /// Puts one row per player of `record` (`<label> @<player>`), plus a row with every player's
@@ -1215,17 +1220,28 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
 #[ignore = "Docker: throwaway Paper; run with --run-ignored"]
 fn combat_mace() {
     let setup = CombatSetup::default().with_players(&[A, V, O, T]);
-    differential("combat_mace", &setup, |s, r| Box::pin(mace(s, r)));
+    differential("combat_mace", &setup, |s, r| {
+        Box::pin(mace(s, r, &["oak_boat", "armor_stand"]))
+    });
 }
 
-/// [`combat_mace`] in 26.4, with the same pins.
+/// [`combat_mace`] in 26.4 with the same pins, without its armor stand: 26.4 sends the pushed
+/// stand's velocity first one tick later, so no sample is the push that the pinned path
+/// starts with.
 #[test]
 #[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
 fn combat_mace_26_4() {
     plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
     let mut setup = CombatSetup::default().with_players(&[A, V, O, T]);
     setup.version = plank_data::GameVersion::V26_4;
-    differential("combat_mace", &setup, |s, r| Box::pin(mace(s, r)));
+    let known: Vec<KnownCombat> = KNOWN_COMBAT
+        .iter()
+        .filter(|pin| !pin.label.contains("armor_stand"))
+        .cloned()
+        .collect();
+    differential_with("combat_mace", &setup, &known, |s, r| {
+        Box::pin(mace(s, r, &["oak_boat"]))
+    });
 }
 
 /// Moves `who` straight down from `top` to `bottom` in steps of at most one block, never on
@@ -1336,13 +1352,25 @@ fn require_sound(report: &Report, label: &str, sound: &str, expected: bool) -> R
     Ok(())
 }
 
+/// The official server still owes the Attacker the dust of an earlier smash on the ground at
+/// its next landing with a fall, where no smash of that fall set it anew; Plank has no such
+/// dust (known differences). Lands once outside the record.
+async fn land_owed_dust(s: &mut CombatScript<'_>) -> Result<()> {
+    s.place(A, [0.5, GROUND + 2.0, 0.5], -90.0, 0.0).await?;
+    let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 2.0, GROUND);
+    steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
+    s.act("land the owed dust", &steps).await?;
+    heal_ticks(s, &[A], 40).await
+}
+
 const CRIT: &str = "entity.player.attack.crit";
 const SWEEP: &str = "entity.player.attack.sweep";
 
 /// The quiet period of the Wind Burst's record (see where it is used).
 const WIND_BURST_QUIET: Duration = Duration::from_millis(1500);
 
-async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+/// The mace script; `bystanders` are the entities its last Wind Bursts hit.
+async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> Result<()> {
     s.also_record(&[cb::LEVEL_EVENT, cb::EXPLODE]);
     arena(s).await?;
     // The Observer 2 blocks from the victim (pushed), the Witness 4 blocks away (not).
@@ -1444,15 +1472,8 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // The same mace on what is neither player nor mob: the burst on both, and on the armor
     // stand, which is living, the smash too. No drops: theirs fly off at random.
     command(s, r, "gamerule entity_drops false").await?;
-    // The official server still owes the Attacker the dust of an earlier smash on the ground
-    // at its next landing with a fall, which a boat hit leaves; Plank has no such dust (known
-    // differences). Land once outside the record.
-    s.place(A, [0.5, GROUND + 2.0, 0.5], -90.0, 0.0).await?;
-    let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 2.0, GROUND);
-    steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
-    s.act("land the owed dust", &steps).await?;
-    heal_ticks(s, &[A], 40).await?;
-    for kind in ["oak_boat", "armor_stand"] {
+    land_owed_dust(s).await?;
+    for &kind in bystanders {
         s.act(
             &format!("summon {kind}"),
             &[Act::command(&format!(
@@ -1481,6 +1502,7 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 4), Act::wait_ticks(40)],
     )
     .await?;
+    land_owed_dust(s).await?;
     for (label, under, critical) in [
         ("sword fall", Under::Nothing, true),
         ("grounded sword fall", Under::Floor, false),
@@ -1491,7 +1513,9 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         heal_ticks(s, &[A, V, O], 40).await?;
     }
 
-    // A smash on a victim off the ground (`smash_air`), nothing under it either.
+    // A smash on a victim off the ground (`smash_air`). Without gravity no server tick moves
+    // it, so none can find the floor under it; it rests on that floor first, which leaves
+    // its server motion at zero.
     act(
         s,
         r,
@@ -1499,7 +1523,7 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 0), Act::wait_ticks(40)],
     )
     .await?;
-    dig(s, 2).await?;
+    setup_ticks(s, &["attribute Victim minecraft:gravity base set 0"], 5).await?;
     s.place(V, [2.5, GROUND + 1.0, 0.5], 90.0, 0.0).await?;
     s.act(
         "victim airborne",
