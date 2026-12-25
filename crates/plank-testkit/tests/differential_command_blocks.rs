@@ -28,7 +28,9 @@ use plank_testkit::comparison_rules::sound_shape;
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, differential_with, preamble};
+use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::harness::{TempWorld, ensure_paper_26_4};
+use plank_testkit::interaction::face_centre;
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{DELIMITER_TIMEOUT, Kind, TickScript, TickServer, TickSetup};
 
@@ -1027,8 +1029,16 @@ async fn refusal_body_inner(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     let beta_mark = lab.s.session(BETA)?.mark();
     // Not `use_on_step_handled`: its barrier query needs operator rights, which Beta must
-    // not have here.
-    lab.s.use_on_step("beta opens", BETA, pos, 1).await?;
+    // not have here. The acknowledgement of the use reaches every player, and leaves after
+    // whatever the use itself sent.
+    let marks = lab.s.begin();
+    let sequence = lab
+        .s
+        .session(BETA)?
+        .use_item_on(InteractionHand::MainHand, pos, 1, face_centre(1))
+        .await?;
+    lab.s.acked(BETA, beta_mark, sequence).await?;
+    lab.s.end("beta opens", &marks).await?;
     ensure!(
         !got_block_data(lab, BETA, beta_mark, pos)?,
         "Beta received the block's data"
