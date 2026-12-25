@@ -658,6 +658,12 @@ fn wire_value(type_id: i32, index: u8, value: &DataValue) -> Option<EntityDataIt
     input.is_empty().then_some(EntityDataItem { index, value })
 }
 
+/// The wire form of the default of index `index` of the type `type_id`.
+pub(in crate::game) fn default_item(type_id: i32, index: u8) -> Option<EntityDataItem> {
+    let value = plank_game::entity::data::slot(type_id, index)?.default_value()?;
+    wire_value(type_id, index, &value)
+}
+
 /// The wire form of synched data values, in index order (unknown ones are left out).
 fn wire_values(type_id: i32, values: &[(u8, DataValue)]) -> Vec<EntityDataItem> {
     values

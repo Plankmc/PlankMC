@@ -611,10 +611,4 @@ impl Vehicle {
     pub fn synched_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
         static_entity::filter_defaults(self.named_values(type_id), type_id)
     }
-
-    /// Every value of [`Vehicle::named_values`] the type's layout has, defaults included,
-    /// in index order: the tracker diffs these so a cleared field still goes out.
-    pub fn indexed_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
-        static_entity::indexed_values(self.named_values(type_id), type_id)
-    }
 }

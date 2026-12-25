@@ -18,13 +18,12 @@
 
 use uuid::Uuid;
 
-use plank_data::entities::DataDefault;
-use plank_game::entity::data::{DataValue, index as entity_index, slot as entity_slot};
+use plank_game::entity::data::{DataValue, index as entity_index};
 use plank_game::entity::static_entity::StaticValue;
-use plank_game::entity::vehicle::Vehicle;
 use plank_game::entity::vehicle::tick::shows_fire;
+use plank_game::entity::vehicle::{MinecartKind, Vehicle, VehicleKind};
 use plank_game::entity::{Entity, EntityBase, EntityKind};
-use plank_protocol::packets::play::{EntityDataItem, EntityDataValue, SetPassengers};
+use plank_protocol::packets::play::{EntityDataItem, SetPassengers};
 use plank_protocol::types::VarInt;
 
 use super::super::tracking::{EntityView, Pairing};
@@ -58,10 +57,9 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         pairing: Pairing::default(),
     };
     view.pairing.dirty_on_add = true;
-    // Every synched value, the defaults too: an update sends what changed since the last
-    // one, also back to the default, and nothing when nothing changed. The pairing above
-    // still sends only the non-default values.
-    view.pairing.kind_values = Some(all_items(vehicle, base));
+    // An update sends what changed since the last one, also back to the default, and
+    // nothing when nothing changed.
+    view.pairing.diff_values = true;
     // Boats and minecarts interpolate precisely (M10 capture: entity_position_sync).
     view.pairing.precise_position = true;
     // M11d MC/BT: the passenger diff (a mounted player or mob) is sent like a mob's.
@@ -91,49 +89,13 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
 /// The synched values of a vehicle on the wire, in index order.
 fn data_items(vehicle: &Vehicle, base: &EntityBase) -> Vec<EntityDataItem> {
     let mut values = with_fire(vehicle.synched_values(base.type_id), base);
-    if shows_fuel(base)
+    if vehicle.kind == VehicleKind::Minecart(MinecartKind::Furnace)
+        && shows_fuel(base)
         && let Some(index) = entity_index(base.type_id, "DATA_ID_FUEL")
     {
         values.push((index, StaticValue::Boolean(true)));
         values.sort_by_key(|(index, _)| *index);
     }
-    wire_items(values)
-}
-
-/// The values a stored vehicle leaves out while they hold their default: a change back to
-/// it must still be seen.
-const ABSENT_AT_DEFAULT: [&str; 3] = [
-    "DATA_AIR_SUPPLY_ID",
-    "DATA_CUSTOM_NAME",
-    "DATA_ID_DISPLAY_OFFSET",
-];
-
-/// Every synched value of a vehicle on the wire, the defaults too, in index order.
-fn all_items(vehicle: &Vehicle, base: &EntityBase) -> Vec<EntityDataItem> {
-    let mut values = with_fire(vehicle.indexed_values(base.type_id), base);
-    if let Some(index) = entity_index(base.type_id, "DATA_ID_FUEL") {
-        values.push((index, StaticValue::Boolean(shows_fuel(base))));
-    }
-    let mut items = wire_items(values);
-    for name in ABSENT_AT_DEFAULT {
-        let Some(index) = entity_index(base.type_id, name) else {
-            continue;
-        };
-        if items.iter().any(|item| item.index == index) {
-            continue;
-        }
-        let value = match entity_slot(base.type_id, index).map(|slot| slot.default) {
-            Some(DataDefault::Int(v)) => EntityDataValue::Int(v),
-            Some(DataDefault::Absent) => EntityDataValue::OptionalComponent(None),
-            _ => continue,
-        };
-        items.push(EntityDataItem { index, value });
-    }
-    items.sort_by_key(|item| item.index);
-    items
-}
-
-fn wire_items(values: Vec<(u8, StaticValue)>) -> Vec<EntityDataItem> {
     values
         .into_iter()
         .filter_map(|(index, value)| {
