@@ -205,18 +205,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::MayVary(&Fix::PaperOnlyContaining("sound block.grass.step neutral")),
         why: STAND_STEPS,
     },
-    KnownCombat {
-        test: "combat_mace",
-        label: "smash 3 victim in the air*",
-        fix: Fix::Varies("motion Victim (0,"),
-        why: FALL_TICKS,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "smash 3 victim in the air*",
-        fix: Fix::Varies("motion Victim (0.39998779222364655,"),
-        why: FALL_TICKS,
-    },
     // combat_spears
     KnownCombat {
         test: "combat_spears",
