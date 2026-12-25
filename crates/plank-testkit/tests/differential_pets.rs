@@ -40,7 +40,7 @@ use crate::differential_mobs::{
     differential_with, mask, no_graze_floor, norm_labels, setup, shape_only, uuid_ints,
     without_pickup,
 };
-use plank_testkit::comparison_rules::sound_shape;
+use plank_testkit::comparison_rules::{data_entries, data_line, sound_shape};
 
 /// The pet kinds of the summon grid. The axolotl stands in a pool (it dries out on land).
 const KINDS: [&str; 13] = [
@@ -241,9 +241,8 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("give Alpha minecraft:wolf_armor 1").await?;
     lab.interact("armor", &wolf).await?;
     lab.steps("armor tick", 2).await?;
-    // Paper sends no entity data for the pet toggles of a pet tamed in-script while Plank
-    // does (see the research note, a finding for FX): only the horse equip is compared here.
-    let _ = from;
+    // Without AI no sit goal runs, so a toggle changes the order and not the shown pose.
+    lab.section("wolf states", from, Style::QUIET, &pet_line);
 
     clear_victims(lab).await?;
     lab.steps("clear", 22).await?;
@@ -263,7 +262,7 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.interact("cat toggle", &cat).await?;
     lab.steps("cat tick", 2).await?;
-    let _ = from;
+    lab.section("cat states", from, Style::QUIET, &pet_line);
 
     clear_victims(lab).await?;
     lab.steps("clear", 22).await?;
@@ -284,7 +283,7 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.interact("parrot sit", &parrot).await?;
     lab.steps("parrot tick", 2).await?;
-    let _ = from;
+    lab.section("parrot states", from, Style::QUIET, &pet_line);
 
     clear_victims(lab).await?;
     lab.steps("clear", 22).await?;
@@ -306,7 +305,44 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("horse armor", &horse).await?;
     lab.steps("horse tick", 2).await?;
     lab.section("horse states", from, Style::QUIET, &pet_line);
+
+    clear_victims(lab).await?;
+    lab.steps("clear", 22).await?;
+
+    // A wolf with AI on the ground: there the sit goal shows the pose after the order. Only
+    // the flags byte is compared, its wandering is drawn.
+    let wolf = lab
+        .summon(
+            "walking wolf",
+            "wolf",
+            [1.5, -60.0, 0.5],
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,Owner:{}}}",
+                owner()
+            ),
+        )
+        .await?;
+    lab.cmd("clear Alpha").await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("sit", &wolf).await?;
+    lab.steps("sitting", 3).await?;
+    lab.interact("stand", &wolf).await?;
+    lab.steps("standing", 3).await?;
+    lab.require_lines(from, "the walking wolf's flags", |l| {
+        entry_of(l, &wolf, "18").is_some()
+    })?;
+    lab.section("walking wolf sits and stands", from, Style::QUIET, &|l| {
+        entry_of(l, &wolf, "18").map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
+    });
     Ok(())
+}
+
+/// `l` cut to the synched value `index` of `label`, `None` for any other line.
+fn entry_of(l: &str, label: &str, index: &str) -> Option<String> {
+    let (of, entries) = data_entries(l)?;
+    let entry = entries.into_iter().find(|(i, _)| *i == index)?;
+    (of == label).then(|| data_line(of, &[entry]))
 }
 
 // =============================================================================================
