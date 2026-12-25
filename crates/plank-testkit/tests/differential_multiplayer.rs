@@ -1079,7 +1079,10 @@ async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
     let mut alpha = Session::join_op(addr, "Alpha", 4).await?;
     settle_chunks(&mut alpha).await?;
     let spawn = spawn_of(alpha.trace())?;
-    alpha.run_command("gamemode creative Alpha").await?;
+    // Silent when the saved player is in creative mode already.
+    alpha
+        .run_unanswered_command("gamemode creative Alpha")
+        .await?;
     quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
@@ -1201,7 +1204,10 @@ async fn two_riders_pairing(addr: SocketAddr) -> Result<TwoRiderFacts> {
     let mut alpha = Session::join_op(addr, "Alpha", 4).await?;
     settle_chunks(&mut alpha).await?;
     let spawn = spawn_of(alpha.trace())?;
-    alpha.run_command("gamemode creative Alpha").await?;
+    // Silent when the saved player is in creative mode already.
+    alpha
+        .run_unanswered_command("gamemode creative Alpha")
+        .await?;
     quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
