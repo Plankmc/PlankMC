@@ -1028,6 +1028,16 @@ fn app_ports(
     }
 }
 
+/// Refuses an address the network cannot bind, so that a busy port is found before the long
+/// work of a first start. The listener is closed at once: nobody connects to a server that
+/// cannot answer yet, and the world is guarded by its `session.lock` as before.
+pub fn check_port(bind: SocketAddr) -> Result<()> {
+    drop(std::net::TcpListener::bind(bind).with_context(|| {
+        format!("starting the network on {bind} (is a server already running on that port?)")
+    })?);
+    Ok(())
+}
+
 /// Starts a server like [`launch`], but stops early when `cancel` is set (Ctrl-C or `stop`
 /// while starting).
 ///
@@ -1097,17 +1107,7 @@ pub fn launch_cancellable(
         warn!("Using HAProxy, please ensure the server port is adequately firewalled.");
     }
 
-    // A busy port is found before the long work of a first start. The listener is closed at
-    // once, so nobody connects to a server that cannot answer yet, and the world is guarded
-    // by its `session.lock` as before.
-    drop(
-        std::net::TcpListener::bind(config.net.bind).with_context(|| {
-            format!(
-                "starting the network on {} (is a server already running on that port?)",
-                config.net.bind
-            )
-        })?,
-    );
+    check_port(config.net.bind)?;
 
     let inbox = GameInbox::new();
     let assets = match load_jar_and_registries(&config, true, &cancel) {

@@ -99,6 +99,12 @@ fn main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Before a world copy or its question, the longest first start: a busy port.
+    if let Err(e) = plank_server::check_port(config.net.bind) {
+        error!("Failed to start the server: {e:#}");
+        return Err(e);
+    }
+
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
     let records_marker =
