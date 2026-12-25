@@ -304,6 +304,15 @@ pub enum Act {
     Wait(Duration),
     /// Reads every client until the server's game time advanced by this many ticks.
     WaitTicks(u32),
+    /// Reads every client until `data get entity` gives the player's position as `pos`: the
+    /// server has handled the moves sent so far, however late they reach it. A wait for ticks
+    /// after it counts from there.
+    UntilAt {
+        /// The player.
+        who: String,
+        /// Feet position.
+        pos: [f64; 3],
+    },
     /// Reads every client until each of them was told that the player raised its hand (the
     /// "using an item" flag) and then that it lowered it, both since the start of the action;
     /// after `LOWERED_TIMEOUT` the script fails.
@@ -476,6 +485,14 @@ impl Act {
         Self::WaitTicks(ticks)
     }
 
+    /// [`Act::UntilAt`].
+    pub fn until_at(who: &str, pos: [f64; 3]) -> Self {
+        Self::UntilAt {
+            who: who.to_owned(),
+            pos,
+        }
+    }
+
     /// [`Act::UntilLowered`].
     pub fn until_lowered(who: &str) -> Self {
         Self::UntilLowered {
@@ -541,6 +558,12 @@ impl Act {
             Self::Command(command) => format!("rcon {command}"),
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
             Self::WaitTicks(ticks) => format!("wait {ticks} ticks"),
+            Self::UntilAt { who, pos } => {
+                format!(
+                    "wait until {who} is at ({}, {}, {})",
+                    pos[0], pos[1], pos[2]
+                )
+            }
             Self::UntilLowered { who } => format!("wait until {who} lowered the hand"),
             Self::WaitEntityData {
                 who,
@@ -808,6 +831,9 @@ impl<'a> CombatScript<'a> {
                 Act::WaitTicks(ticks) => {
                     kicks.extend(self.wait_server_ticks(*ticks).await?);
                 }
+                Act::UntilAt { who, pos } => {
+                    kicks.extend(self.wait_position(who, *pos).await?);
+                }
                 Act::UntilLowered { who } => {
                     let waited = self.wait_lowered(who, &marks).await;
                     kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
@@ -959,6 +985,29 @@ impl<'a> CombatScript<'a> {
             }
             if Instant::now() >= deadline {
                 bail!("the server did not advance {ticks} ticks within {deadline:?}");
+            }
+        }
+    }
+
+    /// [`Act::UntilAt`].
+    async fn wait_position(
+        &mut self,
+        who: &str,
+        pos: [f64; 3],
+    ) -> Result<BTreeMap<String, String>> {
+        let deadline = Instant::now() + PLACE_TIMEOUT;
+        let expected = format!("[{:?}d, {:?}d, {:?}d]", pos[0], pos[1], pos[2]);
+        loop {
+            let answer = self.rcon.command(&format!("data get entity {who} Pos"))?;
+            if answer.trim_end().ends_with(&expected) {
+                return Ok(BTreeMap::new());
+            }
+            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            if !kicks.is_empty() {
+                return Ok(kicks);
+            }
+            if Instant::now() >= deadline {
+                bail!("{who} is not at {expected} within {PLACE_TIMEOUT:?}: {answer}");
             }
         }
     }
@@ -1123,6 +1172,7 @@ impl<'a> CombatScript<'a> {
             Act::Command(_)
             | Act::Wait(_)
             | Act::WaitTicks(_)
+            | Act::UntilAt { .. }
             | Act::UntilLowered { .. }
             | Act::WaitEntityData { .. } => Ok(()),
         }

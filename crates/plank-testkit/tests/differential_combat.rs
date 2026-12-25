@@ -1256,77 +1256,58 @@ fn fall_steps(who: &str, x: f64, z: f64, top: f64, bottom: f64) -> Vec<Act> {
     steps
 }
 
-/// What a server tick can find under the attacker when it attacks. The official server, and
-/// Plank, run each player's own tick between its packets: gravity moves the player from the
-/// last packet's position and a collision sets the one `onGround` field the critical and the
-/// sweep read. How many ticks fall between the last step of a fall and the attack is a matter
-/// of real time, so the scene removes that question in both directions.
+/// Whether a server tick can put the attacker on the ground before it attacks. The official
+/// server, and Plank, run each player's own tick between its packets: the motion moves the
+/// player from the last packet's position, and a collision sets the one `onGround` field the
+/// critical and the sweep read. How many ticks fall between the last step of a fall and the
+/// attack is a matter of real time, so the scene removes that question in both directions.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Under {
-    /// The column under the attacker is open down to the void: no tick can find a floor,
-    /// however many pass.
-    Nothing,
-    /// The attacker stands at the floor's height and at least this many server ticks of the
-    /// server's own clock pass first: the fall of one of the first two meets the floor, and
-    /// every later one does too.
-    Floor,
+enum Ticks {
+    /// The attacker has no gravity, set while it rests on the floor so that its server motion
+    /// is zero: no tick moves it vertically, however many run.
+    CannotGround,
+    /// The server has handled the last step, at the floor's height, and at least this many of
+    /// its ticks pass after that: the fall of one of the first two meets the floor, and every
+    /// later one does too.
+    HaveGrounded,
 }
 
-/// The server ticks of [`Under::Floor`].
+/// The server ticks of [`Ticks::HaveGrounded`].
 const GROUNDING_TICKS: u32 = 10;
 
-/// The world's floor in one column: the blocks of the flat world from its bottom.
-const COLUMN: [(i32, &str); 4] = [
-    (-64, "minecraft:bedrock"),
-    (-63, "minecraft:dirt"),
-    (-62, "minecraft:dirt"),
-    (-61, "minecraft:grass_block"),
-];
-
-/// Opens the column of blocks at (0, 0) down to the void, outside any record.
-async fn dig(s: &mut CombatScript<'_>) -> Result<()> {
-    s.command("fill 0 -64 0 0 -61 0 minecraft:air")?;
-    s.settle().await
-}
-
-/// Closes the column at (0, 0) again, outside any record.
-async fn close_column(s: &mut CombatScript<'_>) -> Result<()> {
-    for (y, block) in COLUMN {
-        s.command(&format!("setblock 0 {y} 0 {block}"))?;
-    }
-    s.settle().await
-}
-
 /// One smash: the attacker teleported `height` blocks up falls in one-block steps to the
-/// floor's height (never claiming the ground), attacks, punches, then lands: on the floor it
-/// stands on, or a block to the west of the open column. `under` says what its server ticks
-/// find there.
+/// floor's height (never claiming the ground), attacks, punches, then lands. `ticks` says
+/// what its server ticks do there.
 async fn smash_over(
     s: &mut CombatScript<'_>,
     r: &mut Report,
     label: &str,
     target: i32,
     height: f64,
-    under: Under,
+    ticks: Ticks,
 ) -> Result<()> {
-    match under {
-        Under::Nothing => dig(s).await?,
-        Under::Floor => close_column(s).await?,
+    if ticks == Ticks::CannotGround {
+        setup_ticks(s, &["attribute Attacker minecraft:gravity base set 0"], 5).await?;
     }
     s.place(A, [0.5, GROUND + height, 0.5], -90.0, 0.0).await?;
     let mut steps = fall_steps(A, 0.5, 0.5, GROUND + height, GROUND);
-    if under == Under::Floor {
+    if ticks == Ticks::HaveGrounded {
+        steps.push(Act::until_at(A, [0.5, GROUND, 0.5]));
         steps.push(Act::wait_ticks(GROUNDING_TICKS));
     }
     steps.extend(hit(target));
-    steps.push(Act::wait_ticks(3));
-    let landing = if under == Under::Nothing { -0.5 } else { 0.5 };
-    steps.push(Act::move_to(A, [landing, GROUND, 0.5], true));
+    steps.extend([
+        Act::wait_ticks(3),
+        Act::move_to(A, [0.5, GROUND, 0.5], true),
+    ]);
     act(s, r, label, &steps).await?;
+    if ticks == Ticks::CannotGround {
+        setup_ticks(s, &["attribute Attacker minecraft:gravity base reset"], 5).await?;
+    }
     require_lines(r, label)
 }
 
-/// [`smash_over`] the open column: no server tick can have grounded the attacker.
+/// [`smash_over`] without gravity: no server tick can have grounded the attacker.
 async fn smash(
     s: &mut CombatScript<'_>,
     r: &mut Report,
@@ -1334,7 +1315,7 @@ async fn smash(
     target: i32,
     height: f64,
 ) -> Result<()> {
-    smash_over(s, r, label, target, height, Under::Nothing).await
+    smash_over(s, r, label, target, height, Ticks::CannotGround).await
 }
 
 /// Fails unless some row of `label` has `sound` exactly when `expected`: both servers must
@@ -1357,7 +1338,6 @@ fn require_sound(report: &Report, label: &str, sound: &str, expected: bool) -> R
 /// its next landing with a fall, where no smash of that fall set it anew; Plank has no such
 /// dust (known differences). Lands once outside the record.
 async fn land_owed_dust(s: &mut CombatScript<'_>) -> Result<()> {
-    close_column(s).await?;
     s.place(A, [0.5, GROUND + 2.0, 0.5], -90.0, 0.0).await?;
     let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 2.0, GROUND);
     steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
@@ -1409,14 +1389,18 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> 
 
     // Scenario 13: smashes by fall height (1.5 is a crit only, 5.5 is heavy with the push
     // doubled); the landing deals no fall damage.
-    // Each height twice: with nothing under the attacker (critical), and on the floor its
-    // server ticks have found (no critical; the smash, which reads the fall distance, stays).
+    // Each height twice: where no server tick can ground the attacker (critical), and once its
+    // server ticks have found the floor (no critical; the smash, which reads the fall distance, stays).
     for height in [1.5, 1.6, 3.0, 5.5] {
-        for (label, under, critical) in [
-            (format!("smash {height}"), Under::Nothing, true),
-            (format!("grounded smash {height}"), Under::Floor, false),
+        for (label, ticks, critical) in [
+            (format!("smash {height}"), Ticks::CannotGround, true),
+            (
+                format!("grounded smash {height}"),
+                Ticks::HaveGrounded,
+                false,
+            ),
         ] {
-            smash_over(s, r, &label, v, height, under).await?;
+            smash_over(s, r, &label, v, height, ticks).await?;
             require_sound(r, &label, CRIT, critical)?;
             heal_ticks(s, &[A, V, O], 40).await?;
         }
@@ -1505,11 +1489,11 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> 
     )
     .await?;
     land_owed_dust(s).await?;
-    for (label, under, critical) in [
-        ("sword fall", Under::Nothing, true),
-        ("grounded sword fall", Under::Floor, false),
+    for (label, ticks, critical) in [
+        ("sword fall", Ticks::CannotGround, true),
+        ("grounded sword fall", Ticks::HaveGrounded, false),
     ] {
-        smash_over(s, r, label, v, 2.0, under).await?;
+        smash_over(s, r, label, v, 2.0, ticks).await?;
         require_sound(r, label, CRIT, critical)?;
         require_sound(r, label, SWEEP, !critical)?;
         heal_ticks(s, &[A, V, O], 40).await?;
