@@ -2512,8 +2512,8 @@ impl<'a> TickScript<'a> {
         &self.records
     }
 
-    /// Runs `command` through RCON between ticks and settles after one more server tick
-    /// ([`TickScript::another_server_tick`]); nothing is recorded (set-up).
+    /// Runs `command` through RCON between ticks and settles after one more server tick;
+    /// nothing is recorded (set-up).
     pub async fn command(&mut self, command: &str) -> Result<String> {
         let answer = self.rcon_command(command).await?;
         self.another_server_tick().await?;
@@ -2690,8 +2690,8 @@ impl<'a> TickScript<'a> {
 
     /// Waits until one more whole server tick has run, reading every player: RCON commands
     /// run between ticks, so a player's tick counter that went up between two reads shows a
-    /// tick that began after the first one. Everything that tick's levels and menus sent has
-    /// then left the server, however long the server took to start it. What the last tick's
+    /// tick that began after the first one. Everything that tick's levels and menus sent is
+    /// then on its way, however long the server took to start it. What the last tick's
     /// block entities changed is sent by this tick, so a record that must hold it ends only
     /// after this wait and the quiet. Without a player there is nothing to wait for, and none
     /// is waited for when every player's body is out of its level.
@@ -2731,8 +2731,8 @@ impl<'a> TickScript<'a> {
     }
 
     /// Settles, then records what every player received since `marks` as an action. One more
-    /// server tick runs before the settling ([`TickScript::another_server_tick`]): what a
-    /// command changed between two ticks is broadcast by the next one.
+    /// server tick runs before the settling: what a command changed between two ticks is
+    /// broadcast by the next one.
     pub async fn end(&mut self, label: &str, marks: &Marks) -> Result<&StepRecord> {
         self.another_server_tick().await?;
         self.settle().await?;
