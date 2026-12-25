@@ -3867,7 +3867,7 @@ pub(crate) fn parse_score(answer: &str) -> Option<i64> {
 }
 
 /// The `DeathTime` in a `data get entity` answer.
-fn death_time(answer: &str) -> Option<i64> {
+pub(crate) fn death_time(answer: &str) -> Option<i64> {
     let (_, rest) = answer.rsplit_once(": ")?;
     rest.trim().trim_end_matches('s').parse().ok()
 }

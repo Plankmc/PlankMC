@@ -63,8 +63,7 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, ClickType, ClientCommand, ClientCommandAction, ContainerButtonClick, Interact,
-    InteractionHand, MountScreenOpen,
+    AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, MountScreenOpen,
 };
 use plank_protocol::types::{LpVec3, VarInt, direction};
 use plank_protocol::{State, decode_exact};
@@ -111,10 +110,12 @@ macro_rules! step {
     };
     ($s:ident, $label:expr, $who:expr, $wait:expr, |$p:ident| $body:expr) => {{
         let marks = $s.begin();
+        let before = $s.sequence($who)?;
         {
             let $p = $s.session($who)?;
             $body.await?;
         }
+        $s.handled_since($who, before).await?;
         if $wait > Duration::ZERO {
             $s.wait($wait).await?;
         }
@@ -865,6 +866,7 @@ async fn close(s: &mut Script<'_>, label: &str, who: &str) -> Result<()> {
 async fn close_quietly(s: &mut Script<'_>, who: &str) -> Result<()> {
     if let Some(window) = s.view(who)?.open {
         s.session(who)?.close(window).await?;
+        s.handled(who).await?;
     }
     s.settle().await
 }
@@ -1024,6 +1026,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     // The chest's 5-tick viewer recheck closes it at a different point of the tick on each
     // server: compared as sets.
     let marks = s.begin();
+    let before = s.sequence("Alpha")?;
     s.session("Alpha")?
         .use_item_on(
             InteractionHand::MainHand,
@@ -1032,6 +1035,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
+    s.handled_since("Alpha", before).await?;
     s.end_unordered("open barrel over the chest (any order)", &marks)
         .await?;
     click(
@@ -1344,17 +1348,21 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
-    // Alpha waits on the death screen and clicks respawn once the drops lie on the floor:
-    // the kill's settle outlasts their fall of a few ticks and ends before the 20 ticks
-    // after which the dead player leaves the level. When the drops are sent again is each
+    // Alpha waits on the death screen and clicks respawn once both drops lie on the floor, a
+    // few ticks after the kill and before the 20 ticks after which the dead player leaves the
+    // level. When the drops are sent again is each
     // server's chunk sender's (known-differences: `Chunk sending`).
     s.session("Alpha")?.stay_dead();
     let marks = s.begin();
-    s.quietly("kill Alpha").await?;
+    s.command("kill Alpha")?;
+    s.command_until(
+        "execute if entity @e[type=minecraft:item,x=20.5,y=-60,z=20.5,distance=..8,\
+         nbt={OnGround:1b}]",
+        |answer| answer.contains("count: 2"),
+    )
+    .await?;
     s.session("Alpha")?
-        .send(&ClientCommand {
-            action: ClientCommandAction::PerformRespawn,
-        })
+        .press_respawn(Duration::from_secs(10))
         .await?;
     s.end_unordered("die with a crafting table open", &marks)
         .await?;
