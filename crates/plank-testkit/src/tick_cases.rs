@@ -239,7 +239,7 @@ const RCON_READY: Duration = Duration::from_secs(60);
 /// `save-all flush` over a full scene take seconds in a debug server, and over
 /// twenty on a loaded runner (the caps scene: some 140 monsters ticking beside
 /// two players); the 20 s default made the reply itself the failure. A genuine
-/// stall still stops at [`TickScript::run_ticks`]' game-time deadline.
+/// stall still stops at [`TickScript::run_ticks`]' standstill limit.
 const TICK_RCON_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The overworld's region folder inside a 26.3 world folder.

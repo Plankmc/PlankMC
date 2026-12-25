@@ -411,12 +411,19 @@ impl Known {
 /// servers stopped by the same error compare equal and nothing after it is compared.
 /// Returns every problem found.
 pub fn compare(rows: &[Row], known: &[Known]) -> Vec<String> {
-    let mut failures = Vec::new();
-    let mut used = BTreeSet::new();
-    let mut differing = BTreeSet::new();
+    let mut failures = compare_subset(rows, known);
     if rows.is_empty() {
         failures.push("NO ROWS: nothing was compared".to_owned());
     }
+    failures
+}
+
+/// [`compare`] for a part of a scene's rows, which may hold none: the caller fails when the
+/// scene has no row at all.
+pub fn compare_subset(rows: &[Row], known: &[Known]) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut differing = BTreeSet::new();
     for row in rows {
         if row.label.ends_with(": error") {
             failures.push(format!(
@@ -1423,7 +1430,7 @@ impl<'a> Script<'a> {
     /// [`Script::handled`] after an action of `name`, whatever it was: when it sent uses or
     /// digs since [`Script::sequence`] gave `before`, the acknowledgement of the last one is
     /// that proof (and stays in the row), and no use of this script's takes its place. A
-    /// player that was kicked has nothing left to handle.
+    /// player that was kicked, before or by this action, has nothing left to handle.
     ///
     /// # Errors
     /// Fails when no acknowledgement arrives within [`MAX`].
@@ -1432,10 +1439,19 @@ impl<'a> Script<'a> {
             return Ok(());
         }
         let last = self.sequence(name)?;
-        if last == before {
-            return self.handled(name).await;
+        let handled = if last == before {
+            self.handled(name).await
+        } else {
+            self.acknowledged(name, 0, last).await
+        };
+        match handled {
+            Err(e) if e.downcast_ref::<Kicked>().is_some() => {
+                let index = self.index(name)?;
+                self.players[index].online = false;
+                Ok(())
+            }
+            other => other,
         }
-        self.acknowledged(name, 0, last).await
     }
 
     async fn acknowledged(&mut self, name: &str, mark: usize, sequence: i32) -> Result<()> {
@@ -1710,6 +1726,7 @@ mod tests {
         let stopped = [Row::new("containers: error", "no menu", "no menu")];
         assert_eq!(compare(&stopped, &[]).len(), 1);
         assert_eq!(compare(&[], &[]).len(), 1);
+        assert!(compare_subset(&[], &[]).is_empty());
     }
 
     #[test]

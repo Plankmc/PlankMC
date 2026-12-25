@@ -299,8 +299,8 @@ fn fixed_caller(name: &str, from_block: bool, volume: f32, pitch: f32) -> bool {
     fixed
 }
 
-/// The lowest and highest pitch the official server can draw (0.6 ± 0.4 to 2.6 + 0.8), with
-/// a margin for the rounding of the rendered value. One range for every sound: it does not
+/// The lowest and highest pitch the official server's draws give, from `0.6 - 0.4 = 0.2`
+/// to `2.6 + 0.8 = 3.4`, with a margin for the rounding of the rendered value. One range for every sound: it does not
 /// tell a baby's voice from an adult's.
 const DRAWN_PITCHES: std::ops::RangeInclusive<f32> = 0.19..=3.41;
 
