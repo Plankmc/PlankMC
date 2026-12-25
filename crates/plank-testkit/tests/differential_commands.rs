@@ -85,8 +85,15 @@ const QUIET: Duration = Duration::from_millis(1500);
 /// Upper bound of one drain (a weather change keeps it busy for 5 s).
 const MAX: Duration = Duration::from_secs(5);
 /// How long a suggestion request may stay unanswered before it counts as "no answer"
-/// (measured answers: Paper within 10 ms, Plank within 50 ms).
-const SUGGEST_WAIT: Duration = Duration::from_secs(1);
+/// (measured answers: Paper within 10 ms, Plank within 50 ms). The wait ends with the
+/// answer, so only a request that is never answered takes this long.
+const SUGGEST_WAIT: Duration = Duration::from_secs(10);
+/// How long the rain may take to start or stop after a command: it takes about 80 ticks,
+/// which a slow server does not run within [`MAX`].
+const WEATHER_WAIT: Duration = Duration::from_secs(30);
+/// How long the chunk of a player who left it may stay loaded (both servers keep it for
+/// about ten seconds).
+const UNLOAD_WAIT: Duration = Duration::from_secs(60);
 /// How long a profile lookup may stay unanswered (it asks Mojang's service).
 const LOOKUP_WAIT: Duration = Duration::from_secs(30);
 
@@ -1835,6 +1842,33 @@ impl<'a> Script<'a> {
         self.record(&format!("{name}: /{command}"), &marks, false);
     }
 
+    /// [`Script::run`] for a command that stops the rain: the start or stop event comes
+    /// only when the rain level has moved far enough, so it is awaited before settling and
+    /// stays in its own row.
+    async fn run_until_rain_changes(&mut self, name: &str, command: &str) {
+        let input = self.server.input(command);
+        let marks = self.marks();
+        let mark = marks[self.index(name)].unwrap();
+        self.session(name).send_command(&input).await.unwrap();
+        let changed = self
+            .session(name)
+            .pump_until(WEATHER_WAIT, &mut |trace| {
+                trace.packets.iter().skip(mark).any(|packet| {
+                    packet.state == State::Play
+                        && packet.id == cb::GAME_EVENT
+                        && matches!(packet.body.first(), Some(1 | 2))
+                })
+            })
+            .await
+            .unwrap();
+        assert!(
+            changed,
+            "{name}: /{command}: no rain event in {WEATHER_WAIT:?}"
+        );
+        self.settle().await;
+        self.record(&format!("{name}: /{command}"), &marks, false);
+    }
+
     /// The entity id the session of `name` last saw spawn with `uuid`.
     fn entity_id_by_uuid(&mut self, name: &str, uuid: uuid::Uuid) -> i32 {
         let trace = self.session(name).trace().clone();
@@ -1963,13 +1997,36 @@ impl<'a> Script<'a> {
 
     /// `name` quits cleanly.
     async fn quit(&mut self, name: &str) {
+        self.leave(name).await;
+        self.settle().await;
+    }
+
+    /// [`Script::quit`] that first waits for the leave message to reach `watcher`, so it
+    /// cannot slip into the next row.
+    async fn quit_seen(&mut self, name: &str, watcher: &str) {
+        let mark = self.session(watcher).mark();
+        self.leave(name).await;
+        let seen = self
+            .session(watcher)
+            .pump_until(MAX + MAX, &mut |trace| {
+                trace.packets.iter().skip(mark).any(|packet| {
+                    line(packet, None, &[]).is_some_and(|l| l.contains("multiplayer.player.left"))
+                })
+            })
+            .await
+            .unwrap();
+        assert!(seen, "{watcher} got no leave message after {name} quit");
+        self.settle().await;
+    }
+
+    /// Closes the connection of `name`, when it is online.
+    async fn leave(&mut self, name: &str) {
         let index = self.index(name);
         let player = &mut self.players[index];
         if let (Some(session), true) = (player.session.take(), player.online) {
             session.disconnect().await.unwrap();
         }
         player.online = false;
-        self.settle().await;
     }
 
     /// Requests suggestions for `text` as `name`; records the answer (or its absence).
@@ -2213,7 +2270,11 @@ async fn feedback_script(server: &Server) -> Report {
         "forceload remove 0 0",
         "forceload query 0 0",
     ] {
-        s.run("Alpha", command).await;
+        if command == "weather clear" {
+            s.run_until_rain_changes("Alpha", command).await;
+        } else {
+            s.run("Alpha", command).await;
+        }
     }
     // The clock runs between commands, so the totals are masked.
     for command in [
@@ -5035,7 +5096,7 @@ async fn team_lines_script(server: &Server, version: GameVersion) -> Report {
             s.settle().await;
 
             let mark = chat_mark(&mut s);
-            s.quit("Bravo").await;
+            s.quit_seen("Bravo", "Alpha").await;
             chat_row(&mut s, format!("{case}: quit"), mark);
             let mark = chat_mark(&mut s);
             s.join("Bravo").await;
@@ -5445,6 +5506,27 @@ fn scoreboard_dat_round_trip() {
 // Test: a tagged pig saved with its chunk is still found by its tag after a reload
 // ---------------------------------------------------------------------------------------------
 
+/// Reads until the pig's chunk neither counts as loaded nor shows the pig to a selector:
+/// only then does the pig that comes back later come from disk.
+async fn wait_until_unloaded(s: &mut Script<'_>) {
+    let deadline = tokio::time::Instant::now() + UNLOAD_WAIT;
+    loop {
+        let loaded = s.quietly("execute if loaded 200 -60 200");
+        let found = s.quietly("execute if entity @e[tag=saved_pig]");
+        if loaded.contains("Test failed") && found.contains("Test failed") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "unloading the pig's chunk: still there after {UNLOAD_WAIT:?}: {loaded:?}, {found:?}"
+        );
+        s.session("Alpha")
+            .pump_for(Duration::from_millis(500))
+            .await
+            .unwrap();
+    }
+}
+
 /// Summons a tagged pig away from spawn, saves it, unloads and reloads its chunk (the player
 /// teleports away and back), then selects it by tag and kills it. Console commands, so the
 /// rows carry no operator packet order; the reload settles before the first query.
@@ -5457,10 +5539,10 @@ async fn pig_reload_script(server: &Server) -> Report {
     s.quietly("summon minecraft:pig 200 -60 200 {Tags:[\"saved_pig\"],NoAI:1b}");
     s.settle().await;
     s.quietly("save-all flush");
-    // The player leaves: the chunk unloads (Plank keeps it for its unload delay).
+    // The player leaves: the chunk unloads (both servers keep it for a while first).
     s.quietly("tp Alpha 0 -60 0");
     s.settle().await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    wait_until_unloaded(&mut s).await;
     // Back: the chunk loads from disk (the entity phase adopts it after the load).
     s.quietly("tp Alpha 200 -60 200");
     s.settle().await;
