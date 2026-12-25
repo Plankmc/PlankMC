@@ -87,7 +87,24 @@ impl Side {
             "execute in {level} run forceload add {} {} {} {}",
             from.0, from.1, to.0, to.1
         ));
-        std::thread::sleep(Duration::from_secs(5));
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        for x in (from.0 >> 4)..=(to.0 >> 4) {
+            for z in (from.1 >> 4)..=(to.1 >> 4) {
+                let probe = format!(
+                    "execute in {level} if loaded {} 0 {} run seed",
+                    x * 16,
+                    z * 16
+                );
+                while !self.run(&probe).contains("Seed") {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{}: chunk {x} {z} of {level} was not loaded in time",
+                        self.who
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
     }
 
     /// [`Side::fill_in`] in the overworld, by name: the console's own level follows the world
