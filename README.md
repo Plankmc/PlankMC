@@ -243,8 +243,8 @@ console and RCON. Operators, the whitelist and bans use vanilla's files next to
 which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rcon`, `rcon.port`
 and `rcon.password`, plus Paper's `rcon.ip` (the address RCON listens on; `server-ip` when the
 key is absent, all interfaces when it is empty). A new `server.properties` has
-`white-list=true`, as in vanilla; add
-yourself with `whitelist add <name>` from the console.
+`white-list=false` (the official server and Paper write `true`); to turn the whitelist on, add
+yourself with `whitelist add <name>` from the console, then run `whitelist on`.
 
 `/plank tps` (also `/plank:plank tps`; operators of level 2, the console and RCON) shows the TPS
 over the last 1, 5 and 15 minutes and the tick times (average, least and greatest, in
