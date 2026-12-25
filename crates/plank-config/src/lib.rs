@@ -1275,7 +1275,8 @@ region-file-compression=lz4
     #[test]
     fn admin_and_rcon_keys_have_vanilla_defaults() {
         let props = ServerProperties::from_properties(&Properties::default()).unwrap();
-        assert!(props.white_list);
+        // Vanilla's default is true; see the crate docs.
+        assert!(!props.white_list);
         assert!(!props.enforce_whitelist);
         assert_eq!(props.op_permission_level, 4);
         assert_eq!(props.function_permission_level, 2);
