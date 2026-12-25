@@ -438,7 +438,7 @@ impl ServerState {
                     EntityRef::Player(id) => self
                         .connection_of(id)
                         .and_then(|victim| self.players.get(&victim))
-                        .is_some_and(super::super::player::Player::on_ground),
+                        .is_some_and(super::super::player::Player::facts_on_ground),
                     // `MaceItem.hurtEnemy`: the sound reads the victim's own `onGround`,
                     // a mob's as a player's.
                     EntityRef::Stored(id) => self
@@ -1288,7 +1288,7 @@ impl ServerState {
         // M10b B44: Wind Burst reads the attacker's fall distance and flight.
         let mut attacker_facts = EntityFacts::at(EntityRef::Player(attacker_id), attacker.pos());
         attacker_facts.fall_distance = attacker.living().fall_distance;
-        attacker_facts.on_ground = attacker.on_ground();
+        attacker_facts.on_ground = attacker.facts_on_ground();
         attacker_facts.abilities_flying = attacker.is_flying();
         attacker_facts.player = Some(plank_game::enchant::condition::PlayerFactsPart {
             game_mode: attacker.game_mode(),
