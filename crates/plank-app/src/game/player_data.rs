@@ -217,7 +217,20 @@ fn loaded(
                 stored.selected_slot
             ))
         })?;
-    let level = select_level(stored, ctx);
+    // Without a stored position and without a stored level the player starts in the world
+    // spawn's level, like one without a file; a saved position keeps its own rule.
+    let level = if stored.pos.is_none()
+        && stored.world_uuid.is_none()
+        && stored
+            .dimension
+            .as_deref()
+            .and_then(LevelId::from_name)
+            .is_none_or(|named| !ctx.levels.iter().any(|(level, _)| *level == named))
+    {
+        ctx.spawn_level()
+    } else {
+        select_level(stored, ctx)
+    };
 
     // `calculateGameModeForNewPlayer`: a forced mode (on this dedicated server)
     // wins over the stored one; the previous mode is kept as stored.

@@ -539,9 +539,9 @@ pub(crate) struct ServerState {
     pending_by_conn: FxHashMap<ConnectionId, Uuid>,
     /// Player loads requested and not yet completed, per UUID (see [`PendingJoin::skip`]).
     outstanding_loads: FxHashMap<Uuid, u32>,
-    /// Respawns waiting for their chunks, with the world spawn walk's start once drawn
+    /// Respawns waiting for their chunks, with their world spawn walk once begun
     /// (M12 SP, `player::respawn_hold`).
-    held_respawns: FxHashMap<ConnectionId, Option<i32>>,
+    held_respawns: FxHashMap<ConnectionId, Option<player::HeldWalk>>,
     /// The last computed sleep counts (`SleepStatus`: active, sleeping) the level worked
     /// on last announced from; the status is announced again only when they change.
     sleep_status: (i32, i32),
@@ -1643,10 +1643,7 @@ impl ServerState {
             name: pending.joiner.profile.name.clone(),
         };
         match resolve_spawn(result, at_ms, &ctx) {
-            Ok(mut spawn) => {
-                if spawn.search_spawn {
-                    self.search_new_player_spawn(&mut spawn);
-                }
+            Ok(spawn) => {
                 if pending.joiner.play.is_none() {
                     // A join from configuration (`PrepareSpawnTask`): wait for the chunks.
                     self.start_spawn_preparation(uuid, pending, spawn);
@@ -1658,6 +1655,8 @@ impl ServerState {
                     ..
                 } = pending;
                 if let Some(request) = joiner.play {
+                    // No configuration, so no wait and no search for a first position
+                    // (`game::spawn_prep`): only in-memory clients come this way.
                     self.place_player(request, spawn, now, previous_name.as_deref());
                 }
             }

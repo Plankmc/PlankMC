@@ -17,20 +17,26 @@
 //! * [`bed_rule`] and [`respawn_anchor_works`] read a dimension type's attributes (vanilla's
 //!   `EnvironmentAttributes.BED_RULE`, `STRAW_BED_RULE` and `RESPAWN_ANCHOR_WORKS`; no vanilla
 //!   biome overrides them, so the dimension's value holds everywhere).
-//! * [`world_spawn_position`] is the world spawn with the `respawn_radius` fuzz: the
+//! * [`SpawnSearch`] is the world spawn with the `respawn_radius` fuzz: the
 //!   `(2r + 1)²` columns around the spawn visited in a coprime stride from a random start, the
 //!   first with a standing surface and room for a player.
 
 use plank_data::game_data::PerVersion;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos, Vec3};
+use plank_world::HeightmapKind;
 use serde_json::Value as Json;
 
 use crate::blocks::families::state::{self, get_dir, get_int, in_tag, name, with_int};
-use crate::entity::physics::collide::no_collision;
+use crate::blocks::support::is_face_full;
+use crate::entity::collider::collidable;
+use crate::entity::mob::kinds::happy_ghast;
+use crate::entity::physics::collide::{no_block_collision, no_collision};
 use crate::entity::physics::shapes::CollisionContext;
+use crate::entity::{Entity, EntityKind};
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction};
+use plank_data::shapes::Face;
 
 /// `BlockPos.offset`.
 trait Offset {
@@ -861,144 +867,233 @@ pub fn spawn_radius_for_border(radius: i32, distance_to_border: f64) -> i32 {
 }
 
 /// `fixupSpawnHeight`: from `pos`, up out of collision and liquid, then down to the floor,
-/// as the bottom centre of the result.
+/// as the bottom centre of the result. The way up stops at the highest block layer
+/// (`LevelHeightAccessor.getMaxY`).
 pub fn fixup_spawn_height(world: &dyn BlockWorld, pos: BlockPos) -> Vec3 {
     let min_y = world.min_y();
-    let max_y = min_y + world.height();
+    let max_y = min_y + world.height() - 1;
     let mut y = pos.y;
-    while !no_collision_no_liquid(world, pos.x, y, pos.z) && y < max_y {
+    while !fits(world, bottom_centre(pos.x, y, pos.z)) && y < max_y {
         y += 1;
     }
     y -= 1;
-    while no_collision_no_liquid(world, pos.x, y, pos.z) && y > min_y {
+    while fits(world, bottom_centre(pos.x, y, pos.z)) && y > min_y {
         y -= 1;
     }
     y += 1;
-    Vec3::new(f64::from(pos.x) + 0.5, f64::from(y), f64::from(pos.z) + 0.5)
+    bottom_centre(pos.x, y, pos.z)
 }
 
-/// `noCollisionNoLiquid` at the bottom centre of `(x, y, z)`: no block collision (the world
-/// border included) and no liquid in a standing player's box.
-fn no_collision_no_liquid(world: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
-    let feet = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+/// The bottom centre of the block `(x, y, z)`.
+fn bottom_centre(x: i32, y: i32, z: i32) -> Vec3 {
+    Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5)
+}
+
+/// `noCollisionNoLiquid`: whether a standing player's box at `feet` meets no block
+/// collision, no water or lava block and no entity that can be collided with (a boat, a
+/// shulker). The world border takes no part (the official call names no entity). A
+/// waterlogged block or a water plant counts only by its own shape: the official test
+/// gives a whole cube to liquid blocks alone.
+fn fits(world: &dyn BlockWorld, feet: Vec3) -> bool {
     let aabb = player_box(feet);
-    if !no_collision(world, &aabb, &CollisionContext::empty()) {
+    no_block_collision(world, &aabb, &CollisionContext::empty())
+        && !liquid_block_in(world, &aabb)
+        && !collidable_entity_in(world, &aabb)
+}
+
+/// Whether a water or lava block meets `aabb`.
+fn liquid_block_in(world: &dyn BlockWorld, aabb: &[f64; 6]) -> bool {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "block coordinates of a box inside the world"
+    )]
+    let range = |axis: usize| (aabb[axis].floor() as i32)..(aabb[axis + 3].ceil() as i32);
+    range(0).any(|x| {
+        range(1).any(|y| {
+            range(2).any(|z| {
+                matches!(
+                    name(world.state(BlockPos::new(x, y, z))),
+                    "minecraft:water" | "minecraft:lava"
+                )
+            })
+        })
+    })
+}
+
+/// `EntityGetter.getEntityCollisions` of no entity: whether a stored entity that can be
+/// collided with meets `aabb`.
+fn collidable_entity_in(world: &dyn BlockWorld, aabb: &[f64; 6]) -> bool {
+    const INFLATE: f64 = 1.0e-7;
+    let meets = |other: [f64; 6]| {
+        (0..3).all(|axis| {
+            aabb[axis] - INFLATE < other[axis + 3] && aabb[axis + 3] + INFLATE > other[axis]
+        })
+    };
+    !world
+        .context_ref()
+        .entities
+        .entities_in(aabb, |entity| {
+            (collidable(entity) || stays_still(entity)) && meets(entity.bounding_box())
+        })
+        .is_empty()
+}
+
+/// `HappyGhast.canBeCollidedWith` of no entity: a live adult on its still timeout.
+fn stays_still(entity: &Entity) -> bool {
+    let EntityKind::Mob(mob) = &entity.kind else {
         return false;
-    }
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "block coordinates of a box inside the world"
-    )]
-    let (x0, x1) = (aabb[0].floor() as i32, aabb[3].ceil() as i32);
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "block coordinates of a box inside the world"
-    )]
-    let (y0, y1) = (aabb[1].floor() as i32, aabb[4].ceil() as i32);
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "block coordinates of a box inside the world"
-    )]
-    let (z0, z1) = (aabb[2].floor() as i32, aabb[5].ceil() as i32);
-    for bx in x0..x1 {
-        for by in y0..y1 {
-            for bz in z0..z1 {
-                if !state::fluid_empty(world.state(BlockPos::new(bx, by, bz))) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    };
+    entity.base.is_alive()
+        && !mob.is_baby()
+        && happy_ghast::data(mob).is_some_and(|data| data.still_timeout > 0)
 }
 
-/// The world spawn with the `respawn_radius` fuzz (`adjustSpawnLocation` in a level with a
-/// sky): the `(2r + 1)²` columns around `spawn` sampled from the start `start(count)` (a
-/// fresh random below `count`) in a stride coprime to the whole area (Paper, MC-302446),
-/// for at most [`MAX_SPAWN_ATTEMPTS`] attempts, the first whose surface a player can stand
-/// on with room above; [`fixup_spawn_height`] at `spawn` when none fits.
-pub fn world_spawn_position(
-    world: &dyn BlockWorld,
-    spawn: BlockPos,
-    radius: i32,
-    start: impl FnOnce(i32) -> i32,
-) -> Vec3 {
-    let radius = radius.max(0);
-    let diameter = radius * 2 + 1;
-    let count = diameter.saturating_mul(diameter);
-    let stride = coprime(count);
-    let first = start(count);
-    let attempts = count.min(MAX_SPAWN_ATTEMPTS);
-    for step in 0..attempts {
-        let index =
-            (i64::from(first) + i64::from(stride) * i64::from(step)).rem_euclid(i64::from(count));
-        let index = i32::try_from(index).unwrap_or(0);
-        let x = spawn.x + index % diameter - radius;
-        let z = spawn.z + index / diameter - radius;
-        if let Some(feet) = spawn_candidate(world, x, z) {
-            return feet;
-        }
-    }
-    fixup_spawn_height(world, spawn)
+/// Where a walk over the `respawn_radius` square stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpawnStep {
+    /// The position is decided.
+    Found(Vec3),
+    /// The next column to test is in this chunk, which is not loaded.
+    NeedsChunk(ChunkPos),
 }
 
-/// The chunk [`world_spawn_position`] with the same arguments would read before its answer
-/// is final, when that chunk is not loaded: the walk visits the candidates in order and
-/// stops at the first one whose surface a player can stand on. Vanilla loads (or generates)
-/// each candidate's chunk before testing it (`PlayerSpawnFinder.scheduleCandidate`); a caller
-/// that cannot load synchronously waits for this chunk and asks again. `None` when every
-/// chunk the walk needs is loaded.
-pub fn world_spawn_unloaded_chunk(
-    world: &dyn BlockWorld,
+/// The walk of `PlayerSpawnFinder` over the `(2r + 1)²` columns around a suggested spawn
+/// block: sampled from a random start below the area in a stride coprime to the whole area
+/// (Paper, MC-302446), for at most 1024 attempts, the first whose surface
+/// a player can stand on with room above; [`fixup_spawn_height`] at the suggestion when
+/// none fits. First joins and world-spawn respawns both run it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnSearch {
     spawn: BlockPos,
     radius: i32,
+    ceiling: Option<i32>,
     first: i32,
-) -> Option<ChunkPos> {
-    let radius = radius.max(0);
-    let diameter = radius * 2 + 1;
-    let count = diameter.saturating_mul(diameter);
-    let stride = coprime(count);
-    let attempts = count.min(MAX_SPAWN_ATTEMPTS);
-    for step in 0..attempts {
-        let index =
-            (i64::from(first) + i64::from(stride) * i64::from(step)).rem_euclid(i64::from(count));
-        let index = i32::try_from(index).unwrap_or(0);
-        let x = spawn.x + index % diameter - radius;
-        let z = spawn.z + index / diameter - radius;
-        if !world.is_loaded(BlockPos::new(x, world.min_y(), z)) {
-            return Some(BlockPos::new(x, 0, z).chunk());
-        }
-        if spawn_candidate(world, x, z).is_some() {
-            return None;
-        }
+    next: i32,
+}
+
+impl SpawnSearch {
+    /// A walk of `radius` around `spawn` from the start `start(area)`, a fresh random below
+    /// `area`. `ceiling` is the generator's spawn height in a level with a ceiling, `None`
+    /// elsewhere ([`spawn_candidate`]).
+    pub fn new(
+        spawn: BlockPos,
+        radius: i32,
+        ceiling: Option<i32>,
+        start: impl FnOnce(i32) -> i32,
+    ) -> Self {
+        let radius = radius.max(0);
+        let mut search = Self {
+            spawn,
+            radius,
+            ceiling,
+            first: 0,
+            next: 0,
+        };
+        search.first = start(search.area());
+        search
     }
-    // No candidate: `fixupSpawnHeight` reads the spawn column.
-    (!world.is_loaded(BlockPos::new(spawn.x, world.min_y(), spawn.z))).then(|| spawn.chunk())
+
+    fn diameter(&self) -> i32 {
+        self.radius.saturating_mul(2).saturating_add(1)
+    }
+
+    fn area(&self) -> i32 {
+        self.diameter().saturating_mul(self.diameter())
+    }
+
+    fn attempts(&self) -> i32 {
+        self.area().min(MAX_SPAWN_ATTEMPTS)
+    }
+
+    /// The column of attempt `step`.
+    fn column(&self, step: i32) -> (i32, i32) {
+        let area = self.area();
+        let index = (i64::from(self.first) + i64::from(coprime(area)) * i64::from(step))
+            .rem_euclid(i64::from(area));
+        let index = i32::try_from(index).unwrap_or(0);
+        let diameter = self.diameter();
+        (
+            self.spawn.x + index % diameter - self.radius,
+            self.spawn.z + index / diameter - self.radius,
+        )
+    }
+
+    /// Tests the columns not yet tested, as far as they are loaded. Vanilla loads (or
+    /// generates) each candidate's chunk before testing it
+    /// (`PlayerSpawnFinder.scheduleCandidate`); a caller that cannot load synchronously
+    /// loads the named chunk and calls again. A tested column is not tested again.
+    pub fn advance(&mut self, world: &dyn BlockWorld) -> SpawnStep {
+        // A chunk counts once it is loaded and its stored entities have joined the level:
+        // the fit must see a stored boat or shulker.
+        let loaded = |x: i32, z: i32| {
+            let pos = BlockPos::new(x, world.min_y(), z);
+            world.is_loaded(pos) && !world.entities_pending(pos)
+        };
+        while self.next < self.attempts() {
+            let (x, z) = self.column(self.next);
+            if !loaded(x, z) {
+                return SpawnStep::NeedsChunk(BlockPos::new(x, 0, z).chunk());
+            }
+            if let Some(feet) = spawn_candidate(world, x, z, self.ceiling) {
+                return SpawnStep::Found(feet);
+            }
+            self.next += 1;
+        }
+        // No candidate: the height fix-up reads the spawn column.
+        if !loaded(self.spawn.x, self.spawn.z) {
+            return SpawnStep::NeedsChunk(self.spawn.chunk());
+        }
+        SpawnStep::Found(fixup_spawn_height(world, self.spawn))
+    }
+
+    /// The position in a world whose candidate chunks are loaded, from the column the walk
+    /// has reached: an unloaded column is rejected. After [`SpawnSearch::advance`] found a
+    /// place, this answers it again without testing the earlier columns.
+    pub fn position(&self, world: &dyn BlockWorld) -> Vec3 {
+        (self.next..self.attempts())
+            .find_map(|step| {
+                let (x, z) = self.column(step);
+                spawn_candidate(world, x, z, self.ceiling)
+            })
+            .unwrap_or_else(|| fixup_spawn_height(world, self.spawn))
+    }
 }
 
 /// One candidate column of the spawn search (`getLevelRespawnPos` and
 /// `noCollisionNoLiquid`): the bottom centre above the column's surface when a player fits
-/// there, `None` otherwise.
-pub fn spawn_candidate(world: &dyn BlockWorld, x: i32, z: i32) -> Option<Vec3> {
-    let y = surface(world, x, z)?;
-    let feet = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
-    no_collision(world, &player_box(feet), &CollisionContext::empty()).then_some(feet)
+/// there, `None` otherwise. `ceiling` is the generator's spawn height in a level with a
+/// ceiling, where the surface is looked for from there down and never on the roof.
+pub fn spawn_candidate(
+    world: &dyn BlockWorld,
+    x: i32,
+    z: i32,
+    ceiling: Option<i32>,
+) -> Option<Vec3> {
+    let y = surface(world, x, z, ceiling)?;
+    let feet = bottom_centre(x, y, z);
+    fits(world, feet).then_some(feet)
 }
 
-/// `getOverworldRespawnPos`: from the top of the column down, the first block whose
-/// collision shape covers its top face gives the feet above it; a fluid on the way, an empty
-/// column or an unloaded one gives none.
-fn surface(world: &dyn BlockWorld, x: i32, z: i32) -> Option<i32> {
+/// `getLevelRespawnPos`: the feet height above a column's surface. The scan starts one
+/// above the highest motion-blocking block (in a level with a ceiling, above `ceiling`) and
+/// goes down to the first block whose collision shape covers its top face. A fluid on the
+/// way, liquid covering the column, a column without a motion-blocking block or an unloaded
+/// one give none.
+fn surface(world: &dyn BlockWorld, x: i32, z: i32, ceiling: Option<i32>) -> Option<i32> {
     let min = world.min_y();
-    let top = min + world.height() - 1;
     if !world.is_loaded(BlockPos::new(x, min, z)) {
         return None;
     }
-    for y in (min..=top).rev() {
+    // The heights of the three heightmaps the official test reads, `min - 1` when none.
+    let [world_surface, ocean_floor, motion] = world
+        .column_tops(x, z)
+        .unwrap_or_else(|| column_tops_of_blocks(world, x, z));
+    let top = ceiling.unwrap_or(motion);
+    if top < min || (world_surface <= top && world_surface > ocean_floor) {
+        return None;
+    }
+    for y in (min..=top + 1).rev() {
         let state = world.state(BlockPos::new(x, y, z));
-        if state::is_air(state) {
-            continue;
-        }
         if !state::fluid_empty(state) {
             return None;
         }
@@ -1009,13 +1104,32 @@ fn surface(world: &dyn BlockWorld, x: i32, z: i32) -> Option<i32> {
     None
 }
 
-/// `Block.isFaceFull(collisionShape, UP)`: one box covers the whole top face.
+/// [`BlockWorld::column_tops`] read from the blocks, for a world without current heightmaps.
+pub fn column_tops_of_blocks(world: &dyn BlockWorld, x: i32, z: i32) -> [i32; 3] {
+    let min = world.min_y();
+    let (mut world_surface, mut ocean_floor, mut motion) = (min - 1, min - 1, min - 1);
+    for y in (min..min + world.height()).rev() {
+        let state = world.state(BlockPos::new(x, y, z));
+        if state::is_air(state) {
+            continue;
+        }
+        if world_surface < min {
+            world_surface = y;
+        }
+        if motion < min && HeightmapKind::MotionBlocking.matches(state) {
+            motion = y;
+        }
+        if HeightmapKind::OceanFloor.matches(state) {
+            ocean_floor = y;
+            break;
+        }
+    }
+    [world_surface, ocean_floor, motion]
+}
+
+/// `Block.isFaceFull(collisionShape, UP)`.
 fn full_top(state: u16) -> bool {
-    plank_data::physics::state(state).is_some_and(|p| {
-        p.collision_shape()
-            .iter()
-            .any(|b| b[0] <= 0.0 && b[2] <= 0.0 && b[3] >= 1.0 && b[5] >= 1.0 && b[4] >= 1.0)
-    })
+    plank_data::physics::state(state).is_some_and(|p| is_face_full(p.collision_shape(), Face::Up))
 }
 
 #[cfg(test)]

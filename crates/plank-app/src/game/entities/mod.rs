@@ -264,6 +264,13 @@ impl ItemStore {
         self.record_arrivals.extend(records);
     }
 
+    /// Whether records of chunk `pos` still wait for the entity store.
+    pub fn has_arrivals(&self, pos: ChunkPos) -> bool {
+        self.record_arrivals
+            .iter()
+            .any(|record| chunk_of(record) == pos)
+    }
+
     /// The records waiting for the entity store, taken out as the next entity phase does.
     #[cfg(test)]
     pub fn take_arrivals(&mut self) -> Vec<Entity> {

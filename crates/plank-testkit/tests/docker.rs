@@ -39,6 +39,7 @@ mod differential_ender_eye;
 mod differential_entities;
 mod differential_exploration_maps;
 mod differential_fire;
+mod differential_first_join;
 mod differential_fluids;
 mod differential_growth;
 mod differential_hand_use;
