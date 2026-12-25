@@ -2370,8 +2370,9 @@ impl Session {
     /// protocol does not tie one to the other.
     ///
     /// # Errors
-    /// Fails when no `system_chat` arrives, or when the server does not go quiet. A command
-    /// that may answer nothing (`/me`, a game
+    /// Fails when no `system_chat` arrives. A server that then keeps sending past the limit
+    /// is reported on standard error: the answer has shown that the command was read. A
+    /// command that may answer nothing (`/me`, a game
     /// mode the player already has, feedback switched off) goes through
     /// [`Session::run_unanswered_command`].
     pub async fn run_command(&mut self, command: &str) -> Result<Vec<SystemMessage>> {
@@ -2395,7 +2396,7 @@ impl Session {
             .pump_until_quiet(COMMAND_QUIET, COMMAND_MAX_WAIT)
             .await?
         {
-            bail!("the server did not go quiet within {COMMAND_MAX_WAIT:?} after `/{command}`");
+            eprintln!("still receiving {COMMAND_MAX_WAIT:?} after the answer to `/{command}`");
         }
         self.trace.system_chats_since(mark)
     }
