@@ -517,7 +517,9 @@ fn collect(
         if !accepted {
             continue;
         }
-        let block_entity = world.block_entity(pos).map(|entity| entity.nbt.clone());
+        let block_entity = world
+            .block_entity(pos)
+            .map(|entity| entity.saved_nbt().into_owned());
         let block = CopyBlock {
             pos,
             state,
