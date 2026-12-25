@@ -751,11 +751,8 @@ async fn area_script(server: &TickServer) -> Result<Outcome> {
     }
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     s.commands(&commands).await?;
-    let marks = s.begin();
-    s.command("tick step 20").await?;
-    s.wait(Duration::from_secs(2)).await?;
     let from = s.records().len();
-    s.end("(raw) area: tick step 20 at random_tick_speed 4096", &marks)
+    s.run_ticks("(raw) area: tick step 20 at random_tick_speed 4096", 20)
         .await?;
     let random: Vec<String> = AREA_PROBES
         .iter()

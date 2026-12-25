@@ -45,6 +45,9 @@ use plank_testkit::tick_cases::{Kind, TickServer, TickSetup};
 /// The swimming bit of the shared flags.
 const FLAG_SWIMMING: u8 = 0x10;
 
+/// The swimming pose in the synced data.
+const POSE_SWIMMING: i32 = 3;
+
 /// Feet height of a player standing on the flat world's grass.
 const FLOOR: f64 = -60.0;
 
@@ -211,6 +214,29 @@ async fn settle(session: &mut Session) -> Result<()> {
     Ok(())
 }
 
+/// Reads until `own`'s synced pose since `mark` is the swimming one.
+async fn wait_for_swim(session: &mut Session, mark: usize, own: i32) -> Result<()> {
+    let limit = Duration::from_secs(5);
+    let swimming = session
+        .pump_until(limit, &mut |trace| {
+            trace
+                .play_since(mark, cb::SET_ENTITY_DATA)
+                .filter_map(|p| decode_exact::<SetEntityData>(&p.body).ok())
+                .filter(|data| data.entity_id.0 == own)
+                .flat_map(|data| data.items)
+                .any(|item| {
+                    item.index == player_data::POSE
+                        && matches!(item.value, EntityDataValue::Pose(POSE_SWIMMING))
+                })
+        })
+        .await?;
+    anyhow::ensure!(
+        swimming,
+        "RUN ERROR: no swimming pose within {limit:?} of the sprint"
+    );
+    Ok(())
+}
+
 /// Renders a lane's corrections since `mark` and the poses and swimming flags of `own` since
 /// `data_mark` (before the lane's teleport: a crawl starts as soon as the player lands).
 fn lane_rows(
@@ -317,6 +343,10 @@ async fn script(server: &TickServer) -> Result<Vec<(String, String)>> {
                     data: VarInt(0),
                 })
                 .await?;
+            // Rising before the server saw the sprint under water meets the blocks standing.
+            wait_for_swim(&mut session, mark, own)
+                .await
+                .with_context(|| format!("{} on {:?}", lane.label, server.kind()))?;
         }
         for (pos, flags) in lane_moves(lane) {
             session
