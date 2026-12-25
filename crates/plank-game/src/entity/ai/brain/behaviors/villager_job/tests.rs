@@ -1803,7 +1803,7 @@ fn villager_at_composter(keys: &str) -> (Harness, crate::entity::ai::brain::Brai
     (h, *brain, job)
 }
 
-/// Which work behaviour the brain carries, for the test output.
+/// Which work behaviour the brain carries.
 fn work_behaviour(brain: &crate::entity::ai::brain::Brain) -> &'static str {
     let text = format!("{brain:?}");
     match (
@@ -1835,15 +1835,14 @@ fn uses(h: &mut Harness) -> Option<i32> {
     })
 }
 
-/// Works the farmer for half a work day: the work sound and the restock must come.
+/// Works the farmer for a part of the work day: the work sound and the restock must come. The
+/// last restock is recent, so no new day resets the offer before the work does.
 fn assert_works_and_restocks(
     label: &str,
     h: &mut Harness,
     brain: &mut crate::entity::ai::brain::Brain,
 ) {
-    let behaviour = work_behaviour(brain);
-    let profession = data::profession_metadata(profession_of(h, h.id)).held_job_site;
-    println!("{label}: brain carries {behaviour}, job site kind {profession:?}");
+    assert_eq!(work_behaviour(brain), "WorkAtComposter", "{label}");
     assert_eq!(uses(h), Some(4), "{label}: the offer starts sold out");
     let sound = work_sound(data::profession_id("farmer").unwrap()).unwrap();
     for _ in 0..600 {
@@ -1852,17 +1851,24 @@ fn assert_works_and_restocks(
             break;
         }
     }
-    let sounded = entity_sounds(h).contains(&sound);
-    let uses = uses(h);
-    println!("{label}: work sound {sounded}, uses {uses:?}");
-    assert!(
-        sounded && uses == Some(0),
-        "{label} ({behaviour}): work sound {sounded}, uses {uses:?}"
+    assert!(entity_sounds(h).contains(&sound), "{label}: no work sound");
+    let id = h.id;
+    let (demand, restocks) = with_villager(h, id, |state| {
+        let demand = state
+            .offers
+            .as_ref()
+            .and_then(|offers| offers.offers().next().map(|offer| offer.demand));
+        (demand, state.restocks_today)
+    });
+    assert_eq!(
+        (uses(h), demand, restocks),
+        (Some(0), Some(4), 1),
+        "{label}: uses, demand, restocks today"
     );
 }
 
 const FARMER_DATA: &str = "VillagerData:{type:\"minecraft:plains\",\
-    profession:\"minecraft:farmer\",level:1},VillagerDataFinalized:1b";
+    profession:\"minecraft:farmer\",level:1},VillagerDataFinalized:1b,LastRestock:99000L";
 
 #[test]
 fn a_farmer_with_the_profession_in_its_data_restocks_at_its_composter() {
@@ -1894,6 +1900,7 @@ fn a_villager_that_takes_a_composter_restocks_at_it() {
     with_villager(&mut h, id, |state| {
         state.offers = crate::village::offers::MerchantOffers::from_nbt(&offers);
         state.xp = 1;
+        state.last_restock = 99_000;
     });
     assert_works_and_restocks("employed", &mut h, &mut brain);
 }
