@@ -364,35 +364,46 @@ impl<'r> Parser<'r> {
             vague: Vec::new(),
             tag: None,
             nbt: None,
-            suggestions: Suggest::Nothing,
+            // What stands before anything is read.
+            suggestions: if for_testing {
+                Suggest::BlockIdOrTag
+            } else {
+                Suggest::BlockId
+            },
         }
     }
 
+    /// Whether the next unit of the input is `unit`.
+    fn next_is(&self, unit: u16) -> bool {
+        self.reader.can_read() && self.reader.peek() == unit
+    }
+
     fn parse(&mut self) -> Result<(), CommandSyntaxError> {
-        self.suggestions = if self.for_testing {
-            Suggest::BlockIdOrTag
-        } else {
-            Suggest::BlockId
-        };
-        if self.reader.can_read() && self.reader.peek() == TAG {
+        // Each assignment stays between its reads: an error leaves the last one standing.
+        let tagged = self.next_is(TAG);
+        self.suggestions = if tagged {
             self.read_tag()?;
-            self.suggestions = Suggest::OpenVaguePropertiesOrNbt;
-            if self.reader.can_read() && self.reader.peek() == START_PROPERTIES {
-                self.read_vague_properties()?;
-                self.suggestions = Suggest::OpenNbt;
-            }
+            Suggest::OpenVaguePropertiesOrNbt
         } else {
             self.read_block()?;
-            self.suggestions = Suggest::OpenPropertiesOrNbt;
-            if self.reader.can_read() && self.reader.peek() == START_PROPERTIES {
-                self.read_properties()?;
-                self.suggestions = Suggest::OpenNbt;
-            }
+            Suggest::OpenPropertiesOrNbt
+        };
+        self.read_property_list(tagged)?;
+        self.read_nbt()
+    }
+
+    /// The `[...]` behind a name, if written: kept as text for a tag, checked against the
+    /// block's properties otherwise.
+    fn read_property_list(&mut self, tagged: bool) -> Result<(), CommandSyntaxError> {
+        if !self.next_is(START_PROPERTIES) {
+            return Ok(());
         }
-        if self.allow_nbt && self.reader.can_read() && self.reader.peek() == START_NBT {
-            self.suggestions = Suggest::Nothing;
-            self.read_nbt()?;
+        if tagged {
+            self.read_vague_properties()?;
+        } else {
+            self.read_properties()?;
         }
+        self.suggestions = Suggest::OpenNbt;
         Ok(())
     }
 
@@ -462,20 +473,12 @@ impl<'r> Parser<'r> {
             };
             if self.properties.contains(&index) {
                 self.reader.set_cursor(key_start);
-                return Err(command_error(
-                    "argument.block.property.duplicate",
-                    vec![text_arg(key), text_arg(self.id.clone())],
-                )
-                .with_context(self.reader));
+                return Err(self.property_error("argument.block.property.duplicate", key));
             }
             self.reader.skip_whitespace();
             self.suggestions = Suggest::Equals;
-            if !self.reader.can_read() || self.reader.peek() != EQUALS {
-                return Err(command_error(
-                    "argument.block.property.novalue",
-                    vec![text_arg(key), text_arg(self.id.clone())],
-                )
-                .with_context(self.reader));
+            if !self.next_is(EQUALS) {
+                return Err(self.property_error("argument.block.property.novalue", key));
             }
             self.reader.skip();
             self.reader.skip_whitespace();
@@ -499,82 +502,101 @@ impl<'r> Parser<'r> {
             self.properties.push(index);
             self.suggestions = Suggest::NextPropertyOrEnd;
             self.reader.skip_whitespace();
-            if self.reader.can_read() {
-                if self.reader.peek() != SEPARATOR {
-                    if self.reader.peek() != END_PROPERTIES {
-                        return Err(unclosed(self.reader));
-                    }
-                    break;
-                }
-                self.reader.skip();
-                self.suggestions = Suggest::PropertyName;
+            if !self.read_separator(Suggest::PropertyName)? {
+                break;
             }
         }
+        self.close_properties(None)
+    }
+
+    /// An error about the property `name` of the block or tag being read.
+    fn property_error(&self, key: &'static str, name: String) -> CommandSyntaxError {
+        command_error(key, vec![text_arg(name), text_arg(self.id.clone())])
+            .with_context(self.reader)
+    }
+
+    /// After a property: consumes a separator and suggests `next`. False when no further
+    /// property can follow (the closing bracket or the end of the input).
+    fn read_separator(&mut self, next: Suggest) -> Result<bool, CommandSyntaxError> {
+        if self.next_is(SEPARATOR) {
+            self.reader.skip();
+            self.suggestions = next;
+            return Ok(true);
+        }
+        if self.reader.can_read() && self.reader.peek() != END_PROPERTIES {
+            return Err(unclosed(self.reader));
+        }
+        Ok(false)
+    }
+
+    /// Consumes the closing bracket of a property list; without one the error points at
+    /// `rewind` when given, else at the end of the input.
+    fn close_properties(&mut self, rewind: Option<usize>) -> Result<(), CommandSyntaxError> {
         if self.reader.can_read() {
             self.reader.skip();
-            Ok(())
-        } else {
-            Err(unclosed(self.reader))
+            return Ok(());
         }
+        if let Some(cursor) = rewind {
+            self.reader.set_cursor(cursor);
+        }
+        Err(unclosed(self.reader))
     }
 
     fn read_vague_properties(&mut self) -> Result<(), CommandSyntaxError> {
         self.reader.skip();
         self.suggestions = Suggest::VaguePropertyNameOrEnd;
-        let mut value_start = None;
         self.reader.skip_whitespace();
+        // Where the last value starts, while the input ends right behind it.
+        let mut dangling_value = None;
         while self.reader.can_read() && self.reader.peek() != END_PROPERTIES {
-            self.reader.skip_whitespace();
-            let key_start = self.reader.cursor();
-            let key = self.reader.read_string()?;
-            if self.vague.iter().any(|(k, _)| *k == key) {
-                self.reader.set_cursor(key_start);
-                return Err(command_error(
-                    "argument.block.property.duplicate",
-                    vec![text_arg(key), text_arg(self.id.clone())],
-                )
-                .with_context(self.reader));
-            }
-            self.reader.skip_whitespace();
-            if !self.reader.can_read() || self.reader.peek() != EQUALS {
-                self.reader.set_cursor(key_start);
-                return Err(command_error(
-                    "argument.block.property.novalue",
-                    vec![text_arg(key), text_arg(self.id.clone())],
-                )
-                .with_context(self.reader));
-            }
-            self.reader.skip();
-            self.reader.skip_whitespace();
-            self.suggestions = Suggest::VaguePropertyValues(key.clone());
-            value_start = Some(self.reader.cursor());
-            let value = self.reader.read_string()?;
-            self.vague.push((key, value));
-            self.reader.skip_whitespace();
-            if self.reader.can_read() {
-                value_start = None;
-                if self.reader.peek() != SEPARATOR {
-                    if self.reader.peek() != END_PROPERTIES {
-                        return Err(unclosed(self.reader));
-                    }
-                    break;
-                }
-                self.reader.skip();
-                self.suggestions = Suggest::VaguePropertyName;
+            self.read_vague_property(&mut dangling_value)?;
+            if !self.read_separator(Suggest::VaguePropertyName)? {
+                break;
             }
         }
-        if self.reader.can_read() {
-            self.reader.skip();
-            Ok(())
-        } else {
-            if let Some(start) = value_start {
-                self.reader.set_cursor(start);
-            }
-            Err(unclosed(self.reader))
-        }
+        self.close_properties(dangling_value)
     }
 
+    /// One `name=value` of a tag's property list, kept as text. A repeated or valueless
+    /// name fails at the name, before anything behind it is read.
+    fn read_vague_property(
+        &mut self,
+        dangling_value: &mut Option<usize>,
+    ) -> Result<(), CommandSyntaxError> {
+        self.reader.skip_whitespace();
+        let name_start = self.reader.cursor();
+        let name = self.reader.read_string()?;
+        if self.vague.iter().any(|(seen, _)| *seen == name) {
+            self.reader.set_cursor(name_start);
+            return Err(self.property_error("argument.block.property.duplicate", name));
+        }
+        self.reader.skip_whitespace();
+        if !self.next_is(EQUALS) {
+            self.reader.set_cursor(name_start);
+            return Err(self.property_error("argument.block.property.novalue", name));
+        }
+        self.reader.skip();
+        self.reader.skip_whitespace();
+        self.suggestions = Suggest::VaguePropertyValues(name.clone());
+        let value_start = self.reader.cursor();
+        let value = self.reader.read_string()?;
+        self.vague.push((name, value));
+        self.reader.skip_whitespace();
+        *dangling_value = if self.reader.can_read() {
+            None
+        } else {
+            Some(value_start)
+        };
+        Ok(())
+    }
+
+    /// The block entity data closing the input, where data is allowed and written.
     fn read_nbt(&mut self) -> Result<(), CommandSyntaxError> {
+        if !self.allow_nbt || !self.next_is(START_NBT) {
+            return Ok(());
+        }
+        // Nothing is suggested inside the data.
+        self.suggestions = Suggest::Nothing;
         match plank_nbt::snbt::parse_compound_prefix(self.reader.units(), self.reader.cursor()) {
             Ok((compound, end)) => {
                 self.reader.set_cursor(end);
@@ -1265,5 +1287,57 @@ mod tests {
             update_from_neighbour_shapes(&mut world, stairs.state, pos),
             stairs.state
         );
+    }
+
+    /// The parser leaves the suggestions of the last point it reached, also after an error.
+    #[test]
+    fn suggestions_stay_where_the_parser_stopped() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let state = |text: &str| {
+            texts(
+                &BlockStateArgument::suggest(&SuggestionsBuilder::new(text, 0)),
+                text,
+            )
+        };
+        let predicate = |text: &str| {
+            texts(
+                &BlockPredicateArgument::suggest(&SuggestionsBuilder::new(text, 0)),
+                text,
+            )
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(predicate("#minecraft:logs"), ["#minecraft:logs["]);
+        assert_eq!(
+            predicate("#minecraft:signs"),
+            ["#minecraft:signs[", "#minecraft:signs{"]
+        );
+        assert_eq!(predicate("#logs[axis=y]"), none);
+        assert_eq!(state("oak_stairs[facing=east]"), none);
+        assert_eq!(state("chest{"), none);
+        assert_eq!(state("chest[facing=north]{a:"), none);
+        assert!(predicate("#minecraft:nope").is_empty());
+        assert!(predicate("#logs[axis=y,").is_empty());
+        assert_eq!(state("oak_stairs[facing=up").len(), 4);
+    }
+
+    #[test]
+    fn vague_property_errors_restore_the_cursor_they_should() {
+        let check = |text: &str, key: &str, cursor: usize| {
+            let (k, _, c) = failure(&BlockPredicateArgument, text);
+            assert_eq!((k.as_str(), c), (key, Some(cursor)), "{text}");
+        };
+        check(
+            "#logs[axis=y,axis=z]",
+            "argument.block.property.duplicate",
+            13,
+        );
+        check("#logs[axis=y,axis", "argument.block.property.duplicate", 13);
+        check("#logs[axis ;", "argument.block.property.novalue", 6);
+        // A separator or a space after the value drops the value's restore point.
+        check("#logs[axis=y,", "argument.block.property.unclosed", 13);
+        check("#logs[axis=y ;", "argument.block.property.unclosed", 13);
+        // The restore point is the last value read.
+        check("#logs[a=1,axis=y", "argument.block.property.unclosed", 15);
+        check("#logs[", "argument.block.property.unclosed", 6);
     }
 }

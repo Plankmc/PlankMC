@@ -1106,3 +1106,19 @@ fn inline_food_sound_follows_the_registry_rule() {
         );
     }
 }
+
+#[test]
+fn a_consumable_without_use_time_is_left_to_the_caller() {
+    let mut apple = stack("apple", 1);
+    let timed = consumable(&apple).unwrap().as_ref().clone();
+    apple.set(
+        ComponentType::CONSUMABLE,
+        ComponentValue::Consumable(std::sync::Arc::new(Consumable {
+            consume_seconds: 0.0,
+            ..timed
+        })),
+    );
+    let mut eating = Eating::new(hungry(), apple);
+    assert_eq!(eating.start(), ConsumeStart::Instant);
+    assert!(!eating.state.use_state.is_using());
+}

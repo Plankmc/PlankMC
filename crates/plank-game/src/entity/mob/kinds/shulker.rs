@@ -853,21 +853,27 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 
 /// `updatePeekAmount()`: whether the eased peek moved.
 fn update_peek_amount(cx: &mut MobCtx<'_>) -> bool {
-    let Some(data) = data_mut(&mut cx.mob_mut().species) else {
+    let Some(shell) = data_mut(&mut cx.mob_mut().species) else {
         return false;
     };
-    data.current_peek_old = data.current_peek;
-    let target = f32::from(data.peek) * 0.01;
+    // The previous value is kept even when the shell rests.
+    shell.current_peek_old = shell.current_peek;
+    let goal = f32::from(shell.peek) * 0.01;
     #[allow(clippy::float_cmp, reason = "vanilla's exact compare")]
-    if data.current_peek == target {
-        return false;
+    let resting = shell.current_peek == goal;
+    if !resting {
+        shell.current_peek = peek_after_one_tick(shell.current_peek, goal);
     }
-    data.current_peek = if data.current_peek > target {
-        (data.current_peek - PEEK_PER_TICK).clamp(target, 1.0)
+    !resting
+}
+
+/// The shell opening one tick after `peek` on its way to `goal`, without overshooting it.
+fn peek_after_one_tick(peek: f32, goal: f32) -> f32 {
+    if peek > goal {
+        (peek - PEEK_PER_TICK).clamp(goal, 1.0)
     } else {
-        (data.current_peek + PEEK_PER_TICK).clamp(0.0, target)
-    };
-    true
+        (peek + PEEK_PER_TICK).clamp(0.0, goal)
+    }
 }
 
 /// `onPeekAmountChange()`: the box on the floor follows the physical peek, and the shell's

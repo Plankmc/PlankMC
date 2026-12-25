@@ -860,74 +860,79 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     }
 }
 
+/// Steps a running tick counter; once it passes `last` it returns to zero, which is reported.
+fn count_past(counter: &mut i32, last: i32) -> bool {
+    *counter += 1;
+    let over = *counter > last;
+    if over {
+        *counter = 0;
+    }
+    over
+}
+
+/// Moves an animation amount one step towards fully shown, capped at one.
+fn ease_in(amount: &mut f32, rate: f32) {
+    *amount += (1.0 - *amount) * rate + 0.05;
+    *amount = amount.min(1.0);
+}
+
+/// Moves an animation amount one step towards hidden, floored at zero.
+fn ease_out(amount: &mut f32, rate: f32) {
+    *amount += (0.0 - *amount) * rate - 0.05;
+    *amount = amount.max(0.0);
+}
+
 /// `AbstractHorse.tick` after the living tick: the mouth, standing, tail and sprint counters,
 /// then the eating, standing and mouth animations.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    if horse_of(cx.mob()).is_none() {
+    let Some(horse) = horse_of_mut(cx.mob_mut()) else {
         return;
+    };
+    let mouth_shut = horse.mouth_counter > 0 && count_past(&mut horse.mouth_counter, 30);
+    if mouth_shut {
+        horse.open_mouth = false;
     }
-    let mut changed = false;
-    if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        if horse.mouth_counter > 0 {
-            horse.mouth_counter += 1;
-            if horse.mouth_counter > 30 {
-                horse.mouth_counter = 0;
-                horse.open_mouth = false;
-                changed = true;
-            }
-        }
-        if horse.stand_counter > 0 {
-            horse.stand_counter -= 1;
-            if horse.stand_counter == 0 {
-                changed = true;
-            }
-        }
-        if horse.tail_counter > 0 {
-            horse.tail_counter += 1;
-            if horse.tail_counter > 8 {
-                horse.tail_counter = 0;
-            }
-        }
-        // `sprintCounter` was removed in 26.4; 26.3 counts it up to 300 and resets.
-        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
-            && horse.sprint_counter > 0
-        {
-            horse.sprint_counter += 1;
-            if horse.sprint_counter > 300 {
-                horse.sprint_counter = 0;
-            }
-        }
-        horse.eat_anim_o = horse.eat_anim;
-        if horse.eating {
-            horse.eat_anim += (1.0 - horse.eat_anim) * 0.4 + 0.05;
-            horse.eat_anim = horse.eat_anim.min(1.0);
-        } else {
-            horse.eat_anim += (0.0 - horse.eat_anim) * 0.4 - 0.05;
-            horse.eat_anim = horse.eat_anim.max(0.0);
-        }
-        horse.stand_anim_o = horse.stand_anim;
-        if horse.is_standing() {
-            horse.eat_anim = 0.0;
-            horse.eat_anim_o = 0.0;
-            horse.stand_anim += (1.0 - horse.stand_anim) * 0.4 + 0.05;
-            horse.stand_anim = horse.stand_anim.min(1.0);
-        } else {
-            horse.stand_anim += (0.8 * horse.stand_anim * horse.stand_anim * horse.stand_anim
-                - horse.stand_anim)
-                * 0.6
+    let rear_over = horse.stand_counter == 1;
+    if horse.stand_counter > 0 {
+        horse.stand_counter -= 1;
+    }
+    if horse.tail_counter > 0 {
+        count_past(&mut horse.tail_counter, 8);
+    }
+    // `sprintCounter` was removed in 26.4; 26.3 counts it up to 300 and resets.
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+        && horse.sprint_counter > 0
+    {
+        count_past(&mut horse.sprint_counter, 300);
+    }
+
+    horse.eat_anim_o = horse.eat_anim;
+    if horse.eating {
+        ease_in(&mut horse.eat_anim, 0.4);
+    } else {
+        ease_out(&mut horse.eat_anim, 0.4);
+    }
+    horse.stand_anim_o = horse.stand_anim;
+    if horse.is_standing() {
+        // A rearing horse shows no grazing at all.
+        horse.eat_anim = 0.0;
+        horse.eat_anim_o = 0.0;
+        ease_in(&mut horse.stand_anim, 0.4);
+    } else {
+        // Coming down follows a cubic curve; the product order is part of the float result.
+        horse.stand_anim +=
+            (0.8 * horse.stand_anim * horse.stand_anim * horse.stand_anim - horse.stand_anim) * 0.6
                 - 0.05;
-            horse.stand_anim = horse.stand_anim.max(0.0);
-        }
-        horse.mouth_anim_o = horse.mouth_anim;
-        if horse.open_mouth {
-            horse.mouth_anim += (1.0 - horse.mouth_anim) * 0.7 + 0.05;
-            horse.mouth_anim = horse.mouth_anim.min(1.0);
-        } else {
-            horse.mouth_anim += (0.0 - horse.mouth_anim) * 0.7 - 0.05;
-            horse.mouth_anim = horse.mouth_anim.max(0.0);
-        }
+        horse.stand_anim = horse.stand_anim.max(0.0);
     }
-    if changed {
+    horse.mouth_anim_o = horse.mouth_anim;
+    if horse.open_mouth {
+        ease_in(&mut horse.mouth_anim, 0.7);
+    } else {
+        ease_out(&mut horse.mouth_anim, 0.7);
+    }
+
+    if mouth_shut || rear_over {
         refresh(cx);
     }
 }

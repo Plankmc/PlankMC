@@ -315,18 +315,17 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 
 /// `IronGolem.aiStep`: the animation counters, then the persistent anger update on the server.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let Some(mut golem) = data(cx) else {
+    let Some(golem) = golem_mut(cx) else {
         return;
     };
-    if golem.attack_animation_tick > 0 {
-        golem.attack_animation_tick -= 1;
-    }
-    if golem.offer_flower_tick > 0 {
-        golem.offer_flower_tick -= 1;
-    }
-    if let Some(stored) = golem_mut(cx) {
-        stored.attack_animation_tick = golem.attack_animation_tick;
-        stored.offer_flower_tick = golem.offer_flower_tick;
+    // Both animations run down before the anger update of the same tick.
+    for ticks_left in [
+        &mut golem.attack_animation_tick,
+        &mut golem.offer_flower_tick,
+    ] {
+        if *ticks_left > 0 {
+            *ticks_left -= 1;
+        }
     }
     anger::update_persistent_anger(cx, true);
 }
@@ -419,12 +418,11 @@ pub fn check_spawn_obstruction(world: &dyn BlockWorld, golem: &Entity) -> bool {
     if !crate::blocks::support::is_face_full(&shape, plank_data::shapes::Face::Up) {
         return false;
     }
-    for dy in 1..3 {
-        if !super::zombie::valid_empty(world, BlockPos::new(pos.x, pos.y + dy, pos.z)) {
-            return false;
-        }
-    }
-    super::zombie::valid_empty(world, pos)
+    // The two cells over the feet are asked first, bottom up, and the feet cell last.
+    let free =
+        |rise: i32| super::zombie::valid_empty(world, BlockPos::new(pos.x, pos.y + rise, pos.z));
+    (1..3).all(free)
+        && free(0)
         && crate::entity::mob::placement::is_unobstructed(world, &golem.base.bounding_box())
 }
 
@@ -686,30 +684,32 @@ impl MoveTowardsTargetGoal {
 
     /// `canUse`: a target within `within`, and a random position towards it.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        // The target is remembered even when the rest refuses.
         self.target = cx.mob.target();
-        let Some(target) = self.target else {
+        let Some(quarry) = self.target.and_then(|held| cx.mob.living(held)) else {
             return false;
         };
-        let Some(facts) = cx.mob.living(target) else {
-            return false;
-        };
-        let distance = facts.pos.distance_squared(cx.mob.base().pos);
-        if distance > f64::from(self.within) * f64::from(self.within) {
+        if quarry.pos.distance_squared(cx.mob.base().pos) > self.reach_sqr() {
             return false;
         }
-        let towards = facts.pos;
-        let Some(pos) = random_pos::default_pos_towards(
+        // Drawn only for a target in range; a failed search leaves the old destination.
+        let step = random_pos::default_pos_towards(
             cx.mob,
             &*cx.nav,
             16,
             7,
-            towards,
+            quarry.pos,
             std::f64::consts::FRAC_PI_2,
-        ) else {
-            return false;
-        };
-        self.wanted = pos;
-        true
+        );
+        if let Some(destination) = step {
+            self.wanted = destination;
+        }
+        step.is_some()
+    }
+
+    /// `within`, squared in double width for the distance tests.
+    fn reach_sqr(&self) -> f64 {
+        f64::from(self.within) * f64::from(self.within)
     }
 
     /// `canContinueToUse`: the navigation runs, the target lives and is still near.
@@ -723,9 +723,7 @@ impl MoveTowardsTargetGoal {
         let Some(facts) = cx.mob.living(target) else {
             return false;
         };
-        facts.alive
-            && facts.pos.distance_squared(cx.mob.base().pos)
-                < f64::from(self.within) * f64::from(self.within)
+        facts.alive && facts.pos.distance_squared(cx.mob.base().pos) < self.reach_sqr()
     }
 
     /// `start`: navigate to the wanted position.
@@ -786,21 +784,26 @@ impl Stroll {
         cx: &mut AiCx<'_, '_>,
         position: impl FnOnce(&mut AiCx<'_, '_>) -> Option<Vec3>,
     ) -> bool {
-        if !self.force_trigger {
-            if self.check_no_action_time && cx.mob.mob().mob.body.no_action_time >= 100 {
-                return false;
-            }
-            let bound = reduced_tick_delay(self.interval);
-            if cx.mob.e().next_int(bound) != 0 {
-                return false;
-            }
+        // A forced stroll skips the dice; the destination is only looked up afterwards.
+        if !(self.force_trigger || self.rolls_a_stroll(cx)) {
+            return false;
         }
-        let Some(pos) = position(cx) else {
+        let Some(destination) = position(cx) else {
             return false;
         };
-        self.wanted = pos;
         self.force_trigger = false;
+        self.wanted = destination;
         true
+    }
+
+    /// Whether an unforced stroll starts this time: a long-idle golem is refused before any
+    /// draw, otherwise one draw in the interval wins.
+    fn rolls_a_stroll(&self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.check_no_action_time && cx.mob.mob().mob.body.no_action_time >= 100 {
+            return false;
+        }
+        let one_in = reduced_tick_delay(self.interval);
+        cx.mob.e().next_int(one_in) == 0
     }
 
     /// `RandomStrollGoal.start`.

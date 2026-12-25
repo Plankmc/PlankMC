@@ -170,24 +170,28 @@ fn ageable_mut(world: &mut dyn BlockWorld, id: i32) -> Option<&mut super::state:
 /// remembers the gain in `forcedAge` and starts the 40-tick particle timer; reaching 0 sets
 /// the age to the forced age.
 pub fn age_up(cx: &mut MobCtx<'_>, grow_seconds: i32, forced_growth: bool) {
-    let starting_age = age(cx.mob());
-    // The ceiling comes first: growth never carries a baby past adulthood, and only
-    // the growth that fits under it is what a forced age-up remembers.
-    let capped_age = (starting_age + grow_seconds * 20).min(0);
-    let fitting_growth = capped_age - starting_age;
-    set_age(cx.world, cx.id, capped_age);
-    // Only a forced growth-up is remembered, and only a stopped timer restarts.
-    if forced_growth && let Some(ageable) = ageable_mut(cx.world, cx.id) {
-        ageable.forced_age += fitting_growth;
-        if ageable.forced_age_timer == 0 {
-            ageable.forced_age_timer = FORCED_AGE_PARTICLE_TICKS;
-        }
+    let before = age(cx.mob());
+    // Capped at adulthood first, so only the growth that fits can be remembered.
+    let grown = (before + grow_seconds * 20).min(0);
+    set_age(cx.world, cx.id, grown);
+    if forced_growth {
+        remember_forced_growth(cx, grown - before);
     }
-    // Reaching adulthood hands the age over to the remembered forced age, read now
-    // that the accumulation above has landed.
+    // Last, so the hand-over at adulthood sees the growth just remembered.
     if age(cx.mob()) == 0 {
-        let remembered_age = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
-        set_age(cx.world, cx.id, remembered_age);
+        let carried = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
+        set_age(cx.world, cx.id, carried);
+    }
+}
+
+/// Adds `ticks` to the forced age and, if no particle timer is running, starts one.
+fn remember_forced_growth(cx: &mut MobCtx<'_>, ticks: i32) {
+    let Some(ageable) = ageable_mut(cx.world, cx.id) else {
+        return;
+    };
+    ageable.forced_age += ticks;
+    if ageable.forced_age_timer == 0 {
+        ageable.forced_age_timer = FORCED_AGE_PARTICLE_TICKS;
     }
 }
 

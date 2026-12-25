@@ -6,7 +6,7 @@
 
 use plank_brigadier::arguments::{bool_arg, integer};
 use plank_brigadier::{Requirement, argument, literal};
-use plank_game::loot::random::RandomSource as _;
+use plank_game::loot::random::RandomSource;
 use plank_types::text::TranslationArg;
 use plank_types::{Identifier, TextComponent};
 
@@ -127,17 +127,14 @@ fn sample(
     let min = range.min.unwrap_or(i32::MIN);
     let max = range.max.unwrap_or(i32::MAX);
     let span = i64::from(max) - i64::from(min);
-    let state = exec.state();
-    let context_world = &mut state.block_changes.context;
-    let value = if let Some(id) = sequence {
-        // Vanilla creates the sequence before the range checks.
-        let random = context_world.loot_sequences.get(&id.to_string());
-        check_span(span)?;
-        random.next_int_between_inclusive(min, max)
-    } else {
-        check_span(span)?;
-        context_world.random.next_int_between_inclusive(min, max)
+    let level = &mut exec.state().block_changes.context;
+    // Looking a named sequence up creates it, even when the range is refused below.
+    let source: &mut dyn RandomSource = match sequence {
+        Some(id) => level.loot_sequences.get(&id.to_string()),
+        None => &mut level.random,
     };
+    check_span(span)?;
+    let value = source.next_int_between_inclusive(min, max);
     if announce {
         let message = TextComponent::translatable_with(
             "commands.random.roll",
@@ -379,5 +376,22 @@ mod tests {
         assert!(keys[1].contains("unknown"), "{keys:?}");
         assert!(keys[2].contains("unknown"), "{keys:?}");
         let _ = &server;
+    }
+
+    /// A named sequence exists even when the range is refused; the level random is not drawn from.
+    #[test]
+    fn refused_ranges_create_the_sequence_and_spare_the_level_random() {
+        let mut server = server();
+        let level_random = server.state.block_changes.context.random.clone();
+        server.run("random value 5..5");
+        server.chats();
+        let mut before = level_random;
+        let mut after = server.state.block_changes.context.random.clone();
+        assert_eq!(after.next_long(), before.next_long());
+        server.run("random value 5..5 test:refused");
+        assert_eq!(server.only_key(), "commands.random.error.range_too_small");
+        server.run("random reset *");
+        let chats = server.chats();
+        assert_eq!(args(&chats[0]), ["1"]);
     }
 }

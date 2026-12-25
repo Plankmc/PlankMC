@@ -41,6 +41,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
+use base64::Engine as _;
 use plank_config::PlankConfig;
 use plank_data::GameVersion;
 use plank_nbt::Tag;
@@ -84,6 +85,8 @@ const MAX: Duration = Duration::from_secs(5);
 /// How long a suggestion request may stay unanswered before it counts as "no answer"
 /// (measured answers: Paper within 10 ms, Plank within 50 ms).
 const SUGGEST_WAIT: Duration = Duration::from_secs(1);
+/// How long a profile lookup may stay unanswered (it asks Mojang's service).
+const LOOKUP_WAIT: Duration = Duration::from_secs(30);
 
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
@@ -1271,6 +1274,14 @@ enum Filter {
         paper: &'static str,
         plank: &'static str,
     },
+    /// The answer of a `/fetchprofile` lookup by `name` or `id`: the session service stamps
+    /// each profile with the time it answered and signs it anew, so those two are masked
+    /// ([`mask_answer_time`]). When only Paper's lookup failed, the service refused Paper:
+    /// Plank's answer then has to be the signed profile of `id` ([`is_signed_profile`]).
+    Lookup {
+        kind: &'static str,
+        id: &'static str,
+    },
 }
 
 /// A narrow exception for one row: the rest of it is compared exactly.
@@ -1328,6 +1339,102 @@ fn sort_says(lines: &mut [String], text: &str, count: usize) -> Result<(), Strin
         lines[i] = say;
     }
     Ok(())
+}
+
+/// One line with what differs between two answers of the session service taken out: in a
+/// base64 textures document the number of its `timestamp`, and the bytes of a `signature`
+/// (which stays visible as present or absent). Every other character is kept, wherever the
+/// message repeats the profile.
+fn mask_answer_time(line: &str) -> String {
+    let is_base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    let mut out = String::with_capacity(line.len());
+    let mut after_signature = false;
+    let mut rest = line;
+    while let Some(first) = rest.chars().next() {
+        if is_base64(first) {
+            let end = rest.find(|c| !is_base64(c)).unwrap_or(rest.len());
+            let (run, tail) = rest.split_at(end);
+            if after_signature {
+                out.push('#');
+            } else if let Some(document) = unstamped_document(run) {
+                write!(out, "base64({document:?})").unwrap();
+            } else {
+                out.push_str(run);
+            }
+            after_signature = run == "signature";
+            rest = tail;
+        } else {
+            // Only what stands between a key and its quoted value.
+            after_signature &= matches!(first, ':' | ' ' | '"' | '\'' | '\\');
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+    out
+}
+
+/// The JSON document behind `run` with the number of its `timestamp` written as `#`, when
+/// `run` is base64 of a JSON object that has one.
+fn unstamped_document(run: &str) -> Option<String> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(run).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let document: serde_json::Value = serde_json::from_str(&text).ok()?;
+    document.get("timestamp")?.as_u64()?;
+    let key = "\"timestamp\"";
+    let after_key = text.find(key)? + key.len();
+    let start = after_key + text[after_key..].find(|c: char| c.is_ascii_digit())?;
+    let end = start + text[start..].find(|c: char| !c.is_ascii_digit())?;
+    Some(format!("{}#{}", &text[..start], &text[end..]))
+}
+
+/// Whether `line` holds a textures document of the profile `id` and every textures property
+/// in it is signed.
+fn is_signed_profile(line: &str, id: &str) -> bool {
+    let is_base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    let runs: Vec<&str> = line
+        .split(|c| !is_base64(c))
+        .filter(|run| !run.is_empty())
+        .collect();
+    let documents = runs
+        .iter()
+        .filter_map(|run| unstamped_document(run))
+        .collect::<Vec<_>>();
+    let signatures = runs
+        .windows(2)
+        .filter(|pair| pair[0] == "signature" && pair[1] != "value")
+        .count();
+    !documents.is_empty()
+        && signatures == documents.len()
+        && documents.iter().all(|document| {
+            serde_json::from_str::<serde_json::Value>(&document.replacen('#', "0", 1))
+                .is_ok_and(|document| document["profileId"] == id)
+        })
+}
+
+/// [`Filter::Lookup`] on the two sides' lines; prints whether the answers were compared.
+fn compare_lookup(kind: &str, id: &str, paper: &mut Vec<String>, plank: &mut Vec<String>) {
+    let success = format!("translate: \"commands.fetchprofile.{kind}.success\"");
+    let failure = format!("translate: \"commands.fetchprofile.{kind}.failure\"");
+    let count = |lines: &[String], key: &str| lines.iter().filter(|l| l.contains(key)).count();
+    let outcome = |lines: &[String]| (count(lines, &success), count(lines, &failure));
+    let outcomes = (outcome(paper), outcome(plank));
+    let expected_profile = plank
+        .iter()
+        .any(|line| line.contains(&success) && is_signed_profile(line, id));
+    if outcomes == ((0, 1), (1, 0)) && expected_profile {
+        paper.retain(|line| !line.contains(&failure));
+        plank.retain(|line| !line.contains(&success));
+        println!(
+            "fetchprofile {kind}: NOT COMPARED, Mojang's service refused Paper; Plank has the signed profile"
+        );
+    } else if outcomes == ((1, 0), (1, 0)) {
+        println!("fetchprofile {kind}: both lookups succeeded, the profiles are compared");
+    } else {
+        println!("fetchprofile {kind}: (success, failure) lines of Paper and Plank {outcomes:?}");
+    }
+    for line in paper.iter_mut().chain(plank.iter_mut()) {
+        *line = mask_answer_time(line);
+    }
 }
 
 /// Applies `filter` to the two sides of a row.
@@ -1391,6 +1498,7 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             }
             plank = split_lines(&joined.replacen(in_plank, in_paper, 1));
         }
+        Filter::Lookup { kind, id } => compare_lookup(kind, id, &mut paper, &mut plank),
         Filter::ArgsOf(key) => {
             for line in paper.iter_mut().chain(plank.iter_mut()) {
                 if line.contains(key)
@@ -1619,6 +1727,30 @@ impl<'a> Script<'a> {
         self.session(name).send_command(&input).await.unwrap();
         self.settle().await;
         self.record(&format!("{name}: /{command}"), &marks, mask);
+    }
+
+    /// [`Script::run`] for a `/fetchprofile` lookup by `kind`: the answer waits for Mojang's
+    /// service, so it is awaited before settling and stays in its own row.
+    async fn run_lookup(&mut self, name: &str, kind: &str, command: &str) {
+        let input = self.server.input(command);
+        let marks = self.marks();
+        let index = self.index(name);
+        let mark = marks[index].unwrap();
+        let answer = format!("commands.fetchprofile.{kind}.");
+        self.session(name).send_command(&input).await.unwrap();
+        // A missing answer is left to the row's comparison.
+        self.session(name)
+            .pump_until(LOOKUP_WAIT, &mut |trace| {
+                trace
+                    .packets
+                    .iter()
+                    .skip(mark)
+                    .any(|packet| line(packet, None, &[]).is_some_and(|l| l.contains(&answer)))
+            })
+            .await
+            .unwrap();
+        self.settle().await;
+        self.record(&format!("{name}: /{command}"), &marks, false);
     }
 
     /// The entity id the session of `name` last saw spawn with `uuid`.
@@ -3401,9 +3533,11 @@ async fn commands_2_script(server: &Server) -> Report {
     // (No mannequin line: Plank's /summon refuses mannequins by design, so
     // the script cannot place one on both servers; the mannequin branch is
     // covered by a unit test with a directly filed record.)
-    s.run("Alpha", "fetchprofile name Notch").await;
-    s.run(
+    s.run_lookup("Alpha", "name", "fetchprofile name Notch")
+        .await;
+    s.run_lookup(
         "Alpha",
+        "id",
         "fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5",
     )
     .await;
@@ -3742,11 +3876,34 @@ async fn commands_2_script(server: &Server) -> Report {
 }
 
 /// Narrow exceptions of [`commands_2_differential`].
-const RULES_2: &[Rule] = &[Rule {
-    label: "rcon: op Alpha @Alpha",
-    filter: OP_ROW,
-    why: OP_ORDER,
-}];
+const RULES_2: &[Rule] = &[
+    Rule {
+        label: "rcon: op Alpha @Alpha",
+        filter: OP_ROW,
+        why: OP_ORDER,
+    },
+    Rule {
+        label: "Alpha: /fetchprofile name Notch @Alpha",
+        filter: Filter::Lookup {
+            kind: "name",
+            id: NOTCH_ID,
+        },
+        why: LOOKUP_TIME,
+    },
+    Rule {
+        label: "Alpha: /fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5 @Alpha",
+        filter: Filter::Lookup {
+            kind: "id",
+            id: NOTCH_ID,
+        },
+        why: LOOKUP_TIME,
+    },
+];
+
+/// The profile both lookups ask for, as the session service writes its id.
+const NOTCH_ID: &str = "069a79f444e94726a5befca90e38aaf5";
+/// Why the lookup rows have a rule.
+const LOOKUP_TIME: &str = "the profile holds the time of the service's answer, which signs it";
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -5355,6 +5512,52 @@ fn the_open_rules_keep_everything_else_of_a_row() {
     assert!(!with_rule(text, "rot 90 | a", "rot 40 | b").is_empty());
     assert!(!with_rule(text, "rot 90 | a", "rot 90 | a").is_empty());
     assert!(!with_rule(text, "rot 90", "rot 41").is_empty());
+}
+
+/// A lookup answer as a row shows it, with invented values: the profile in a command string
+/// and in the player object. An empty `signature` leaves the field out.
+fn invented_answer(timestamp: u64, url: &str, signature: &str) -> String {
+    let value = base64::engine::general_purpose::STANDARD.encode(format!(
+        "{{\n  \"timestamp\" : {timestamp},\n  \"profileId\" : \"0a1b\",\n  \
+         \"profileName\" : \"Invented\",\n  \
+         \"textures\" : {{ \"SKIN\" : {{ \"url\" : \"{url}\" }} }}\n}}"
+    ));
+    let (in_string, in_compound) = if signature.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (
+            format!("signature:\\\"{signature}\\\","),
+            format!("signature: \"{signature}\", "),
+        )
+    };
+    format!(
+        "system {{translate: \"commands.fetchprofile.name.success\", with: [\"Invented\", \
+         \"give {{properties:[{{name:\\\"textures\\\",{in_string}value:\\\"{value}\\\"}}]}}\", \
+         {{player: {{properties: [{{name: \"textures\", {in_compound}value: \"{value}\"}}]}}}}]}}"
+    )
+}
+
+#[test]
+fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
+    let lookup = |id| Filter::Lookup { kind: "name", id };
+    let check = |paper: &str, plank: &str| with_rule(lookup("0a1b"), paper, plank).len();
+    let paper = invented_answer(1_000_000, "http://invented/a", "AAAA+/aa==");
+    let later = invented_answer(2_000_017, "http://invented/a", "BBBB/+bb==");
+    assert_eq!(check(&paper, &later), 0);
+    let unsigned = invented_answer(2_000_017, "http://invented/a", "");
+    assert_eq!(check(&paper, &unsigned), 1);
+    assert_eq!(check(&unsigned, &paper), 1);
+    let other = invented_answer(2_000_017, "http://invented/b", "BBBB/+bb==");
+    assert_eq!(check(&paper, &other), 1);
+    let failed = "system {translate: \"commands.fetchprofile.name.failure\"}";
+    assert_eq!(check(failed, &later), 0);
+    // Without Paper's answer Plank's has to be signed and of the profile asked for.
+    assert_eq!(check(failed, &unsigned), 1);
+    assert_eq!(with_rule(lookup("0a1c"), failed, &later).len(), 1);
+    assert_eq!(check(&paper, failed), 1);
+    assert_eq!(check(failed, failed), 0);
+    // Another line of the row is still compared when Paper was refused.
+    assert_eq!(check(&format!("{failed} | commands"), &later), 1);
 }
 
 #[test]

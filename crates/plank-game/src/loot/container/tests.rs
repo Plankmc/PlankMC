@@ -308,3 +308,35 @@ fn every_container_table_rolls_without_a_panic() {
         }
     }
 }
+
+/// The draw order of a split run: the pile to split, the split point, then one boolean for
+/// each half that can be split again; the shuffle comes last.
+#[test]
+fn shuffle_and_split_keeps_its_draws() {
+    let mut random = LegacyRandom::new(11);
+    let mut items = vec![
+        stack("minecraft:stone", 64),
+        stack("minecraft:apple", 1),
+        stack("minecraft:stick", 2),
+        stack("minecraft:diamond", 1),
+        ItemStack::EMPTY,
+        stack("minecraft:dirt", 17),
+    ];
+    shuffle_and_split(&mut items, 12, &mut random);
+    let got: Vec<(&str, i32)> = items.iter().map(|s| (s.item().name(), s.count())).collect();
+    let expected = vec![
+        ("minecraft:dirt", 1),
+        ("minecraft:stone", 41),
+        ("minecraft:stick", 1),
+        ("minecraft:diamond", 1),
+        ("minecraft:dirt", 3),
+        ("minecraft:stick", 1),
+        ("minecraft:dirt", 13),
+        ("minecraft:stone", 23),
+        ("minecraft:apple", 1),
+    ];
+    assert_eq!(
+        (got, random.next_long()),
+        (expected, 6_525_550_886_631_520_299)
+    );
+}

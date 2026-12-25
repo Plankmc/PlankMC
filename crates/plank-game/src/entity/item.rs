@@ -175,30 +175,31 @@ pub fn player_drop(
     thrower: Option<u128>,
     random: &mut JavaRandom,
 ) -> SpawnSpec {
-    let (yaw, pitch) = look;
+    let (yaw_degrees, pitch_degrees) = look;
     // The constructor's random motion is drawn, then replaced.
     let _ = default_motion(random);
     let motion = if randomly {
-        let power = random.next_float() * 0.5;
-        let direction = random.next_float() * std::f32::consts::TAU;
+        let strength = random.next_float() * 0.5;
+        let bearing = random.next_float() * std::f32::consts::TAU;
         [
-            f64::from(-crate::util::mth::sin(direction) * power),
+            f64::from(-crate::util::mth::sin(bearing) * strength),
             f64::from(0.2_f32),
-            f64::from(crate::util::mth::cos(direction) * power),
+            f64::from(crate::util::mth::cos(bearing) * strength),
         ]
     } else {
+        // Draw order matters: bearing, strength, then the two lift jitter floats.
+        let bearing = random.next_float() * std::f32::consts::TAU;
+        let strength = 0.02 * random.next_float();
+        let lift_jitter = (random.next_float() - random.next_float()) * 0.1;
         let to_radians = std::f32::consts::PI / 180.0;
-        let sin_x = crate::util::mth::sin(pitch * to_radians);
-        let cos_x = crate::util::mth::cos(pitch * to_radians);
-        let sin_y = crate::util::mth::sin(yaw * to_radians);
-        let cos_y = crate::util::mth::cos(yaw * to_radians);
-        let direction = random.next_float() * std::f32::consts::TAU;
-        let power = 0.02 * random.next_float();
-        let spread = (random.next_float() - random.next_float()) * 0.1;
+        let yaw_sin = crate::util::mth::sin(yaw_degrees * to_radians);
+        let yaw_cos = crate::util::mth::cos(yaw_degrees * to_radians);
+        let pitch_sin = crate::util::mth::sin(pitch_degrees * to_radians);
+        let pitch_cos = crate::util::mth::cos(pitch_degrees * to_radians);
         [
-            f64::from(-sin_y * cos_x * 0.3) + f64::from(direction).cos() * f64::from(power),
-            f64::from(-sin_x * 0.3 + 0.1 + spread),
-            f64::from(cos_y * cos_x * 0.3) + f64::from(direction).sin() * f64::from(power),
+            f64::from(-yaw_sin * pitch_cos * 0.3) + f64::from(bearing).cos() * f64::from(strength),
+            f64::from(-pitch_sin * 0.3 + 0.1 + lift_jitter),
+            f64::from(yaw_cos * pitch_cos * 0.3) + f64::from(bearing).sin() * f64::from(strength),
         ]
     };
     SpawnSpec {

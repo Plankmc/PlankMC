@@ -1734,6 +1734,37 @@ fn grazing_clears_and_resends_the_flag() {
     assert_eq!(sent_flags(&mut world, id), Some(0));
 }
 
+/// A tick writes the synched flags only when the mouth shuts or the rear ends: a flag that
+/// changed without them waits.
+#[test]
+fn post_tick_refreshes_the_flags_only_when_a_pose_ends() {
+    for (mouth_counter, stand_counter, refreshed) in
+        [(0, 0, false), (29, 2, false), (30, 0, true), (0, 1, true)]
+    {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:horse", AT);
+        edit_horse(&mut world, id, |h| {
+            h.mouth_counter = mouth_counter;
+            h.open_mouth = mouth_counter > 0;
+            h.stand_counter = stand_counter;
+            h.tail_counter = 8;
+            h.eating = true;
+        });
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        post_tick(&mut cx);
+        assert_eq!(
+            sent_flags(&mut world, id),
+            refreshed.then_some(FLAG_EATING),
+            "mouth {mouth_counter}, stand {stand_counter}"
+        );
+    }
+}
+
 /// The open mouth closes on the 30th tick and the clear is resent.
 #[test]
 fn open_mouth_clears_and_resends_the_flag() {
@@ -2209,4 +2240,140 @@ fn a_galloping_horse_sometimes_breathes() {
     assert_eq!(random, after_one(breathes));
     let (_, random) = gallop("donkey", false, false, breathes);
     assert_eq!(random, JavaRandom::new(breathes));
+}
+
+/// `tameWithName` awards the taming criterion to the player who tamed the horse.
+#[test]
+fn taming_awards_the_criterion_to_the_tamer() {
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:horse", AT);
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    tame_with_name(&mut cx, PLAYER);
+    assert_eq!(
+        awards.log.lock().unwrap().clone(),
+        [format!("tamed_animal:{PLAYER}:minecraft:horse")]
+    );
+    assert!(horse_of(&world, id).is_tamed());
+    assert_eq!(entity_events(&world), [7]);
+}
+
+/// One `AbstractHorse.tick`: the counters wrap past their limits and the three animations
+/// step with their exact single-float arithmetic, on a grazing and on a rearing horse.
+#[test]
+fn post_tick_steps_counters_and_animations_exactly() {
+    for rearing in [false, true] {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:horse", AT);
+        edit_horse(&mut world, id, |h| {
+            h.mouth_counter = 30;
+            h.open_mouth = true;
+            h.stand_counter = if rearing { 3 } else { 0 };
+            h.tail_counter = 8;
+            h.sprint_counter = 300;
+            h.eating = true;
+            h.eat_anim = 0.3;
+            h.stand_anim = 0.7;
+            h.mouth_anim = 0.6;
+        });
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        post_tick(&mut cx);
+        let h = horse_of(&world, id);
+        assert_eq!(
+            (h.mouth_counter, h.tail_counter, h.sprint_counter),
+            (0, 0, 0)
+        );
+        assert!(!h.open_mouth);
+        // The mouth closed before its animation ran.
+        let mouth = 0.6_f32 + ((0.0 - 0.6_f32) * 0.7 - 0.05);
+        assert_eq!(h.mouth_anim_o.to_bits(), 0.6_f32.to_bits());
+        assert_eq!(h.mouth_anim.to_bits(), mouth.max(0.0).to_bits());
+        if rearing {
+            assert_eq!(h.stand_counter, 2);
+            assert_eq!((h.eat_anim, h.eat_anim_o), (0.0, 0.0));
+            let stand = 0.7_f32 + ((1.0 - 0.7_f32) * 0.4 + 0.05);
+            assert_eq!(h.stand_anim.to_bits(), stand.min(1.0).to_bits());
+        } else {
+            let eat = 0.3_f32 + ((1.0 - 0.3_f32) * 0.4 + 0.05);
+            assert_eq!(h.eat_anim_o.to_bits(), 0.3_f32.to_bits());
+            assert_eq!(h.eat_anim.to_bits(), eat.min(1.0).to_bits());
+            let stand = 0.7_f32 + ((0.8 * 0.7_f32 * 0.7 * 0.7 - 0.7) * 0.6 - 0.05);
+            assert_eq!(h.stand_anim.to_bits(), stand.max(0.0).to_bits());
+        }
+        assert_eq!(h.stand_anim_o.to_bits(), 0.7_f32.to_bits());
+    }
+}
+
+/// `AbstractHorse.aiStep`: the heal draw comes before the grazing draw, grazing starts only
+/// on grass for a horse that carries nobody, and the new episode counts in the same step.
+#[test]
+fn ai_step_draws_the_heal_before_the_grazing() {
+    let seed = (0..100_000)
+        .find(|seed| {
+            let mut random = crate::util::java_random::JavaRandom::new(*seed);
+            random.next_int(900) == 0 && random.next_int(300) != 0
+        })
+        .expect("a healing seed");
+    let grazing_seed = (0..100_000)
+        .find(|seed| {
+            let mut random = crate::util::java_random::JavaRandom::new(*seed);
+            random.next_int(900) != 0 && random.next_int(300) == 0
+        })
+        .expect("a grazing seed");
+    for (seed, carried) in [(seed, false), (grazing_seed, false), (grazing_seed, true)] {
+        let mut world = MemoryWorld::new();
+        let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+        world.put(plank_types::BlockPos::new(8, 63, 8), grass);
+        let id = world.add_mob("minecraft:horse", AT);
+        let full = {
+            let entity = world.context().entities.get_mut(id).unwrap();
+            if carried {
+                entity.base.passenger_ids.push(PLAYER);
+            }
+            let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("not a mob");
+            };
+            let full = mob.living.health;
+            mob.living.health = full - 2.0;
+            full
+        };
+        world.context().entity_random = crate::util::java_random::JavaRandom::new(seed);
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        ai_step(&mut cx);
+        let mut expected = crate::util::java_random::JavaRandom::new(seed);
+        let healed = expected.next_int(900) == 0;
+        let grazes = !carried && expected.next_int(300) == 0;
+        assert_eq!(world.context_ref().entity_random, expected);
+        let horse = horse_of(&world, id);
+        assert_eq!(
+            (horse.eating, horse.eating_counter),
+            (grazes, i32::from(grazes))
+        );
+        let crate::entity::EntityKind::Mob(mob) =
+            &world.context_ref().entities.get(id).unwrap().kind
+        else {
+            panic!("not a mob");
+        };
+        assert_eq!(
+            mob.living.health,
+            if healed { full - 1.0 } else { full - 2.0 }
+        );
+    }
 }
