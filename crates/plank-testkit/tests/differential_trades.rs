@@ -282,6 +282,13 @@ async fn trade_take_body(lab: &mut Lab<'_>) -> Result<()> {
 
     // The saved villager: xp and the offer's uses.
     let saved = saved_with_tag(lab, "m").await?;
+    // Two equal empty rows would prove nothing.
+    anyhow::ensure!(
+        saved
+            .iter()
+            .any(|entity| offer_int(entity, "uses").unwrap_or(0) > 0),
+        "nothing was traded"
+    );
     let mut lines = Vec::new();
     for entity in &saved {
         lines.extend(key_lines(entity, &["VillagerData", "Xp", "Offers"]));
@@ -429,6 +436,10 @@ async fn trade_statistics_body(lab: &mut Lab<'_>) -> Result<()> {
         })
         .await?;
     lab.s.end("close", &marks).await?;
+    anyhow::ensure!(
+        offer_int(&saved_farmer(lab).await?, "uses").unwrap_or(0) > 0,
+        "nothing was traded"
+    );
     for command in [
         "data get entity @e[tag=m,limit=1] Offers.Recipes[0].uses",
         "clear Alpha minecraft:emerald 0",
@@ -621,8 +632,11 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
     );
     // Without a demand here, the wait below would end before the new day did anything.
     anyhow::ensure!(
-        offer_int(&saved, "demand").unwrap_or(0) > 0,
-        "the restock left no demand: {:?}",
+        keeps_bread_offer(&saved)
+            && offer_int(&saved, "uses").unwrap_or(0) == 0
+            && offer_int(&saved, "demand").unwrap_or(0) > 0
+            && saved.int("RestocksToday") == Some(1),
+        "the restock is not counted with its demand: {:?}",
         key_lines(&saved, &["Offers"])
     );
 
