@@ -443,6 +443,9 @@ async fn crystal_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.steps("crystal", 3).await?;
+    lab.require_lines(from, "the crystal spawned", |l| {
+        l.starts_with("add_entity ") && l.contains("end_crystal")
+    })?;
     lab.window("crystal", from, Style::QUIET, &|l| {
         let kept = l.starts_with("add_entity ")
             || l.starts_with("entity_data ")
@@ -483,6 +486,9 @@ async fn sitting_knockback_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.attack("hit", &dragon).await?;
     lab.steps("after", 5).await?;
+    lab.require_lines(from, "the dragon took the hit", |l| {
+        l.starts_with("sound ") && l.contains("ender_dragon.hurt")
+    })?;
     lab.window("sitting knockback", from, Style::FULL, &|l| {
         if l.starts_with("motion ") {
             return Some(l.to_owned());
@@ -539,10 +545,20 @@ async fn dragon_flame_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.steps("flame", 14).await?;
+    // The data lines name the cloud by its label only, so take the label from its spawn.
+    let label = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .find_map(|line| {
+            let mut words = line.strip_prefix("add_entity ")?.split(' ');
+            let label = words.next()?;
+            (words.next()? == "area_effect_cloud").then(|| label.to_owned())
+        })
+        .context("flame: no breath cloud spawned on this server")?;
+    let spawn = format!("add_entity {label} ");
+    let data = format!("entity_data {label} ");
+    lab.require_lines(from, "the breath cloud's data", |l| l.starts_with(&data))?;
     lab.window("dragon breath flame", from, Style::QUIET, &|l| {
-        ((l.starts_with("add_entity ") || l.starts_with("entity_data "))
-            && l.contains("area_effect_cloud"))
-        .then(|| l.to_owned())
+        (l.starts_with(&spawn) || l.starts_with(&data)).then(|| l.to_owned())
     });
     Ok(())
 }
@@ -1027,17 +1043,55 @@ async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.require_lines(from, "the dragon was hurt by the crystal", |l| {
         l.starts_with("sound ") && l.contains("ender_dragon.hurt")
     })?;
+    // Without this the lack of a fireball says nothing: phase 1 is the strafe.
+    let phase = dragon_phase(lab).await?;
+    ensure!(
+        phase == 1,
+        "after the crystal: phase {phase}, not the strafe"
+    );
     let from = lab.s.records().len();
     lab.steps("strafe", 300).await?;
-    let fireballs = (from..lab.s.records().len())
-        .flat_map(|index| lab.record_lines(index, Style::QUIET))
-        .filter(|l| l.starts_with("add_entity ") && l.contains("dragon_fireball"))
-        .count();
+    let fireballs = dragon_fireballs(lab, from);
     ensure!(
         fireballs == 0,
         "{fireballs} dragon fireballs shot at a player with no line of sight"
     );
-    Ok(())
+    let phase = dragon_phase(lab).await?;
+    ensure!(phase == 1, "the sealed strafe ended: phase {phase}");
+    lab.out.push("sealed: strafing, no fireball".to_owned());
+    // The control: walls and roof gone, the floor kept, the same strafe must shoot.
+    lab.cmd("execute in minecraft:the_end run fill 8 88 8 13 92 13 minecraft:air")
+        .await?;
+    let from = lab.s.records().len();
+    for stretch in 0..60 {
+        lab.s
+            .run_ticks(&format!("open strafe {stretch}"), 20)
+            .await?;
+        if dragon_fireballs(lab, from) > 0 {
+            lab.out.push("open: a fireball".to_owned());
+            return Ok(());
+        }
+    }
+    anyhow::bail!("open strafe: no dragon fireball within 1200 ticks of opening the box")
+}
+
+/// The dragon fireballs Alpha saw spawn in the records from `from`.
+fn dragon_fireballs(lab: &Lab<'_>, from: usize) -> usize {
+    (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.starts_with("add_entity ") && l.contains("dragon_fireball"))
+        .count()
+}
+
+/// The `DragonPhase` of the dragon tagged `d`.
+async fn dragon_phase(lab: &mut Lab<'_>) -> Result<i32> {
+    let answer = lab
+        .cmd("execute in minecraft:the_end run data get entity @e[tag=d,limit=1] DragonPhase")
+        .await?;
+    answer
+        .split_once("data: ")
+        .and_then(|(_, value)| value.parse().ok())
+        .with_context(|| format!("the dragon's phase: {answer:?}"))
 }
 
 #[test]
