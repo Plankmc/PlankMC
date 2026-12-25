@@ -84,7 +84,7 @@ async fn bell_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     // A proper hit on the south face of the north-facing floor bell.
     lab.s
-        .use_on_step("ring", ALPHA, BlockPos::new(0, -60, 3), 3)
+        .use_on_step_handled("ring", ALPHA, BlockPos::new(0, -60, 3), 3)
         .await?;
     lab.s.run_ticks("shake and resonate", 80).await?;
     lab.window("bell", from, Style::QUIET, &|l| Some(l.to_owned()));

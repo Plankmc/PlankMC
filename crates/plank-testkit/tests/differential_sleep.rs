@@ -53,7 +53,7 @@ async fn sleep_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     let mark = lab.s.session(ALPHA)?.mark();
     let head = BlockPos::new(2, -60, 1);
-    lab.s.use_on_step("use bed", ALPHA, head, 1).await?;
+    lab.s.use_on_step_handled("use bed", ALPHA, head, 1).await?;
     lab.steps("lying", 2).await?;
     let before = lab.s.query("time query daytime")?;
     lab.out
@@ -106,7 +106,7 @@ async fn woken_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let head = BlockPos::new(2, -60, 1);
     for (name, wake) in [("hurt", "damage Alpha 1"), ("teleport", "tp Alpha ~1 ~ ~")] {
-        lab.s.use_on_step("use bed", ALPHA, head, 1).await?;
+        lab.s.use_on_step_handled("use bed", ALPHA, head, 1).await?;
         lab.steps("lying", 5).await?;
         let from = lab.s.records().len();
         lab.cmds(&[wake]).await?;

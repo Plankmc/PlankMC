@@ -697,7 +697,7 @@ async fn poi_memories_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.run_ticks("day", 200).await?;
     // Ringing the bell: a proper hit on the south face of the north-facing floor bell.
     lab.s
-        .use_on_step("ring", ALPHA, plank_types::BlockPos::new(0, -60, 3), 3)
+        .use_on_step_handled("ring", ALPHA, plank_types::BlockPos::new(0, -60, 3), 3)
         .await?;
     lab.s.run_ticks("resonance", 80).await?;
     lab.cmd("time set 18000").await?;

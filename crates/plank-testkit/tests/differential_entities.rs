@@ -1784,7 +1784,7 @@ async fn tnt_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     // a: Alpha flips the lever; the TNT explodes 80 ticks later.
-    s.use_on_step("a: Alpha flips the lever", "Alpha", p(5, -60, 6), 1)
+    s.use_on_step_handled("a: Alpha flips the lever", "Alpha", p(5, -60, 6), 1)
         .await?;
     for n in 1..=82 {
         s.step(&format!("a: t={n}")).await?;
@@ -2250,7 +2250,7 @@ async fn experience_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     let window = s.open_menu("furnace: open", "Alpha", f1).await?;
-    s.click_step(
+    s.click_step_handled(
         "furnace: take the result",
         "Alpha",
         &blind(window, 2, 0, ClickType::QuickMove),
