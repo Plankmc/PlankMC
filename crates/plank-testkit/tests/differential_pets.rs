@@ -325,17 +325,32 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.cmd("clear Alpha").await?;
     lab.steps("settle", 2).await?;
-    let from = lab.s.records().len();
-    lab.interact("sit", &wolf).await?;
-    lab.steps("sitting", 3).await?;
-    lab.interact("stand", &wolf).await?;
-    lab.steps("standing", 3).await?;
-    lab.require_lines(from, "the walking wolf's flags", |l| {
-        entry_of(l, &wolf, "18").is_some()
-    })?;
-    lab.section("walking wolf sits and stands", from, Style::QUIET, &|l| {
-        entry_of(l, &wolf, "18").map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
-    });
+    // A goal starts or stops only on a full goal tick, which the entity id decides, and the
+    // ids differ between the servers: the step a line arrives in is not compared, only
+    // whether it came with the click or in the stepped ticks, within three of them.
+    for action in ["sit", "stand"] {
+        let click = lab.s.records().len();
+        lab.interact(action, &wolf).await?;
+        lab.steps(action, 3).await?;
+        lab.require_lines(click, "the walking wolf's flags after the order", |l| {
+            entry_of(l, &wolf, "18").is_some()
+        })?;
+        let flags = |lab: &Lab<'_>, from: usize, to: usize| -> Vec<String> {
+            (from..to)
+                .flat_map(|index| lab.record_lines(index, Style::QUIET))
+                .filter_map(|l| entry_of(&l, &wolf, "18"))
+                .map(|l| format!("  {}", crate::differential_mobs::norm_labels(&l, "<none>")))
+                .collect()
+        };
+        let at_click = flags(lab, click, click + 1);
+        let stepped = flags(lab, click + 1, lab.s.records().len());
+        lab.out
+            .push(format!("## walking wolf {action}, with the click"));
+        lab.out.extend(at_click);
+        lab.out
+            .push(format!("## walking wolf {action}, in the ticks"));
+        lab.out.extend(stepped);
+    }
     Ok(())
 }
 
