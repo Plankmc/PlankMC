@@ -758,6 +758,15 @@ fn an_ordered_wolf_does_not_sit_while_its_owner_is_attacked_nearby() {
 }
 
 #[test]
+fn a_sitting_wolf_raises_its_head_less() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    let pitch = |world: &MemoryWorld| kinds::max_head_pitch(mob_of(world, id));
+    assert!((pitch(&world) - 40.0).abs() < f32::EPSILON);
+    edit_wolf(&mut world, id, |wolf| wolf.sitting_pose = true);
+    assert!((pitch(&world) - 20.0).abs() < f32::EPSILON);
+}
+
+#[test]
 fn m11d_wf_beg_goal_sets_the_interested_flag_and_draws_the_look() {
     use crate::entity::ai::goal::adjusted_tick_delay;
     use crate::entity::ai::goal::tame::BegGoal;

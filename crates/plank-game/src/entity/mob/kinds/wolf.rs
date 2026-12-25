@@ -55,6 +55,9 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::world::game_event::GameEvent;
 
+/// `Wolf.getMaxHeadXRot` in the sitting pose.
+pub const SITTING_MAX_HEAD_X_ROT: f32 = 20.0;
+
 /// `Wolf`'s fields: the tamable base, the sitting pose, the anger, the collar and the two
 /// variants.
 #[derive(Debug, Clone, PartialEq)]
