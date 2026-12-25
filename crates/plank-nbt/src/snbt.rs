@@ -179,16 +179,24 @@ fn write_tag(out: &mut String, tag: &Tag) {
 
 /// A compound key (`StringTagVisitor.handleKeyEscape`).
 fn write_key(out: &mut String, key: &str) {
-    let unquoted = !key.eq_ignore_ascii_case("true") && !key.eq_ignore_ascii_case("false") && {
-        let mut chars = key.chars();
-        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '.' || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-    };
-    if unquoted {
+    if is_bare_key(key) {
         out.push_str(key);
     } else {
         write_quoted(out, key);
     }
+}
+
+/// Whether a key may stand unquoted: not a boolean word in any case, starting with a letter,
+/// a dot or an underscore, and going on with those, digits, pluses and minuses.
+fn is_bare_key(key: &str) -> bool {
+    let boolean = ["true", "false"]
+        .iter()
+        .any(|word| key.eq_ignore_ascii_case(word));
+    !boolean
+        && key.starts_with(|c: char| c.is_ascii_alphabetic() || "._".contains(c))
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
 
 /// A quoted string (`StringTag.quoteAndEscape`): the quote is the opposite
@@ -1447,6 +1455,23 @@ mod tests {
 
     fn ok(input: &str) -> Tag {
         parse(input).unwrap_or_else(|e| panic!("{input}: {e:?}"))
+    }
+
+    #[test]
+    fn keys_are_bare_only_when_they_cannot_be_read_as_something_else() {
+        let printed = |key: &str| {
+            let mut out = String::new();
+            write_key(&mut out, key);
+            out
+        };
+        for key in ["a", "_1", ".x", "A.b_c+d-e", "truer", "falsely"] {
+            assert_eq!(printed(key), key);
+        }
+        for key in [
+            "", "true", "FALSE", "1a", "-a", "+a", "a b", "a:b", "é", "aé",
+        ] {
+            assert_eq!(printed(key), format!("\"{key}\""), "{key:?}");
+        }
     }
 
     #[test]

@@ -478,16 +478,11 @@ pub enum RenderMode {
 /// blocks too; a SAVE block draws its box even with the box hidden, a LOAD block hidden
 /// draws nothing.
 pub fn render_mode(fields: &Fields) -> RenderMode {
-    if fields.mode != Mode::Save && fields.mode != Mode::Load {
-        return RenderMode::None;
-    }
-    if fields.mode == Mode::Save && fields.show_air {
-        return RenderMode::BoxAndInvisibleBlocks;
-    }
-    if fields.mode != Mode::Save && !fields.show_bounding_box {
-        RenderMode::None
-    } else {
-        RenderMode::Box
+    match fields.mode {
+        Mode::Save if fields.show_air => RenderMode::BoxAndInvisibleBlocks,
+        Mode::Load if !fields.show_bounding_box => RenderMode::None,
+        Mode::Save | Mode::Load => RenderMode::Box,
+        _ => RenderMode::None,
     }
 }
 

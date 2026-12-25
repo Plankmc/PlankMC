@@ -356,15 +356,7 @@ pub fn play_tag_with_other_kids(cx: &mut AiCx<'_, '_>, memories: &mut Memories) 
         .copied()
         .find(|&friend| interaction_target(cx, friend) == Some(me));
     if being_chased_by.is_some() {
-        for _ in 0..10 {
-            let pos = random_pos::land_pos(cx.mob, &*cx.nav, 20, 8);
-            if let Some(pos) = pos
-                && is_village(cx, containing(pos))
-            {
-                memories.set(MemoryId::WalkTarget, walk_to_point(pos, 0.6, 0));
-                break;
-            }
-        }
+        run_from_chaser(cx, memories);
         return true;
     }
     let chased = someone_being_chased(cx, &friends);
@@ -372,6 +364,17 @@ pub fn play_tag_with_other_kids(cx: &mut AiCx<'_, '_>, memories: &mut Memories) 
         chase_kid(cx, memories, kid);
     }
     true
+}
+
+/// A chased kid's escape: up to ten random land positions, walking to the first one that is
+/// in the village. With none there, the walk target stays unset.
+fn run_from_chaser(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let refuge = (0..10).find_map(|_| {
+        random_pos::land_pos(cx.mob, &*cx.nav, 20, 8).filter(|&pos| is_village(cx, containing(pos)))
+    });
+    if let Some(pos) = refuge {
+        memories.set(MemoryId::WalkTarget, walk_to_point(pos, 0.6, 0));
+    }
 }
 
 /// `SetClosestHomeAsWalkTarget.create(speed)`: walks to a reachable home when the villager
@@ -1986,5 +1989,82 @@ mod tests {
             "the door was closed"
         );
         assert!(!m.has(MemoryId::DoorsToClose), "and left the memory");
+    }
+
+    fn tag_memories(friend: i32) -> Memories {
+        let mut memories = memories(&[
+            MemoryId::VisibleVillagerBabies,
+            MemoryId::WalkTarget,
+            MemoryId::LookTarget,
+            MemoryId::InteractionTarget,
+        ]);
+        memories.set(
+            MemoryId::VisibleVillagerBabies,
+            MemoryValue::Entities(vec![EntityRef::Stored(friend)]),
+        );
+        memories
+    }
+
+    /// A level seed whose first `nextInt(10)` draw is, or is not, the passing zero.
+    fn tag_seed(passes: bool) -> i64 {
+        use crate::loot::random::{LegacyRandom, RandomSource};
+        (0..100_000)
+            .find(|&seed| (LegacyRandom::new(seed).next_int_bounded(10) == 0) == passes)
+            .unwrap()
+    }
+
+    /// `PlayTagWithOtherKids`: the one-in-ten draw comes first; then a chaser means running
+    /// away (no new target), and no chaser means going after a kid.
+    #[test]
+    fn tag_draws_once_then_flees_or_chases() {
+        for (passes, chased) in [(false, false), (true, false), (true, true)] {
+            let mut h = harness();
+            let friend = h
+                .world
+                .add_mob("minecraft:villager", Vec3::new(3.5, 64.0, 0.5));
+            floor(&mut h);
+            h.nav.stable = true;
+            h.world
+                .poi_mut()
+                .add(BlockPos::new(2, 64, 2), PoiKind::Home);
+            h.world
+                .poi_mut()
+                .take(|_| true, |_, _| true, BlockPos::new(2, 64, 2), 1, 7)
+                .unwrap();
+            let seed = tag_seed(passes);
+            h.world.seed_randoms(11, seed, 33);
+            if chased {
+                let me = EntityRef::Stored(h.id);
+                let mut set = false;
+                h.run(|cx| {
+                    with_other_memories(cx, EntityRef::Stored(friend), |other| {
+                        other.register(MemoryId::InteractionTarget);
+                        other.set(MemoryId::InteractionTarget, MemoryValue::Entity(me));
+                        set = true;
+                    });
+                });
+                assert!(set, "the friend has a brain");
+            }
+            let mut expected = h.world.context().random.clone();
+            expected.next_int_bounded(10);
+            let mut memories = tag_memories(friend);
+            let ran = h.run(|cx| play_tag_with_other_kids(cx, &mut memories));
+            assert_eq!(ran, passes);
+            assert_eq!(h.world.context().random, expected, "one level draw");
+            let target = memories.entity(MemoryId::InteractionTarget);
+            assert_eq!(
+                target,
+                (passes && !chased).then_some(EntityRef::Stored(friend))
+            );
+            match memories.get(MemoryId::WalkTarget) {
+                Some(MemoryValue::WalkTarget(walk)) => {
+                    assert!(passes);
+                    assert_eq!(walk.speed, 0.6);
+                    assert_eq!(walk.close_enough, i32::from(!chased));
+                    assert_eq!(matches!(walk.target, PositionTracker::Block(_)), chased);
+                }
+                other => assert!(!passes, "no walk target: {other:?}"),
+            }
+        }
     }
 }

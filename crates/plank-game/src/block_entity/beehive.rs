@@ -258,19 +258,25 @@ pub fn bees_stay_in_hive(world: &dyn BlockWorld, _pos: BlockPos) -> bool {
 /// block directly below it then counting (a fire six blocks down under an obstruction five
 /// blocks down sedates).
 pub fn is_sedated(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    campfire_smoke_reaches(pos, |at| Some(world.state(at))) == Some(true)
+}
+
+/// The smoke scan behind [`is_sedated`] over any block reader, `None` when a block of the
+/// scanned column cannot be read; an unreadable block under an obstruction is no campfire.
+pub(crate) fn campfire_smoke_reaches(
+    pos: BlockPos,
+    read: impl Fn(BlockPos) -> Option<u16>,
+) -> Option<bool> {
     use crate::blocks::support::{is_lit_campfire, smoke_blocked};
-    for i in 1..=5 {
-        let below = BlockPos::new(pos.x, pos.y - i, pos.z);
-        let state = world.state(below);
-        if is_lit_campfire(state) {
-            return true;
-        }
-        if smoke_blocked(state) {
-            let under = BlockPos::new(pos.x, pos.y - i - 1, pos.z);
-            return is_lit_campfire(world.state(under));
+    let at = |depth: i32| read(BlockPos::new(pos.x, pos.y - depth, pos.z));
+    for depth in 1..=5 {
+        let state = at(depth)?;
+        let fire = is_lit_campfire(state);
+        if fire || smoke_blocked(state) {
+            return Some(fire || at(depth + 1).is_some_and(is_lit_campfire));
         }
     }
-    false
+    Some(false)
 }
 
 /// `BeehiveBlockEntity.isFireNearby`: a fire block (not soul fire) in the 3×3×3 box around `pos`.

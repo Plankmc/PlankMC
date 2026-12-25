@@ -1637,3 +1637,39 @@ fn a_golem_moved_away_from_its_chest_travels_again() {
     assert_eq!(behavior.ticks_since_reaching_target, 0);
     assert_eq!(behavior.interaction_state, None);
 }
+
+/// The statue check does not wait for the aging time: an oxidized golem whose time is still
+/// ahead turns all the same.
+#[test]
+fn oxidized_golem_turns_before_its_aging_time() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = 1_000_000;
+        data.weather_state = WeatherState::Oxidized;
+    });
+    let seed = (0..100_000)
+        .find(|&seed| LegacyRandom::new(seed).next_float() <= TURN_TO_STATUE_CHANCE)
+        .unwrap();
+    h.world.context().random = LegacyRandom::new(seed);
+    h.mob(update_weathering);
+    assert!(h.world.context_ref().entities.get(id).is_none());
+}
+
+/// Reaching the last stage draws no further aging time and checks no statue in the same tick.
+#[test]
+fn reaching_the_last_stage_draws_nothing() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = 10;
+        data.weather_state = WeatherState::Weathered;
+    });
+    h.world.set_game_time(10);
+    h.world.context().random = LegacyRandom::new(7);
+    h.mob(update_weathering);
+    assert_eq!(h.world.context().random, LegacyRandom::new(7));
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.weather_state, WeatherState::Oxidized);
+    assert_eq!(data.next_weather_age, 0);
+}

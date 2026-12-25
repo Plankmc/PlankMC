@@ -522,13 +522,12 @@ impl AcquirePoi {
         if pois.is_empty() {
             return None;
         }
-        let mut max_range = 1;
-        let mut targets = Vec::with_capacity(pois.len());
-        for (kind, pos) in pois {
-            max_range = max_range.max(kind.valid_range());
-            targets.push(*pos);
-        }
-        cx.nav.create_path_to_positions(cx.mob, &targets, max_range)
+        let targets: Vec<BlockPos> = pois.iter().map(|&(_, pos)| pos).collect();
+        let reach = pois
+            .iter()
+            .map(|(kind, _)| kind.valid_range())
+            .fold(1, i32::max);
+        cx.nav.create_path_to_positions(cx.mob, &targets, reach)
     }
 
     /// The one-shot's trigger: whether it ran.

@@ -141,18 +141,13 @@ fn water_resists_blast(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bo
 /// `RespawnAnchorBlock.isWaterThatWouldFlow`: water at `pos` that would spread from there -
 /// a source, or a flowing water of amount at least 2 with no water below it.
 fn is_water_that_would_flow(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
-    let fluid = crate::fluids::state::fluid_state(world.state(pos));
-    if !fluid.is_water() {
-        return false;
-    }
-    if fluid.is_source() {
-        return true;
-    }
-    if fluid.amount < 2 {
-        return false;
-    }
-    !crate::fluids::state::fluid_state(world.state(crate::world::relative(pos, Direction::Down)))
-        .is_water()
+    let water_in = |at| crate::fluids::state::fluid_state(world.state(at));
+    let fluid = water_in(pos);
+    // A thin flow only spreads sideways while there is no water under it to fall into.
+    fluid.is_water()
+        && (fluid.is_source()
+            || (fluid.amount >= 2
+                && !water_in(crate::world::relative(pos, Direction::Down)).is_water()))
 }
 
 /// The explosion of a respawn block used where it does not work (an anchor outside the
