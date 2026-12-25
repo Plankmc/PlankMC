@@ -952,14 +952,15 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 2), Act::wait_ms(1000)],
     )
     .await?;
-    // The release waits 100 ms. Sent right after the attack (two sockets, microseconds apart),
+    // The release waits a tick. Sent right after the attack (two sockets, microseconds apart),
     // Paper handled the release first in two runs of three and Plank always the attack first:
     // both servers take packets in arrival order (Paper's one `PacketProcessor` queue), so the
     // order is Paper's netty threads racing, not a rule Plank could copy.
     let mut steps = raise(V, off, 90.0);
     steps.extend(hit(v));
-    // A fist is at full strength again after 5 ticks.
-    steps.extend([Act::wait_ms(100), Act::release(V), Act::wait_ticks(8)]);
+    // The second hit comes at least 5 ticks after the first (a fist at full strength again) and
+    // under 10 (inside the cooldown the blocked hit left).
+    steps.extend([Act::wait_ticks(1), Act::release(V), Act::wait_ticks(5)]);
     steps.extend(hit(v));
     act(s, r, "fist blocked then lowered", &steps).await?;
     heal_for(s, &[V], 1600).await?;
@@ -1214,7 +1215,9 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
 
     // Open item Q3: arrows within the 10 hurt-cooldown ticks of `/damage 10` (the arrow hits in
     // its first tick): worth 2 and worth 12 (more than the last hurt) once the Victim's step
-    // sound came (the 6th tick), and worth 2 after 14 ticks (the cooldown over). The `/damage` comes from a position west of the Victim,
+    // sound came (the 6th tick), and worth 2 after 14 ticks (the cooldown over). The first two
+    // arrows hit about 2 ticks inside the 10: a client that is 3 ticks late with its summon
+    // misses that. The `/damage` comes from a position west of the Victim,
     // so its knockback (now dealt, M10b FX2) is not the random one. Never sooner: whether two
     // RCON commands share a tick is up to the wall clock, no single command does both, and
     // within the first few ticks the Victim's step sound falls before or after the arrow. The
@@ -1575,6 +1578,8 @@ fn charge(delay: u32, speed: f64, steps: usize) -> Vec<Act> {
     let mut acts = vec![
         Act::use_item(A, InteractionHand::MainHand, -90.0, 0.0),
         Act::wait_ticks(delay),
+        // Each move leaves right after a tick ended.
+        Act::NextTick,
     ];
     let mut x = 0.5;
     for _ in 0..steps {

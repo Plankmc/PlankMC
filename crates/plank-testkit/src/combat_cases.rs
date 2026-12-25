@@ -319,8 +319,10 @@ pub enum Act {
     Wait(Duration),
     /// Reads every client until the server's game time advanced by this many ticks.
     WaitTicks(u32),
-    /// Reads every client until the players' tick counter has moved: a server tick has just
-    /// ended, so what is sent next reaches the server before the next one.
+    /// Reads every client until the players' tick counter has moved past what the action's
+    /// last [`Act::NextTick`] saw (the first one: past what it reads itself): a server tick has
+    /// just ended, so what is sent next reaches the server before the next one. A tick that
+    /// ran since the last one counts, so a step between two is sent once a tick.
     NextTick,
     /// Runs `tick rate` with this many ticks a second. Unlike [`Act::Command`], the answer is
     /// no row of the record.
@@ -851,6 +853,8 @@ pub struct CombatScript<'a> {
     endless: bool,
     queries: i32,
     extra: Vec<i32>,
+    /// The tick count the last [`Act::NextTick`] of the running action returned at.
+    pacer: Option<TickClock>,
     records: Vec<CombatRecord>,
 }
 
@@ -873,6 +877,7 @@ impl<'a> CombatScript<'a> {
             quiet: COMBAT_QUIET_TICKS,
             endless: false,
             queries: 0,
+            pacer: None,
             extra: Vec::new(),
             records: Vec::new(),
         };
@@ -992,6 +997,7 @@ impl<'a> CombatScript<'a> {
             .collect();
         let start = Instant::now();
         let mut texts = Vec::new();
+        self.pacer = None;
         let mut sent_with_the_last = false;
         for (index, step) in steps.iter().enumerate() {
             let at = millis(start, Instant::now());
@@ -1007,7 +1013,10 @@ impl<'a> CombatScript<'a> {
                 }
                 Act::NextTick => {
                     let waited = self.wait_next_tick().await;
-                    kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
+                    let (ticks, ended) =
+                        waited.with_context(|| format!("in the action {label:?}"))?;
+                    let _ = write!(text, " -> {ticks}");
+                    kicks.extend(ended);
                 }
                 Act::TickRate(rate) => {
                     let answer = self.rcon.command(&format!("tick rate {rate}"))?;
@@ -1058,7 +1067,10 @@ impl<'a> CombatScript<'a> {
             texts.push((at, text));
         }
         self.quiet_end(label, &mut kicks).await?;
-        let record = self.collect(label, start, &marks, texts, &kicks);
+        let mut record = self.collect(label, start, &marks, texts, &kicks);
+        if steps.iter().any(|step| matches!(step, Act::TickRate(_))) {
+            without_rate_notice(&mut record);
+        }
         for name in kicks.keys() {
             if let Ok(fighter) = self.fighter_mut(name) {
                 fighter.session = None;
@@ -1200,26 +1212,35 @@ impl<'a> CombatScript<'a> {
         }
     }
 
-    /// [`Act::NextTick`].
-    async fn wait_next_tick(&mut self) -> Result<BTreeMap<String, String>> {
+    /// [`Act::NextTick`]: returns the ticks passed since the action's first one.
+    async fn wait_next_tick(&mut self) -> Result<(i64, BTreeMap<String, String>)> {
         let deadline = Instant::now() + NEXT_TICK_TIMEOUT;
-        let mut clock = TickClock {
-            first: BTreeMap::new(),
-            game_time: self.game_time()?,
-            ticks: 0,
-            moved: Instant::now(),
+        let mut clock = if let Some(mut clock) = self.pacer.take() {
+            clock.moved = Instant::now();
+            clock
+        } else {
+            let mut clock = TickClock {
+                first: BTreeMap::new(),
+                game_time: self.game_time()?,
+                ticks: 0,
+                moved: Instant::now(),
+            };
+            self.server_ticks(&mut clock)?;
+            clock
         };
-        self.server_ticks(&mut clock)?;
-        while self.server_ticks(&mut clock)? == 0 {
+        let from = clock.ticks;
+        while self.server_ticks(&mut clock)? <= from {
             let kicks = self.read_all(NEXT_TICK_POLL).await;
             if !kicks.is_empty() {
-                return Ok(kicks);
+                return Ok((clock.ticks, kicks));
             }
             if Instant::now() >= deadline {
                 bail!("no server tick ended within {NEXT_TICK_TIMEOUT:?}");
             }
         }
-        Ok(BTreeMap::new())
+        let ticks = clock.ticks;
+        self.pacer = Some(clock);
+        Ok((ticks, BTreeMap::new()))
     }
 
     /// [`Act::UntilAt`].
@@ -1274,7 +1295,7 @@ impl<'a> CombatScript<'a> {
             if Instant::now() >= deadline {
                 bail!("{who} saw {seen} of {count} lines {prefix:?} within {SEEN_TIMEOUT:?}");
             }
-            let kicks = self.read_all(Duration::from_millis(50)).await;
+            let kicks = self.read_all(END_POLL).await;
             if !kicks.is_empty() {
                 return Ok(kicks);
             }
@@ -1680,6 +1701,14 @@ impl<'a> CombatScript<'a> {
             steps,
             players,
         }
+    }
+}
+
+/// Drops the notice the operators get of each `tick rate` an action runs to pace itself.
+fn without_rate_notice(record: &mut CombatRecord) {
+    for log in &mut record.players {
+        log.lines
+            .retain(|(_, line)| !line.contains("commands.tick.rate.success"));
     }
 }
 
@@ -2171,12 +2200,11 @@ pub fn state_key(line: &str) -> Option<String> {
 pub fn comparable_log(log: &PlayerLog) -> String {
     // Item entities' own motion (a dropped item's random throw, its slide and landing) is not
     // combat: the entity suite compares it; here the item's spawn and data are enough.
-    // The operators are told of each `tick rate` a script runs to pace itself: no combat.
     let all: Vec<String> = log
         .lines
         .iter()
         .map(|(_, l)| comparable(l))
-        .filter(|l| !l.starts_with("motion item ") && !l.contains("commands.tick.rate.success"))
+        .filter(|l| !l.starts_with("motion item "))
         .collect();
     let (mut state, mut lines): (Vec<String>, Vec<String>) =
         all.into_iter().partition(|l| state_key(l).is_some());
