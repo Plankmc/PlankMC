@@ -1435,8 +1435,7 @@ mod tests {
         }
         let seen = Warnings::default();
         tracing::subscriber::with_default(seen.clone(), run);
-        let lines = seen.0.lock().expect("warnings").clone();
-        lines
+        seen.0.lock().expect("warnings").clone()
     }
 
     #[test]
