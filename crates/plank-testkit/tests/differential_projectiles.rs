@@ -2346,21 +2346,21 @@ async fn potions_script(server: &TickServer) -> Result<Report> {
 /// frozen, so the row it lands in depends on how long the steps take. Only that packet reads
 /// like this: the cloud gives 900 ticks, and an added effect carries the blend flag (8).
 fn is_strength_resend(line: &str) -> bool {
-    line.contains("strength amp 0 dur 600 flags 0110")
+    line.contains(" strength amplifier 0 duration 600 ") && line.ends_with(" flags 6")
 }
 
 #[test]
 fn only_the_resend_of_the_clouds_strength_is_left_out() {
     assert!(is_strength_resend(
-        "effect 7 strength amp 0 dur 600 flags 0110"
+        "effect @Bravo strength amplifier 0 duration 600 flags 6"
     ));
     for kept in [
-        "effect 7 strength amp 0 dur 900 flags 0110",
-        "effect 7 strength amp 0 dur 900 flags 1110",
-        "effect 7 strength amp 0 dur 600 flags 1110",
-        "effect 7 strength amp 1 dur 600 flags 0110",
-        "effect 7 regeneration amp 0 dur 600 flags 0110",
-        "remove_effect 7 strength",
+        "effect @Bravo strength amplifier 0 duration 900 flags 14",
+        "effect @Bravo strength amplifier 0 duration 900 flags 6",
+        "effect @Bravo strength amplifier 0 duration 600 flags 14",
+        "effect @Bravo strength amplifier 1 duration 600 flags 6",
+        "effect @Bravo regeneration amplifier 0 duration 600 flags 6",
+        "remove_effect @Bravo strength",
     ] {
         assert!(!is_strength_resend(kept), "{kept}");
     }
