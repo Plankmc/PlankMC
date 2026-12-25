@@ -2183,6 +2183,8 @@ fn fluid_difference_allowed(left: &str, right: &str) -> bool {
 struct Counts {
     chunks: usize,
     blocks: usize,
+    /// Biome entries compared: 4096 for a 26.4 section's `biomes`, 64 otherwise.
+    biomes: usize,
     block_entities: usize,
     entities: usize,
     items: usize,
@@ -2412,6 +2414,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         add_counts(&mut result_totals, result);
     }
     println!("{name}: {sections_dropped} sections outside their dimension dropped");
+    println!("{name}: {} biome entries compared", source_totals.biomes);
     println!(
         "{name}: light total: {} of {} equal-block sections differ, {} without finished light on both sides (example: {:?})",
         light_total.differing, light_total.compared, light_total.unfinished, light_total.example
@@ -2488,6 +2491,7 @@ enum RecordKind {
 fn add_counts(into: &mut Counts, from: Counts) {
     into.chunks += from.chunks;
     into.blocks += from.blocks;
+    into.biomes += from.biomes;
     into.block_entities += from.block_entities;
     into.entities += from.entities;
     into.items += from.items;
@@ -2924,14 +2928,16 @@ fn compare_sections(
     };
     let left_sections = sections(left);
     let right_sections = sections(right);
+    let biomes = (biome_entries(left), biome_entries(right));
+    let mut compared_biomes = 0;
     let mut ys: BTreeSet<i32> = left_sections.keys().copied().collect();
     ys.extend(right_sections.keys().copied());
     for y in ys {
         let empty = Compound::new();
         let left_section = left_sections.get(&y).unwrap_or(&empty);
         let right_section = right_sections.get(&y).unwrap_or(&empty);
-        let blocks_left = Container::read(left_section, "block_states", 4);
-        let blocks_right = Container::read(right_section, "block_states", 4);
+        let blocks_left = Container::read(left_section, "block_states", 4, 4096);
+        let blocks_right = Container::read(right_section, "block_states", 4, 4096);
         compare_container(
             record,
             dimension,
@@ -2946,13 +2952,14 @@ fn compare_sections(
         source.blocks += 4096;
         result.blocks += 4096;
         if allowed.records && proto_pair {
-            compare_proto_section_biomes(
+            compared_biomes += compare_proto_section_biomes(
                 record,
                 dimension,
                 pos,
                 y,
                 left_section,
                 right_section,
+                biomes,
                 differences,
             );
         } else if allowed.records {
@@ -2960,9 +2967,9 @@ fn compare_sections(
             // server writes none (`SerializableChunkData.write`, the noise biome chunk is
             // null for a LevelChunk), so a server's save cannot be compared with a raw
             // upgrade's output there. The exact probe compares it, record by record.
-            let left = Container::read(left_section, "biomes", 1);
-            let right = Container::read(right_section, "biomes", 1);
-            compare_container(
+            let left = Container::read(left_section, "biomes", 1, biomes.0);
+            let right = Container::read(right_section, "biomes", 1, biomes.1);
+            compared_biomes += compare_container(
                 record,
                 dimension,
                 pos,
@@ -2975,9 +2982,9 @@ fn compare_sections(
             );
         } else {
             // The 5116 fix moves the stored biome container to `noise_biomes`.
-            let left = Container::read(left_section, "biomes", 1);
-            let right = Container::read(right_section, "noise_biomes", 1);
-            compare_container(
+            let left = Container::read(left_section, "biomes", 1, biomes.0);
+            let right = Container::read(right_section, "noise_biomes", 1, 64);
+            compared_biomes += compare_container(
                 record,
                 dimension,
                 pos,
@@ -2989,6 +2996,21 @@ fn compare_sections(
                 differences,
             );
         }
+    }
+    source.biomes += compared_biomes;
+    result.biomes += compared_biomes;
+}
+
+/// The entries of a section's `biomes` container in the stored version of `root`: one per
+/// block since the 5116 fix moved the 4x4x4 noise biomes to `noise_biomes`.
+fn biome_entries(root: &Compound) -> usize {
+    if root
+        .int("DataVersion")
+        .is_some_and(|version| version >= 5116)
+    {
+        4096
+    } else {
+        64
     }
 }
 
@@ -3008,15 +3030,17 @@ fn compare_proto_section_biomes(
     y: i32,
     left_section: &Compound,
     right_section: &Compound,
+    biomes: (usize, usize),
     differences: &mut Differences,
-) {
-    let biomes_left = Container::read(left_section, "biomes", 1);
-    let biomes_right = Container::read(right_section, "biomes", 1);
-    let noise_left = Container::read(left_section, "noise_biomes", 1);
-    let noise_right = Container::read(right_section, "noise_biomes", 1);
+) -> usize {
+    let biomes_left = Container::read(left_section, "biomes", 1, biomes.0);
+    let biomes_right = Container::read(right_section, "biomes", 1, biomes.1);
+    let noise_left = Container::read(left_section, "noise_biomes", 1, 64);
+    let noise_right = Container::read(right_section, "noise_biomes", 1, 64);
     let mut shared = false;
+    let mut compared = 0;
     if biomes_left.present && biomes_right.present {
-        compare_container(
+        compared += compare_container(
             record,
             dimension,
             pos,
@@ -3030,7 +3054,7 @@ fn compare_proto_section_biomes(
         shared = true;
     }
     if noise_left.present && noise_right.present {
-        compare_container(
+        compared += compare_container(
             record,
             dimension,
             pos,
@@ -3056,6 +3080,7 @@ fn compare_proto_section_biomes(
             )
         });
     }
+    compared
 }
 
 /// A paletted container read lazily: the palette is resolved once, the value of an index is
@@ -3065,14 +3090,14 @@ struct Container<'a> {
     data: Option<&'a [i64]>,
     bits: usize,
     per_long: usize,
-    /// 4096 entries for a block-state container, 64 for a biome container.
+    /// 4096 entries for block states and 26.4 biomes, 64 for 26.3 and noise biomes.
     size: usize,
     /// Whether the section stores this container at all (an absent one reads as air).
     present: bool,
 }
 
 impl<'a> Container<'a> {
-    fn read(section: &'a Compound, key: &str, min_bits: usize) -> Self {
+    fn read(section: &'a Compound, key: &str, min_bits: usize, size: usize) -> Self {
         let states = section.compound(key);
         let palette: Vec<String> = states
             .and_then(|states| states.list("palette"))
@@ -3098,7 +3123,7 @@ impl<'a> Container<'a> {
             data,
             bits,
             per_long: 64 / bits,
-            size: if min_bits >= 4 { 4096 } else { 64 },
+            size,
             present: states.is_some(),
         }
     }
@@ -3123,6 +3148,61 @@ impl<'a> Container<'a> {
             .get(value)
             .map_or("minecraft:air", String::as_str)
     }
+}
+
+/// Every entry of a 26.4 section's biomes is compared, not only the first 64.
+#[test]
+fn a_biome_difference_anywhere_in_a_26_4_section_is_a_finding() {
+    // Two biomes, one bit per entry; `odd` names the entry that is the second one.
+    let chunk = |version: i32, key: &str, entries: usize, odd: Option<usize>| {
+        let palette =
+            ["minecraft:plains", "minecraft:desert"].map(|name| Tag::String(name.to_owned()));
+        let mut data = vec![0i64; entries / 64];
+        if let Some(index) = odd {
+            data[index / 64] |= 1 << (index % 64);
+        }
+        let container = Compound::new()
+            .with("palette", Tag::List(palette.to_vec()))
+            .with("data", Tag::LongArray(data));
+        let section = Compound::new()
+            .with("Y", 0i8)
+            .with(key, Tag::Compound(container));
+        Compound::new()
+            .with("DataVersion", version)
+            .with("sections", Tag::List(vec![Tag::Compound(section)]))
+    };
+    let compare = |left: &Compound, right: &Compound, records: bool| {
+        let allowed = AllowedDifferences {
+            records,
+            ..AllowedDifferences::NONE
+        };
+        let (mut source, mut result) = (Counts::default(), Counts::default());
+        let mut differences = Differences::default();
+        compare_sections(
+            "chunk",
+            "minecraft:overworld",
+            ChunkPos::new(0, 0),
+            left,
+            right,
+            &allowed,
+            false,
+            &mut source,
+            &mut result,
+            &mut differences,
+        );
+        (source.biomes, differences)
+    };
+    let plain = chunk(5141, "biomes", 4096, None);
+    for index in [100, 4095] {
+        let (compared, differences) =
+            compare(&plain, &chunk(5141, "biomes", 4096, Some(index)), true);
+        assert_eq!(compared, 4096);
+        assert_eq!(differences.count("biome"), 1, "entry {index}");
+    }
+    let old = chunk(4903, "biomes", 64, None);
+    let (compared, differences) = compare(&old, &chunk(5141, "noise_biomes", 64, Some(63)), false);
+    assert_eq!(compared, 64);
+    assert_eq!(differences.count("biome"), 1);
 }
 
 /// The worldgen-only heightmaps: `Heightmap.Types` with `Usage.WORLDGEN`, which
@@ -3230,7 +3310,7 @@ fn without_cleared_heightmaps(mut left: Compound, right: &Compound) -> Compound 
 }
 
 /// Compares one section's container: the palettes and data exactly, or every resolved name
-/// when the palettes differ. No string per block is kept.
+/// when the palettes differ. No string per block is kept. Returns the entries compared.
 #[allow(clippy::too_many_arguments, reason = "one record's place and counter")]
 fn compare_container(
     record: &str,
@@ -3242,9 +3322,27 @@ fn compare_container(
     right: &Container<'_>,
     fluids: bool,
     differences: &mut Differences,
-) {
+) -> usize {
+    let kind = if key == "block_states" {
+        "block"
+    } else {
+        "biome"
+    };
+    if !left.present && !right.present {
+        return 0;
+    }
+    if left.size() != right.size() {
+        differences.add(kind, || {
+            format!(
+                "{record} section {y} {key}: {} entries on the left, {} on the right",
+                left.size(),
+                right.size()
+            )
+        });
+        return 0;
+    }
     if left.palette == right.palette && left.data == right.data {
-        return;
+        return left.size();
     }
     // The palettes or the packed data differ: compare every resolved name. A position where
     // either side is a fluid is run progress (fluids flow while a server runs); every other
@@ -3259,10 +3357,13 @@ fn compare_container(
             flowed += 1;
             continue;
         }
-        differences.add("block", || {
-            let block_x = pos.x * 16 + i32::try_from(index % 16).unwrap();
-            let block_z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
-            let block_y = y * 16 + i32::try_from(index / 256).unwrap();
+        differences.add(kind, || {
+            // Entries are ordered y, z, x; a 64-entry container has one per 4x4x4 cell.
+            let side: usize = if left.size() == 64 { 4 } else { 16 };
+            let at = |cell: usize| i32::try_from(cell * (16 / side)).unwrap();
+            let block_x = pos.x * 16 + at(index % side);
+            let block_z = pos.z * 16 + at(index / side % side);
+            let block_y = y * 16 + at(index / (side * side));
             let missing = |present: bool| if present { "" } else { " (no container)" };
             format!(
                 "{record} section {y} {key} index {index} at [{block_x}, {block_y}, {block_z}]: left {left_name}{} right {right_name}{}",
@@ -3274,6 +3375,7 @@ fn compare_container(
     if flowed > 0 {
         println!("{dimension}: {flowed} fluid positions changed at {pos:?} section {y}");
     }
+    left.size()
 }
 
 /// Compares the block-entity list of one chunk.
@@ -3591,8 +3693,8 @@ fn compare_light(
         let Some(right_section) = right_sections.get(y) else {
             continue;
         };
-        let left_states = Container::read(left_section, "block_states", 4);
-        let right_states = Container::read(right_section, "block_states", 4);
+        let left_states = Container::read(left_section, "block_states", 4, 4096);
+        let right_states = Container::read(right_section, "block_states", 4, 4096);
         if left_states.palette != right_states.palette || left_states.data != right_states.data {
             continue;
         }
