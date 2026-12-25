@@ -1297,6 +1297,9 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    // The input left hotbar 0 empty: fill it again, or the second slab goes there.
+    s.quietly("item replace entity Alpha hotbar.0 with minecraft:dirt 64")
+        .await?;
     let window = s.view("Alpha")?.open.expect("the stonecutter is open");
     step!(s, "stonecutter: select cobblestone slab", "Alpha", |p| p
         .send(&ContainerButtonClick {
