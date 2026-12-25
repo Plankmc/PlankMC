@@ -709,24 +709,44 @@ impl Living {
     }
 
     /// Pumps until `name` has received as many lines as `view` keeps at most since `marks`:
-    /// a record with a fixed number of lines must not end before its last one.
-    async fn until_full(
+    /// a record with a fixed number of lines must not end before its last one. A server that
+    /// never sends them is recorded short after 60 s, and the rows show it.
+    async fn until_full(&mut self, marks: &Marks, name: &str, view: View) -> Result<()> {
+        let deadline = std::time::Instant::now() + secs(60.0);
+        while self.kept(marks, name, view)?.len() < view.limit
+            && std::time::Instant::now() <= deadline
+        {
+            self.pump(0.1).await?;
+        }
+        Ok(())
+    }
+
+    /// The server tick of the last packet `name` has received.
+    fn tick_now(&self, name: &str) -> Result<Option<i64>> {
+        Ok(self.crew.server_ticks(name)?.last().copied().flatten())
+    }
+
+    /// A check that the first hurt of `name` since `marks` came `expected` server ticks after
+    /// tick `from`.
+    fn onset(
         &mut self,
         case: &str,
         marks: &Marks,
         name: &str,
-        view: View,
+        from: Option<i64>,
+        expected: std::ops::RangeInclusive<i64>,
     ) -> Result<()> {
-        let deadline = std::time::Instant::now() + secs(60.0);
-        while self.kept(marks, name, view)?.len() < view.limit {
-            if std::time::Instant::now() > deadline {
-                bail!(
-                    "RUN ERROR: {case}: fewer than {} lines within 60 s",
-                    view.limit
-                );
-            }
-            self.pump(0.1).await?;
-        }
+        let hurt = self.kept(marks, name, View::first(DAMAGE, 1))?;
+        let after = hurt
+            .first()
+            .and_then(|line| line.tick)
+            .zip(from)
+            .map(|(hurt, from)| hurt - from);
+        let value = match after {
+            Some(after) if expected.contains(&after) => "true".to_owned(),
+            after => format!("{after:?} ticks, expected {expected:?}"),
+        };
+        self.put(format!("{CHECK}{case} @{name} first hurt in time"), value);
         Ok(())
     }
 
@@ -1542,6 +1562,8 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
         ])
         .await?;
     let a = "Alpha";
+    // The clock dates the packets for the onset checks; the tick rows stay arrival times.
+    l.crew.start_clock(CLOCK[0], CLOCK[1], CLOCK[2]).await?;
     reset_contact(&mut l).await?;
 
     // Fire: in for 2 s (in_fire at once, ignition after the grace), then out until it burns
@@ -1588,10 +1610,15 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     let hurts = l.count(&m, a, "damage_event")?;
     l.put("magma_sneaking @Alpha damage_events", hurts.to_string());
     let m = l.marks();
+    let from = l.tick_now(a)?;
     l.crew.player(a)?.input(0).await?;
     let view = View::first(DAMAGE, 1);
-    l.until_full("magma_released", &m, a, view).await?;
+    l.until_full(&m, a, view).await?;
     l.record("magma_released", &m, a, view)?;
+    // Magma hurts in every tick a player stands on it without sneaking (the sneaking has
+    // outlasted the 10-tick hurt window): the hurt comes with the release, plus the client's
+    // way to the server and the clock's last step.
+    l.onset("magma_released", &m, a, from, 0..=6)?;
     reset_contact(&mut l).await?;
 
     // Sweet berry bush: still (nothing), then moving 0.05 per tick.
@@ -1618,12 +1645,16 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
 
     // Powder snow: frozen ticks to 140, then freeze damage; out, they thaw.
     let m = l.marks();
+    let from = l.tick_now(a)?;
     l.crew.teleport(a, 28.5, -60.0, 10.5).await?;
     let view = View::first(DAMAGE, 1);
-    l.until_full("powder_snow", &m, a, view).await?;
+    l.until_full(&m, a, view).await?;
     let frozen = max_data(&l, &m, a, "7")?;
     l.put("powder_snow @Alpha frozen ticks max", frozen);
     l.record("powder_snow", &m, a, view)?;
+    // Freezing takes 140 ticks, and the damage falls in ticks of the player's age that are a
+    // multiple of 40: 140 to 180 ticks, give or take the teleport's way.
+    l.onset("powder_snow", &m, a, from, 138..=186)?;
     let modifier = l
         .crew
         .lines(&m, a)?
@@ -1639,9 +1670,10 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
 
     // Submersion at the surface: standing on the detector, the eyes are above the source's
     // 8/9 surface, so the air stays full (the official eye test).
-    // The reset left Alpha under water: the air refills first.
+    // The reset left Alpha under water: the air refills first (4 a tick, 75 ticks from
+    // nothing).
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
-    l.pump(2.0).await?;
+    l.crew.wait_server_ticks(80).await?;
     l.crew.teleport(a, 48.5, -60.625, 10.5).await?;
     l.pump(0.25).await?;
     let answer = l.rcon("data get entity Alpha Air").await?;
@@ -1656,10 +1688,14 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
 
     // Drowning: air down to 0, then -20 → bubbles and 2.0, every 20 ticks.
     let m = l.marks();
+    let from = l.tick_now(a)?;
     l.crew.teleport(a, 36.5, -63.0, 10.5).await?;
     let view = View::first(&["damage_event", "entity_event", "set_health"], 6);
-    l.until_full("drowning", &m, a, view).await?;
+    l.until_full(&m, a, view).await?;
     l.record("drowning", &m, a, view)?;
+    // Full air (300) drains by 1 a tick and the first damage comes at -20: 320 ticks, give
+    // or take the teleport's way.
+    l.onset("drowning", &m, a, from, 316..=328)?;
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
     l.pump(2.0).await?;
     reset_contact(&mut l).await?;
@@ -2014,16 +2050,22 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     // (The release follows the first bite's sound, 4 ticks before the next one; it is a client
     // step, so what follows it is a part of its own.)
     let m = eat(&mut l, "bread_released", 0, 1).await?;
+    let mut bitten = false;
     for _ in 0..FIRST_BITE {
-        if l.crew
+        bitten = l
+            .crew
             .lines(&m, "Bravo")?
             .iter()
-            .any(|line| line.text.starts_with(BITE_SOUND))
-        {
+            .any(|line| line.text.starts_with(BITE_SOUND));
+        if bitten {
             break;
         }
         l.crew.wait_server_ticks(1).await?;
     }
+    anyhow::ensure!(
+        bitten,
+        "bread_released: no bite sound within {FIRST_BITE} ticks"
+    );
     // A stall can deliver the next bite with the first: the record ends with the first one.
     let view = View {
         until: Some(BITE_SOUND),
