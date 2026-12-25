@@ -757,6 +757,10 @@ pub struct Fighter {
     pub entity_id: i32,
 }
 
+/// How many ticks the server has run at least when packets that do not stop end a record at
+/// [`COMBAT_MAX`] (see [`CombatScript::set_endless`]): half of what a server on time runs.
+const ENDLESS_TICKS: i64 = 100;
+
 /// The end of a record: `quiet` server ticks without a new recorded packet.
 #[derive(Debug)]
 struct QuietWindow {
@@ -784,6 +788,12 @@ impl QuietWindow {
             self.since = ticks;
         }
         ticks - self.since >= self.quiet
+    }
+
+    /// Whether the server ran `ticks` ticks, enough to say that the packets, and not the
+    /// server, kept the window open.
+    fn endless(ticks: i64) -> bool {
+        ticks >= ENDLESS_TICKS
     }
 
     /// Why the window is not over `ticks` server ticks after it opened: the server ran too
@@ -820,6 +830,7 @@ pub struct CombatScript<'a> {
     fighters: Vec<Fighter>,
     names: Names,
     quiet: u32,
+    endless: bool,
     queries: i32,
     extra: Vec<i32>,
     records: Vec<CombatRecord>,
@@ -842,6 +853,7 @@ impl<'a> CombatScript<'a> {
             fighters: Vec::new(),
             names: Names::default(),
             quiet: COMBAT_QUIET_TICKS,
+            endless: false,
             queries: 0,
             extra: Vec::new(),
             records: Vec::new(),
@@ -863,6 +875,13 @@ impl<'a> CombatScript<'a> {
     /// Uses `ticks` instead of [`COMBAT_QUIET_TICKS`] for the next actions.
     pub fn set_quiet(&mut self, ticks: u32) {
         self.quiet = ticks;
+    }
+
+    /// While `endless` is set, an action whose packets never stop (a player under water sends
+    /// its air supply in every tick) ends at [`COMBAT_MAX`] instead of failing. A server that
+    /// did not run half of the ticks of a server on time by then still fails it.
+    pub fn set_endless(&mut self, endless: bool) {
+        self.endless = endless;
     }
 
     /// Also records (and waits on) the clientbound play packets `ids` that combat scripts leave
@@ -1430,7 +1449,8 @@ impl<'a> CombatScript<'a> {
     /// The end of an action: the server has handled what was sent, and then the quiet ticks
     /// passed without a recorded packet. No record is cut short silently: when that has not
     /// happened after [`COMBAT_MAX`], because the server did not run the ticks or packets did
-    /// not stop, this fails.
+    /// not stop, this fails. The one exception is a script that said its packets do not stop
+    /// ([`CombatScript::set_endless`]) on a server that did run.
     async fn quiet_end(&mut self, label: &str, gone: &mut BTreeMap<String, String>) -> Result<()> {
         let marks: Vec<usize> = self
             .fighters
@@ -1463,9 +1483,13 @@ impl<'a> CombatScript<'a> {
                 }
             }
             if Instant::now() >= deadline {
+                if self.endless && QuietWindow::endless(ticks) {
+                    return Ok(());
+                }
                 bail!(
-                    "{label}: no end within {COMBAT_MAX:?}: {}",
-                    window.unended(ticks)
+                    "{label}: no end within {COMBAT_MAX:?}: {}; the last packets: {}",
+                    window.unended(ticks),
+                    self.last_recorded(&marks).join(" | ")
                 );
             }
         }
@@ -1490,6 +1514,24 @@ impl<'a> CombatScript<'a> {
                     .count()
             })
             .sum()
+    }
+
+    /// The last lines recorded since `marks`, a few per player, to say what kept a record open.
+    fn last_recorded(&self, marks: &[usize]) -> Vec<String> {
+        self.fighters
+            .iter()
+            .zip(marks)
+            .filter_map(|(fighter, &from)| fighter.session.as_ref().map(|s| (fighter, s, from)))
+            .flat_map(|(fighter, session, from)| {
+                let packets = session.trace().packets.get(from..).unwrap_or_default();
+                packets
+                    .iter()
+                    .rev()
+                    .filter_map(|p| render_packet_with(p, &self.names, &self.extra))
+                    .take(3)
+                    .map(move |line| format!("{}: {line}", fighter.name))
+            })
+            .collect()
     }
 
     /// The server ticks since `clock` was started: the most any player's counter moved. When
@@ -2436,6 +2478,13 @@ mod tests {
             "the server ran 201 ticks, of which 1 followed the last packet; 8 quiet ticks end \
              a record"
         );
+    }
+
+    #[test]
+    fn only_a_server_that_ran_ends_packets_that_never_stop() {
+        assert!(!QuietWindow::endless(0));
+        assert!(!QuietWindow::endless(99));
+        assert!(QuietWindow::endless(100));
     }
 
     #[test]

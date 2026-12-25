@@ -632,12 +632,15 @@ async fn s18(notes: &mut Notes) -> Result<()> {
     s.command("tick freeze")?;
     s.command("setblock 0 -60 0 minecraft:water")?;
     s.command("setblock 0 -59 0 minecraft:water")?;
+    // The Attacker's eyes are under water: its air supply goes out in every tick.
+    s.set_endless(true);
     s.wait(Duration::from_millis(500)).await?;
     let r = s
         .act("s18_water", &fall_attack(v, GROUND + 0.6, 0.3, 0.5))
         .await?;
     notes.record(&r);
     summary(notes, &r, V, Some(7.0));
+    s.set_endless(false);
     s.command("setblock 0 -60 0 minecraft:air")?;
     s.command("setblock 0 -59 0 minecraft:air")?;
     s.command("tick unfreeze")?;
