@@ -839,8 +839,9 @@ impl TestClient {
             .serverbound_to_session(self.state, &canonical)?)
     }
 
-    /// Sends `packets` in one socket write, so the server reads them together (and handles
-    /// them in the same tick) instead of as separate segments that a tick may split.
+    /// Sends `packets` in one socket write, so the server reads them together instead of as
+    /// separate segments: it then nearly always handles them in the same tick (each is queued
+    /// for the server thread on its own, so a tick can still fall between them).
     pub(crate) async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         let mut frames = Vec::new();
         for packet in packets {
@@ -2484,8 +2485,8 @@ impl Session {
         self.client.send(packet).await
     }
 
-    /// Sends serverbound play packets in one socket write, so the server handles them in the
-    /// same tick (for bursts such as a drop limit).
+    /// Sends serverbound play packets in one socket write, so the server nearly always handles
+    /// them in the same tick (for bursts such as a drop limit).
     pub async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         self.client.send_batch(packets).await
     }

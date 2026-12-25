@@ -22,7 +22,8 @@
 //!   records every client's packets, as a [`CombatRecord`], until the server has handled them
 //!   (each client's `block_entity_tag_query` is answered) and no combat packet arrived for the
 //!   quiet ticks. The ticks are the players' play time, read over RCON from the objective
-//!   `plank_ticks`; an `attack` and a `punch` that follow each other leave in one write.
+//!   `plank_ticks`; an `attack` and a `punch` that follow each other leave in one write (which
+//!   does not promise that the server handles them in one tick, see [`CombatScript::act`]).
 //! * [`render_packet`] turns one clientbound packet into a line: `damage_event`, `hurt_animation`,
 //!   `set_health`, `entity_event`, `set_entity_motion`, `sound`, `sound_entity`, `animate`,
 //!   `swing_animation`, `level_particles`, `update_attributes`, `set_entity_data`,
@@ -954,8 +955,10 @@ impl<'a> CombatScript<'a> {
 
     /// Runs `steps` in order, then reads every client until the server has handled what they
     /// sent and no combat packet arrived for the quiet ticks, and records it all as `label`.
-    /// An `attack` and a `punch` of one player that follow each other leave in one write, so no
-    /// server tick can fall between them.
+    /// An `attack` and a `punch` of one player that follow each other leave in one write. That
+    /// makes a server tick between them rare, but does not exclude it: the official server's
+    /// network thread queues each packet on its own for the server thread, which takes what is
+    /// queued at the start of a tick.
     pub async fn act(&mut self, label: &str, steps: &[Act]) -> Result<CombatRecord> {
         let marks: Vec<Option<usize>> = self
             .fighters
