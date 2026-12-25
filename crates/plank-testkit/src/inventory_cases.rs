@@ -59,6 +59,7 @@ use crate::interaction::Click;
 use crate::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use crate::rcon::{Rcon, RconTarget};
 use crate::stacks;
+use crate::tick_cases::{add_tick_objective, parse_score, player_ticks_command};
 
 /// View and simulation distance of both servers.
 pub const VIEW_DISTANCE: u8 = 2;
@@ -1185,9 +1186,12 @@ impl<'a> Script<'a> {
     pub fn new(server: &'a Server, players: &[&'static str], options: Options) -> Result<Self> {
         // Item entity data and recipe displays carry nested stacks.
         stacks::install();
+        // Before anyone joins, for [`Script::wait_server_ticks`].
+        let mut rcon = server.connect()?;
+        add_tick_objective(&mut rcon)?;
         Ok(Self {
             server,
-            rcon: server.connect()?,
+            rcon,
             players: players
                 .iter()
                 .map(|&name| Player {
@@ -1402,6 +1406,49 @@ impl<'a> Script<'a> {
             bail!("{name} got no acknowledgement of {sequence} within {MAX:?}");
         }
         Ok(())
+    }
+
+    /// Reads every online player until the server has counted `n` more ticks of one of them
+    /// (the counter [`crate::tick_cases::TickScript`] uses: a player's own ticks).
+    ///
+    /// # Errors
+    /// Fails without an online player, and when no counter moves for [`MAX`].
+    pub async fn wait_server_ticks(&mut self, n: i64) -> Result<()> {
+        let names: Vec<&str> = self
+            .players
+            .iter()
+            .filter(|p| p.online)
+            .map(|p| p.name)
+            .collect();
+        if names.is_empty() {
+            bail!("no player to count {n} ticks with");
+        }
+        let mut start = Vec::with_capacity(names.len());
+        for name in &names {
+            start.push(self.counted_ticks(name)?);
+        }
+        let (mut most, mut moved) = (0, tokio::time::Instant::now());
+        loop {
+            self.read_online(Some(Duration::from_millis(10))).await?;
+            let mut counted = 0;
+            for (name, start) in names.iter().zip(&start) {
+                counted = counted.max(self.counted_ticks(name)? - start);
+            }
+            if counted >= n {
+                return Ok(());
+            }
+            if counted > most {
+                (most, moved) = (counted, tokio::time::Instant::now());
+            } else if moved.elapsed() >= MAX {
+                bail!("{names:?} counted {most} of {n} ticks and no more for {MAX:?}");
+            }
+        }
+    }
+
+    /// `name`'s counted ticks (0 before its first one).
+    fn counted_ticks(&mut self, name: &str) -> Result<i64> {
+        let answer = self.rcon.command(&player_ticks_command(name))?;
+        Ok(parse_score(&answer).unwrap_or(0))
     }
 
     /// Where every online player's trace stands.
