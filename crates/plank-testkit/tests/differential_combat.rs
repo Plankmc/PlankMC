@@ -1275,7 +1275,7 @@ enum Under {
 /// The server ticks of [`Under::Floor`].
 const GROUNDING_TICKS: u32 = 10;
 
-/// The world's floor in the column of `x`, 0: the blocks of the flat world from its bottom.
+/// The world's floor in one column: the blocks of the flat world from its bottom.
 const COLUMN: [(i32, &str); 4] = [
     (-64, "minecraft:bedrock"),
     (-63, "minecraft:dirt"),
@@ -1283,22 +1283,24 @@ const COLUMN: [(i32, &str); 4] = [
     (-61, "minecraft:grass_block"),
 ];
 
-/// Opens the column of blocks at (`x`, 0) down to the void, outside any record.
-async fn dig(s: &mut CombatScript<'_>, x: i32) -> Result<()> {
-    s.command(&format!("fill {x} -64 0 {x} -61 0 minecraft:air"))?;
+/// Opens the column of blocks at (0, 0) down to the void, outside any record.
+async fn dig(s: &mut CombatScript<'_>) -> Result<()> {
+    s.command("fill 0 -64 0 0 -61 0 minecraft:air")?;
     s.settle().await
 }
 
-/// The commands that close the column at (`x`, 0) again.
-fn fill_column(x: i32) -> impl Iterator<Item = Act> {
-    COLUMN
-        .iter()
-        .map(move |(y, block)| Act::command(&format!("setblock {x} {y} 0 {block}")))
+/// Closes the column at (0, 0) again, outside any record.
+async fn close_column(s: &mut CombatScript<'_>) -> Result<()> {
+    for (y, block) in COLUMN {
+        s.command(&format!("setblock 0 {y} 0 {block}"))?;
+    }
+    s.settle().await
 }
 
 /// One smash: the attacker teleported `height` blocks up falls in one-block steps to the
-/// floor's height (never claiming the ground), attacks, punches, then lands. `under` says
-/// what its server ticks find there.
+/// floor's height (never claiming the ground), attacks, punches, then lands: on the floor it
+/// stands on, or a block to the west of the open column. `under` says what its server ticks
+/// find there.
 async fn smash_over(
     s: &mut CombatScript<'_>,
     r: &mut Report,
@@ -1307,8 +1309,9 @@ async fn smash_over(
     height: f64,
     under: Under,
 ) -> Result<()> {
-    if under == Under::Nothing {
-        dig(s, 0).await?;
+    match under {
+        Under::Nothing => dig(s).await?,
+        Under::Floor => close_column(s).await?,
     }
     s.place(A, [0.5, GROUND + height, 0.5], -90.0, 0.0).await?;
     let mut steps = fall_steps(A, 0.5, 0.5, GROUND + height, GROUND);
@@ -1317,10 +1320,8 @@ async fn smash_over(
     }
     steps.extend(hit(target));
     steps.push(Act::wait_ticks(3));
-    if under == Under::Nothing {
-        steps.extend(fill_column(0));
-    }
-    steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
+    let landing = if under == Under::Nothing { -0.5 } else { 0.5 };
+    steps.push(Act::move_to(A, [landing, GROUND, 0.5], true));
     act(s, r, label, &steps).await?;
     require_lines(r, label)
 }
@@ -1356,6 +1357,7 @@ fn require_sound(report: &Report, label: &str, sound: &str, expected: bool) -> R
 /// its next landing with a fall, where no smash of that fall set it anew; Plank has no such
 /// dust (known differences). Lands once outside the record.
 async fn land_owed_dust(s: &mut CombatScript<'_>) -> Result<()> {
+    close_column(s).await?;
     s.place(A, [0.5, GROUND + 2.0, 0.5], -90.0, 0.0).await?;
     let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 2.0, GROUND);
     steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
