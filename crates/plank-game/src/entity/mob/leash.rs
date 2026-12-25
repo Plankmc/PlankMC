@@ -40,9 +40,10 @@
 //!
 //! # Gaps
 //!
-//! Quad leashing (the ghast) is not modelled (one attachment pair); the panic check of the
-//! close-range follow is not modelled; a player holder's yaw is not known to the game crate
-//! (0 is used for the attachment point). Paper's leash events are `entity.leash` and
+//! The panic check of the close-range follow is not modelled. A player holder's yaw is not in
+//! the level facts (0 until the leash tick asks the player port). The mobs with four
+//! attachment points differ from the official ones: see [`supports_quad_leash`] and
+//! `docs/known-differences.md`. Paper's leash events are `entity.leash` and
 //! `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
 //! cancel, as Paper does).
 

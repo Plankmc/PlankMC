@@ -43,7 +43,7 @@
 //! slime chunk (`seed` mixed with the chunk and Spigot's salt 987234911, `nextInt(10) == 0`)
 //! below y 40 with `L.nextInt(10) == 0` drawn first. Both end in the floor check.
 //!
-//! Known differences: the iron golem push damage (no golems), the sound volume of hurt and
+//! Known differences: the iron golem push damage, the sound volume of hurt and
 //! death sounds (`0.4 × size`), the head pitch limit of 0, the on-fire flag of split children
 //! and post-attack enchantment effects are not modelled.
 
