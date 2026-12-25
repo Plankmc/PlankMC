@@ -1045,3 +1045,17 @@ fn every_due_occupant_leaves_in_the_same_tick() {
         .collect();
     assert_eq!(left, [11, 1]);
 }
+
+/// `CampfireBlock.isSmokeyPos`: the scan ends five blocks down.
+#[test]
+fn smoke_reaches_five_blocks_and_no_further() {
+    use crate::redstone::interact::testing::{p, sw};
+
+    let lit = sw("campfire", &[("lit", "true")]);
+    let hive = p(0, 70, 0);
+    let mut world = MemoryWorld::new();
+    world.put(p(0, 64, 0), lit);
+    assert!(!is_sedated(world.as_dyn(), hive));
+    world.put(p(0, 65, 0), lit);
+    assert!(is_sedated(world.as_dyn(), hive));
+}

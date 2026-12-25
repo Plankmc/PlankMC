@@ -1450,6 +1450,23 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_bare_only_when_they_cannot_be_read_as_something_else() {
+        let printed = |key: &str| {
+            let mut out = String::new();
+            write_key(&mut out, key);
+            out
+        };
+        for key in ["a", "_1", ".x", "A.b_c+d-e", "truer", "falsely"] {
+            assert_eq!(printed(key), key);
+        }
+        for key in [
+            "", "true", "FALSE", "1a", "-a", "+a", "a b", "a:b", "é", "aé",
+        ] {
+            assert_eq!(printed(key), format!("\"{key}\""), "{key:?}");
+        }
+    }
+
+    #[test]
     fn tags_print_like_vanilla() {
         // Compound entries sorted by key; strings always quoted; typed arrays.
         let mut compound = Compound::new();

@@ -3306,4 +3306,94 @@ mod tests {
             assert_eq!(criterion.matches(&context), expected, "{distance:?}");
         }
     }
+
+    /// The tree layout over generated trees, bit for bit: the threads, the shifts and the
+    /// spread shifts of crowded neighbours all move the heights this digest reads.
+    #[test]
+    fn tree_layout_heights_are_pinned() {
+        fn node(parent: Option<usize>, depth: i32, index: usize) -> Position {
+            Position {
+                node: 0,
+                parent,
+                previous_sibling: None,
+                child_index: 0,
+                children: Vec::new(),
+                ancestor: index,
+                thread: None,
+                x: depth,
+                y: -1.0,
+                modifier: 0.0,
+                change: 0.0,
+                shift: 0.0,
+            }
+        }
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut draw = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % bound as u64).unwrap()
+        };
+        let mut digest = 0xCBF2_9CE4_8422_2325_u64;
+        for _ in 0..600 {
+            let size = 2 + draw(70);
+            let reach = 1 + draw(12);
+            let mut nodes = vec![node(None, 0, 0)];
+            for index in 1..size {
+                let parent = index - 1 - draw(index.min(reach));
+                let mut child = node(Some(parent), nodes[parent].x + 1, index);
+                child.previous_sibling = nodes[parent].children.last().copied();
+                child.child_index = nodes[parent].children.len() + 1;
+                nodes.push(child);
+                nodes[parent].children.push(index);
+            }
+            first_walk(&mut nodes, 0);
+            let min = second_walk(&mut nodes, 0, 0.0, 0);
+            if min < 0.0 {
+                third_walk(&mut nodes, 0, -min);
+            }
+            for position in &nodes {
+                digest ^= u64::from(position.y.to_bits());
+                digest = digest.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        }
+        assert_eq!(
+            digest, 0x993a_c380_82ff_1265,
+            "layout digest {digest:#018x}"
+        );
+    }
+
+    /// `CampfireBlock.isSmokeyPos` over unloaded reads: a lit campfire ends the scan before
+    /// anything below it is read, an unreadable block in the column refuses, and an
+    /// unreadable block under a blocker is just not a campfire.
+    #[test]
+    fn smoke_scan_reads_only_as_far_as_it_needs() {
+        struct Column(Vec<u16>);
+        impl BlockSource for Column {
+            fn block_at(&self, pos: BlockPos) -> Option<u16> {
+                usize::try_from(9 - pos.y)
+                    .ok()
+                    .and_then(|below| self.0.get(below).copied())
+            }
+            fn biome_at(&self, _pos: BlockPos) -> Option<u32> {
+                None
+            }
+        }
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let lit = plank_data::blocks::block("minecraft:campfire")
+            .unwrap()
+            .state_with(&[("lit", "true")])
+            .unwrap();
+        let smokey =
+            |states: &[u16]| is_smokey_pos(&Column(states.to_vec()), BlockPos::new(0, 10, 0));
+        assert_eq!(smokey(&[lit]), Some(true));
+        assert_eq!(smokey(&[air, lit]), Some(true));
+        assert_eq!(smokey(&[air, air]), None);
+        assert_eq!(smokey(&[stone]), Some(false));
+        assert_eq!(smokey(&[air, stone, lit]), Some(true));
+        assert_eq!(smokey(&[air, air, air, air, air]), Some(false));
+        assert_eq!(smokey(&[air, air, air, air, air, lit]), Some(false));
+    }
 }
