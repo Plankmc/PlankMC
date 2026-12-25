@@ -1187,6 +1187,37 @@ fn m11e_bj_go_to_potential_job_site_walks_and_releases() {
     assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(1));
 }
 
+/// The walk to a potential job site starts in idle, work and play only (or before any
+/// activity is active): not while resting, meeting, panicking or in a raid.
+#[test]
+fn a_villager_walks_to_a_potential_job_site_only_in_idle_work_and_play() {
+    use crate::entity::ai::brain::activity::Activity;
+
+    let mut h = harness();
+    let mut memories = new_memories(&[MemoryId::PotentialJobSite]);
+    set_global(&mut memories, MemoryId::PotentialJobSite, pos(0, 64, 2));
+    let mut kind = VillagerBehavior::GoToPotentialJobSite;
+    assert!(h.run(|cx| kind.check_extra(cx, &mut memories)), "none");
+    for (activity, starts) in [
+        (Activity::Idle, true),
+        (Activity::Work, true),
+        (Activity::Play, true),
+        (Activity::Rest, false),
+        (Activity::Meet, false),
+        (Activity::Panic, false),
+        (Activity::PreRaid, false),
+        (Activity::Raid, false),
+        (Activity::Hide, false),
+    ] {
+        memories.set_active_activities(Activity::Core.bit() | activity.bit());
+        assert_eq!(
+            h.run(|cx| kind.check_extra(cx, &mut memories)),
+            starts,
+            "{activity:?}"
+        );
+    }
+}
+
 /// The job site's chunk is not loaded when the villager gives up: the application is asked to
 /// free the ticket.
 #[test]
@@ -1756,4 +1787,161 @@ fn path_to_pois_keeps_their_order_and_widest_range() {
     };
     assert_eq!(targets, &[pos(4, 64, 0), pos(1, 64, 0), pos(2, 64, 0)]);
     assert_eq!(*reach, widest);
+}
+
+// =============================================================================================
+// A farmer at its composter, through the villager's own brain
+// =============================================================================================
+
+const SOLD_OUT: &str = "Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},\
+    sell:{id:\"minecraft:bread\",count:3},uses:4,maxUses:4,xp:2,priceMultiplier:0.25f}]}";
+
+/// A villager beside a composter whose job-site ticket it holds, loaded from `keys`.
+fn villager_at_composter(keys: &str) -> (Harness, crate::entity::ai::brain::Brain, BlockPos) {
+    let mut h = harness();
+    let own = h.id;
+    let job = pos(1, 64, 0);
+    let composter = plank_data::blocks::default_state("minecraft:composter").unwrap();
+    h.world.put(job, composter);
+    h.world.poi_mut().add(job, PoiKind::Farmer);
+    assert!(
+        h.world
+            .poi_mut()
+            .take(PoiKind::is_job_site, |_, _| true, job, 1, own)
+            .is_some()
+    );
+    let mut environment = h.world.context_ref().environment.clone();
+    environment.day_time = 4000;
+    h.world.set_environment(environment);
+    h.world.set_game_time(100_000);
+    let plank_nbt::Tag::Compound(nbt) = plank_nbt::snbt::parse(&format!("{{{keys}}}")).unwrap()
+    else {
+        panic!("not a compound");
+    };
+    let entity = h.world.context().entities.get_mut(own).unwrap();
+    let type_id = entity.base.type_id;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob");
+    };
+    crate::entity::mob::nbt::load_live(
+        &mut entity.base,
+        mob,
+        &nbt,
+        type_id,
+        &mut JavaRandom::new(5),
+    );
+    let brain = mob.ai.as_deref_mut().unwrap().brain.take().unwrap();
+    (h, *brain, job)
+}
+
+/// Which work behaviour the brain carries.
+fn work_behaviour(brain: &crate::entity::ai::brain::Brain) -> &'static str {
+    let text = format!("{brain:?}");
+    match (
+        text.contains("WorkAtComposter("),
+        text.contains("WorkAtPoi("),
+    ) {
+        (true, false) => "WorkAtComposter",
+        (false, true) => "WorkAtPoi",
+        (true, true) => "both",
+        (false, false) => "none",
+    }
+}
+
+fn brain_ticks(h: &mut Harness, brain: &mut crate::entity::ai::brain::Brain, ticks: i64) {
+    for _ in 0..ticks {
+        let now = h.world.game_time();
+        h.world.set_game_time(now + 1);
+        h.run(|cx| villager::custom_server_ai_step(cx, Some(&mut *brain)));
+    }
+}
+
+fn uses(h: &mut Harness) -> Option<i32> {
+    let id = h.id;
+    with_villager(h, id, |state| {
+        state
+            .offers
+            .as_ref()
+            .and_then(|offers| offers.offers().next().map(|offer| offer.uses))
+    })
+}
+
+/// Works the farmer for a part of the work day: the work sound and the restock must come. The
+/// last restock is recent, so no new day resets the offer before the work does.
+fn assert_works_and_restocks(
+    label: &str,
+    h: &mut Harness,
+    brain: &mut crate::entity::ai::brain::Brain,
+) {
+    assert_eq!(work_behaviour(brain), "WorkAtComposter", "{label}");
+    assert_eq!(uses(h), Some(4), "{label}: the offer starts sold out");
+    let sound = work_sound(data::profession_id("farmer").unwrap()).unwrap();
+    for _ in 0..600 {
+        brain_ticks(h, brain, 10);
+        if uses(h) == Some(0) && entity_sounds(h).contains(&sound) {
+            break;
+        }
+    }
+    assert!(entity_sounds(h).contains(&sound), "{label}: no work sound");
+    let id = h.id;
+    let (demand, restocks) = with_villager(h, id, |state| {
+        let demand = state
+            .offers
+            .as_ref()
+            .and_then(|offers| offers.offers().next().map(|offer| offer.demand));
+        (demand, state.restocks_today)
+    });
+    assert_eq!(
+        (uses(h), demand, restocks),
+        (Some(0), Some(4), 1),
+        "{label}: uses, demand, restocks today"
+    );
+}
+
+const FARMER_DATA: &str = "VillagerData:{type:\"minecraft:plains\",\
+    profession:\"minecraft:farmer\",level:1},VillagerDataFinalized:1b,LastRestock:99000L";
+
+#[test]
+fn a_farmer_with_the_profession_in_its_data_restocks_at_its_composter() {
+    let (mut h, mut brain, job) = villager_at_composter(&format!("{FARMER_DATA},Xp:1,{SOLD_OUT}"));
+    set_global(&mut brain.memories, MemoryId::JobSite, job);
+    brain_ticks(&mut h, &mut brain, 5);
+    assert_works_and_restocks("summoned", &mut h, &mut brain);
+}
+
+#[test]
+fn a_villager_that_takes_a_composter_restocks_at_it() {
+    let (mut h, mut brain, job) = villager_at_composter(
+        "VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:none\",level:1},\
+         VillagerDataFinalized:1b",
+    );
+    set_global(&mut brain.memories, MemoryId::PotentialJobSite, job);
+    brain_ticks(&mut h, &mut brain, 5);
+    assert_eq!(
+        profession_of(&h, h.id),
+        data::profession_id("farmer").unwrap(),
+        "employed by the composter"
+    );
+    let plank_nbt::Tag::Compound(offers) =
+        plank_nbt::snbt::parse(&format!("{{{SOLD_OUT}}}")).unwrap()
+    else {
+        panic!("not a compound");
+    };
+    let id = h.id;
+    with_villager(&mut h, id, |state| {
+        state.offers = crate::village::offers::MerchantOffers::from_nbt(&offers);
+        state.xp = 1;
+        state.last_restock = 99_000;
+    });
+    assert_works_and_restocks("employed", &mut h, &mut brain);
+}
+
+#[test]
+fn a_farmer_loaded_from_disk_restocks_at_its_composter() {
+    let (mut h, mut brain, _job) = villager_at_composter(&format!(
+        "{FARMER_DATA},Xp:1,{SOLD_OUT},Brain:{{memories:{{\"minecraft:job_site\":\
+         {{value:{{dimension:\"minecraft:overworld\",pos:[I;1,64,0]}}}}}}}}"
+    ));
+    brain_ticks(&mut h, &mut brain, 5);
+    assert_works_and_restocks("loaded", &mut h, &mut brain);
 }
