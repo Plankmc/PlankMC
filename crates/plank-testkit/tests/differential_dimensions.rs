@@ -94,6 +94,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::panic::Location;
 use std::path::Path;
 use std::time::Duration;
 
@@ -556,14 +557,39 @@ async fn wait_join_view(session: &mut Session) {
     }
 }
 
-/// Reads until nothing but periodic packets arrived for [`QUIET`].
-async fn settle(session: &mut Session) {
-    session
+/// The packets received since `mark`, counted by name and the most frequent first: what kept
+/// a drain from getting quiet.
+fn noisy(session: &Session, mark: usize) -> String {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for packet in &session.trace().packets[mark..] {
+        *counts.entry(packet.name()).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    format!("{counts:?}")
+}
+
+/// Reads until nothing but periodic packets arrived for [`QUIET`]; fails, naming the calling
+/// line, when that does not happen within [`MAX`].
+#[track_caller]
+fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
+    settle_step(session, Location::caller().to_string())
+}
+
+/// [`settle`] for the step `step`.
+async fn settle_step(session: &mut Session, step: String) {
+    let mark = session.mark();
+    let quiet = session
         .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
             !matches!(short_name(p), "keep_alive" | "set_time" | "ping")
         })
         .await
         .unwrap();
+    assert!(
+        quiet,
+        "{step}: not quiet within {MAX:?}: {}",
+        noisy(session, mark)
+    );
 }
 
 /// Presses the death screen's (or the credits') respawn button and reads until the client
@@ -580,7 +606,7 @@ async fn respawn_button(players: &mut Players<'_>, step: &str) {
     })
     .await;
     assert!(ready, "{step}: the chunks around the arrival never came");
-    settle(&mut players[0].1).await;
+    settle_step(&mut players[0].1, step.to_owned()).await;
 }
 
 /// Puts the first player into the end portal with `command` and reads until the credits are
@@ -863,7 +889,7 @@ async fn step_inner(
     .await;
     assert!(ready, "{label}: the chunks around an arrival never came");
     for ((name, session), mark) in players.iter_mut().zip(marks) {
-        settle(session).await;
+        settle_step(session, format!("{label} {name}")).await;
         out.push((
             format!("{label} {name}"),
             rows_with(session.trace(), mark, extra).join(
@@ -1266,10 +1292,11 @@ fn death_and_respawn_from_the_nether() {
             rcon.command("gamemode creative Alpha").unwrap();
             settle(&mut alpha).await;
             let mut players = [("Alpha", alpha)];
-            step(
+            step_travel(
                 &mut rcon,
                 "1 into the nether",
                 "execute in minecraft:the_nether run tp Alpha 5.5 100.0 5.5",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
@@ -1287,10 +1314,11 @@ fn death_and_respawn_from_the_nether() {
                 rows(players[0].1.trace(), mark).join("\n"),
             ));
             // Dying in the end respawns in the overworld too.
-            step(
+            step_travel(
                 &mut rcon,
                 "4 into the end",
                 "execute in minecraft:the_end run tp Alpha 100.5 80.0 0.5",
+                "Alpha",
                 &mut players,
                 &mut out,
             )

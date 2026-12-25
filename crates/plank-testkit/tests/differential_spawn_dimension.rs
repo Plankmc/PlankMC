@@ -20,7 +20,9 @@
 // Test code: panicking on failure and printing progress are the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::panic::Location;
 use std::path::Path;
 use std::time::Duration;
 
@@ -264,16 +266,40 @@ fn seen(session: &Session, from: usize) -> Vec<(String, String)> {
     rows
 }
 
-async fn settle(session: &mut Session) {
-    session
-        .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
-            !matches!(
-                p.name().trim_start_matches("minecraft:"),
-                "keep_alive" | "set_time" | "ping"
-            )
-        })
-        .await
-        .unwrap();
+/// The packets received since `mark`, counted by name and the most frequent first: what kept
+/// a drain from getting quiet.
+fn noisy(session: &Session, mark: usize) -> String {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for packet in &session.trace().packets[mark..] {
+        *counts.entry(packet.name()).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    format!("{counts:?}")
+}
+
+/// Reads until nothing but periodic packets arrived for [`QUIET`]; fails, naming the calling
+/// line, when that does not happen within [`MAX`].
+#[track_caller]
+fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
+    let step = Location::caller();
+    async move {
+        let mark = session.mark();
+        let quiet = session
+            .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
+                !matches!(
+                    p.name().trim_start_matches("minecraft:"),
+                    "keep_alive" | "set_time" | "ping"
+                )
+            })
+            .await
+            .unwrap();
+        assert!(
+            quiet,
+            "{step}: not quiet within {MAX:?}: {}",
+            noisy(session, mark)
+        );
+    }
 }
 
 /// The player `name` joins; then the console runs `commands`; then, when `die`, the player is
