@@ -41,7 +41,11 @@ mod http {
     /// A failed request or an unreadable or oversized response.
     #[derive(Debug, thiserror::Error)]
     pub(crate) enum HttpError {
-        /// The request failed, timed out or the connection closed.
+        /// No connection, a timeout or a connection that broke: what the other side or the
+        /// network between can cause.
+        #[error("HTTP server not reached")]
+        Unreachable,
+        /// The request failed for any other reason (the address, the name, TLS, redirects).
         #[error("HTTP request failed")]
         Request,
         /// The decoded response body exceeds [`MAX_BODY_BYTES`].
@@ -68,9 +72,77 @@ mod http {
             .into()
     }
 
+    fn request_error(error: &ureq::Error) -> HttpError {
+        use std::io::ErrorKind;
+        let outside = match error {
+            ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+            ureq::Error::Io(io) => matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::TimedOut
+                    | ErrorKind::WouldBlock
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::NetworkDown
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+            ),
+            _ => false,
+        };
+        if outside {
+            HttpError::Unreachable
+        } else {
+            HttpError::Request
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::ErrorKind;
+
+        use super::*;
+
+        #[test]
+        fn only_what_the_other_side_can_cause_counts_as_unreachable() {
+            let io = |kind| ureq::Error::Io(std::io::Error::from(kind));
+            for error in [
+                ureq::Error::Timeout(ureq::Timeout::Global),
+                ureq::Error::ConnectionFailed,
+                io(ErrorKind::ConnectionRefused),
+                io(ErrorKind::ConnectionReset),
+                io(ErrorKind::UnexpectedEof),
+                io(ErrorKind::TimedOut),
+            ] {
+                assert!(
+                    matches!(request_error(&error), HttpError::Unreachable),
+                    "{error:?}"
+                );
+            }
+            for error in [
+                ureq::Error::HostNotFound,
+                ureq::Error::BadUri("x".to_owned()),
+                ureq::Error::Tls("x"),
+                ureq::Error::TooManyRedirects,
+                io(ErrorKind::InvalidData),
+                io(ErrorKind::Other),
+            ] {
+                assert!(
+                    matches!(request_error(&error), HttpError::Request),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+
     /// Performs a GET and reads at most [`MAX_BODY_BYTES`] of decoded body.
     pub(crate) fn get(agent: &ureq::Agent, url: &str) -> Result<HttpResponse, HttpError> {
-        let mut response = agent.get(url).call().map_err(|_| HttpError::Request)?;
+        let mut response = agent
+            .get(url)
+            .call()
+            .map_err(|error| request_error(&error))?;
         let status = response.status().as_u16();
         let body = response
             .body_mut()
@@ -79,7 +151,7 @@ mod http {
             .read_to_vec()
             .map_err(|error| match error {
                 ureq::Error::BodyExceedsLimit(_) => HttpError::BodyTooLarge,
-                _ => HttpError::Request,
+                _ => request_error(&error),
             })?;
         Ok(HttpResponse { status, body })
     }

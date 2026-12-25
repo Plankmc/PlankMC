@@ -97,7 +97,10 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(60);
 /// How long a profile lookup may stay unanswered (it asks Mojang's service).
 const LOOKUP_WAIT: Duration = Duration::from_secs(30);
 
-/// The lines of the in-process server's log that report a failed profile lookup.
+/// The lines of the in-process server's log that report a failed profile lookup. Not tied
+/// to a row: a failed answer is cached for ten minutes, so a later row can fail without a
+/// new request and a new line. Each test runs in its own process, and only one looks
+/// profiles up.
 static FAILED_LOOKUPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Prints the log like the test writer does and keeps [`FAILED_LOOKUPS`].
@@ -2413,6 +2416,7 @@ async fn feedback_script(server: &Server) -> Report {
         "gamemode creative Bravo",
         "setworldspawn 1 64 2",
         "difficulty normal",
+        // The rain stopped above, so this one changes no weather: nothing to wait for.
         "weather clear",
         "whitelist list",
         "help tp",
@@ -5821,7 +5825,12 @@ fn only_a_refusal_or_no_connection_counts_as_a_refused_lookup() {
         assert!(plank_was_refused("id", &line("profile", reason)));
         assert!(!plank_was_refused("id", &line("name", reason)));
     }
-    for reason in ["HTTP status 403", "HTTP status 5000", "answer too large"] {
+    for reason in [
+        "HTTP status 403",
+        "HTTP status 5000",
+        "answer too large",
+        "request failed",
+    ] {
         assert!(!plank_was_refused("name", &line("name", reason)));
     }
     assert!(!plank_was_refused("name", &[]));

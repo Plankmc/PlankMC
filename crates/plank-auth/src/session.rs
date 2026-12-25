@@ -247,8 +247,12 @@ impl AuthClient {
                 tracing::warn!("profile lookup failed ({request}): HTTP status {status}");
                 None
             }
-            Err(crate::http::HttpError::Request) => {
+            Err(crate::http::HttpError::Unreachable) => {
                 tracing::warn!("profile lookup failed ({request}): no connection");
+                None
+            }
+            Err(crate::http::HttpError::Request) => {
+                tracing::warn!("profile lookup failed ({request}): request failed");
                 None
             }
             Err(crate::http::HttpError::BodyTooLarge) => {
@@ -1461,6 +1465,17 @@ mod tests {
             });
             assert_eq!(logged, expected);
         }
+    }
+
+    #[test]
+    fn a_lookup_address_that_cannot_be_asked_is_not_a_missing_connection() {
+        let target = FakeServer::start(|_| FakeResponse::new(404, Vec::new()));
+        let discovery = discovery_for(&target);
+        let mut settings = resolver_settings(&discovery, &target);
+        settings.profile_lookup_url = Some("not an address/{name}".to_owned());
+        let client = AuthClient::new(settings);
+        let logged = warnings(|| assert_eq!(client.lookup_by_name("Notch"), None));
+        assert_eq!(logged, ["profile lookup failed (name): request failed"]);
     }
 
     // --- the cached name resolver (admin commands) ---------------------------
