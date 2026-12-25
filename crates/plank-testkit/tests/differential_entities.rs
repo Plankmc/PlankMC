@@ -2622,7 +2622,7 @@ async fn reset_scene(
     let mut s = start(server, &["Alpha"], 6000, "creative").await?;
     let pos = [3.5, -60.0, 0.5];
     let chunks = chunks_of(&[p(3, -60, 0)]);
-    let nbt = format!("{{{key}:{before},NoAI:1b,PersistenceRequired:1b}}");
+    let nbt = format!("{{{key}:{before},NoAI:1b,Silent:1b,PersistenceRequired:1b}}");
     summon(&mut s, "summon", kind, pos, "reset", &nbt).await?;
     for n in 1..=3 {
         s.step(&format!("before t={n}")).await?;
