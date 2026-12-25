@@ -38,7 +38,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use plank_protocol::packets::play::{ClickType, ContainerButtonClick, RenameItem};
 use plank_protocol::types::{BoundedString, VarInt};
 use plank_testkit::inventory_cases::{Report, assert_rows, blind, rows, side_by_side};
@@ -241,6 +241,55 @@ fn anvil(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '
     Box::pin(anvil_script(server))
 }
 
+/// Puts `value` on the report as a row of the script's own (`answer ` lets it through
+/// [`menu_report`]).
+fn fact(s: &mut TickScript<'_>, label: &str, value: &str) {
+    s.put(label, format!("answer {value}"));
+}
+
+/// The lines of the last record that put something into the anvil's result slot.
+fn anvil_result(s: &TickScript<'_>) -> Vec<String> {
+    last_lines(s)
+        .into_iter()
+        .filter(|line| {
+            (line.starts_with("slot w") && line.contains(" #2 ") && !line.ends_with(" -"))
+                || (line.starts_with("content w")
+                    && (line.contains("[2=") || line.contains(", 2=")))
+        })
+        .collect()
+}
+
+/// Takes the offered result of `case`, which must cost something: its cost, the item that
+/// lands in the inventory slot `slot` and the levels left go on the report.
+async fn anvil_take(s: &mut TickScript<'_>, case: &str, window: i32, slot: u8) -> Result<()> {
+    let cost = data_values(&last_lines(s)).get(&0).copied().unwrap_or(0);
+    ensure!(
+        !anvil_result(s).is_empty() && cost > 0,
+        "{:?}: {case}: no result on offer (cost {cost}): {:?}",
+        s.kind(),
+        last_lines(s)
+    );
+    fact(s, &format!("{case}: cost"), &cost.to_string());
+    s.click_step_handled(
+        &format!("{case}: take"),
+        ALPHA,
+        &click(window, 2, ClickType::QuickMove),
+    )
+    .await?;
+    let taken = s.query(&format!(
+        "data get entity Alpha Inventory[{{Slot:{slot}b}}]"
+    ))?;
+    ensure!(
+        taken.contains("has the following"),
+        "{:?}: {case}: nothing was taken into slot {slot}: {taken}",
+        s.kind()
+    );
+    fact(s, &format!("{case}: taken"), &taken);
+    let levels = s.query("xp query Alpha levels")?;
+    fact(s, &format!("{case}: levels left"), &levels);
+    Ok(())
+}
+
 async fn anvil_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
     build(
@@ -253,12 +302,13 @@ async fn anvil_script(server: &TickServer) -> Result<Report> {
             "give Alpha minecraft:enchanted_book[stored_enchantments={sharpness:3,unbreaking:2}]",
             "give Alpha minecraft:diamond 4",
             "give Alpha minecraft:diamond_pickaxe[damage=500]",
-            "give Alpha minecraft:iron_sword[repair_cost=63]",
+            "give Alpha minecraft:iron_sword[damage=100,repair_cost=63]",
+            "give Alpha minecraft:iron_ingot 1",
         ],
     )
     .await?;
+    // The hotbar, in the order given, is the menu slots 30 to 36.
     let w = s.open_menu("open anvil", ALPHA, ANVIL).await?;
-    // Hotbar slots 0.. are menu slots 30..: sword 1 goes into the input slot.
     s.click_step_handled(
         "sword into the input",
         ALPHA,
@@ -272,46 +322,59 @@ async fn anvil_script(server: &TickServer) -> Result<Report> {
         &click(w, 31, ClickType::QuickMove),
     )
     .await?;
-    // The combined result and its cost.
-    s.click_step_handled(
-        "take the combined sword",
-        ALPHA,
-        &click(w, 2, ClickType::QuickMove),
-    )
-    .await?;
+    // A result goes to the last empty hotbar slot: the sword to 8, later ones to 7.
+    anvil_take(&mut s, "two swords", w, 8).await?;
     s.steps("settled", 2).await?;
-    // The book on the (now empty) input: a book needs an item to enchant.
+    // An enchanted book onto the pickaxe.
+    s.click_step_handled("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
+        .await?;
+    s.click_step_handled("book", ALPHA, &click(w, 32, ClickType::QuickMove))
+        .await?;
+    anvil_take(&mut s, "book", w, 7).await?;
+    s.close_menu("close", ALPHA, w).await?;
+    // The enchanted pickaxe, repaired with its material.
+    let w = s.open_menu("open again", ALPHA, ANVIL).await?;
     s.click_step_handled(
-        "book into the input",
+        "enchanted pickaxe",
         ALPHA,
-        &click(w, 32 - 1, ClickType::QuickMove),
+        &click(w, 37, ClickType::QuickMove),
     )
     .await?;
-    s.click_step_handled("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
-        .await?;
-    s.steps("book and pickaxe", 2).await?;
-    s.close_menu("close", ALPHA, w).await?;
-    // A repair with its material, and a rename that is too expensive.
-    let w = s.open_menu("open again", ALPHA, ANVIL).await?;
-    s.click_step_handled("pickaxe", ALPHA, &click(w, 34, ClickType::QuickMove))
-        .await?;
     s.click_step_handled("diamonds", ALPHA, &click(w, 33, ClickType::QuickMove))
         .await?;
-    s.click_step_handled(
-        "take the repaired pickaxe",
-        ALPHA,
-        &click(w, 2, ClickType::QuickMove),
-    )
-    .await?;
+    anvil_take(&mut s, "material", w, 7).await?;
+    s.close_menu("close again", ALPHA, w).await?;
+    let left = s.query("data get entity Alpha Inventory[{id:\"minecraft:diamond\"}].count")?;
+    ensure!(
+        left.contains("has the following"),
+        "{:?}: material: no diamond was left over: {left}",
+        s.kind()
+    );
+    fact(&mut s, "material: diamonds left", &left);
+    // A repair past the price limit (a rename alone is capped below it).
+    let w = s.open_menu("open a third time", ALPHA, ANVIL).await?;
     s.click_step_handled(
         "expensive sword",
         ALPHA,
         &click(w, 35, ClickType::QuickMove),
     )
     .await?;
+    s.click_step_handled("its material", ALPHA, &click(w, 36, ClickType::QuickMove))
+        .await?;
     rename(&mut s, "rename the expensive one", "Cheap").await?;
-    s.steps("expensive", 2).await?;
-    s.close_menu("close again", ALPHA, w).await?;
+    let cost = data_values(&last_lines(&s)).get(&0).copied().unwrap_or(0);
+    ensure!(
+        cost >= 40 && anvil_result(&s).is_empty(),
+        "{:?}: too expensive: cost {cost}, {:?}",
+        s.kind(),
+        last_lines(&s)
+    );
+    fact(&mut s, "too expensive: cost", &cost.to_string());
+    s.click_step_handled("take nothing", ALPHA, &click(w, 2, ClickType::QuickMove))
+        .await?;
+    let levels = s.query("xp query Alpha levels")?;
+    fact(&mut s, "too expensive: levels left", &levels);
+    s.close_menu("close the third time", ALPHA, w).await?;
     finish(s).await
 }
 
