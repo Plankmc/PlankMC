@@ -330,9 +330,10 @@ async fn settle_light(s: &mut TickScript<'_>) -> Result<()> {
     Ok(())
 }
 
-/// The longest `tick step` of a bulk run: each piece waits at most its ticks at 20 per second
-/// plus `tick_cases::RUN_TICKS_MARGIN`, so a slow server (Plank's unoptimised test build at
-/// speed 4096 under rain runs well below 20 ticks per second) still finishes.
+/// The longest `tick step` of a bulk run. A piece has no time limit of its own: it fails only
+/// when the game time stands still for `tick_cases::RUN_TICKS_STANDSTILL`, so a slow server
+/// (Plank's unoptimised test build at speed 4096 under rain runs well below 20 ticks per
+/// second) still finishes. Each piece's block changes are collected as it ends.
 const BULK_PIECE: u32 = 100;
 
 /// Runs `n` game ticks at `random_tick_speed` `speed` (then back to 0) in pieces of at most
