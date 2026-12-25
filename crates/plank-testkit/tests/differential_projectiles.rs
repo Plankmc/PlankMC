@@ -100,7 +100,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, ClickType, ClientTickEnd, InteractionHand, MovePlayerPos, MovePlayerRot,
@@ -109,7 +109,7 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::VarInt;
 use plank_protocol::{State, decode_exact};
 use plank_testkit::client::{Captured, Session};
-use plank_testkit::combat_cases::{KnownCombat, compare_combat};
+use plank_testkit::combat_cases::{KnownCombat, Names, compare_combat, render_packet};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
     Expect, Known, Report, Row, clip, compare, rows, side_by_side,
@@ -2336,9 +2336,34 @@ async fn potions_script(server: &TickServer) -> Result<Report> {
     snapshot(&mut s, "cloud t=195", &chunks, &["untagged"]).await?;
     // Bravo's fire resistance is scaffolding: Paper resends it on the player's wall clock.
     finish(s, &|line: &str| {
-        (!line.contains("fire_resistance")).then(|| line.to_owned())
+        (!line.contains("fire_resistance") && !is_strength_resend(line)).then(|| line.to_owned())
     })
     .await
+}
+
+/// Whether `line` is the resend of the cloud's strength at 600 ticks left. A server resends an
+/// effect whenever the ticks left are a multiple of 600, and a player ticks while the game is
+/// frozen, so the row it lands in depends on how long the steps take. Only that packet reads
+/// like this: the cloud gives 900 ticks, and an added effect carries the blend flag (8).
+fn is_strength_resend(line: &str) -> bool {
+    line.contains("strength amp 0 dur 600 flags 0110")
+}
+
+#[test]
+fn only_the_resend_of_the_clouds_strength_is_left_out() {
+    assert!(is_strength_resend(
+        "effect 7 strength amp 0 dur 600 flags 0110"
+    ));
+    for kept in [
+        "effect 7 strength amp 0 dur 900 flags 0110",
+        "effect 7 strength amp 0 dur 900 flags 1110",
+        "effect 7 strength amp 0 dur 600 flags 1110",
+        "effect 7 strength amp 1 dur 600 flags 0110",
+        "effect 7 regeneration amp 0 dur 600 flags 0110",
+        "remove_effect 7 strength",
+    ] {
+        assert!(!is_strength_resend(kept), "{kept}");
+    }
 }
 
 /// Splash water on a burning player and a lingering cloud (see the module documentation).
@@ -2404,6 +2429,32 @@ async fn use_main(
         }
         release_use(s, who).await?;
     }
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// `Alpha` starts to charge its crossbow and releases it once it heard the middle loading
+/// sound (13 of the 25 ticks), however long the server takes to get there. Recorded as one
+/// action labelled `label`.
+async fn partial_charge(s: &mut TickScript<'_>, label: &str) -> Result<()> {
+    const MIDDLE: &str = "sound item.crossbow.loading_middle ";
+    let marks = s.begin();
+    aim(s, "Alpha", -90.0, 0.0).await?;
+    let session = s.session("Alpha")?;
+    let mark = session.mark();
+    session
+        .use_item(InteractionHand::MainHand, -90.0, 0.0)
+        .await?;
+    let heard = session
+        .pump_until(Duration::from_secs(10), &mut |trace| {
+            trace.play_since(mark, cb::SOUND).any(|packet| {
+                render_packet(packet, &Names::default())
+                    .is_some_and(|line| line.starts_with(MIDDLE))
+            })
+        })
+        .await?;
+    ensure!(heard, "{label}: no middle loading sound within 10 s");
+    release_use(s, "Alpha").await?;
     s.end(label, &marks).await?;
     Ok(())
 }
@@ -2850,8 +2901,7 @@ async fn crossbows_script(server: &TickServer) -> Result<Report> {
     use_main(&mut s, "Bravo shoots", "Bravo", -90.0, 0.0, None).await?;
     build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
 
-    // One player alone: all three sounds; a partial charge shoots nothing. It is released after
-    // the middle sound (the 14th tick of the use) started the quiet wait again.
+    // One player alone: all three sounds; a partial charge shoots nothing.
     use_main(
         &mut s,
         "Alpha charges alone",
@@ -2863,16 +2913,8 @@ async fn crossbows_script(server: &TickServer) -> Result<Report> {
     .await?;
     use_main(&mut s, "Alpha shoots again", "Alpha", -90.0, 0.0, None).await?;
     build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
-    use_main(&mut s, "partial charge", "Alpha", -90.0, 0.0, Some(500)).await?;
-    use_main(
-        &mut s,
-        "use after a partial charge",
-        "Alpha",
-        -90.0,
-        0.0,
-        Some(500),
-    )
-    .await?;
+    partial_charge(&mut s, "partial charge").await?;
+    partial_charge(&mut s, "use after a partial charge").await?;
 
     // Quick Charge III (10 ticks, no middle sound).
     build(
