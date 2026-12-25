@@ -975,6 +975,11 @@ async fn blocks_script(server: &Server) -> Report {
     .await;
     s.a().set_carried_item(1).await.unwrap();
     s.settle().await;
+    // The ore's orbs are thrown at random and pulled to Alpha, five blocks away: on some runs
+    // one arrives before the step ends. A wall between them (the dig needs no line of sight)
+    // keeps them out of reach; it goes with the orbs after the step.
+    s.setup(&["fill 3 -60 4 8 -58 4 minecraft:barrier".to_owned()])
+        .await;
     // Diamond ore drops 3-7 experience: always at least one orb on Paper.
     s.dig_for(
         "survival diamond ore with a diamond pickaxe (experience)",
@@ -983,8 +988,11 @@ async fn blocks_script(server: &Server) -> Report {
         Duration::ZERO,
     )
     .await;
-    s.setup(&["kill @e[type=minecraft:experience_orb]".to_owned()])
-        .await;
+    s.setup(&[
+        "kill @e[type=minecraft:experience_orb]".to_owned(),
+        "fill 3 -60 4 8 -58 4 minecraft:air".to_owned(),
+    ])
+    .await;
     // Haste V doubles the speed on both servers (75 ticks, STOP accepted from 2.63 s), so the
     // STOP at 3.0 s is accepted and breaks the stone right away on Paper and Plank alike.
     s.setup(&["effect give Alpha minecraft:haste 60 4 true".to_owned()])
