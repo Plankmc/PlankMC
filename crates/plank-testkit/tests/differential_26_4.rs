@@ -240,6 +240,10 @@ fn sleeping_pose_seen(trace: &JoinTrace, mark: usize) -> bool {
 /// `players_sleeping_percentage 1`; the facts are the sleeping pose, the overlay chats,
 /// the `sleep_in_straw_bed` statistic, the skipped night and the head block after waking
 /// (destroyed on leave).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear session script, step by step"
+)]
 async fn straw_bed_facts(addr: SocketAddr, rcon: &mut Rcon) -> anyhow::Result<BTreeSet<String>> {
     let mut setup_answers = Vec::new();
     for command in [
@@ -7459,6 +7463,10 @@ async fn revoke_everything(rcon: &mut Rcon, session: &mut Session) -> anyhow::Re
 
 /// The `/advancement` command rows of one 26.4 server: grant everything's toast flag, a
 /// grant of a done advancement, and the progress entries of newly visible advancements.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear session script, step by step"
+)]
 async fn advancement_command_rows(
     addr: SocketAddr,
     rcon: &mut Rcon,
