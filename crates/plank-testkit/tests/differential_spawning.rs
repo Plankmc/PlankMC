@@ -3,8 +3,10 @@
 //! The structural scenarios use the lab of `differential_mobs` (both servers run the same
 //! script, what Alpha received is normalised, the texts must be equal):
 //!
-//! * [`new_kinds_summons`]: `/summon` with NBT (values compared) and bare (shapes) of the fifteen
-//!   new kinds: pairing metadata, attributes as sets, equipment.
+//! * [`new_kinds_summons`]: `/summon` with NBT (values compared) and with an empty tag (shapes) of the fifteen
+//!   new kinds: pairing metadata, attributes as sets, equipment. Neither form runs
+//!   `finalizeSpawn`: the drawn set-ups (variants, babies, jockeys, equipment, attribute
+//!   modifiers) are not covered.
 //! * [`creeper_explosion`]: an ignited creeper's wire sequence (no block damage).
 //! * [`slime_split`]: a killed slime's children.
 //! * [`sheep_shear_and_dye`]: shearing, dyeing and the entity data they change.

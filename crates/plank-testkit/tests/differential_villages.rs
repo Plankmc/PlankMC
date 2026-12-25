@@ -6,7 +6,8 @@
 //!
 //! * [`summons`]: the packets of a `/summon` of villagers (professions, types, levels, a baby)
 //!   and a wandering trader, with NBT (values compared) and with an empty tag (shapes only).
-//!   `finalizeSpawn` (only a `/summon` without a tag runs it) is not covered here.
+//!   `finalizeSpawn` (only a `/summon` without a tag runs it) is not covered here, so the
+//!   drawn set-ups (type by biome, trader and villager attributes) are not either.
 //! * [`saved_data`]: the saved NBT of a villager and a trader summoned with every persisted
 //!   field (offers, gossip, inventory, xp, restock counters), read back from `save-all`.
 //! * [`poi_memories`]: beds, job sites and a bell around three villagers; after a day of

@@ -6,8 +6,8 @@
 //!
 //! * [`summons`]: the packets of a `/summon` of each new kind, with NBT (no AI, values
 //!   compared) and with an empty tag (shapes only), and what eight kinds hold after a
-//!   `/summon` without a tag, the only form that runs `finalizeSpawn`. The others' drawn
-//!   set-up is not covered.
+//!   `/summon` without a tag, the only form that runs `finalizeSpawn`. The drawn set-ups
+//!   (babies, jockeys, other equipment, variants, attribute modifiers) are not covered.
 //! * [`hit_death`]: a fist hit and a killing hit on a representative of each family.
 //! * [`conversions`]: zombie to drowned, skeleton to stray, piglin and hoglin zombification,
 //!   each with a short saved timer.

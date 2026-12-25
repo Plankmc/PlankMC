@@ -11,7 +11,8 @@
 //!
 //! * [`summons`]: the packets of a `/summon` of each mob, with NBT (values compared) and with
 //!   an empty tag (shapes only), and the bow of a skeleton summoned without a tag, the only
-//!   form that runs `finalizeSpawn`.
+//!   form that runs `finalizeSpawn`. The drawn set-ups (babies, jockeys, equipment, variants,
+//!   attribute modifiers) are not covered.
 //! * [`hit_death`]: a fist hit and a killing hit on each mob: `damage_event`, hurt and death
 //!   sound, orbs before items, `entity_event 3`, then `entity_event 60` and the removal at the
 //!   20th tick.
