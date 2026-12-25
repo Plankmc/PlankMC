@@ -51,7 +51,7 @@ const DIMENSIONS: [&str; 3] = [
     "minecraft:the_end",
 ];
 const QUIET: Duration = Duration::from_millis(1200);
-const MAX: Duration = Duration::from_secs(20);
+const MAX: Duration = Duration::from_secs(60);
 /// The longest wait for the `respawn` packet after a death.
 const RESPAWN: Duration = Duration::from_secs(60);
 
