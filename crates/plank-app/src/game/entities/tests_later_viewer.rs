@@ -9,6 +9,7 @@ use plank_data::GameVersion;
 use plank_game::entity::EntityKind;
 use plank_game::entity::mob;
 use plank_game::entity::vehicle::boat::set_paddle_state;
+use plank_game::living::damage::DamageSource;
 use plank_game::living::effects::{MobEffectInstance, add_effect, effect_id};
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::MemoryStorage;
@@ -525,5 +526,36 @@ fn a_merge_right_after_a_clear_still_syncs_the_clear() {
         scene.bring_back("Bob");
         assert_eq!(flags(&scene.bob, id), 0);
         assert!(values(&scene.bob, id, 10).is_empty());
+    });
+}
+
+/// `/data merge` on a hit, paddled boat sends what the merge changes: the values no stored
+/// key holds stay as they are.
+#[test]
+fn a_merge_keeps_a_vehicles_hit_and_paddle_values() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:oak_boat", &Compound::new());
+        scene.state.tick_rate.freeze_command(true);
+        let mut world = scene.state.level_blocks();
+        assert!(set_paddle_state(&mut world, id, true, false));
+        plank_game::entity::vehicle::tick::hurt(
+            &mut world,
+            id,
+            &DamageSource::of("minecraft:player_attack"),
+            1.0,
+            false,
+        );
+        drop(world);
+        scene.ticks(3);
+        scene.clear();
+        scene
+            .state
+            .console_command("data merge entity @e[type=minecraft:oak_boat,limit=1] {Glowing:1b}");
+        scene.ticks(3);
+        assert_eq!(
+            data_packets(&scene.alex, id),
+            [vec![(0, EntityDataValue::Byte(GLOWING))]]
+        );
     });
 }

@@ -286,6 +286,11 @@ fn load_record(entity: &mut Entity, decoded: Entity, document: &Compound) {
             interaction.read(document);
             interaction.sync(&mut entity.base);
         }
+        EntityKind::Vehicle(vehicle) => {
+            if let EntityKind::Vehicle(loaded) = loaded_kind {
+                vehicle.load_over(loaded);
+            }
+        }
         kind => *kind = loaded_kind,
     }
     if matches!(&entity.kind, EntityKind::Mob(_)) {

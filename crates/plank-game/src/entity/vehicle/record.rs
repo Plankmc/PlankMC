@@ -514,6 +514,21 @@ pub struct Vehicle {
 }
 
 impl Vehicle {
+    /// Loads the decoded `loaded` onto this live vehicle: the synched values no stored key
+    /// holds (the hit's wobble and damage, a boat's paddles and bubble time) stay as they
+    /// are, as `Entity.load` leaves them.
+    pub(crate) fn load_over(&mut self, loaded: Self) {
+        let held = std::mem::replace(self, loaded);
+        self.damage = held.damage;
+        self.hurt_time = held.hurt_time;
+        self.hurt_dir = held.hurt_dir;
+        if let (VehicleData::Boat(new), VehicleData::Boat(old)) = (&mut self.data, held.data) {
+            new.paddle_left = old.paddle_left;
+            new.paddle_right = old.paddle_right;
+            new.bubble_time = old.bubble_time;
+        }
+    }
+
     /// The stored entity type name (`id`), modern or legacy.
     pub fn id(&self) -> Option<&str> {
         self.raw.string("id")
