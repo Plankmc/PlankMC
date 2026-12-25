@@ -1056,7 +1056,7 @@ async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
     let phase = dragon_phase(lab).await?;
     ensure!(
         phase == 1,
-        "after the crystal: phase {phase}, not the strafe"
+        "after the crystal: phase {phase}, not the strafe (before it: {phase_before})"
     );
     let from = lab.s.records().len();
     lab.steps("strafe", 300).await?;
