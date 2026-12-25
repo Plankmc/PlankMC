@@ -3329,16 +3329,21 @@ mod tests {
                 .items
                 .set_main_hand(stick)
         );
+        let entity = state
+            .block_changes
+            .context
+            .entities
+            .get_mut(strider)
+            .unwrap();
+        let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1),
+        );
         {
             let (mut world, mut players) = state.entity_phase_parts();
-            let entity = world.context().entities.get_mut(strider).unwrap();
-            let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-                panic!("a mob");
-            };
-            mob.mob.equipment.set(
-                EquipmentSlot::Saddle,
-                ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1),
-            );
             assert!(plank_game::entity::mount::mount_player(
                 &mut world,
                 &mut players,
