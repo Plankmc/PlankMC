@@ -13,7 +13,7 @@
 //! Paper's interact events change nothing without plugins.
 //!
 //! Who ignores block triggers: spectators, and the stored entities of
-//! [`ignores_block_triggers`].
+//! `ignores_block_triggers`.
 
 use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
@@ -82,7 +82,7 @@ fn set_signal_for_state(kind: PlateKind, state: u16, signal: i32) -> u16 {
 
 /// `!isIgnoringBlockTriggers` joined with `EntitySelector.NO_SPECTATORS`: whether the entry
 /// may trigger a block. Players are read from [`BlockWorld::players`] (spectators do not; a
-/// player without facts counts); stored entities do unless [`ignores_block_triggers`].
+/// player without facts counts); stored entities do unless `ignores_block_triggers`.
 pub fn triggers_blocks(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
     match entry {
         IndexEntry::Entity(id) => world

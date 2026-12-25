@@ -49,7 +49,7 @@ fn refused(mob: &Mob) -> bool {
 
 /// Whether the player `player` may shear equipment off the mob in `cx`
 /// (`canShearEquipment`, without the entity interaction's own shears and sneaking checks):
-/// the species refusals of [`refused`], a wolf only by its owner, and every other mob unless
+/// the species refusals of `refused`, a wolf only by its owner, and every other mob unless
 /// it already is a vehicle (carries a passenger).
 pub fn can_shear_equipment(cx: &MobCtx<'_>, player: i32) -> bool {
     if let Species::Wolf(wolf) = &cx.mob().species {

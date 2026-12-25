@@ -144,7 +144,7 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 
 /// `PiercingWeapon.canHitEntity` for the jabbing player `attacker`: not invulnerable to the
-/// piercing weapon ([`invulnerable_to_piercing_weapon`]); then any live interaction, else
+/// piercing weapon (`invulnerable_to_piercing_weapon`); then any live interaction, else
 /// alive, pickable (players not
 /// spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
 /// teams always allow the hit (M10 D4); nothing sharing the attacker's root vehicle (26.3,

@@ -165,8 +165,8 @@ impl MemoryWorld {
         }
     }
 
-    /// Sets the world border (tests of border collisions); [`WorldBorder::new`] is the
-    /// vanilla default.
+    /// Sets the world border (tests of border collisions);
+    /// [`WorldBorder::new`](super::border::WorldBorder::new) is the vanilla default.
     pub fn set_border(&mut self, border: super::border::WorldBorder) {
         self.border = border;
     }

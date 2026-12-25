@@ -7,7 +7,7 @@
 //! [`crate::version`]. A host without network can run when a verified jar is already in the
 //! cache (the operator copies it there); otherwise startup fails with the expected checksum and
 //! the path it belongs at. The jar download has no limit on its length, only on a connection
-//! that stops making progress (see [`Limits`]).
+//! that stops making progress (see `Limits`).
 //!
 //! The downloaded file is the *bundler* jar: the real server jar, which holds the data pack and
 //! the assets, is nested at `META-INF/versions/<version>/server-<version>.jar`. It is extracted
@@ -591,7 +591,7 @@ fn create_temporary(mut name: impl FnMut() -> PathBuf) -> Result<(PathBuf, fs::F
     }
 }
 
-/// Writes `bytes` to `path` with [`write_atomic_with`]. Plank's other derived files in the
+/// Writes `bytes` to `path` with `write_atomic_with`. Plank's other derived files in the
 /// cache folder are written the same way.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic_with(path, |file| Ok(file.write_all(bytes)?))

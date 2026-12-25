@@ -306,7 +306,7 @@ pub enum Act {
     WaitTicks(u32),
     /// Reads every client until each of them was told that the player raised its hand (the
     /// "using an item" flag) and then that it lowered it, both since the start of the action;
-    /// after [`LOWERED_TIMEOUT`] the script fails.
+    /// after `LOWERED_TIMEOUT` the script fails.
     UntilLowered {
         /// The player.
         who: String,

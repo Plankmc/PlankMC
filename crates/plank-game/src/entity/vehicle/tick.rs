@@ -59,7 +59,7 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
 /// every reason that destroys, whatever `entity_drops` says). An unload or a change of
 /// level never comes here. [`remove_entity`] is the one caller, so it happens once. A stack
 /// Plank cannot decode is not scattered: a hit is refused for such a vehicle
-/// ([`holds_locked_stack`]), and what still discards it (`/kill`, the void) loses it.
+/// (`holds_locked_stack`), and what still discards it (`/kill`, the void) loses it.
 pub fn remove_kind(world: &mut dyn BlockWorld, id: i32) {
     match vehicle(world, id).map(|v| v.kind) {
         Some(VehicleKind::Boat { .. }) => super::boat::on_remove(world, id),

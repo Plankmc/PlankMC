@@ -140,7 +140,7 @@ const WORLD_LIMIT: i32 = 30_000_000;
 
 /// `LevelReader.getMaxLocalRawBrightness(pos)`: [`raw_brightness`] with the level's sky
 /// darkening ([`super::Environment::sky_darken`]); 15 outside the fixed horizontal world
-/// limit ([`WORLD_LIMIT`]), never by the level's world border.
+/// limit (`WORLD_LIMIT`), never by the level's world border.
 pub fn max_local_raw_brightness(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
     if pos.x < -WORLD_LIMIT || pos.x >= WORLD_LIMIT || pos.z < -WORLD_LIMIT || pos.z >= WORLD_LIMIT
     {

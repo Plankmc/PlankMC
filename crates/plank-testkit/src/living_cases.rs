@@ -906,7 +906,7 @@ impl LivingCrew {
     }
 
     /// Starts the tick clock at `(x, y, z)`: an endless area effect cloud without effects whose
-    /// radius grows by [`CLOCK_STEP`] every tick. Both servers send the radius of every tick
+    /// radius grows by `CLOCK_STEP` every tick. Both servers send the radius of every tick
     /// to every client that tracks the cloud, in the same stream as everything else, so the
     /// last radius before a packet tells the server tick it was sent in, however late it
     /// arrives. The packets of this one entity, by its id, are left out of every timeline.
@@ -1257,7 +1257,7 @@ impl LivingCrew {
     /// sounds without the pitch where it is random (nor the volume where that is);
     /// `update_attributes`
     /// with its attributes sorted (Paper's order is a per-start hash order, D21); synched
-    /// data without a player's client settings ([`kept_data`]; a packet left with nothing is
+    /// data without a player's client settings (`kept_data`; a packet left with nothing is
     /// dropped) with the effect
     /// particles sorted; items and orbs spawned without their random velocity; each run of
     /// consecutive `update_mob_effect`/`remove_mob_effect` lines sorted (Paper ticks a

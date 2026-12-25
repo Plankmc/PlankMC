@@ -100,7 +100,7 @@ pub struct VillagerState {
     /// `lastRestockCheckDay` (not saved): the timeline period of the last restock check.
     pub last_restock_check_day: i64,
     /// A brain rebuild is due (not saved): a profession change asks for one through
-    /// [`refresh_brain`], and the next AI step does it.
+    /// `refresh_brain`, and the next AI step does it.
     pub brain_refresh: bool,
 }
 
