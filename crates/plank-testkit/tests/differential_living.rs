@@ -17,9 +17,9 @@
 //! jitter and the script's RCON round trips between two events of a kind). Cases that
 //! a wall-clock stretch cuts (a player standing in fire for two seconds) keep only their first
 //! events of the named packets, which no jitter can change. Rows named `(server ticks) …`
-//! ([`food_and_eating`], [`death_and_respawn`]) carry real server ticks instead, read from a
-//! clock in the packet stream ([`LivingCrew::start_clock`]), and must be equal; there every
-//! step of the client or the script starts a part of its own.
+//! ([`food_and_eating`], [`death_and_respawn`] and [`effects_and_totems`]) carry real server
+//! ticks instead, read from a clock in the packet stream ([`LivingCrew::start_clock`]), and
+//! must be equal; there every step of the client or the script starts a part of its own.
 //!
 //! * [`damage_and_armor`]: `/damage` and its cooldown branch (5, 5, 7 at once and 150 ms apart),
 //!   difficulty scaling of a mob source (an armor stand) at easy, normal, hard and peaceful (the
@@ -76,8 +76,8 @@ use plank_protocol::packets::play::{InteractionHand, input_flags};
 use plank_testkit::inventory_cases::Expect::{Between, Has, Is, OneOf};
 use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::living_cases::{
-    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, server_tick_row,
-    server_ticks_close, tick_offsets, ticks_close,
+    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, fold_used_stack_resend,
+    server_tick_row, server_ticks_close, tick_offsets, ticks_close,
 };
 use plank_testkit::tick_cases::{Kind, TickServer, TickSetup};
 use plank_types::BlockPos;
@@ -190,17 +190,10 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- effects_and_totems
     pin(
         "effects_and_totems",
-        "(ticks) death entity_event @Alpha (weaving)",
-        OneOf(WEAVING_DISTANCES),
-        OneOf(WEAVING_DISTANCES),
-        WEAVING_REMOVAL,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) death entity_event @Bravo (weaving)",
-        OneOf(WEAVING_DISTANCES),
-        OneOf(WEAVING_DISTANCES),
-        WEAVING_REMOVAL,
+        "(server ticks) death update_attributes/max_health @Alpha (weaving)",
+        Is("0 0"),
+        Is("0 1"),
+        TRACKER_ORDER,
     ),
     // ---- food_and_eating
     pin(
@@ -259,15 +252,10 @@ const fn pin(
     )
 }
 
-const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already";
+const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already (docs/known-differences.md, row \"Tracker order\")";
 const KNOCKBACK_STEP: &str = "the grass step sound after the knockback comes from the server-side travel's move at the landing tick; which travel tick emits it (and so which eighth-block quantum its position falls in) depends on the host's tick alignment, on both servers";
 const CHORUS_TELEPORT: &str = "the chorus destination is drawn from the eater's unseeded entity random; when the accepted teleport is handled before the position reset of the next tick and the jump is long, either server corrects it with a second position packet, so the packet count varies from run to run on both servers";
 const IMMEDIATE_RACE: &str = "sometimes equal: not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
-/// The ticks from event 3 to event 60 of a weaving death, as measured on both servers. The
-/// two sides can be equal (the gate saw 22 and 22), so this pin does not ask for a
-/// difference; a distance outside these fails.
-const WEAVING_DISTANCES: &[&str] = &["0 19", "0 20", "0 21", "0 22", "0 23", "0 24"];
-const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ORB_MERGE_RACE: &str = "varies between runs on both servers: they merge equal orbs at random as they spawn (D15) and the value an orb shows when first seen depends on how many merged into it later in real time, so the observed total was 62 to 70 on Paper and 63 to 70 on Plank; Plank merges the same way (it showed 63 once), and neither can exceed the 70 of level 10";
 
 // =============================================================================================
@@ -397,8 +385,8 @@ fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
 /// Runs `script` on both servers and panics with every problem.
 fn differential(test: &str, script: Script) {
     let (mut paper, mut plank) = both(script);
-    for report in [&mut paper, &mut plank] {
-        without_racy_lines(report);
+    for (kind, report) in [(Kind::Paper, &mut paper), (Kind::Plank, &mut plank)] {
+        without_racy_lines(kind, report);
     }
     let failures = problems(test, &paper, &plank);
     assert!(
@@ -422,12 +410,9 @@ const FLOOR_RESEND: &str = "block_update (0, -61, 0) grass_block[snowy=false]";
 /// a difference between the servers' rules:
 ///
 /// * a resend of the unchanged floor block ([`FLOOR_RESEND`]), with its tick;
-/// * the trackers' resend of a completed use's stack (`eat set_equipment @<watcher>`: the
-///   entry before the remainder). Paper builds that packet around the live used stack, which
-///   the completion shrinks right after: on a fast host it goes out as the used stack, on a
-///   slow one as the shrunk one (`0=-` for the last bottle or bucket). The entry is written
-///   as the used stack (the one before it) on both servers when it reads either way.
-fn without_racy_lines(report: &mut Report) {
+/// * Paper's resend of a completed use's stack to the trackers (`eat set_equipment
+///   @<watcher>`), in Paper's report only ([`fold_used_stack_resend`]).
+fn without_racy_lines(kind: Kind, report: &mut Report) {
     let mut drop_ticks: Vec<(String, Vec<usize>)> = Vec::new();
     for (label, value) in &mut report.rows {
         if label.starts_with(TICKS) {
@@ -451,14 +436,10 @@ fn without_racy_lines(report: &mut Report) {
             drop_ticks.push((format!("{TICKS}{label}"), floor));
             continue;
         }
-        if label.starts_with("eat set_equipment @") && entries.len() >= 3 {
-            let n = entries.len();
-            let (used, resend) = (entries[n - 3], entries[n - 2]);
-            if resend != used && is_shrunk(used, resend) {
-                let mut fixed: Vec<&str> = entries.clone();
-                fixed[n - 2] = used;
-                *value = fixed.join(" | ");
-            }
+        if label.starts_with("eat set_equipment @") {
+            let mut fixed = entries.clone();
+            fold_used_stack_resend(kind, &mut fixed);
+            *value = fixed.join(" | ");
         }
     }
     for (ticks_label, dropped) in drop_ticks {
@@ -474,29 +455,6 @@ fn without_racy_lines(report: &mut Report) {
     }
     // A row left with nothing was only the racy line: as if it never came.
     report.rows.retain(|(_, value)| !value.is_empty());
-}
-
-/// Whether `resend` is `used` (a `set_equipment … <slot>=<count> <item>…` line) shrunk by one:
-/// the same slot emptied (`=-`) or the same stack with one less.
-fn is_shrunk(used: &str, resend: &str) -> bool {
-    let (Some((head, stack)), Some((resend_head, resend_stack))) =
-        (used.split_once('='), resend.split_once('='))
-    else {
-        return false;
-    };
-    if head != resend_head {
-        return false;
-    }
-    let Some((count, item)) = stack.split_once(' ') else {
-        return false;
-    };
-    let Ok(count) = count.parse::<u32>() else {
-        return false;
-    };
-    if count == 1 {
-        return resend_stack == "-";
-    }
-    resend_stack == format!("{} {item}", count - 1)
 }
 
 // =============================================================================================
@@ -850,6 +808,18 @@ impl Living {
             .lines(marks, name)?
             .iter()
             .filter(|l| l.packet == packet)
+            .count())
+    }
+
+    /// The block changes `name` saw since `marks`, the floor's resend ([`FLOOR_RESEND`])
+    /// left out: where the webs of a weaving death show.
+    fn cobweb_updates(&self, marks: &Marks, name: &str) -> Result<usize> {
+        Ok(self
+            .crew
+            .lines(marks, name)?
+            .iter()
+            .filter(|l| l.packet == "block_update" || l.packet == "section_blocks_update")
+            .filter(|l| l.text != FLOOR_RESEND)
             .count())
     }
 
@@ -1707,6 +1677,11 @@ async fn clock_script(server: &TickServer) -> Result<Report> {
                     .push(line.text);
             }
         }
+        for (kind, values) in &mut kinds {
+            if kind.ends_with(" set_equipment") {
+                fold_used_stack_resend(server.kind(), values);
+            }
+        }
         seen.push(kinds);
     }
     let [_, without, with] = &seen[..] else {
@@ -2014,6 +1989,9 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     let mut l = Living::start(server, &["Alpha", "Bravo"]).await?;
     let a = "Alpha";
     let both = ["Alpha", "Bravo"];
+    // The tick rows count server ticks: the time of a packet's arrival depends on the host,
+    // and a server that is behind runs its ticks back to back.
+    l.count_server_ticks().await?;
 
     for (case, command) in [
         ("give_speed_2", "effect give Alpha minecraft:speed 30 1"),
@@ -2090,7 +2068,6 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     // The hidden chain: strength II for 5 s over strength I for 40 s.
     // Both in one tick: the hidden effect's remaining duration depends on the ticks between
     // them (a freeze would not help, players keep ticking).
-    l.crew.start_clock(CLOCK[0], CLOCK[1], CLOCK[2]).await?;
     let m = l
         .give_in_one_tick(
             a,
@@ -2184,36 +2161,73 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.heal(a).await?;
 
     // Weaving: cobwebs placed when the body is removed, 20 ticks after the death.
+    let weaving_death = ["effect give Alpha minecraft:weaving 60 0", "kill Alpha"];
     let m = l.marks();
-    l.rcons(&["effect give Alpha minecraft:weaving 60 0", "kill Alpha"])
-        .await?;
-    l.pump(2.0).await?;
+    l.rcons(&weaving_death).await?;
+    l.crew.wait_server_ticks(40).await?;
     // The webs go to random free cells around the body: their level events and block changes
     // are counted, not compared.
     let view = View::except(&["level_event", "block_update", "section_blocks_update"]);
     for name in both {
         l.record("death:weaving", &m, name, view)?;
+        // Event 3 at the death, event 60 when the body is removed.
+        let row = format!(
+            "{SERVER_TICKS}{}",
+            label("death:weaving", name, "entity_event")
+        );
+        let removed = l.report.rows.iter().any(|(l, v)| *l == row && v == "0 20");
+        l.put(
+            format!("{CHECK}death:weaving @{name} body removed 20 ticks after the death"),
+            removed.to_string(),
+        );
     }
-    let webs =
-        l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
+    // A web stays in a random one of 15 cells only with a floor under it, which only the
+    // middle layer of the 3×3×3 cube (the body's own level) has: about 1 death in 440 leaves
+    // none. The check then asks one more death, which is not recorded (both without a web:
+    // about 1 run in 190,000).
+    let mut webs = l.cobweb_updates(&m, "Bravo")?;
+    if webs == 0 {
+        l.crew.respawn_and_load(a).await?;
+        let m = l.marks();
+        l.rcons(&weaving_death).await?;
+        l.crew.wait_server_ticks(40).await?;
+        webs = l.cobweb_updates(&m, "Bravo")?;
+    }
     l.put(
         format!("{CHECK}death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),
     );
 
-    // Weaving on a mob's death: a killed weaving pig drops cobwebs around its body.
-    let weave_pig = "@e[type=minecraft:pig,x=5,y=-60,z=5,distance=..2,limit=1]";
-    l.rcons(&[
-        "summon minecraft:pig 5.5 -60 5.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
-        &format!("effect give {weave_pig} minecraft:weaving 30 0"),
-    ])
-    .await?;
+    // Weaving on a mob's death: killed weaving pigs drop cobwebs around their bodies. Three
+    // of them, their 3×3×3 cubes apart, so that chance alone leaves no web about 1 time in 80
+    // million.
+    let weavers = "@e[type=minecraft:pig,tag=weaver]";
+    let summons = [5.5, 10.5, 15.5].map(|z| {
+        format!(
+            "summon minecraft:pig 5.5 -60 {z} \
+             {{Tags:[\"weaver\"],NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}}"
+        )
+    });
+    for summon in &summons {
+        l.rcon(summon).await?;
+    }
+    l.rcon(&format!("effect give {weavers} minecraft:weaving 30 0"))
+        .await?;
     l.pump(0.6).await?;
     let m = l.marks();
-    l.rcon(&format!("kill {weave_pig}")).await?;
-    l.pump(1.5).await?;
-    let webs =
-        l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
+    l.rcon(&format!("kill {weavers}")).await?;
+    l.crew.wait_server_ticks(30).await?;
+    let removed = l
+        .crew
+        .lines(&m, "Bravo")?
+        .iter()
+        .filter(|line| line.text.contains("60:death"))
+        .count();
+    l.put(
+        format!("{CHECK}mob_death:weaving @Bravo bodies removed"),
+        (removed == summons.len()).to_string(),
+    );
+    let webs = l.cobweb_updates(&m, "Bravo")?;
     l.put(
         format!("{CHECK}mob_death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),

@@ -15,7 +15,7 @@
 //!
 //! # Key
 //!
-//! A hash of everything the positions of one set depend on ([`KeyInputs`]). Positions are
+//! A hash of everything the positions of one set depend on (`KeyInputs`). Positions are
 //! only ever read back under the same key.
 
 use std::fmt;

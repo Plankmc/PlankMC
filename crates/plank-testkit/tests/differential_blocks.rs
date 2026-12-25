@@ -10,7 +10,11 @@
 //! * `<step> @<player>`: block updates, acknowledgements, crack stages, level events, sounds,
 //!   swings, block entity data, the sign editor, overlays and the entities a step spawns;
 //! * `<step> @<player> menu`: screens, slots and equipment (only when one side has any);
-//! * `<step> @<player> light`: `light_update`s by content (only when one side has any).
+//! * `<step> @<player> light`: `light_update`s by content (only when one side has any). A
+//!   light row that differs passes only when Paper's packets, folded back where its engine cut
+//!   one change in two, are exactly Plank's ([`light_as_compared`]);
+//! * `hold <item> @<player>`: what putting that item into Alpha's hand brings (the other
+//!   player's view of it, a recipe or an advancement it unlocks), with the same three kinds.
 //!
 //! The script covers the case matrix of BI §9.1: creative breaking (stone, both door halves,
 //! a bed, a refused sword), survival breaking (insta-mine, stone by hand with STOP after and
@@ -54,14 +58,15 @@ use std::time::Duration;
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_net::RconSettings;
-use plank_protocol::State;
 use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
-use plank_protocol::packets::play::{BlockChangedAck, InteractionHand};
+use plank_protocol::packets::play::{BlockChangedAck, BlockEntityTagQuery, InteractionHand};
+use plank_protocol::types::VarInt;
 use plank_protocol::types::direction;
+use plank_protocol::{Decode, State};
 use plank_testkit::blocks_cases::{
-    border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
-    step_view, without_silverfish_ambient,
+    OWN_QUERY_IDS, border_chunks, canon, current_chunks, folded_light, is_noise, light_as_compared,
+    light_before_blocks, pos_text, state_name, step_view, without_silverfish_ambient,
 };
 use plank_testkit::client::{Captured, Session};
 use plank_testkit::compare::{ChunkView, OVERWORLD_SECTIONS, chunk_views, diff_light};
@@ -89,6 +94,10 @@ const SPAWN_PROTECTION: i32 = 16;
 const QUIET: Duration = Duration::from_millis(450);
 /// Upper bound of one drain.
 const MAX: Duration = Duration::from_secs(8);
+/// Upper bound of one wait of [`Script::handled_and_ticked`] for the answer and for the ticks.
+const HANDLED_MAX: Duration = Duration::from_secs(30);
+/// How long the players are read between two looks at the game time.
+const TICK_POLL: Duration = Duration::from_millis(20);
 /// A joining player has loaded once it received no chunk and nothing but connection noise for
 /// this long.
 const JOIN_QUIET: Duration = Duration::from_millis(1500);
@@ -238,12 +247,15 @@ struct Report {
     rows: Vec<(String, String)>,
     /// The touched chunks as a rejoining player saw them.
     world: Option<World>,
+    /// Paper's report only: each light row with the chunk's cut light folded back
+    /// ([`folded_light`]), for the comparison ([`light_as_compared`]).
+    folded: BTreeMap<String, String>,
 }
 
 impl Report {
     /// Adds a row; a label used before gets a ` #n` suffix (both servers run the same script,
     /// so the suffixes line up).
-    fn put(&mut self, label: impl Into<String>, value: impl Into<String>) {
+    fn put(&mut self, label: impl Into<String>, value: impl Into<String>) -> String {
         let base = label.into();
         let mut label = base.clone();
         let mut n = 1;
@@ -251,7 +263,8 @@ impl Report {
             n += 1;
             label = format!("{base} #{n}");
         }
-        self.rows.push((label, value.into()));
+        self.rows.push((label.clone(), value.into()));
+        label
     }
 }
 
@@ -422,6 +435,8 @@ struct Script<'a> {
     /// Player entity ids by name, for the normalisation.
     names: BTreeMap<i32, String>,
     report: Report,
+    /// The transaction id of the last tag query ([`Script::handled_and_ticked`]).
+    queries: i32,
 }
 
 /// Whether a packet keeps a drain going: a play packet that is not connection noise.
@@ -520,6 +535,7 @@ impl<'a> Script<'a> {
             bravo,
             names,
             report: Report::default(),
+            queries: 0,
         };
         script.settle().await;
         script
@@ -536,9 +552,74 @@ impl<'a> Script<'a> {
         &mut self.alpha
     }
 
-    /// Drains both players (at the same time) until each received only connection noise
-    /// (sliding items, time, latency) for [`QUIET`].
+    /// Waits until the server has handled everything Alpha sent and a whole tick has run since:
+    /// a `block_entity_tag_query` and its `tag_query` (answered on the server's thread in the
+    /// order of Alpha's packets), then two ticks of game time. A quiet connection alone proves
+    /// nothing: the packet may still be on its way, and what it changes (equipment,
+    /// advancements, the recipe book) goes out in the tick after it was handled, where it
+    /// would fall into a later step's record.
+    ///
+    /// This proves **Alpha's** packets handled, not Bravo's: there is no order between two
+    /// connections, and Bravo, no gamemaster, gets no answer to such a query. His uses,
+    /// places and digs wait for their `block_changed_ack`; his held item and sign text have
+    /// only the two ticks and the quiet drain. Sign text is not ordered behind the query for
+    /// either player: the server applies `sign_update` in a later task, after the text filter,
+    /// and it too has only the ticks and the drain.
+    async fn handled_and_ticked(&mut self) {
+        self.queries += 1;
+        let id = OWN_QUERY_IDS + self.queries;
+        let mark = self.alpha.mark();
+        self.alpha
+            .send(&BlockEntityTagQuery {
+                transaction_id: VarInt(id),
+                pos: p(0, FLOOR, 0),
+            })
+            .await
+            .unwrap();
+        let answered = self
+            .alpha
+            .pump_until(HANDLED_MAX, &mut |t| {
+                t.packets.get(mark..).unwrap_or_default().iter().any(|p| {
+                    p.id == cb::TAG_QUERY
+                        && VarInt::decode(&mut p.body.as_slice()).is_ok_and(|a| a.0 == id)
+                })
+            })
+            .await
+            .unwrap();
+        assert!(answered, "no tag_query {id} within {HANDLED_MAX:?}");
+        // Two ticks: the answer may have been given in the middle of one.
+        let from = self.game_time();
+        let deadline = tokio::time::Instant::now() + HANDLED_MAX;
+        while self.game_time() < from + 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the game time stayed at {from}"
+            );
+            let (a, b) = tokio::join!(
+                self.alpha.pump_for(TICK_POLL),
+                self.bravo.pump_for(TICK_POLL)
+            );
+            a.unwrap();
+            b.unwrap();
+        }
+    }
+
+    /// The server's game time: the last number of `time query gametime`'s answer.
+    fn game_time(&mut self) -> i64 {
+        let answer = self.rcon.command("time query gametime").unwrap();
+        answer
+            .split(|c: char| !c.is_ascii_digit())
+            .rfind(|t| !t.is_empty())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| panic!("time query gametime answered {answer:?}"))
+    }
+
+    /// Waits until what Alpha sent has been handled ([`Script::handled_and_ticked`], which
+    /// also says what that leaves of Bravo's), then drains both
+    /// players (at the same time) until each received only connection noise (sliding items,
+    /// time, latency) for [`QUIET`].
     async fn settle(&mut self) {
+        self.handled_and_ticked().await;
         let (a, b) = tokio::join!(drain(&mut self.alpha), drain(&mut self.bravo));
         a.unwrap();
         b.unwrap();
@@ -587,10 +668,14 @@ impl<'a> Script<'a> {
             }
             None => ItemStack::EMPTY,
         };
+        let marks = self.marks();
         let a = self.a();
         a.creative_slot(36, &stack).await.unwrap();
         a.set_carried_item(0).await.unwrap();
-        self.settle().await;
+        // A row of its own: what holding the item brings (the other player's view of it, a
+        // recipe or an advancement it unlocks) is compared too.
+        let label = format!("hold {}", item.unwrap_or("nothing"));
+        self.end(&label, marks).await;
     }
 
     fn marks(&self) -> (usize, usize) {
@@ -620,8 +705,13 @@ impl<'a> Script<'a> {
                     .put(format!("{label} @{name} menu"), view.menus.join(" | "));
             }
             if !view.light.is_empty() {
-                self.report
+                let row = self
+                    .report
                     .put(format!("{label} @{name} light"), view.light.join(" | "));
+                if self.server.kind() == Kind::Paper {
+                    let folded = folded_light(&session.trace().packets, mark).join(" | ");
+                    self.report.folded.insert(row, folded);
+                }
             }
         }
     }
@@ -674,7 +764,11 @@ impl<'a> Script<'a> {
     /// `who` starts digging `pos` (creative and insta-mine break on this alone).
     async fn start_dig(&mut self, label: &str, who: Who, pos: BlockPos, face: u8) {
         let marks = self.marks();
-        self.player(who).start_dig(pos, face).await.unwrap();
+        let sequence = self.player(who).start_dig(pos, face).await.unwrap();
+        // Bravo's packets are behind no query of Alpha's: his dig has its own answer.
+        if matches!(who, Who::Bravo) {
+            self.wait_ack(who, sequence).await;
+        }
         self.end(label, marks).await;
     }
 
@@ -906,6 +1000,11 @@ async fn blocks_script(server: &Server) -> Report {
     .await;
     s.a().set_carried_item(1).await.unwrap();
     s.settle().await;
+    // The ore's orbs are thrown at random and pulled to Alpha, five blocks away: on some runs
+    // one arrives before the step ends. A wall between them (the dig needs no line of sight)
+    // keeps them out of reach; it goes with the orbs after the step.
+    s.setup(&["fill 3 -60 4 8 -58 4 minecraft:barrier".to_owned()])
+        .await;
     // Diamond ore drops 3-7 experience: always at least one orb on Paper.
     s.dig_for(
         "survival diamond ore with a diamond pickaxe (experience)",
@@ -914,8 +1013,11 @@ async fn blocks_script(server: &Server) -> Report {
         Duration::ZERO,
     )
     .await;
-    s.setup(&["kill @e[type=minecraft:experience_orb]".to_owned()])
-        .await;
+    s.setup(&[
+        "kill @e[type=minecraft:experience_orb]".to_owned(),
+        "fill 3 -60 4 8 -58 4 minecraft:air".to_owned(),
+    ])
+    .await;
     // Haste V doubles the speed on both servers (75 ticks, STOP accepted from 2.63 s), so the
     // STOP at 3.0 s is accepted and breaks the stone right away on Paper and Plank alike.
     s.setup(&["effect give Alpha minecraft:haste 60 4 true".to_owned()])
@@ -1372,13 +1474,21 @@ async fn blocks_script(server: &Server) -> Report {
         let marks = s.marks();
         let target = p(2, FLOOR - 1, 33);
         let cursor = face_centre(direction::UP);
-        let a = s.a();
-        a.use_item_on(InteractionHand::MainHand, target, direction::UP, cursor)
+        // The server acknowledges once a tick, with the highest sequence: the second use
+        // waits for the first one's acknowledgement, or whether a tick falls between the two,
+        // and with it one acknowledgement or two, is chance.
+        let sequence = s
+            .a()
+            .use_item_on(InteractionHand::MainHand, target, direction::UP, cursor)
             .await
             .unwrap();
-        a.use_item_on(InteractionHand::OffHand, target, direction::UP, cursor)
+        s.wait_ack(Who::Alpha, sequence).await;
+        let sequence = s
+            .a()
+            .use_item_on(InteractionHand::OffHand, target, direction::UP, cursor)
             .await
             .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
         s.end("place with the off hand", marks).await;
         s.a().creative_slot(45, &ItemStack::EMPTY).await.unwrap();
         s.settle().await;
@@ -1388,18 +1498,23 @@ async fn blocks_script(server: &Server) -> Report {
         // the item's own use traces the water from the eyes at yaw 0, pitch 62.5.
         s.hold(Some("lily_pad")).await;
         let marks = s.marks();
-        let a = s.a();
-        a.use_item_on(
-            InteractionHand::MainHand,
-            p(0, FLOOR - 2, 31),
-            direction::UP,
-            [0.5, 1.0, 0.69],
-        )
-        .await
-        .unwrap();
-        a.use_item(InteractionHand::MainHand, 0.0, 62.5)
+        let sequence = s
+            .a()
+            .use_item_on(
+                InteractionHand::MainHand,
+                p(0, FLOOR - 2, 31),
+                direction::UP,
+                [0.5, 1.0, 0.69],
+            )
             .await
             .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
+        let sequence = s
+            .a()
+            .use_item(InteractionHand::MainHand, 0.0, 62.5)
+            .await
+            .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
         s.end("lily pad on water (use_item)", marks).await;
     }
     s.hold(Some("stone")).await;
@@ -1612,6 +1727,10 @@ async fn blocks_script(server: &Server) -> Report {
             border.len()
         ),
     );
+    // One tick a second for the light steps: Paper's light thread hands over each changed
+    // section on its own, and at twenty ticks a second a slow host now and then broadcasts
+    // between two of them. A second is far more than it needs for all of them.
+    s.setup(&["tick rate 1".to_owned()]).await;
     s.rcon_step(
         "light: glowstone in an interior chunk (rcon)",
         "setblock 40 -60 8 minecraft:glowstone",
@@ -1634,6 +1753,7 @@ async fn blocks_script(server: &Server) -> Report {
         &format!("setblock {bx} -60 8 minecraft:air"),
     )
     .await;
+    s.setup(&["tick rate 20".to_owned()]).await;
 
     // ---- What a rejoining player sees -----------------------------------------------------
     let Script {
@@ -2036,6 +2156,16 @@ fn blocks_differential() {
     );
     let mut all = rows(&paper_report, &plank_report);
     for row in &mut all {
+        if let Some(folded) = paper_report.folded.get(&row.label) {
+            let paper = light_as_compared(&row.paper, folded, &row.plank).to_owned();
+            if paper != row.paper {
+                println!(
+                    "{}: Paper's cut light folded, it read {}",
+                    row.label, row.paper
+                );
+                row.paper = paper;
+            }
+        }
         if row.label.starts_with(INFESTED_SILVERFISH) {
             let (paper, plank) = without_silverfish_ambient(&row.paper, &row.plank);
             row.paper = if paper.is_empty() {

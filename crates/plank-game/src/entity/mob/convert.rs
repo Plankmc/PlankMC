@@ -8,7 +8,7 @@
 //! `CanPickUpLoot`, handedness, `NoAI`, persistence, custom name, invulnerability, silence,
 //! gravity, portal cooldown, tags and a zombie's door breaking; once it joined the level,
 //! its leash, the old mob's first rider and the old vehicle re-attach to it
-//! ([`transfer_links`]). The conversion's own step
+//! (`transfer_links`). The conversion's own step
 //! follows: a zombie target runs `handleAttributes` (from `E`, as a conversion: no heal), then
 //! the conversion's level event (1040 zombie to drowned, 1041 husk to zombie, 1048 skeleton to
 //! stray) unless the new mob is silent. Then Paper's `entity.transform` hook (a cancel keeps

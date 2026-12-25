@@ -19,7 +19,7 @@
 //! `--paper-build` other than the cached build, or when Chunky cannot be fetched, the container
 //! downloads Paper (and Chunky) itself as before (`TYPE=PAPER`, `MODRINTH_PROJECTS=chunky`).
 //!
-//! 26.4 comes from its own reference container: [`runtime_cache`] starts it with
+//! 26.4 comes from its own reference container: `runtime_cache` starts it with
 //! `ensure_paper_26_4` when needed and copies its runtime with `RuntimeCache::ensure_from`.
 //! 26.3 keeps the default reference (`RuntimeCache::ensure`), and the version and build
 //! checks below still refuse any other runtime.

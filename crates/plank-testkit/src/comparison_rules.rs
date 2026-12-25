@@ -452,7 +452,7 @@ const DRAWN_PLACE_PARTICLES: &[&str] = &[
 /// and its option, the position, spread, speed and count. Only what the emitter draws shows
 /// `~`:
 ///
-/// * the position of [`DRAWN_PLACE_PARTICLES`];
+/// * the position of `DRAWN_PLACE_PARTICLES`;
 /// * the trail's option too (its target and duration);
 /// * the spread (a velocity direction) of the fishing hook's wake, and of the egg bits and the
 ///   smoke of a mob stamping on a turtle egg (`RemoveBlockGoal`, the only senders of `item`

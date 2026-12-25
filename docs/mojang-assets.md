@@ -76,7 +76,11 @@ precedent as Paper:
    Mojang's launcher metadata (`piston-meta.mojang.com`), the server download is resolved,
    and the jar is written to a temporary file, SHA-1 verified against both the manifest and
    the pinned checksum, and renamed into place. One log line names the URL and the
-   destination.
+   destination. The jar download has no limit on its length: only connecting and the wait
+   for the response header (30 s each) and a connection that moves no data for 30 s are
+   limited; the two JSON requests take 30 s at most each. A download that takes more than
+   5 s logs how far it is every 5 s. A stop (Ctrl+C, SIGTERM, `stop` on the console) ends
+   the download at the next read or request, keeps no file and ends the start normally.
 6. If the inner jar cannot be made right (no verified outer jar and no download, or the file
    cannot be replaced), startup fails before the world opens with a message naming the file,
    the expected SHA-1, what was found and the cause. When the cause is the outer jar, it

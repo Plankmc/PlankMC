@@ -8,7 +8,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::hurt;
 use crate::entity::nbt::{Decoded, decode};
-use crate::entity::{EntityKind, RemovalReason, add_fresh_entity, remove_entity};
+use crate::entity::{RemovalReason, add_fresh_entity, remove_entity};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
@@ -185,16 +185,9 @@ fn flames(base: &crate::entity::EntityBase) -> bool {
     )
 }
 
-fn fire(world: &MemoryWorld, id: i32) -> (i32, bool, bool) {
+fn fire(world: &MemoryWorld, id: i32) -> (i32, bool) {
     let entity = world.context_ref().entities.get(id).unwrap();
-    let EntityKind::Vehicle(vehicle) = &entity.kind else {
-        panic!("not a vehicle");
-    };
-    (
-        entity.base.remaining_fire_ticks,
-        flames(&entity.base),
-        vehicle.wobbled,
-    )
+    (entity.base.remaining_fire_ticks, flames(&entity.base))
 }
 
 /// `AbstractBoat.tick` runs the base tick: the fire counts down, hurts and ends. A minecart
@@ -219,11 +212,10 @@ fn a_boat_burns_out_and_a_cart_keeps_its_fire() {
         &burning,
     );
     world.step(2);
-    let (ticks, flames, changing) = fire(&world, boat);
-    assert_eq!((ticks, flames, changing), (98, true, true));
-    assert_eq!(fire(&world, cart), (100, false, false));
+    assert_eq!(fire(&world, boat), (98, true));
+    assert_eq!(fire(&world, cart), (100, false));
     world.step(150);
-    assert_eq!(fire(&world, boat), (0, false, false));
+    assert_eq!(fire(&world, boat), (0, false));
 }
 
 #[test]
@@ -243,7 +235,7 @@ fn water_puts_a_boat_out() {
         &burning,
     );
     world.step(5);
-    let (ticks, flames, _) = fire(&world, boat);
+    let (ticks, flames) = fire(&world, boat);
     assert!(ticks <= 0 && !flames, "{ticks}");
 }
 

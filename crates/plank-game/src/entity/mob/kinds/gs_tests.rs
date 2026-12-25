@@ -1274,3 +1274,34 @@ fn m11c1_gs_guardian_trace_matches_the_oracle() {
         );
     }
 }
+
+#[test]
+fn shulker_peek_saves_the_old_value_and_closes_to_its_target() {
+    let mut h = shulker_on_floor();
+    h.mob(|cx| shulker::set_raw_peek(cx, 100));
+    for _ in 0..3 {
+        h.mob(shulker::post_tick);
+    }
+    let opened = shulker_data(&mut h.world, h.id).current_peek;
+    h.mob(|cx| shulker::set_raw_peek(cx, 7));
+    let mut expected = opened;
+    for _ in 0..4 {
+        let before = expected;
+        h.mob(shulker::post_tick);
+        let target = 7.0_f32 * 0.01;
+        #[allow(clippy::float_cmp, reason = "the pinned exact compare")]
+        if expected != target {
+            expected = if expected > target {
+                (expected - 0.05).clamp(target, 1.0)
+            } else {
+                (expected + 0.05).clamp(0.0, target)
+            };
+        }
+        let data = shulker_data(&mut h.world, h.id);
+        assert_eq!(
+            (data.current_peek_old, data.current_peek),
+            (before, expected)
+        );
+    }
+    assert_eq!(expected, 7.0_f32 * 0.01);
+}

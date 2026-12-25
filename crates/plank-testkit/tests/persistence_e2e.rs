@@ -492,6 +492,8 @@ fn a_refused_player_file_joins_at_spawn_and_stays_untouched() {
     let bytes = std::fs::read(&path).unwrap();
 
     let plank = start(world, reference_settings(), 0);
+    // The fixture keeps its own rules; two new players are compared by their place.
+    plank.spawn_new_players_at_the_world_spawn();
     let newcomer = visit(&plank, "Newcomer");
     let refused = visit(&plank, DIFF_JOIN);
     // Keep the folder alive until the file was read back.

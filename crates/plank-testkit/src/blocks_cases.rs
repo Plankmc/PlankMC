@@ -9,7 +9,8 @@
 //! * `menus`: menu and inventory packets (screens, contents, slots, the cursor, equipment,
 //!   recipe book), in arrival order;
 //! * `light`: `light_update` packets, sorted (compared by content, not by tick: Paper lights
-//!   asynchronously and Plank one tick after the change).
+//!   asynchronously and Plank one tick after the change). The packets are as they came; a
+//!   comparison may fold Paper's cut ones with [`folded_light`].
 //!
 //! Normalisation, so only meaning is compared:
 //!
@@ -48,7 +49,7 @@ use plank_protocol::packets::play::{
     TakeItemEntity,
 };
 use plank_protocol::packets::play::{EntityDataValue, LightData};
-use plank_protocol::types::{BitSet, VarInt};
+use plank_protocol::types::{BitSet, ByteArray, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::BlockPos;
 
@@ -91,6 +92,17 @@ impl Labels<'_> {
     fn is_player(&self, id: i32) -> bool {
         self.players.contains_key(&id)
     }
+}
+
+/// The transaction ids of the data queries a script sends to learn that the server handled
+/// what it had sent start here; a vanilla client counts its own from zero.
+pub const OWN_QUERY_IDS: i32 = 1 << 30;
+
+/// Whether `packet` is the `tag_query` that answers a script's own query ([`OWN_QUERY_IDS`]):
+/// the only one [`step_view`] leaves out.
+fn is_own_answer(packet: &Captured) -> bool {
+    packet.id == cb::TAG_QUERY
+        && VarInt::decode(&mut packet.body.as_slice()).is_ok_and(|id| id.0 >= OWN_QUERY_IDS)
 }
 
 /// Where a packet goes.
@@ -174,6 +186,9 @@ pub fn step_view(packets: &[Captured], from: usize, players: &BTreeMap<i32, Stri
     let mut blocks: Vec<(String, Option<(i32, i32)>)> = Vec::new();
     for packet in packets {
         if packet.state != State::Play {
+            continue;
+        }
+        if is_own_answer(packet) {
             continue;
         }
         let body = packet.body.as_slice();
@@ -387,20 +402,148 @@ fn fingerprint(light: &LightData) -> u64 {
 /// One `light_update` as `light (x, z) sky[..] block[..] empty_sky[..] empty_block[..] #hash`.
 pub fn light_line(body: &[u8]) -> String {
     match decoded::<LightUpdate>(body) {
-        Ok(update) => {
-            let light = &update.light;
-            format!(
-                "light ({}, {}) sky[{}] block[{}] empty_sky[{}] empty_block[{}] #{:016x}",
-                update.x.0,
-                update.z.0,
-                bits(&light.sky_mask),
-                bits(&light.block_mask),
-                bits(&light.empty_sky_mask),
-                bits(&light.empty_block_mask),
-                fingerprint(light)
-            )
-        }
+        Ok(update) => light_text(&update),
         Err(e) => format!("light {e}"),
+    }
+}
+
+fn light_text(update: &LightUpdate) -> String {
+    let light = &update.light;
+    format!(
+        "light ({}, {}) sky[{}] block[{}] empty_sky[{}] empty_block[{}] #{:016x}",
+        update.x.0,
+        update.z.0,
+        bits(&light.sky_mask),
+        bits(&light.block_mask),
+        bits(&light.empty_sky_mask),
+        bits(&light.empty_block_mask),
+        fingerprint(light)
+    )
+}
+
+/// The sections one light layer of a packet can name.
+const LIGHT_SECTIONS: usize = 128;
+
+fn names(mask: &BitSet, empty: &BitSet, section: usize) -> bool {
+    mask.get(section) || empty.get(section)
+}
+
+fn names_any(light: &LightData) -> bool {
+    (0..LIGHT_SECTIONS).any(|i| {
+        names(&light.sky_mask, &light.empty_sky_mask, i)
+            || names(&light.block_mask, &light.empty_block_mask, i)
+    })
+}
+
+/// Whether no layer and section is named by both `a` and `b`.
+fn apart(a: &LightData, b: &LightData) -> bool {
+    !(0..LIGHT_SECTIONS).any(|i| {
+        let sky =
+            names(&a.sky_mask, &a.empty_sky_mask, i) && names(&b.sky_mask, &b.empty_sky_mask, i);
+        let block = names(&a.block_mask, &a.empty_block_mask, i)
+            && names(&b.block_mask, &b.empty_block_mask, i);
+        sky || block
+    })
+}
+
+/// Adds the sections of `b`, [`apart`] from those of `a`, to `a`.
+fn add_light(a: &mut LightData, b: &LightData) {
+    a.sky_light = join_arrays((&a.sky_mask, &a.sky_light), (&b.sky_mask, &b.sky_light));
+    a.block_light = join_arrays(
+        (&a.block_mask, &a.block_light),
+        (&b.block_mask, &b.block_light),
+    );
+    for i in 0..LIGHT_SECTIONS {
+        for (into, from) in [
+            (&mut a.sky_mask, &b.sky_mask),
+            (&mut a.block_mask, &b.block_mask),
+            (&mut a.empty_sky_mask, &b.empty_sky_mask),
+            (&mut a.empty_block_mask, &b.empty_block_mask),
+        ] {
+            if from.get(i) {
+                into.set(i);
+            }
+        }
+    }
+}
+
+/// The arrays of two masks without a common section, in ascending section order.
+fn join_arrays(a: (&BitSet, &[ByteArray]), b: (&BitSet, &[ByteArray])) -> Vec<ByteArray> {
+    let (mut from_a, mut from_b) = (a.1.iter(), b.1.iter());
+    (0..LIGHT_SECTIONS)
+        .filter_map(|i| {
+            if a.0.get(i) {
+                from_a.next()
+            } else if b.0.get(i) {
+                from_b.next()
+            } else {
+                None
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// [`StepView::light`] of `packets[from..]` with a chunk's cut light folded back together, for
+/// **Paper's** side of [`light_as_compared`] only.
+///
+/// Paper's light engine (Moonrise Starlight, `updateVisible`) reports every changed layer and
+/// section on its own, and `ServerChunkCache.onLightUpdate` hands each to the server's thread
+/// as its own task, so the chunk broadcast can fall between two of them: how one change is cut
+/// into packets is chance. Plank relights once a tick and its cut is not.
+///
+/// A packet goes into the chunk's last one only when both name a section, no layer and section
+/// is in both, and nothing but light and connection noise arrived between them. The wire marks
+/// no tick, so this is the stricter boundary: any block change, sound or menu packet ends
+/// every group.
+#[must_use]
+pub fn folded_light(packets: &[Captured], from: usize) -> Vec<String> {
+    let mut updates: Vec<LightUpdate> = Vec::new();
+    let mut lines = Vec::new();
+    // The updates from here on may still take more.
+    let mut open = 0;
+    for packet in packets.get(from..).unwrap_or_default() {
+        if packet.state != State::Play || is_own_answer(packet) {
+            continue;
+        }
+        match kind(packet.id) {
+            Kind::Noise => {}
+            Kind::Menus | Kind::Blocks => open = updates.len(),
+            Kind::Light => match decoded::<LightUpdate>(&packet.body) {
+                Err(e) => lines.push(format!("light {e}")),
+                Ok(update) => {
+                    let last = updates
+                        .iter_mut()
+                        .skip(open)
+                        .rfind(|e| e.x == update.x && e.z == update.z);
+                    match last {
+                        Some(last)
+                            if names_any(&last.light)
+                                && names_any(&update.light)
+                                && apart(&last.light, &update.light) =>
+                        {
+                            add_light(&mut last.light, &update.light);
+                        }
+                        _ => updates.push(update),
+                    }
+                }
+            },
+        }
+    }
+    lines.extend(updates.iter().map(light_text));
+    lines.sort();
+    lines
+}
+
+/// What a light row's Paper side reads as in the comparison (both sides' [`StepView::light`]
+/// joined the same way): the packets as they came, unless they differ from Plank's and Paper's
+/// [`folded_light`] is exactly Plank's. Plank's side is never folded.
+#[must_use]
+pub fn light_as_compared<'a>(paper: &'a str, paper_folded: &'a str, plank: &str) -> &'a str {
+    if paper != plank && paper_folded == plank {
+        paper_folded
+    } else {
+        paper
     }
 }
 
@@ -643,7 +786,9 @@ fn sound_line(body: &[u8]) -> String {
                 SoundEventRef::Direct { location, .. } => location.to_string(),
             };
             let pitch = if random_pitch(&sound, s.source.0 == 4, s.volume, s.pitch) {
-                format!("{:.1}", (f64::from(s.pitch) * 10.0 + 1e-3).floor() / 10.0)
+                // The nudge is for a tenth that no `f32` holds (0.9 reads 0.89999998); any
+                // wider and a draw just under 1 would leave its range as 1.0.
+                format!("{:.1}", (f64::from(s.pitch) * 10.0 + 1e-6).floor() / 10.0)
             } else {
                 // The shortest form that gives the exact value back (`1.0`, `0.8`).
                 format!("{:?}", s.pitch)
@@ -915,7 +1060,6 @@ mod tests {
     use super::*;
     use plank_protocol::Encode;
     use plank_protocol::packets::play::SectionBlockChange;
-    use plank_protocol::types::ByteArray;
     use plank_types::SectionPos;
 
     fn captured<P: Encode>(id: i32, packet: &P) -> Captured {
@@ -1078,6 +1222,105 @@ mod tests {
         );
         assert_eq!(light_before_blocks(&packets), Some(true));
         assert_eq!(light_before_blocks(&packets[2..]), None);
+    }
+
+    /// A `light_update` of chunk (5, 0) naming these sections.
+    fn cut(sky: &[usize], block: &[usize]) -> Captured {
+        let mask = |set: &[usize]| {
+            let mut mask = BitSet::new();
+            for &i in set {
+                mask.set(i);
+            }
+            mask
+        };
+        let arrays = |set: &[usize]| {
+            set.iter()
+                .map(|&i| ByteArray(vec![u8::try_from(i).unwrap(); 2048]))
+                .collect()
+        };
+        let update = LightUpdate {
+            x: VarInt(5),
+            z: VarInt(0),
+            light: LightData {
+                sky_mask: mask(sky),
+                block_mask: mask(block),
+                empty_sky_mask: BitSet::new(),
+                empty_block_mask: BitSet::new(),
+                sky_light: arrays(sky),
+                block_light: arrays(block),
+            },
+        };
+        captured(cb::LIGHT_UPDATE, &update)
+    }
+
+    /// Whether a light row of these packets passes the comparison.
+    fn light_passes(paper: &[Captured], plank: &[Captured]) -> bool {
+        let row = |packets: &[Captured]| step_view(packets, 0, &BTreeMap::new()).light.join(" | ");
+        let folded = folded_light(paper, 0).join(" | ");
+        light_as_compared(&row(paper), &folded, &row(plank)) == row(plank)
+    }
+
+    #[test]
+    fn an_extra_empty_light_packet_shows() {
+        let whole = cut(&[1], &[1, 2]);
+        let empty = cut(&[], &[]);
+        assert!(!light_passes(
+            std::slice::from_ref(&whole),
+            &[whole.clone(), empty.clone()]
+        ));
+        assert!(!light_passes(&[whole.clone(), empty], &[whole]));
+    }
+
+    #[test]
+    fn plank_cutting_light_that_paper_sends_whole_shows() {
+        let halves = [cut(&[1], &[]), cut(&[], &[1, 2])];
+        assert!(!light_passes(&[cut(&[1], &[1, 2])], &halves));
+    }
+
+    #[test]
+    fn papers_light_on_two_sides_of_a_block_update_stays_apart() {
+        let block = captured(
+            cb::BLOCK_UPDATE,
+            &BlockUpdate {
+                pos: BlockPos::new(88, -60, 8),
+                state: VarInt(0),
+            },
+        );
+        let paper = [cut(&[1], &[]), block, cut(&[], &[1, 2])];
+        assert!(!light_passes(&paper, &[cut(&[1], &[1, 2])]));
+    }
+
+    #[test]
+    fn papers_cut_light_passes_against_planks_whole() {
+        let paper = [cut(&[1], &[]), cut(&[], &[1, 2])];
+        assert!(light_passes(&paper, &[cut(&[1], &[1, 2])]));
+        // A section sent twice stays two packets, and a lost section shows.
+        assert!(!light_passes(
+            &[cut(&[1], &[1]), cut(&[1], &[2])],
+            &[cut(&[1], &[1, 2])]
+        ));
+        assert!(!light_passes(&[cut(&[1], &[1])], &[cut(&[1], &[1, 2])]));
+    }
+
+    #[test]
+    fn light_both_sides_cut_alike_passes() {
+        let halves = [cut(&[1], &[]), cut(&[], &[1, 2])];
+        assert!(light_passes(&halves, &halves));
+    }
+
+    #[test]
+    fn only_the_scripts_own_query_answer_is_left_out() {
+        let answer = |id: i32| {
+            let mut body = Vec::new();
+            VarInt(id).encode(&mut body).unwrap();
+            Captured {
+                body,
+                ..captured(cb::TAG_QUERY, &VarInt(0))
+            }
+        };
+        let lines = |id| step_view(&[answer(id)], 0, &BTreeMap::new()).blocks;
+        assert!(lines(OWN_QUERY_IDS + 1).is_empty());
+        assert_eq!(lines(1), ["tag_query"]);
     }
 
     #[test]
@@ -1244,6 +1487,9 @@ mod tests {
         assert!(line("minecraft:block.lever.click", 0.55).ends_with("pitch 0.55"));
         assert!(line("minecraft:block.lever.click", 1.0).ends_with("pitch 1.0"));
         assert!(line("minecraft:block.piston.extend", 0.62).ends_with("pitch 0.6"));
+        // A drawn pitch of the range [0.9, 1.0) reads 0.9 at both of its ends.
+        assert!(line("minecraft:block.chest.open", 0.9).ends_with("pitch 0.9"));
+        assert!(line("minecraft:block.chest.open", 0.999_95).ends_with("pitch 0.9"));
     }
 
     #[test]

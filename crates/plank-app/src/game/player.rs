@@ -51,6 +51,7 @@ mod document;
 pub(in crate::game) use document::document_builds;
 mod experience;
 mod fall;
+pub(in crate::game) mod first_spawn;
 mod flags;
 mod gliding;
 pub(in crate::game) mod living;
@@ -70,7 +71,7 @@ pub(in crate::game) use dimension::QueuedLevelWork;
     reason = "M12: the API cross-level `/tp` and the portals call"
 )]
 pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
-pub(in crate::game) use respawn_hold::RespawnReadiness;
+pub(in crate::game) use respawn_hold::{HeldWalk, RespawnReadiness};
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);

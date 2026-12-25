@@ -101,6 +101,8 @@ pub struct MemoryWorld {
     game_event_deliveries: Vec<super::game_event::Delivery>,
     /// The game events posted to this world, for the emitters' tests (M11c2 GX).
     game_event_records: Vec<GameEventPost>,
+    /// The moment of each of those posts ([`MemoryWorld::game_event_moments`]).
+    game_event_moments: Vec<(u16, usize)>,
     /// The world border tests set with [`MemoryWorld::set_border`]; vanilla's default
     /// (largest size, centred on the origin) otherwise.
     border: super::border::WorldBorder,
@@ -155,6 +157,7 @@ impl MemoryWorld {
             raids_dirty: false,
             game_event_deliveries: Vec::new(),
             game_event_records: Vec::new(),
+            game_event_moments: Vec::new(),
             border: super::border::WorldBorder::new(),
             exploration_maps: None,
             eye_structure: None,
@@ -162,8 +165,8 @@ impl MemoryWorld {
         }
     }
 
-    /// Sets the world border (tests of border collisions); [`WorldBorder::new`] is the
-    /// vanilla default.
+    /// Sets the world border (tests of border collisions);
+    /// [`WorldBorder::new`](super::border::WorldBorder::new) is the vanilla default.
     pub fn set_border(&mut self, border: super::border::WorldBorder) {
         self.border = border;
     }
@@ -666,8 +669,15 @@ impl MemoryWorld {
         &self.game_event_records
     }
 
+    /// When each of [`MemoryWorld::game_events`] arrived: the block state at its origin and the
+    /// number of world events pushed by then, for tests of an emitter's order.
+    pub fn game_event_moments(&self) -> &[(u16, usize)] {
+        &self.game_event_moments
+    }
+
     /// The game events posted since the last call, cleared (M11c2 GX tests).
     pub fn take_game_events(&mut self) -> Vec<GameEventPost> {
+        self.game_event_moments.clear();
         std::mem::take(&mut self.game_event_records)
     }
 
@@ -1627,6 +1637,9 @@ impl BlockWorld for MemoryWorld {
         origin: Vec3,
     ) -> bool {
         self.game_event_deliveries.push(delivery);
+        let block = crate::entity::ai::goal::target::block_of(origin);
+        let moment = (self.state(block), self.context.events.events().len());
+        self.game_event_moments.push(moment);
         self.game_event_records.push(GameEventPost {
             event,
             origin,

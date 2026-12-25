@@ -9,7 +9,7 @@
 //! **Synched values** ([`sync_data`]): `GOT_FISH` (a bool) and `MOISTNESS_LEVEL` (an int);
 //! their defaults (false and 2400) stay unset.
 //!
-//! **Air and moistness** ([`post_tick`]): the air supply never changes (vanilla's
+//! **Air and moistness** ([`tick_moistness`]): the air supply never changes (vanilla's
 //! `handleAirSupply` is empty and `increaseAirSupply` returns the maximum). After the living
 //! tick, in water or rain the moistness is 2400; otherwise it drops by one, a dry out of 1
 //! at zero, and on the ground the mob is kicked up: two `E.nextFloat` impulses and a yaw

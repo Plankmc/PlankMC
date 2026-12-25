@@ -13,7 +13,7 @@
 //! as a varint, `unaffected` unset) and index 17 `COPPER_GOLEM_STATE` (its id as a
 //! varint, `idle` unset).
 //!
-//! **Weathering** ([`update_weathering`], every server tick from [`Hooks::post_tick`]):
+//! **Weathering** ([`update_weathering`], every server tick from `Hooks::post_tick`):
 //! with a timer of -1 the next aging tick is `gameTime + L.nextInt(48001) + 504000`; once
 //! the game time reaches it the stage advances and, unless it reached `oxidized`, the
 //! timer grows by another draw. A waxed golem (-2) never ages. A fully oxidized golem
@@ -30,7 +30,7 @@
 //! (the exposed stage shares the unaffected sounds, the weathered and oxidized stages
 //! have their own); the golem has no ambient sound of its own.
 //!
-//! **Brain** ([`ai`]): the copper golem's brain spec and its item transport between
+//! **Brain** (`ai`): the copper golem's brain spec and its item transport between
 //! containers.
 //!
 //! Known differences: the client animation states (idle head spin, the four interaction

@@ -184,8 +184,8 @@ fn griefs(world: &dyn BlockWorld, entity: EntityRef, body: &ContactBody, pos: Bl
 pub fn farmland_fall_on(
     world: &mut dyn BlockWorld,
     state: u16,
-    pos: BlockPos,
-    entity: EntityRef,
+    farmland: BlockPos,
+    faller: EntityRef,
     fall_distance: f64,
 ) {
     let draw = world.context().random.next_float();
@@ -193,16 +193,18 @@ pub fn farmland_fall_on(
     if !tramples {
         return;
     }
-    let Some(body) = body_of(world.as_dyn(), entity) else {
+    let Some(body) = body_of(world.as_dyn(), faller) else {
         return;
     };
-    if griefs(world.as_dyn(), entity, &body, pos) && body.width * body.width * body.height > 0.512 {
+    if griefs(world.as_dyn(), faller, &body, farmland)
+        && body.width * body.width * body.height > 0.512
+    {
         let flags = crate::world::game_event::SourceFlags {
             spectator: false,
             stepping_carefully: body.sneaking,
             dampens_vibrations: false,
         };
-        turn_to_dirt(world, state, pos, Some((entity, flags)));
+        turn_to_dirt(world, state, farmland, Some((faller, flags)));
     }
 }
 
@@ -326,20 +328,21 @@ pub(crate) fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPo
         pitch,
         None,
     );
-    let eggs = get_int(state, "eggs").unwrap_or(1);
-    if eggs <= 1 {
+    let egg_count = get_int(state, "eggs").unwrap_or(1);
+    if egg_count <= 1 {
         destroy_block(world, pos, false, None, UPDATE_LIMIT);
-    } else {
-        world.set_block_default(pos, with_int(state, "eggs", eggs - 1), UpdateFlags::CLIENTS);
-        // One egg is gone though the block stays: the clutch as it was.
-        crate::world::game_event::post_game_event(
-            world,
-            crate::world::game_event::GameEvent::BLOCK_DESTROY,
-            crate::world::game_event::block_center(pos),
-            &crate::world::game_event::GameEventContext::of_state(state),
-        );
-        crate::world::destroy_particles_event(world, silent, pos, state);
+        return;
     }
+    let one_fewer = with_int(state, "eggs", egg_count - 1);
+    world.set_block_default(pos, one_fewer, UpdateFlags::CLIENTS);
+    // One egg is gone though the block stays: the clutch as it was.
+    crate::world::game_event::post_game_event(
+        world,
+        crate::world::game_event::GameEvent::BLOCK_DESTROY,
+        crate::world::game_event::block_center(pos),
+        &crate::world::game_event::GameEventContext::of_state(state),
+    );
+    crate::world::destroy_particles_event(world, silent, pos, state);
 }
 
 #[cfg(test)]
@@ -560,5 +563,43 @@ mod tests {
             turtle_egg_fall_on(&mut world, eggs, pos, EntityRef::Stored(item));
         }
         assert_eq!(world.state(pos), eggs);
+    }
+    #[test]
+    fn losing_one_egg_sounds_first_and_posts_the_old_clutch() {
+        use crate::world::events::WorldEvent;
+        use crate::world::game_event::GameEvent;
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 64, 0);
+        let eggs = sw("turtle_egg", &[("eggs", "2")]);
+        world.put(pos, eggs);
+        world.listen(pos, 16);
+        let mut replay = world.context_ref().random.clone();
+        decrease_eggs(&mut world, eggs, pos, false);
+        assert_eq!(get_int(world.state(pos), "eggs"), Some(1));
+        let pitch = 0.9 + replay.next_float() * 0.2;
+        assert_eq!(world.context_ref().random, replay);
+        let first = world.context_ref().events.events().first().cloned();
+        assert!(
+            matches!(first, Some(WorldEvent::Sound { pitch: p, .. }) if p.to_bits() == pitch.to_bits()),
+            "{first:?}"
+        );
+        // The smaller clutch stands before the post, and only the particles follow it.
+        let events = world.context_ref().events.events();
+        assert!(
+            matches!(
+                events.last(),
+                Some(WorldEvent::LevelEvent { event: 2001, .. })
+            ),
+            "{events:?}"
+        );
+        assert_eq!(
+            world.game_event_moments(),
+            [(world.state(pos), events.len() - 1)]
+        );
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_DESTROY);
+        assert_eq!(posts[0].context.affected_state, Some(eggs));
     }
 }

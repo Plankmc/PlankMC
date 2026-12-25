@@ -205,3 +205,48 @@ fn a_cancelled_break_restarts_the_goal() {
     assert_ne!(h.world.state(UPPER), 0, "the door stays");
     assert_eq!(hooks.calls_of(HookId::EntityBreakDoor).len(), 1);
 }
+
+/// The search reads the path nodes up to the next index plus two, takes the first wooden
+/// door in reach, then tries above the mob; a finished path ends it before any of that.
+#[test]
+fn door_search_order_and_fallback() {
+    let node = |x: i32, z: i32| PathNode {
+        x,
+        y: 64,
+        z,
+        ..PathNode::default()
+    };
+    let search = |h: &mut Harness| {
+        let mut door_pos = BlockPos::new(0, 0, 0);
+        let mut has_door = false;
+        let found = h.run(|cx| door_ahead(cx, &mut door_pos, &mut has_door));
+        assert_eq!(found, has_door);
+        (found, door_pos)
+    };
+
+    let mut h = setup("oak_door");
+    h.world
+        .put(BlockPos::new(0, 65, 1), door("oak_door", "upper"));
+    h.nav.path = Some(Path::new(vec![node(0, 1), node(1, 0)], LOWER, true));
+    assert_eq!(search(&mut h), (true, BlockPos::new(0, 65, 1)), "the first");
+
+    // Only the first two nodes are read at next index 0; the door is at the third.
+    h.world.put(BlockPos::new(0, 65, 1), 0);
+    h.nav.path = Some(Path::new(
+        vec![node(0, 0), node(0, 1), node(1, 0)],
+        LOWER,
+        true,
+    ));
+    assert_eq!(search(&mut h), (false, UPPER_ABOVE_MOB), "feet fallback");
+
+    h.world.put(UPPER_ABOVE_MOB, door("oak_door", "upper"));
+    assert_eq!(search(&mut h), (true, UPPER_ABOVE_MOB));
+
+    let mut done = Path::new(vec![node(1, 0)], LOWER, true);
+    done.next = 1;
+    h.nav.path = Some(done);
+    assert_eq!(search(&mut h), (false, BlockPos::new(0, 0, 0)));
+}
+
+/// The block one above the mob of [`setup`].
+const UPPER_ABOVE_MOB: BlockPos = BlockPos::new(0, 65, 0);

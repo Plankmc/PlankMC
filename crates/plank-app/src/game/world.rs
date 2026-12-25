@@ -156,11 +156,6 @@ impl World {
         self.debug.is_some()
     }
 
-    /// The debug world's fixed blocks, when the level is a level of a debug world.
-    pub fn debug_blocks(&self) -> Option<DebugBlocks> {
-        self.debug
-    }
-
     /// Whether nothing can happen in the level this tick: no loaded chunk (so no block, block
     /// entity or entity to tick) and no player in it.
     pub fn is_idle(&self, players_here: bool) -> bool {
@@ -180,6 +175,19 @@ impl World {
     /// The dimension type.
     pub fn dimension(&self) -> &'static DimensionType {
         self.dimension
+    }
+
+    /// The height the spawn search starts its column scan at in a level with a ceiling
+    /// (`ChunkGenerator.getSpawnHeight`: a flat source's layers, 64 otherwise); `None` in a
+    /// level without one.
+    pub fn spawn_ceiling(&self) -> Option<i32> {
+        self.dimension.has_ceiling.then(|| {
+            if self.generator.is_flat() {
+                self.generator.spawn_height(self.dimension)
+            } else {
+                64
+            }
+        })
     }
 
     /// The generator.

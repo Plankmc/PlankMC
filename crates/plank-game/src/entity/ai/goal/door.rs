@@ -5,6 +5,7 @@ use plank_types::BlockPos;
 
 use super::Flags;
 use crate::entity::ai::AiCx;
+use crate::entity::ai::path::path::Path;
 use crate::entity::mob::MobCtx;
 use crate::hooks::{Decision, EntityBreakDoor};
 use crate::loot::random::RandomSource;
@@ -240,31 +241,43 @@ fn door_ahead(cx: &mut AiCx<'_, '_>, door_pos: &mut BlockPos, has_door: &mut boo
     if !cx.nav.is_ground() || !cx.mob.base().horizontal_collision {
         return false;
     }
-    let Some(path) = cx.nav.path() else {
+    let Some(path) = cx.nav.path().filter(|path| !path.is_done()) else {
         return false;
     };
-    if path.is_done() {
-        return false;
-    }
-    let pos = cx.mob.base().pos;
-    let end = (path.next + 2).min(path.nodes.len());
-    let nodes: Vec<BlockPos> = path.nodes[..end]
-        .iter()
-        .map(|node| BlockPos::new(node.x, node.y + 1, node.z))
-        .collect();
-    for door in nodes {
-        *door_pos = door;
-        let (dx, dz) = (f64::from(door.x) - pos.x, f64::from(door.z) - pos.z);
-        if dx * dx + dz * dz <= 2.25 {
-            *has_door = is_wooden_door(cx.mob.world.state(door));
-            if *has_door {
-                return true;
-            }
-        }
+    if door_on_path(cx, path, door_pos, has_door) {
+        return true;
     }
     let feet = cx.mob.base().block_pos();
     *door_pos = BlockPos::new(feet.x, feet.y + 1, feet.z);
-    *has_door = is_wooden_door(cx.mob.world.state(*door_pos));
+    note_door(cx, *door_pos, has_door)
+}
+
+/// Looks for a wooden door in reach above the nodes up to two past the next one.
+fn door_on_path(
+    cx: &AiCx<'_, '_>,
+    path: &Path,
+    door_pos: &mut BlockPos,
+    has_door: &mut bool,
+) -> bool {
+    let from = cx.mob.base().pos;
+    let coming = &path.nodes[..(path.next + 2).min(path.nodes.len())];
+    // `door_pos` follows every node tried, in path order, whether or not it is in reach.
+    for node in coming {
+        *door_pos = BlockPos::new(node.x, node.y + 1, node.z);
+        let (east, south) = (
+            f64::from(door_pos.x) - from.x,
+            f64::from(door_pos.z) - from.z,
+        );
+        if east * east + south * south <= 2.25 && note_door(cx, *door_pos, has_door) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Records in `has_door` whether a wooden door stands at `spot`, and returns it.
+fn note_door(cx: &AiCx<'_, '_>, spot: BlockPos, has_door: &mut bool) -> bool {
+    *has_door = is_wooden_door(cx.mob.world.state(spot));
     *has_door
 }
 

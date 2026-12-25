@@ -320,7 +320,7 @@ async fn lie_down(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("bed", 2).await?;
     lab.s
-        .use_on_step("use bed", ALPHA, BlockPos::new(2, -60, 1), 1)
+        .use_on_step_handled("use bed", ALPHA, BlockPos::new(2, -60, 1), 1)
         .await?;
     lab.steps("lying", 5).await?;
     row(lab, "lying at", "data get entity Alpha Pos")

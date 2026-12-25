@@ -934,7 +934,6 @@ mod tests {
                 },
                 damage: 0.0,
                 hurt_time: 0,
-                wobbled: false,
                 hurt_dir: 1,
                 data: VehicleData::Boat(data),
                 leash: None,

@@ -174,7 +174,7 @@ fn trade() {
             script.steps("selected", 2).await?;
 
             script
-                .click_step("take", ALPHA, &blind(window, 2, 0, ClickType::QuickMove))
+                .click_step_handled("take", ALPHA, &blind(window, 2, 0, ClickType::QuickMove))
                 .await?;
             script.steps("taken", 3).await?;
 

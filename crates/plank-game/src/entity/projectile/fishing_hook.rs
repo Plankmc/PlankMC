@@ -26,7 +26,7 @@
 //!   left the level.
 //! * **Bobbing**: the buoyancy `y + dy - blockY - liquidHeight` (nudged by 0.1 below 0.01),
 //!   the open-water flag, the out-of-water count (10 ticks make the hook not open water), and
-//!   in water [`catching_fish`] and, while a fish bites, the extra downward pulls from the
+//!   in water `catching_fish` and, while a fish bites, the extra downward pulls from the
 //!   synchronised random (26.3: seeded with the UUID's low bits xor the game time at every
 //!   tick's start; 26.4: one stream seeded 0 at the cast and reseeded only before the drift).
 //!

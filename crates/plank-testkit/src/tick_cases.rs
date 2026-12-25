@@ -45,9 +45,8 @@
 //!   [`TickScript::open_menu`] opens a block's menu between ticks.
 //! * [`TickScript::run_ticks`] runs many ticks at once (`tick step n`) and waits for them, for
 //!   the long stretches of a furnace or a brewing stand; [`TickScript::game_time`] reads the
-//!   clock. [`TickScript::use_run`] sends a use and runs the ticks it lives through in one
-//!   record: frozen ticks still tick players, so a use held across separate steps advances
-//!   by wall time, while inside one stepped run the player ticks once per game tick.
+//!   clock. [`TickScript::use_run`] sends a use and runs ticks behind it in one record
+//!   (frozen ticks still tick players, so it is not for a held use).
 //! * [`TickScript::block_data`] reads a block entity as the server holds it (a `tellraw` with an
 //!   `nbt` component, Paper only); [`saved_block_entity`], [`block_entity_rows`] and [`saved_block_entities`] read
 //!   the saved ones from [`TickServer::chunk_records`]; [`block_state_histogram`] counts the
@@ -126,20 +125,20 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, AddEntityMotion, AddTransientBlock, Animate, BlockEntityData, BlockEvent,
-    BlockUpdate, BossEvent, BossEventOperation, ContainerClose, ContainerSetData, Cooldown,
-    DamageEvent, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync,
-    Explode, GameEvent, HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos,
-    MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition, PositionPath,
-    ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate, SetEntityData,
-    SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef, TakeItemEntity,
-    TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
+    AddEntity, AddEntityMotion, AddTransientBlock, Animate, BlockChangedAck, BlockEntityData,
+    BlockEvent, BlockUpdate, BossEvent, BossEventOperation, ContainerClose, ContainerSetData,
+    Cooldown, DamageEvent, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent,
+    EntityPositionSync, Explode, GameEvent, HurtAnimation, InteractionHand, LevelEvent,
+    MoveEntityPos, MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition,
+    PositionPath, ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate,
+    SetEntityData, SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef,
+    TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, ChunkPos};
 
-use crate::blocks_cases::{canon, pos_text, state_name};
+use crate::blocks_cases::{OWN_QUERY_IDS, canon, pos_text, state_name};
 use crate::client::{ADD_ENTITY_MOTION, Captured, JoinTrace, Session, operators_json};
 use crate::comparison_rules::{HeldData, data_entries, data_line, random_pitch, spawn_rotation};
 use crate::harness::{
@@ -2853,7 +2852,7 @@ impl<'a> TickScript<'a> {
     /// queue, so this says nothing about them.
     pub async fn handled(&mut self, name: &str) -> Result<()> {
         self.queries += 1;
-        let id = i32::try_from(self.queries)?;
+        let id = OWN_QUERY_IDS + i32::try_from(self.queries)?;
         let session = self.session(name)?;
         let mark = session.mark();
         session
@@ -2877,15 +2876,34 @@ impl<'a> TickScript<'a> {
         Ok(())
     }
 
+    /// Waits for the `block_changed_ack` of `sequence`, `name`'s use or dig sent after trace
+    /// position `mark`. Every player gets it, so it serves where [`TickScript::handled`],
+    /// a gamemaster's, cannot. It leaves at the first tick after the server handled the
+    /// packet, behind what that tick's broadcast says of the blocks it changed.
+    pub async fn acked(&mut self, name: &str, mark: usize, sequence: i32) -> Result<()> {
+        let acked = self
+            .session(name)?
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                t.play_since(mark, cb::BLOCK_CHANGED_ACK).any(|p| {
+                    decode_exact::<BlockChangedAck>(&p.body)
+                        .is_ok_and(|ack| ack.sequence.0 == sequence)
+                })
+            })
+            .await?;
+        if !acked {
+            bail!("{name} got no acknowledgement of {sequence} within {DELIMITER_TIMEOUT:?}");
+        }
+        Ok(())
+    }
+
     /// `name` uses its main hand on the centre of face `face` of `pos`, then the game runs
-    /// `ticks` game ticks in one stretch (`tick step`), the use and every tick it lives
-    /// through recorded together as one action labelled `label`.
+    /// `ticks` game ticks in one stretch (`tick step`), the use and what it does in those
+    /// ticks recorded together as one action labelled `label`. The use is applied before the
+    /// first of them.
     ///
-    /// A use held across separate steps is not game-tick locked: `tick freeze` stops
-    /// entities and blocks but not players, so a player keeps ticking while the game is
-    /// frozen and an item's `onUseTick` would advance by wall time between steps. Inside one
-    /// stepped run the player ticks exactly once per game tick. `ticks` must cover the whole
-    /// use (with room for the use's packet to be applied a tick or two into the run).
+    /// Not for a use that is held: a frozen server keeps ticking its players by wall time, so
+    /// between the acknowledgement and the step, and after it, a held item's `onUseTick`
+    /// advances on its own (the brushing scene handles that itself).
     pub async fn use_run(
         &mut self,
         label: &str,
@@ -2895,33 +2913,14 @@ impl<'a> TickScript<'a> {
         ticks: u32,
     ) -> Result<&StepRecord> {
         let marks = self.begin();
-        self.session(name)?
+        let session = self.session(name)?;
+        let mark = session.mark();
+        let sequence = session
             .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
             .await?;
-        self.run_ticks_since(label, ticks, &marks).await
-    }
-
-    /// Releases `name`'s held use of the item aimed at `pos`, then runs `ticks`
-    /// game ticks in the same record: the release is in the packet queue
-    /// before the stepped ticks run on both servers, so no further use tick
-    /// fires in between (a release sent between steps races the frozen
-    /// server's wall-time player ticks).
-    pub async fn release_run(
-        &mut self,
-        label: &str,
-        name: &str,
-        pos: BlockPos,
-        ticks: u32,
-    ) -> Result<&StepRecord> {
-        let marks = self.begin();
-        self.session(name)?
-            .send(&plank_protocol::packets::play::PlayerAction {
-                action: plank_protocol::packets::play::PlayerActionKind::ReleaseUseItem,
-                pos,
-                face: 0,
-                sequence: plank_protocol::types::VarInt(0),
-            })
-            .await?;
+        // The use must be applied before the ticks run: the step goes over another
+        // connection, and can reach the server first.
+        self.acked(name, mark, sequence).await?;
         self.run_ticks_since(label, ticks, &marks).await
     }
 

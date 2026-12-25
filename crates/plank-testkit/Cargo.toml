@@ -67,6 +67,8 @@ ureq.workspace = true
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+# `tests/differential_commands.rs` decodes the textures of a looked-up profile.
+base64.workspace = true
 # The seeded lockstep of `tests/differential_mobs.rs` replays a mob in plank-game's in-memory world.
 plank-game.workspace = true
 # Packet-level GP1/GP6 in `tests/golden_codec.rs` (M3 W1).

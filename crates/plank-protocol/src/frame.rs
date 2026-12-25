@@ -185,7 +185,7 @@ impl Default for FrameCompressor {
 }
 
 impl FrameCompressor {
-    /// A compressor at [`DEFLATE_LEVEL`], the level the encoder always used.
+    /// A compressor at `DEFLATE_LEVEL`, the level the encoder always used.
     pub fn new() -> Self {
         // libdeflate's default level is 6, the level Plank has always used.
         let level = CompressionLvl::new(DEFLATE_LEVEL).unwrap_or_default();

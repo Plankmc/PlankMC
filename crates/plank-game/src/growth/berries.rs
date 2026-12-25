@@ -55,16 +55,22 @@ pub fn random_tick(
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
-    let age = age(state);
-    if age < MAX_AGE
-        && random.next_float() < float_chance(GROWTH_ODDS)
-        && raw_brightness(world.as_dyn(), relative(pos, Direction::Up), 0) >= GROWTH_LIGHT
-    {
-        let grown = with_int(state, "age", age + 1);
-        world.set_block_default(pos, grown, UpdateFlags::CLIENTS);
-        // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`.
-        post_block_event(world, pos, grown, None);
+    let stage = age(state);
+    // A ripe bush draws nothing; the light is read only after a winning roll.
+    if stage >= MAX_AGE {
+        return;
     }
+    if random.next_float() >= float_chance(GROWTH_ODDS) {
+        return;
+    }
+    let above = relative(pos, Direction::Up);
+    if raw_brightness(world.as_dyn(), above, 0) < GROWTH_LIGHT {
+        return;
+    }
+    let grown = with_int(state, "age", stage + 1);
+    world.set_block_default(pos, grown, UpdateFlags::CLIENTS);
+    // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`.
+    post_block_event(world, pos, grown, None);
 }
 
 /// `SweetBerryBushBlock.useItemOn`: bone meal on a bush below age 3 passes the click on to

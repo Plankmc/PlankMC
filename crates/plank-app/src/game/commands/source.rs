@@ -3,7 +3,7 @@
 //! Vanilla builds a fresh `CommandSourceStack` for every command (`parseCommand`), so an op
 //! change applies to the next command without any cache; Plank does the same.
 
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_types::Vec3;
 
 use super::{CommandSource, PermissionSet, RconId};
@@ -48,10 +48,11 @@ impl ServerState {
         CommandSource::console(self.spawn_level(), self.spawn_corner())
     }
 
-    /// The source of an RCON request (`RconConsoleSource`): in the world spawn's level, at
-    /// the lower corner of the spawn block.
+    /// The source of an RCON request (`RconConsoleSource`): always in the overworld, unlike
+    /// the console's, at the lower corner of the world spawn block even when the world
+    /// spawn is in another level.
     pub(crate) fn rcon_source(&self, id: RconId) -> CommandSource {
-        CommandSource::rcon(id, self.spawn_level(), self.spawn_corner())
+        CommandSource::rcon(id, LevelId::OVERWORLD, self.spawn_corner())
     }
 
     /// `Vec3.atLowerCornerOf(spawn)`.

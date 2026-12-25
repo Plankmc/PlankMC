@@ -1539,23 +1539,27 @@ pub fn landing_dust(
     feet: Vec3,
     pos: BlockPos,
 ) -> Option<LandingDust> {
-    let power = (distance + 1.0E-6 - safe_fall_distance).floor().max(0.0);
-    if power <= 0.0 || plank_data::blocks::is_air(block) {
+    let excess = (distance + 1.0E-6 - safe_fall_distance).floor().max(0.0);
+    if excess <= 0.0 || plank_data::blocks::is_air(block) {
         return None;
     }
-    let (mut x, mut z) = (feet.x, feet.z);
+    let density = (f64::from(0.2_f32) + excess / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let count = (150.0 * density) as i32;
     #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
     let feet_block = (feet.x.floor() as i32, feet.z.floor() as i32);
-    if (pos.x, pos.z) != feet_block {
-        let x_diff = x - f64::from(pos.x) - 0.5;
-        let z_diff = z - f64::from(pos.z) - 0.5;
-        let max_diff = x_diff.abs().max(z_diff.abs());
-        x = f64::from(pos.x) + 0.5 + x_diff / max_diff * 0.5;
-        z = f64::from(pos.z) + 0.5 + z_diff / max_diff * 0.5;
-    }
-    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
-    let count = (150.0 * scale) as i32;
+    let (x, z) = if (pos.x, pos.z) == feet_block {
+        (feet.x, feet.z)
+    } else {
+        // Over a neighbour of the landing block: push the burst out to that block's border.
+        let offset_x = feet.x - f64::from(pos.x) - 0.5;
+        let offset_z = feet.z - f64::from(pos.z) - 0.5;
+        let reach = offset_x.abs().max(offset_z.abs());
+        (
+            f64::from(pos.x) + 0.5 + offset_x / reach * 0.5,
+            f64::from(pos.z) + 0.5 + offset_z / reach * 0.5,
+        )
+    };
     Some(LandingDust {
         block,
         pos: Vec3::new(x, feet.y, z),

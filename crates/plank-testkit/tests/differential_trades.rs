@@ -265,7 +265,7 @@ async fn trade_take_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.end("select", &marks).await?;
     lab.steps("selected", 2).await?;
     lab.s
-        .click_step(
+        .click_step_handled(
             "take",
             ALPHA,
             &plank_testkit::inventory_cases::blind(
@@ -512,7 +512,7 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("selected", 2).await?;
     lab.s
-        .click_step(
+        .click_step_handled(
             "take all",
             ALPHA,
             &plank_testkit::inventory_cases::blind(

@@ -195,7 +195,7 @@ async fn wither_body(lab: &mut Lab<'_>) -> Result<()> {
     // would not summon anything).
     for x in 3..=5 {
         lab.s
-            .use_on_step(&format!("skull {x}"), ALPHA, BlockPos::new(x, -59, 2), 1)
+            .use_on_step_handled(&format!("skull {x}"), ALPHA, BlockPos::new(x, -59, 2), 1)
             .await?;
     }
     lab.steps("charge", 40).await?;
@@ -870,7 +870,7 @@ async fn bed_hurts_body(lab: &mut Lab<'_>) -> Result<()> {
     let before = health(lab, "d").await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("bed", ALPHA, BlockPos::new(100, 78, 5), 1)
+        .use_on_step_handled("bed", ALPHA, BlockPos::new(100, 78, 5), 1)
         .await?;
     lab.steps("after", 5).await?;
     let after = health(lab, "d").await?;
@@ -1088,7 +1088,7 @@ async fn ritual_body(lab: &mut Lab<'_>) -> Result<()> {
             ))
             .await?;
             lab.s
-                .use_on_step(
+                .use_on_step_handled(
                     &format!("crystal {dx} {y} {dz}"),
                     ALPHA,
                     BlockPos::new(dx, y, dz),

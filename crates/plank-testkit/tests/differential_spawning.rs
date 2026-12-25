@@ -822,7 +822,7 @@ async fn egg_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("egg on the spawner", ALPHA, EGG_SPAWNER, 1)
+        .use_on_step_handled("egg on the spawner", ALPHA, EGG_SPAWNER, 1)
         .await?;
     lab.steps("after", 2).await?;
     lab.window("an egg on a spawner", from, Style::QUIET, &|l| {
@@ -839,7 +839,7 @@ async fn egg_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     // An egg on a plain block spawns its mob on top.
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("egg on grass", ALPHA, BlockPos { x: 5, y: -61, z: 1 }, 1)
+        .use_on_step_handled("egg on grass", ALPHA, BlockPos { x: 5, y: -61, z: 1 }, 1)
         .await?;
     lab.steps("after", 3).await?;
     lab.window("an egg on grass", from, Style::QUIET, &|l| spawn_shape(l));

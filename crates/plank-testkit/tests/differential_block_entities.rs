@@ -644,7 +644,8 @@ async fn furnaces_script(server: &TickServer) -> Result<Report> {
         ("B: shift-click raw iron", "Charlie", wb, 30),
         ("B: shift-click coal", "Charlie", wb, 31),
     ] {
-        s.click_step(label, name, &quick_move(window, slot)).await?;
+        s.click_step_handled(label, name, &quick_move(window, slot))
+            .await?;
     }
 
     steps_to(&mut s, 5).await?;
@@ -718,23 +719,24 @@ async fn campfires_script(server: &TickServer) -> Result<Report> {
     save_rows(&mut s, &mut last, "at placement", &chunks, &saved).await?;
 
     build(&mut s, &hand("beef", 4)).await?;
-    s.use_on_step("beef on CF (slot 0)", "Alpha", CF, 1).await?;
+    s.use_on_step_handled("beef on CF (slot 0)", "Alpha", CF, 1)
+        .await?;
     build(&mut s, &hand("mutton", 2)).await?;
-    s.use_on_step("mutton on SCF (slot 0)", "Alpha", SCF, 1)
+    s.use_on_step_handled("mutton on SCF (slot 0)", "Alpha", SCF, 1)
         .await?;
     steps_to(&mut s, 10).await?;
     build(&mut s, &hand("beef", 3)).await?;
-    s.use_on_step("beef on CF (slot 1, t=10)", "Alpha", CF, 1)
+    s.use_on_step_handled("beef on CF (slot 1, t=10)", "Alpha", CF, 1)
         .await?;
     save_rows(&mut s, &mut last, "t=10", &chunks, &saved).await?;
     run_to(&mut s, 300).await?;
     build(&mut s, &hand("wooden_shovel", 1)).await?;
-    s.use_on_step("shovel puts SCF out (t=300)", "Alpha", SCF, 1)
+    s.use_on_step_handled("shovel puts SCF out (t=300)", "Alpha", SCF, 1)
         .await?;
     steps_to(&mut s, 310).await?;
     save_rows(&mut s, &mut last, "t=310 (unlit)", &chunks, &saved).await?;
     build(&mut s, &hand("flint_and_steel", 1)).await?;
-    s.use_on_step("flint and steel relights SCF (t=310)", "Alpha", SCF, 1)
+    s.use_on_step_handled("flint and steel relights SCF (t=310)", "Alpha", SCF, 1)
         .await?;
     steps_to(&mut s, 315).await?;
     run_to(&mut s, 595).await?;
@@ -798,7 +800,7 @@ async fn brewing_script(server: &TickServer) -> Result<Report> {
         ("shift-click nether wart", 35),
         ("shift-click blaze powder", 36),
     ] {
-        s.click_step(label, "Alpha", &quick_move(window, slot))
+        s.click_step_handled(label, "Alpha", &quick_move(window, slot))
             .await?;
     }
     steps_to(&mut s, 5).await?;
@@ -1257,7 +1259,8 @@ async fn vault_script(server: &TickServer) -> Result<Report> {
         ],
     )
     .await?;
-    s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
+    s.use_on_step_handled("insert the key", "Alpha", VAULT, 3)
+        .await?;
     steps_from_one(&mut s, 120).await?;
     save_vault(&mut s, "after the ejection").await?;
     Ok(split_order(finish(s).await?))
@@ -1330,7 +1333,8 @@ async fn vault_luck_script(server: &TickServer) -> Result<Report> {
         ],
     )
     .await?;
-    s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
+    s.use_on_step_handled("insert the key", "Alpha", VAULT, 3)
+        .await?;
     steps_from_one(&mut s, 120).await?;
     save_vault(&mut s, "after the ejection").await?;
     Ok(split_order(finish(s).await?))
@@ -1635,7 +1639,8 @@ async fn ominous_vault_script(server: &TickServer) -> Result<Report> {
         ],
     )
     .await?;
-    s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
+    s.use_on_step_handled("insert the key", "Alpha", VAULT, 3)
+        .await?;
     steps_from_one(&mut s, 120).await?;
     let records = s.saved(&[chunk_of(VAULT)]).await?;
     for (row, value) in block_entity_rows(&records, "saved ominous vault", &[("vault", VAULT)]) {

@@ -510,19 +510,16 @@ fn set_release_data(ticks: i32, entity: &mut crate::entity::Entity) {
 /// back-off setting is on (the real ticks keep counting, so the bee still ages).
 fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &mut BeehiveLive) {
     let backoff = world.context_ref().rules.cooldown_failed_beehive_releases;
-    let mut changed = false;
+    let mut released_any = false;
     let mut index = 0;
-    while index < hive.stored.len() {
-        let release = {
-            let occupant = &mut hive.stored[index];
-            occupant.ticks_in_hive = occupant.ticks_in_hive.wrapping_add(1);
-            let old_exit = occupant.exit_tick_counter;
-            occupant.exit_tick_counter = occupant.exit_tick_counter.wrapping_add(1);
-            old_exit > occupant.min_ticks_in_hive
-        };
-        if release {
-            let occupant = hive.stored[index].clone();
-            let status = if occupant.has_nectar() {
+    while let Some(occupant) = hive.stored.get_mut(index) {
+        occupant.ticks_in_hive = occupant.ticks_in_hive.wrapping_add(1);
+        // The attempt compares the exit counter as it was before this tick.
+        let waited = occupant.exit_tick_counter;
+        occupant.exit_tick_counter = waited.wrapping_add(1);
+        if waited > occupant.min_ticks_in_hive {
+            let leaving = occupant.clone();
+            let status = if leaving.has_nectar() {
                 BeeReleaseStatus::HoneyDelivered
             } else {
                 BeeReleaseStatus::BeeReleased
@@ -531,12 +528,12 @@ fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &
                 world,
                 pos,
                 state,
-                &occupant,
+                &leaving,
                 None,
                 status,
                 hive.saved_flower_pos,
             ) {
-                changed = true;
+                released_any = true;
                 hive.stored.remove(index);
                 continue;
             } else if backoff {
@@ -545,7 +542,7 @@ fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &
         }
         index += 1;
     }
-    if changed {
+    if released_any {
         world.context().block_entities.set_changed(pos);
     }
 }

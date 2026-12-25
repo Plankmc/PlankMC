@@ -276,7 +276,8 @@ async fn frame_script(server: &TickServer) -> Result<Report> {
     s.settle_chunks(CHUNK_QUIET).await?;
     s.steps("settle", 2).await?;
 
-    s.use_on_step("insert eye", ALPHA, NORTH_MID, UP).await?;
+    s.use_on_step_handled("insert eye", ALPHA, NORTH_MID, UP)
+        .await?;
     s.steps("after insert", 1).await?;
     report.put("ring after insert".to_owned(), ring_row(&mut s).await?);
 
@@ -288,7 +289,8 @@ async fn frame_script(server: &TickServer) -> Result<Report> {
     s.session(ALPHA)?.look(0.0, 45.0).await?;
     s.session(BRAVO)?.look(-90.0, 0.0).await?;
     s.settle_chunks(CHUNK_QUIET).await?;
-    s.use_on_step("complete ring", ALPHA, SOUTH_MID, UP).await?;
+    s.use_on_step_handled("complete ring", ALPHA, SOUTH_MID, UP)
+        .await?;
     s.steps("after complete", 1).await?;
     report.put("ring after complete".to_owned(), ring_row(&mut s).await?);
     s.finish().await

@@ -462,3 +462,24 @@ fn m11e_wt_removal_clears_the_customer() {
     };
     assert_eq!(state.trading_player, None);
 }
+
+#[test]
+fn use_item_without_a_finish_sound_draws_nothing() {
+    let mut h = Harness::new("minecraft:wandering_trader", AT);
+    let mut silent = UseItem::milk();
+    silent.finish_sound = None;
+    h.run(|cx| silent.start(cx));
+    let mut expected = h.world.context_ref().entity_random.clone();
+    h.run(|cx| silent.stop(cx));
+    assert!(
+        mob_of(&h.world, h.id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .is_empty()
+    );
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long()
+    );
+}

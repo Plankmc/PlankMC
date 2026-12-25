@@ -1471,19 +1471,18 @@ fn clear_or_count_stack(
     amount: i32,
     count_only: bool,
 ) -> i32 {
+    let present = stack.count();
     if stack.is_empty() || !predicate(stack) {
-        return 0;
-    }
-    if count_only {
-        return stack.count();
-    }
-    let count = if amount < 0 {
-        stack.count()
+        0
+    } else if count_only {
+        present
     } else {
-        amount.min(stack.count())
-    };
-    stack.shrink(count);
-    count
+        // A negative amount sets no limit.
+        let limit = if amount < 0 { i32::MAX } else { amount };
+        let taken = present.min(limit);
+        stack.shrink(taken);
+        taken
+    }
 }
 
 /// `AbstractContainerMenu.removed` with Paper's order (the carried stack is cleared before it
@@ -1593,5 +1592,25 @@ mod tests {
             on_equip_item(Slot::Feet, &ItemStack::EMPTY, &stack, &mut out);
             assert!(out.sounds.is_empty(), "no sound, nothing played");
         });
+    }
+
+    #[test]
+    fn matching_items_are_counted_or_removed() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let item = ItemId::from_name("minecraft:stone").unwrap();
+        let run = |amount: i32, count_only: bool, matches: bool| {
+            let mut stack = ItemStack::of(item, 10);
+            let found = clear_or_count_stack(&mut stack, &|_| matches, amount, count_only);
+            (found, stack.count())
+        };
+        assert_eq!(run(3, false, false), (0, 10));
+        assert_eq!(run(3, true, true), (10, 10));
+        assert_eq!(run(-1, false, true), (10, 0));
+        assert_eq!(run(3, false, true), (3, 7));
+        assert_eq!(run(30, false, true), (10, 0));
+        assert_eq!(run(0, false, true), (0, 10));
+        let mut empty = ItemStack::EMPTY;
+        let asked = |_: &ItemStack| -> bool { panic!("an empty stack is not tested") };
+        assert_eq!(clear_or_count_stack(&mut empty, &asked, -1, true), 0);
     }
 }

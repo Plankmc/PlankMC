@@ -264,6 +264,13 @@ impl ItemStore {
         self.record_arrivals.extend(records);
     }
 
+    /// Whether records of chunk `pos` still wait for the entity store.
+    pub fn has_arrivals(&self, pos: ChunkPos) -> bool {
+        self.record_arrivals
+            .iter()
+            .any(|record| chunk_of(record) == pos)
+    }
+
     /// The records waiting for the entity store, taken out as the next entity phase does.
     #[cfg(test)]
     pub fn take_arrivals(&mut self) -> Vec<Entity> {
@@ -658,6 +665,12 @@ fn wire_value(type_id: i32, index: u8, value: &DataValue) -> Option<EntityDataIt
     input.is_empty().then_some(EntityDataItem { index, value })
 }
 
+/// The wire form of the default of index `index` of the type `type_id`.
+pub(in crate::game) fn default_item(type_id: i32, index: u8) -> Option<EntityDataItem> {
+    let value = plank_game::entity::data::slot(type_id, index)?.default_value()?;
+    wire_value(type_id, index, &value)
+}
+
 /// The wire form of synched data values, in index order (unknown ones are left out).
 fn wire_values(type_id: i32, values: &[(u8, DataValue)]) -> Vec<EntityDataItem> {
     values
@@ -715,6 +728,33 @@ fn plain_view(entity: &Entity, range: i32, data: Vec<EntityDataItem>) -> EntityV
         is_item: false,
         pairing: Pairing::default(),
     }
+}
+
+/// The id of the live stored entity with the UUID `uuid`.
+fn live_entity_with(store: &plank_game::entity::store::EntityStore, uuid: u128) -> Option<i32> {
+    store
+        .iter()
+        .find(|entity| entity.base.uuid == uuid && entity.base.is_alive())
+        .map(Entity::id)
+}
+
+/// The dirty values of a send pass: the effects' and the base's, in one list in index order
+/// (`updateDataBeforeSync`, then `sendDirtyEntityData`). A mob whose effect values changed
+/// gets the new values in `view` too: the tracker keeps them for later pairings.
+fn pack_dirty_data(entity: &mut Entity, view: &mut EntityView, extras: &mut EntityExtras) {
+    let mut dirty = mob_view::take_effect_data(entity);
+    if !dirty.is_empty() {
+        view.data = mob_view::data_values(entity);
+    }
+    if let Some(items) = item::take_dirty(entity) {
+        for item in items {
+            if !dirty.iter().any(|own| own.index == item.index) {
+                dirty.push(item);
+            }
+        }
+    }
+    dirty.sort_by_key(|item| item.index);
+    extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
 }
 
 /// The leash knot entity hanging at `pos` in `store`, for a pairing's leash link.
@@ -1017,18 +1057,6 @@ impl ServerState {
             // pass they stay on the record for the deferred send pass.
             let mut dirty_attributes = None;
             if send {
-                // The base's dirty values and the effects' (one packet, in index order, like
-                // Paper's `sendDirtyEntityData`).
-                let mut dirty = mob_view::take_effect_data(entity);
-                if let Some(items) = item::take_dirty(entity) {
-                    for item in items {
-                        if !dirty.iter().any(|own| own.index == item.index) {
-                            dirty.push(item);
-                        }
-                    }
-                }
-                dirty.sort_by_key(|item| item.index);
-                extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
                 // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for the
                 // players tracking the frame (`MapItemSavedData.tickCarriedBy` with the frame).
                 if self.tracking.frame_map_due(id)
@@ -1058,25 +1086,25 @@ impl ServerState {
                 base.sync_velocity = false;
                 base.sync_position = false;
             }
-            // The `add_entity` data of a projectile: its owner's id, any stored entity.
-            let owner_of = |uuid: u128| {
-                self.block_changes
-                    .context
-                    .entities
-                    .iter()
-                    .find(|e| e.base.uuid == uuid && e.base.is_alive())
-                    .map(Entity::id)
-            };
-            let knot_of = |pos: BlockPos| leash_knot_id(&self.block_changes.context.entities, pos);
+            // A new tracker pairs from the values as they are now (`ServerEntity`'s
+            // constructor): the effect values still due follow as dirty data.
             if self.entities.store_tracked.insert(id) {
+                let store = &self.block_changes.context.entities;
                 self.tracking.add_entity_with(
                     &view,
                     &extras,
                     &mut self.players,
-                    &owner_of,
-                    &knot_of,
+                    &|uuid| live_entity_with(store, uuid),
+                    &|pos| leash_knot_id(store, pos),
                 );
             }
+            if send && let Some(entity) = self.block_changes.context.entities.get_mut(id) {
+                pack_dirty_data(entity, &mut view, &mut extras);
+            }
+            let store = &self.block_changes.context.entities;
+            // The `add_entity` data of a projectile: its owner's id, any stored entity.
+            let owner_of = |uuid: u128| live_entity_with(store, uuid);
+            let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
             let updated = match (update, send) {
                 (true, true) => self.tracking.tick_entity_with(
                     &view,
@@ -2651,6 +2679,8 @@ mod pet_death;
 mod tests;
 #[cfg(test)]
 mod tests_frozen;
+#[cfg(test)]
+mod tests_later_viewer;
 #[cfg(test)]
 mod tests_leash;
 #[cfg(test)]

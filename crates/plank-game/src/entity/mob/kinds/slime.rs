@@ -373,15 +373,17 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 pub fn register_base_goals(ai: &mut MobAi) {
     // `CubeMobFloatGoal`'s constructor.
     crate::entity::ai::Navigator::set_can_float(&mut ai.navigation, true);
-    ai.goals.add(1, GoalKind::Cube(CubeGoal::Float));
-    ai.goals.add(
-        4,
-        GoalKind::Cube(CubeGoal::RandomDirection {
-            chosen_degrees: 0.0,
-            next_randomize_time: 0,
-        }),
-    );
-    ai.goals.add(5, GoalKind::Cube(CubeGoal::KeepOnJumping));
+    let wander = CubeGoal::RandomDirection {
+        chosen_degrees: 0.0,
+        next_randomize_time: 0,
+    };
+    for (priority, goal) in [
+        (1, CubeGoal::Float),
+        (4, wander),
+        (5, CubeGoal::KeepOnJumping),
+    ] {
+        ai.goals.add(priority, GoalKind::Cube(goal));
+    }
 }
 
 /// The slime's and the magma cube's `addBehaviourGoals` and `addTargetingGoals`.

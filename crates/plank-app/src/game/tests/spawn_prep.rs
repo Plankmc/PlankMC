@@ -40,6 +40,10 @@ fn spawn_square(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
 #[test]
 fn a_prepared_join_waits_for_its_spawn_area_then_places_at_once() {
     let (mut state, storage, rx) = state(2);
+    // A saved position: nothing is searched before the spawn area is asked for.
+    let mut stored = stored_player();
+    stored.pos = Some([0.5, -60.0, 0.5]);
+    storage.script_player(uuid_of("Alex"), loaded(stored));
     let gate = request_prepare(&mut state, 1, "Alex");
     // The data load completes; the spawn ticket asks for the 49 chunks at once.
     pump(&mut state, &storage, &rx);

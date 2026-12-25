@@ -744,11 +744,20 @@ fn copy_target(world_dir: &Path) -> (PathBuf, String) {
     (parent.join(&name), name)
 }
 
-/// The `level-name` that points at the copy, keeping a folder prefix.
+/// The `level-name` that points at the copy. A folder prefix stays as the owner wrote it,
+/// with its own separators: `/`, and on Windows also `\`. A name that ends in `..` has no
+/// folder name to replace: the copy goes beside what it names, under its parent.
 fn renamed_level_name(level_name: &str, copy_name: &str) -> String {
-    let path = Path::new(level_name);
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
+    let trimmed = level_name.trim_end_matches(std::path::is_separator);
+    let path = Path::new(trimmed);
+    let prefix = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| trimmed.rfind(name))
+        .map(|start| &trimmed[..start]);
+    match (prefix, path.parent()) {
+        (Some(prefix), _) => format!("{prefix}{copy_name}"),
+        (None, Some(parent)) if !parent.as_os_str().is_empty() => {
             parent.join(copy_name).to_string_lossy().into_owned()
         }
         _ => copy_name.to_owned(),
@@ -1126,11 +1135,33 @@ mod tests {
 
     #[test]
     fn level_name_prefixes_are_kept() {
-        assert_eq!(renamed_level_name("world", "world_v2"), "world_v2");
-        assert_eq!(
-            renamed_level_name("saves/world", "world_v2"),
-            "saves/world_v2"
-        );
+        let forms = [
+            ("world", "world_v2"),
+            ("saves/world", "saves/world_v2"),
+            ("a/b/world", "a/b/world_v2"),
+            ("a//world", "a//world_v2"),
+            ("./world", "./world_v2"),
+            ("saves/world/", "saves/world_v2"),
+            #[cfg(windows)]
+            (r"saves\world", r"saves\world_v2"),
+            #[cfg(windows)]
+            (r"a\b/world\", r"a\b/world_v2"),
+        ];
+        for (level_name, renamed) in forms {
+            assert_eq!(renamed_level_name(level_name, "world_v2"), renamed);
+        }
+        // The new name leads to the folder the copy was written to.
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join("x/y/server");
+        for level_name in forms
+            .map(|form| form.0)
+            .into_iter()
+            .chain(["a/..", "../.."])
+        {
+            let (target, name) = copy_target(&server.join(level_name));
+            let renamed = renamed_level_name(level_name, &name);
+            assert_eq!(server.join(&renamed), target, "{level_name}: {renamed}");
+        }
         // The original world_v2 counts as v2 and the copy is v3.
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("world_v2")).unwrap();

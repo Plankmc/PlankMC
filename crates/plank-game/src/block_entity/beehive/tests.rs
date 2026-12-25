@@ -1012,3 +1012,36 @@ fn fire_next_to_a_hive_releases_the_bees() {
         assert_eq!(bee_count(&world), bees, "{fire}: set changed");
     }
 }
+
+/// Every occupant past its minimum of 10 leaves at once; one exactly at it stays this tick.
+#[test]
+fn every_due_occupant_leaves_in_the_same_tick() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 1000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        for counter in [11, 11, 10, 0, 11] {
+            let mut data = Compound::new();
+            data.insert("id", "minecraft:bee");
+            data.insert("NoAI", true);
+            hive.stored.push(Occupant {
+                entity_data: data,
+                ticks_in_hive: counter,
+                min_ticks_in_hive: 10,
+                exit_tick_counter: counter,
+            });
+        }
+    });
+    ticker(&mut world, pos);
+    let left: Vec<i32> = hive(&mut world, pos)
+        .stored
+        .iter()
+        .map(|occupant| occupant.ticks_in_hive)
+        .collect();
+    assert_eq!(left, [11, 1]);
+}

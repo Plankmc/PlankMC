@@ -162,7 +162,7 @@ fn wither_boss_bar() {
             let from = script.records().len();
             for x in 3..=5 {
                 script
-                    .use_on_step(&format!("skull {x}"), ALPHA, BlockPos::new(x, -59, 2), 1)
+                    .use_on_step_handled(&format!("skull {x}"), ALPHA, BlockPos::new(x, -59, 2), 1)
                     .await?;
             }
             script.run_ticks("charge", 40).await?;

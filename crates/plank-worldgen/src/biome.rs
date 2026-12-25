@@ -132,9 +132,12 @@ impl MultiNoiseBiomeSource {
     /// Fills every 4×4×4 biome cell in every section of `chunk`.
     ///
     /// One [`NoiseRouter::climate_sampler`] serves the whole chunk. The climate parts that do
-    /// not depend on Y are sampled once per quart column ([`ClimateSampler::column`]) and read
-    /// at every quart Y ([`ClimateSampler::target_in_column`]); the cells get the same climate
-    /// as [`MultiNoiseBiomeSource::biome_at`] gives them, searched in the same order.
+    /// not depend on Y are sampled once per quart column
+    /// ([`ClimateSampler::column`](crate::density::ClimateSampler::column)) and read at every
+    /// quart Y
+    /// ([`ClimateSampler::target_in_column`](crate::density::ClimateSampler::target_in_column));
+    /// the cells get the same climate as [`MultiNoiseBiomeSource::biome_at`] gives them,
+    /// searched in the same order.
     pub fn fill_chunk(&self, router: &NoiseRouter, chunk: &mut Chunk) {
         let chunk_pos = chunk.pos();
         let min_section_y = chunk.min_section_y();
@@ -238,7 +241,7 @@ impl TheEndBiomeSource {
     ///
     /// Outside the central disc the per-cell lookup samples `erosion` at the same
     /// chunk-derived X/Z for every cell of the chunk. When that output is the
-    /// Y-independent end islands function ([`NoiseRouter::erosion_is_end_islands`]) the
+    /// Y-independent end islands function (`NoiseRouter::erosion_is_end_islands`) the
     /// sample is identical at every Y, so one sample at Y 0 serves the whole fill; the
     /// stored-cells fill and the 26.4 upscale reach this fill too, so they reuse it the
     /// same way. Any other router keeps the per-cell path of [`Self::biome_at`]. The
