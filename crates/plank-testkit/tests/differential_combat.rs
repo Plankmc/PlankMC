@@ -1663,6 +1663,10 @@ async fn spears(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
 
     // The kinetic charge (X2 S13): held still, then at 6 and 10 blocks per second from 8
     // blocks (two hits of 6 about 10 ticks apart; one hit of 10).
+    // The Victim's combat ends 300 ticks after the last hit on it, the creative stab, and the
+    // steps up to the first charge's hit take about that long: let it end on both servers, so
+    // that hit starts a combat on both.
+    s.wait_ticks(320).await?;
     s.place(V, [4.5, GROUND, 0.5], 90.0, 0.0).await?;
     heal_for(s, &[V], 1300).await?;
     act(s, r, "charge held still", &charge(1500, 0.0, 0)).await?;
