@@ -2876,6 +2876,26 @@ impl<'a> TickScript<'a> {
         Ok(())
     }
 
+    /// Waits for the `block_changed_ack` of `sequence`, `name`'s use or dig sent after trace
+    /// position `mark`. Every player gets it, so it serves where [`TickScript::handled`],
+    /// a gamemaster's, cannot. It leaves at the first tick after the server handled the
+    /// packet, behind what that tick's broadcast says of the blocks it changed.
+    pub async fn acked(&mut self, name: &str, mark: usize, sequence: i32) -> Result<()> {
+        let acked = self
+            .session(name)?
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                t.play_since(mark, cb::BLOCK_CHANGED_ACK).any(|p| {
+                    decode_exact::<BlockChangedAck>(&p.body)
+                        .is_ok_and(|ack| ack.sequence.0 == sequence)
+                })
+            })
+            .await?;
+        if !acked {
+            bail!("{name} got no acknowledgement of {sequence} within {DELIMITER_TIMEOUT:?}");
+        }
+        Ok(())
+    }
+
     /// `name` uses its main hand on the centre of face `face` of `pos`, then the game runs
     /// `ticks` game ticks in one stretch (`tick step`), the use and what it does in those
     /// ticks recorded together as one action labelled `label`. The use is applied before the
@@ -2899,18 +2919,8 @@ impl<'a> TickScript<'a> {
             .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
             .await?;
         // The use must be applied before the ticks run: the step goes over another
-        // connection, and can reach the server first. Any player gets the acknowledgement.
-        let acked = session
-            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
-                t.play_since(mark, cb::BLOCK_CHANGED_ACK).any(|p| {
-                    decode_exact::<BlockChangedAck>(&p.body)
-                        .is_ok_and(|ack| ack.sequence.0 == sequence)
-                })
-            })
-            .await?;
-        if !acked {
-            bail!("{name} got no acknowledgement of the use within {DELIMITER_TIMEOUT:?}");
-        }
+        // connection, and can reach the server first.
+        self.acked(name, mark, sequence).await?;
         self.run_ticks_since(label, ticks, &marks).await
     }
 
