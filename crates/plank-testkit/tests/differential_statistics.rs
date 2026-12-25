@@ -39,7 +39,7 @@ use plank_testkit::inventory_cases::{
 };
 use plank_types::BlockPos;
 
-use crate::differential_advancements::{read_until, wait_ticks};
+use crate::differential_advancements::read_until;
 
 /// The statistics that count ticks of wall time: each run lasts a different number of
 /// ticks, so their values cannot match.
@@ -279,7 +279,7 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     // the ground): a fixed 6 damage. The sword is charged 13 ticks after the server took it
     // in hand.
     s.handled("Alpha").await?;
-    wait_ticks(s, 20).await?;
+    s.wait_server_ticks(20).await?;
     // Nothing hurt the zombie before the hit.
     let health = s
         .quietly("data get entity @e[type=minecraft:zombie,limit=1] Health")
@@ -292,7 +292,7 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
         .await?;
     // Past the hurt window of the attack (10 ticks).
     s.handled("Alpha").await?;
-    wait_ticks(s, 12).await?;
+    s.wait_server_ticks(12).await?;
     s.quietly("damage @e[type=minecraft:zombie,limit=1] 1000 minecraft:player_attack by Alpha")
         .await?;
     s.wait(Duration::from_millis(500)).await?;
@@ -306,7 +306,7 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     arrived(s, from, "minecraft:add_entity").await?;
     let dirt = spawned_id(s, from)?;
     // Past the dropped item's pickup delay (40 ticks).
-    wait_ticks(s, 45).await?;
+    s.wait_server_ticks(45).await?;
     s.quietly("tp @e[type=minecraft:item] 7.5 -60 0.5").await?;
     read_until(s, "the dropped dirt picked up", |t| {
         t.play_since_name(from, "minecraft:take_item_entity")

@@ -41,7 +41,6 @@ use plank_testkit::client::{JoinTrace, SystemMessage, decode};
 use plank_testkit::inventory_cases::{
     Options, Report, STONE_FLOOR, Script, Server, assert_rows, blind, rows, side_by_side,
 };
-use plank_testkit::tick_cases::parse_game_time;
 use plank_types::{BlockPos, Vec3};
 
 /// The quiet period of the script (as in `differential_recipes`).
@@ -49,20 +48,6 @@ const QUIET: Duration = Duration::from_millis(300);
 
 /// The longest wait for something the server owes the script: reaching it fails the run.
 const LIMIT: Duration = Duration::from_secs(60);
-
-/// Reads the players until the game time advanced by `ticks`: unlike a pause in
-/// milliseconds, it does not run short when a server or the host stalls.
-pub(crate) async fn wait_ticks(s: &mut Script<'_>, ticks: i64) -> Result<()> {
-    let start = parse_game_time(&s.quietly("time query gametime").await?)?;
-    let deadline = Instant::now() + LIMIT;
-    while parse_game_time(&s.quietly("time query gametime").await?)? < start + ticks {
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "RUN ERROR: the game time did not advance {ticks} ticks within {LIMIT:?}"
-        );
-    }
-    Ok(())
-}
 
 /// Reads Alpha until `done` holds for its trace, then settles. `what` names the step.
 pub(crate) async fn read_until(
@@ -233,7 +218,7 @@ async fn charge_and_release(s: &mut Script<'_>, yaw: f32, pitch: f32, hold: i64)
     session
         .use_item(InteractionHand::MainHand, yaw, pitch)
         .await?;
-    wait_ticks(s, hold).await?;
+    s.wait_server_ticks(hold).await?;
     s.session("Alpha")?
         .player_action(
             PlayerActionKind::ReleaseUseItem,
@@ -487,7 +472,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     for _ in 0..3 {
         // A full charge takes 25 ticks.
         charge_and_release(s, -90.0, -20.0, 35).await?;
-        wait_ticks(s, 10).await?;
+        s.wait_server_ticks(10).await?;
         if !scenario_rows(
             s.session("Alpha")?.trace(),
             from,
@@ -516,7 +501,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         s.session("Alpha")?.set_carried_item(0).await?;
         // A throw needs 10 ticks.
         charge_and_release(s, -90.0, 17.0, 20).await?;
-        wait_ticks(s, 20).await?;
+        s.wait_server_ticks(20).await?;
         if !scenario_rows(
             s.session("Alpha")?.trace(),
             from,
