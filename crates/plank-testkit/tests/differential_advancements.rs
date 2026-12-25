@@ -409,6 +409,9 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.wait(Duration::from_millis(600)).await?;
     put_scenario(s, "enchant", from, "minecraft:story/enchant_item").await?;
     s.session("Alpha")?.close(w).await?;
+    // The server must have closed the menu, which returns what it holds, before the next
+    // step clears the inventory.
+    s.handled("Alpha").await?;
 
     // ---- brew -----------------------------------------------------------------------------
     s.quietly("clear Alpha").await?;
@@ -460,6 +463,9 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         .await?;
     put_scenario(s, "brew", from, "minecraft:nether/brew_potion").await?;
     s.session("Alpha")?.close(w).await?;
+    // The server must have closed the menu, which returns what it holds, before the next
+    // step clears the inventory.
+    s.handled("Alpha").await?;
 
     // ---- arrow (crossbow) -----------------------------------------------------------------
     s.quietly("clear Alpha").await?;
