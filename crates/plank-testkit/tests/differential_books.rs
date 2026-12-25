@@ -548,8 +548,9 @@ async fn too_quickly_script(server: &TickServer) -> Result<Report> {
         .await?;
     s.steps("wait", 25).await?;
 
-    // The first edit passes and starts the delay. Only the server's answer to a query is
-    // awaited before the second, so no command and no tick stands between the two.
+    // The first edit passes and starts the delay. Only the server's own echo of the edited
+    // slot is awaited before the second, so no command and no quiet stands between them.
+    let mark = s.session(ALPHA)?.mark();
     s.session(ALPHA)?
         .send(&EditBook {
             slot: VarInt(0),
@@ -557,11 +558,17 @@ async fn too_quickly_script(server: &TickServer) -> Result<Report> {
             title: None,
         })
         .await?;
-    s.handled(ALPHA).await?;
-    ensure!(
-        s.session(ALPHA)?.trace().disconnect().is_none(),
-        "first edit: kicked"
-    );
+    let echoed = s
+        .session(ALPHA)?
+        .pump_until(KICK_WAIT, &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .skip(mark)
+                .any(|p| p.state == State::Play && p.id == cb::CONTAINER_SET_SLOT)
+        })
+        .await?;
+    ensure!(echoed, "first edit: the edited slot never came back");
     // Immediately again: less than 20 ticks after the first edit.
     expect_kick(
         &mut s,

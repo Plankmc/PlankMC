@@ -572,13 +572,21 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
     // Reopen with the offer sold out and leave the menu open: the brain restock at the
     // job site must reach the open menu (uses 0, demand 4) as an offers packet.
     stand_at_site(lab).await?;
+    // Officially a teleport ends an open trade, so walls, not teleports, keep the farmer
+    // at its post while the menu is open (it wanders, and the job site check asks for it
+    // within reach).
+    lab.cmds(&[
+        "fill 1 -60 3 1 -59 3 minecraft:barrier",
+        "fill 3 -60 3 3 -59 3 minecraft:barrier",
+        "fill 2 -60 4 2 -59 4 minecraft:barrier",
+        "setblock 2 -59 2 minecraft:barrier",
+    ])
+    .await?;
     let reopened = lab.s.records().len();
     lab.interact("reopen", &farmer).await?;
     lab.steps("reopened menu", 2).await?;
     let mut restocked = false;
     for _ in 0..60 {
-        // Each check of the job site asks for the villager within reach, and it wanders.
-        stand_at_site(lab).await?;
         lab.s.run_ticks("waiting for the restock", 20).await?;
         let saved = saved_farmer(lab).await?;
         // Zero uses are omitted from the saved offer, like the codec's default.
