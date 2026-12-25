@@ -1583,3 +1583,116 @@ fn a_waypoint_icon_taken_back_leaves_the_save() {
     let saved = crate::entity::nbt::encode(&entity).unwrap();
     assert_eq!(saved.get("locator_bar_icon"), None);
 }
+
+/// A level random answering from a script and recording which draws were asked, in order.
+struct Scripted {
+    floats: std::collections::VecDeque<f32>,
+    tier: i32,
+    asked: String,
+}
+
+impl RandomSource for Scripted {
+    fn next_long(&mut self) -> i64 {
+        unreachable!("nextLong")
+    }
+
+    fn next_int(&mut self) -> i32 {
+        unreachable!("nextInt()")
+    }
+
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        assert_eq!(bound, 3);
+        self.asked.push('i');
+        self.tier
+    }
+
+    fn next_float(&mut self) -> f32 {
+        self.asked.push('f');
+        self.floats.pop_front().expect("a scripted float")
+    }
+
+    fn next_double(&mut self) -> f64 {
+        unreachable!("nextDouble")
+    }
+}
+
+/// The armour draws: the gate, the tier, three upgrades, then one stop roll before every
+/// piece but the first, drawn even for a slot that is already filled.
+#[test]
+fn armour_draws_gate_tier_upgrades_and_stop_rolls() {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let run = |floats: &[f32], filled: bool| {
+        let mut world = oracle_world(3);
+        let mut entity = oracle_mob(&mut world, "skeleton");
+        let difficulty = DifficultyInstance::at(&world, BlockPos::new(64, 64, 64));
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        if filled {
+            mob.mob.equipment.set(
+                EquipmentSlot::Chest,
+                plank_items::ItemStack::of(
+                    plank_items::ItemId::from_name("minecraft:stick").unwrap(),
+                    1,
+                ),
+            );
+        }
+        let mut level = Scripted {
+            floats: floats.iter().copied().collect(),
+            tier: 2,
+            asked: String::new(),
+        };
+        spawn::Finalize {
+            world: &mut world,
+            mob,
+            difficulty,
+            hard: true,
+            reason: SpawnReason::Natural,
+            id: 0,
+            vehicle: None,
+            discarded: false,
+            level: Some(&mut level),
+        }
+        .armour();
+        assert!(level.floats.is_empty(), "unused: {:?}", level.floats);
+        let worn = [
+            EquipmentSlot::Head,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Feet,
+        ]
+        .map(|slot| {
+            let stack = mob.mob.equipment.get(slot);
+            (!stack.is_empty()).then(|| stack.item())
+        });
+        (level.asked, worn)
+    };
+    let id = |name: &str| plank_items::ItemId::from_name(name);
+
+    // A failed gate draws nothing else.
+    assert_eq!(run(&[1.0], false), ("f".to_owned(), [None; 4]));
+    // Two upgrades from tier 2 (iron); the second stop roll ends it before the legs.
+    let (asked, worn) = run(&[-1.0, 0.0, 0.5, 0.0, 0.9, 0.05], false);
+    assert_eq!(asked, "fiffff".to_owned() + "f");
+    assert_eq!(
+        worn,
+        [
+            id("minecraft:iron_helmet"),
+            id("minecraft:iron_chestplate"),
+            None,
+            None
+        ]
+    );
+    let (asked, worn) = run(&[-1.0, 0.5, 0.5, 0.5, 0.9, 0.9, 0.9], true);
+    assert_eq!(asked, "fiffffff");
+    assert_eq!(
+        worn,
+        [
+            id("minecraft:golden_helmet"),
+            id("minecraft:stick"),
+            id("minecraft:golden_leggings"),
+            id("minecraft:golden_boots")
+        ]
+    );
+}

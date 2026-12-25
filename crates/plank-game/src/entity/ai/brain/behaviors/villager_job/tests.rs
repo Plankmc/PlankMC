@@ -1728,3 +1728,32 @@ fn m11e_bj_closer_to_center_uses_block_centres() {
     assert!(!closer_to_center_than(pos(1, 64, 0), position, 1.0));
     assert!(closer_to_center_than(pos(1, 64, 0), position, 2.0));
 }
+
+/// `AcquirePoi.findPathToPois`: nothing to reach asks for no path; otherwise one search over
+/// every place in the order given, within the widest valid range among them.
+#[test]
+fn path_to_pois_keeps_their_order_and_widest_range() {
+    let mut h = harness();
+    assert!(h.run(|cx| AcquirePoi::find_path_to_pois(cx, &[])).is_none());
+    assert!(h.nav.requests.is_empty());
+    let places = [
+        (PoiKind::Home, pos(4, 64, 0)),
+        (PoiKind::Meeting, pos(1, 64, 0)),
+        (PoiKind::Farmer, pos(2, 64, 0)),
+    ];
+    let widest = places
+        .iter()
+        .map(|(kind, _)| kind.valid_range())
+        .max()
+        .unwrap();
+    assert!(
+        widest > PoiKind::Home.valid_range(),
+        "the kinds differ in range"
+    );
+    h.run(|cx| AcquirePoi::find_path_to_pois(cx, &places));
+    let [NavRequest::CreatePathToPositions { targets, reach }] = h.nav.requests.as_slice() else {
+        panic!("one search, got {:?}", h.nav.requests);
+    };
+    assert_eq!(targets, &[pos(4, 64, 0), pos(1, 64, 0), pos(2, 64, 0)]);
+    assert_eq!(*reach, widest);
+}

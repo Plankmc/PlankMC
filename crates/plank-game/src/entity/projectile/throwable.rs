@@ -201,33 +201,40 @@ fn fudge_from_zero_size(world: &dyn BlockWorld, entity: &mut crate::entity::Enti
     let centre = base.pos;
     let width_delta = f64::from(base.width.max(0.0)) + 1.0e-6;
     let height_delta = f64::from(base.height.max(0.0)) + 1.0e-6;
-    let of_size = |dx: f64, dy: f64| {
-        [
-            centre.x - dx / 2.0,
-            centre.y - dy / 2.0,
-            centre.z - dx / 2.0,
-            centre.x + dx / 2.0,
-            centre.y + dy / 2.0,
-            centre.z + dx / 2.0,
-        ]
-    };
     let context = CollisionContext::of_entity(EntityRef::Stored(base.id), base, false);
-    let allowed = of_size(width_delta, height_delta);
-    if let Some(free) =
-        find_free_position(world, &context, &allowed, centre, [width, height, width])
-    {
-        entity.base.pos = Vec3::new(free.x, free.y - height / 2.0, free.z);
-        return true;
-    }
-    if width > 0.0 && height > 0.0 {
-        let flat = of_size(width_delta, 1.0e-6);
-        if let Some(free) = find_free_position(world, &context, &flat, centre, [width, 0.0, width])
-        {
-            entity.base.pos = Vec3::new(free.x, free.y + 1.0e-6, free.z);
-            return true;
+    // The free place nearest the feet for a body `body_height` tall whose middle stays within
+    // `reach` of them vertically.
+    let search = |reach: f64, body_height: f64| {
+        let allowed = [
+            centre.x - width_delta / 2.0,
+            centre.y - reach / 2.0,
+            centre.z - width_delta / 2.0,
+            centre.x + width_delta / 2.0,
+            centre.y + reach / 2.0,
+            centre.z + width_delta / 2.0,
+        ];
+        find_free_position(
+            world,
+            &context,
+            &allowed,
+            centre,
+            [width, body_height, width],
+        )
+    };
+    // The whole box first; the flat one only for a body that has both extents.
+    let place = if let Some(free) = search(height_delta, height) {
+        Vec3::new(free.x, free.y - height / 2.0, free.z)
+    } else {
+        if !(width > 0.0 && height > 0.0) {
+            return false;
         }
-    }
-    false
+        let Some(free) = search(1.0e-6, 0.0) else {
+            return false;
+        };
+        Vec3::new(free.x, free.y + 1.0e-6, free.z)
+    };
+    entity.base.pos = place;
+    true
 }
 
 /// The kinds this module ticks.
