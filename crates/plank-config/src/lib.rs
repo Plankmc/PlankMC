@@ -550,8 +550,22 @@ impl ServerProperties {
             path: path.display().to_string(),
             source,
         };
-        let (mut props, existed) = match fs::read_to_string(path) {
-            Ok(text) => (Properties::parse(&text), true),
+        // As the official server reads it: UTF-8, and a file that is not UTF-8 as
+        // ISO-8859-1 (every byte is the character of its value).
+        let mut latin1 = None;
+        let (mut props, existed) = match fs::read(path) {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).unwrap_or_else(|e| {
+                    info!(
+                        "Failed to load properties as UTF-8 from file {}, trying ISO_8859_1",
+                        path.display()
+                    );
+                    let text: String = e.as_bytes().iter().map(|&b| char::from(b)).collect();
+                    latin1 = Some(text.clone());
+                    text
+                });
+                (Properties::parse(&text), true)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Properties::default(), false),
             Err(e) => return Err(io_err(e)),
         };
@@ -584,6 +598,12 @@ impl ServerProperties {
         }
         if changed {
             fs::write(path, props.to_file_string()).map_err(io_err)?;
+        } else if let Some(text) = latin1 {
+            // Later single-key updates expect UTF-8 (the official server rewrites the file
+            // in it at every start). The text itself stays, comments included.
+            if let Err(e) = fs::write(path, text) {
+                warn!("Can not write to file {}, skipping: {e}", path.display());
+            }
         }
         Self::from_properties(&props)
     }
@@ -790,6 +810,32 @@ mod tests {
         assert_eq!(props.max_connections, 9);
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("plank-max-connections=").count(), 1, "{text}");
+    }
+
+    /// A file that is not UTF-8 is read as ISO-8859-1, and what is written back is the
+    /// same text in UTF-8, with or without keys to add.
+    #[test]
+    fn a_latin1_file_is_read_and_keeps_its_text() {
+        let dir = TempDir::new("latin1");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let complete = fs::read_to_string(&path).unwrap();
+        for complete_file in [true, false] {
+            let mut bytes = b"# caf\xe9\nmotd=\xa7aOl\xe9\n".to_vec();
+            if complete_file {
+                let rest = complete.lines().filter(|l| !l.starts_with("motd="));
+                for line in rest {
+                    bytes.extend_from_slice(line.as_bytes());
+                    bytes.push(b'\n');
+                }
+            }
+            fs::write(&path, &bytes).unwrap();
+            let props = ServerProperties::load_or_create(&path).unwrap();
+            assert_eq!(props.motd, "\u{a7}aOl\u{e9}");
+            let text = fs::read_to_string(&path).expect("written back in UTF-8");
+            assert!(text.contains("motd=\u{a7}aOl\u{e9}\n"), "{text}");
+            assert_eq!(text.contains("# caf\u{e9}\n"), complete_file, "{text}");
+        }
     }
 
     #[test]
