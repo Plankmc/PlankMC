@@ -650,8 +650,8 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         s,
         r,
         "drop same write",
-        // The stick is killed before it lands (about 9 ticks after the drop, close to the 400 ms
-        // quiet period): its landing motion carries the drop's random spread and would race the
+        // The stick is killed before it lands (about 9 ticks after the drop, close to the 8 quiet
+        // ticks): its landing motion carries the drop's random spread and would race the
         // record's end.
         &[
             Act::drop_one(A),
@@ -1438,9 +1438,10 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report, bystanders: &[&str]) -> 
         &[Act::hotbar(A, 3), Act::wait_ticks(40)],
     )
     .await?;
-    // The pushed players step half a second later, as their server travel comes down. A
-    // client's record closes after a quiet period of its own, and no earlier sound holds the
-    // Victim's open (its own steps are not sent to it), so this action waits longer.
+    // The pushed players step as their server travel comes down, about half a second after the
+    // burst: that can be more than the 8 quiet ticks after the last packet. The window is one
+    // for all clients, so an earlier step of another player may hold it open, but where the
+    // players land differs from hit to hit and none is sure to come: this action waits longer.
     s.set_quiet(WIND_BURST_QUIET_TICKS);
     smash(s, r, "wind burst 1 smash 3", v, 3.0).await?;
     s.set_quiet(COMBAT_QUIET_TICKS);
