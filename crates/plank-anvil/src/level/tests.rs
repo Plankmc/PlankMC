@@ -2757,6 +2757,39 @@ fn a_map_save_writes_the_root_folder() {
     );
 }
 
+/// A map is written until one write of it succeeds: a later save without it writes nothing,
+/// a failed write is repeated, and a change after a write goes to disk again.
+#[test]
+fn a_map_is_written_until_it_is_on_disk_and_again_only_when_changed() {
+    let world = World::copy_of("flat");
+    let (mut documents, _info) = world.read();
+    let path = world.root_copy("minecraft:maps/3");
+    let index = world.root_copy("minecraft:maps/last_id");
+    let save = |documents: &mut LevelDocuments, maps: Vec<(i32, Compound)>| {
+        documents.apply_maps_save(&MapsSave {
+            maps,
+            last_map_id: Some(3),
+        });
+        documents.write_maps()
+    };
+    // A folder in the file's place fails the write.
+    fs::create_dir_all(path.join("in the way")).unwrap();
+    assert!(save(&mut documents, vec![(3, map_data_at(1))]).is_err());
+    assert!(index.is_file(), "the counter did not fail with the map");
+    fs::remove_dir_all(&path).unwrap();
+    fs::remove_file(&index).unwrap();
+    save(&mut documents, Vec::new()).unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&map_data_at(1)));
+    assert!(!index.exists(), "a written counter is not written again");
+
+    fs::remove_file(&path).unwrap();
+    save(&mut documents, Vec::new()).unwrap();
+    assert!(!path.exists(), "a written map is not written again");
+
+    save(&mut documents, vec![(3, map_data_at(2))]).unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&map_data_at(2)));
+}
+
 // --- custom boss events ---------------------------------------------------------------------
 
 fn boss_events_data() -> Compound {

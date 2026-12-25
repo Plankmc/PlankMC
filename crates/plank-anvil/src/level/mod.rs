@@ -486,7 +486,7 @@ type StoredMaps = Vec<(i32, Compound)>;
 /// folder for its server storage), plus `maps/last_id.dat` there.
 ///
 /// Every document is kept whole so keys Plank does not own survive; only the documents a save
-/// carried are written. A refused or unreadable document is kept as `None` and never written
+/// carried are written, each until one write of it succeeds. A refused or unreadable document is kept as `None` and never written
 /// (D9). The maps are read at open (vanilla reads them on demand), so a world with many maps
 /// pays for them at startup. Maps an older build wrote into a level's own folder are read as
 /// a fallback (the root copy wins) so those worlds keep their maps; new saves go to the root.
@@ -496,14 +496,14 @@ struct MapsDocument {
     dir: PathBuf,
     /// Every map document by id (`None`: refused or unreadable, never written).
     documents: BTreeMap<i32, Option<Compound>>,
-    /// The ids a save carried this session.
-    saved: BTreeSet<i32>,
+    /// The ids a save carried that are not on disk yet.
+    unwritten: BTreeSet<i32>,
     /// The `maps/last_id` document (`None` for a refused or unreadable file).
     last_id: Option<Compound>,
     /// Where `maps/last_id` is written (the root counter file).
     last_id_path: PathBuf,
-    /// Whether a save carried the id counter this session.
-    last_id_saved: bool,
+    /// Whether the id counter changed and is not on disk yet.
+    last_id_unwritten: bool,
 }
 
 impl MapsDocument {
@@ -553,10 +553,10 @@ impl MapsDocument {
             Self {
                 dir,
                 documents,
-                saved: BTreeSet::new(),
+                unwritten: BTreeSet::new(),
                 last_id,
                 last_id_path,
-                last_id_saved: false,
+                last_id_unwritten: false,
             },
             stored,
             last_map_id,
@@ -617,7 +617,7 @@ impl MapsDocument {
             if let Some(document) = document {
                 document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data.clone());
-                self.saved.insert(*id);
+                self.unwritten.insert(*id);
             }
         }
         if let (Some(last), Some(document)) = (save.last_map_id, &mut self.last_id) {
@@ -628,36 +628,44 @@ impl MapsDocument {
                 data.insert("map", Tag::Int(last));
                 document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data);
-                self.last_id_saved = true;
+                self.last_id_unwritten = true;
             }
         }
     }
 
-    /// Writes the map documents a save carried, and the id counter when it changed.
-    fn write(&self) -> Result<(), NbtFileError> {
-        let mut first_error = None;
-        if (!self.saved.is_empty() || self.last_id_saved)
-            && let Err(error) = fs::create_dir_all(&self.dir)
-        {
-            return Err(NbtFileError::Io {
-                path: self.dir.clone(),
-                source: error,
-            });
+    /// Writes the map documents and the id counter that are not on disk yet. What fails stays
+    /// for the next call.
+    fn write(&mut self) -> Result<(), NbtFileError> {
+        if self.unwritten.is_empty() && !self.last_id_unwritten {
+            return Ok(());
         }
-        for id in &self.saved {
+        fs::create_dir_all(&self.dir).map_err(|source| NbtFileError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        let mut first_error = None;
+        self.unwritten.retain(|id| {
             let Some(Some(document)) = self.documents.get(id) else {
-                continue;
+                return false;
             };
             let path = self.dir.join(format!("{id}.dat"));
-            if let Err(error) = write_saved_data(&path, document) {
-                first_error.get_or_insert(error);
+            match write_saved_data(&path, document) {
+                Ok(()) => false,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    true
+                }
             }
-        }
-        if self.last_id_saved
+        });
+        if self.last_id_unwritten
             && let Some(document) = &self.last_id
-            && let Err(error) = write_saved_data(&self.last_id_path, document)
         {
-            first_error.get_or_insert(error);
+            match write_saved_data(&self.last_id_path, document) {
+                Ok(()) => self.last_id_unwritten = false,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
         }
         first_error.map_or(Ok(()), Err)
     }
@@ -980,8 +988,8 @@ impl LevelDocuments {
         self.maps.apply_save(save);
     }
 
-    /// Writes the map documents a save carried.
-    pub(crate) fn write_maps(&self) -> Result<(), NbtFileError> {
+    /// Writes the map documents that are not on disk yet (not part of a level's files).
+    pub(crate) fn write_maps(&mut self) -> Result<(), NbtFileError> {
         self.maps.write()
     }
 
@@ -1017,7 +1025,6 @@ impl LevelDocuments {
         record(self.stopwatches.write());
         record(self.random_sequences.write());
         record(self.command_storage.write());
-        record(self.maps.write());
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
     }
