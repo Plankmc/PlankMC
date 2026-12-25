@@ -564,7 +564,7 @@ async fn piglin_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 25).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("open chest", ALPHA, BlockPos::new(2, -60, 0), 1)
+        .use_on_step_handled("open chest", ALPHA, BlockPos::new(2, -60, 0), 1)
         .await?;
     lab.steps("anger", 60).await?;
     anyhow::ensure!(

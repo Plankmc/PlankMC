@@ -194,7 +194,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("shear", ALPHA, BlockPos::new(3, -60, 2), 1)
+        .use_on_step_handled("shear", ALPHA, BlockPos::new(3, -60, 2), 1)
         .await?;
     lab.steps("after", 3).await?;
     lab.window("shears on a full hive", from, Style::QUIET, &|l| {
@@ -217,7 +217,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("bottle", ALPHA, BlockPos::new(5, -60, 2), 1)
+        .use_on_step_handled("bottle", ALPHA, BlockPos::new(5, -60, 2), 1)
         .await?;
     lab.steps("after", 3).await?;
     lab.window("a bottle on a full hive", from, Style::QUIET, &|l| {
@@ -241,7 +241,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("bottle2", ALPHA, BlockPos::new(5, -60, 2), 1)
+        .use_on_step_handled("bottle2", ALPHA, BlockPos::new(5, -60, 2), 1)
         .await?;
     lab.steps("after", 3).await?;
     lab.window("stacked bottles on a full hive", from, Style::QUIET, &|l| {
@@ -301,7 +301,7 @@ async fn bucket_body(lab: &mut Lab<'_>) -> Result<()> {
     // Pouring it back: a new axolotl with the bucket's data.
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("pour", ALPHA, BlockPos::new(3, -61, 3), 1)
+        .use_on_step_handled("pour", ALPHA, BlockPos::new(3, -61, 3), 1)
         .await?;
     lab.steps("after", 3).await?;
     lab.window("the bucket poured back", from, Style::QUIET, &|l| {
@@ -347,7 +347,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     lab.s
-        .use_on_step("pumpkin", ALPHA, BlockPos::new(4, -59, 2), 1)
+        .use_on_step_handled("pumpkin", ALPHA, BlockPos::new(4, -59, 2), 1)
         .await?;
     lab.steps("iron after", 3).await?;
     lab.window("an iron golem built", from, Style::QUIET, &|l| {
@@ -373,7 +373,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     lab.s
-        .use_on_step("pumpkin", ALPHA, BlockPos::new(8, -59, 2), 1)
+        .use_on_step_handled("pumpkin", ALPHA, BlockPos::new(8, -59, 2), 1)
         .await?;
     lab.steps("snow after", 3).await?;
     lab.window("a snow golem built", from, Style::QUIET, &|l| {
@@ -398,7 +398,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     lab.s
-        .use_on_step("pumpkin", ALPHA, BlockPos::new(12, -60, 2), 1)
+        .use_on_step_handled("pumpkin", ALPHA, BlockPos::new(12, -60, 2), 1)
         .await?;
     lab.steps("copper after", 8).await?;
     lab.window("a copper golem built", from, Style::QUIET, &|l| {
@@ -828,7 +828,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     holding(lab, "carve", Some("shears")).await?;
-    lab.s.use_on_step("carve", ALPHA, at, 1).await?;
+    lab.s.use_on_step_handled("carve", ALPHA, at, 1).await?;
     collect(lab, "carve", &["pumpkin_seeds"]).await?;
     // Sweet berries, several times over: one or two from the table's sequence each time.
     lab.cmd("setblock 2 -61 2 minecraft:grass_block").await?;
@@ -837,7 +837,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
         holding(lab, &format!("berries {round}"), None).await?;
         lab.s
-            .use_on_step(&format!("berries {round}"), ALPHA, at, 1)
+            .use_on_step_handled(&format!("berries {round}"), ALPHA, at, 1)
             .await?;
         collect(lab, &format!("berries {round}"), &["sweet_berries"]).await?;
     }
@@ -849,7 +849,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     holding(lab, "glow berries", None).await?;
     lab.s
-        .use_on_step("glow berries", ALPHA, BlockPos::new(2, -59, 2), 2)
+        .use_on_step_handled("glow berries", ALPHA, BlockPos::new(2, -59, 2), 2)
         .await?;
     collect(lab, "glow berries", &["glow_berries"]).await?;
     lab.cmds(&[
@@ -864,7 +864,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     holding(lab, "hive", Some("shears")).await?;
-    lab.s.use_on_step("hive", ALPHA, at, 1).await?;
+    lab.s.use_on_step_handled("hive", ALPHA, at, 1).await?;
     collect(lab, "hive", &["honeycomb"]).await?;
     lab.cmd("kill @e[type=minecraft:bee]").await?;
     // Hanging roots, and none with block drops off.
@@ -876,7 +876,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         ])
         .await?;
         holding(lab, label, Some("iron_hoe")).await?;
-        lab.s.use_on_step(label, ALPHA, at, 1).await?;
+        lab.s.use_on_step_handled(label, ALPHA, at, 1).await?;
         collect(lab, label, &["hanging_roots"]).await?;
     }
     lab.cmds(&[

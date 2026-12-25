@@ -339,7 +339,7 @@ async fn leash_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("lead wolf", &wolf).await?;
     lab.steps("leash tick", 2).await?;
     lab.s
-        .use_on_step(
+        .use_on_step_handled(
             "lead fence",
             ALPHA,
             plank_types::BlockPos::new(4, -60, 0),

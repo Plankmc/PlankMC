@@ -28,7 +28,9 @@ use plank_testkit::comparison_rules::sound_shape;
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, differential_with, preamble};
+use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::harness::{TempWorld, ensure_paper_26_4};
+use plank_testkit::interaction::face_centre;
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{DELIMITER_TIMEOUT, Kind, TickScript, TickServer, TickSetup};
 
@@ -140,6 +142,22 @@ fn render_english(component: &plank_types::TextComponent) -> String {
     out
 }
 
+/// The last answer of a `data get block` among the system chats since `mark`, in English.
+fn block_data_answer(trace: &plank_testkit::client::JoinTrace, mark: usize) -> Option<String> {
+    let chats = trace.system_chats_since(mark).ok()?;
+    chats.iter().rev().find_map(|chat| {
+        let component = plank_items::components::text::decode_component(
+            &plank_items::ops::NbtOps,
+            &chat.component,
+            0,
+        )
+        .ok()?;
+        let text = render_english(&component);
+        text.contains("has the following block data")
+            .then_some(text)
+    })
+}
+
 /// Reads one block-entity field through Alpha's chat command and records its rendered
 /// answer. Player chat carries the full styled result; the RCON plain rendering of a
 /// long styled message is folded by Paper, which would hide the field's tail.
@@ -148,6 +166,7 @@ async fn get_field_chat(lab: &mut Lab<'_>, pos: BlockPos, path: &str) -> Result<
     LANG.call_once(|| {
         let _ = plank_mojang::testing::install_lang();
     });
+    let marks = lab.s.begin();
     let mark = lab.s.session(ALPHA)?.mark();
     lab.s
         .session(ALPHA)?
@@ -158,23 +177,19 @@ async fn get_field_chat(lab: &mut Lab<'_>, pos: BlockPos, path: &str) -> Result<
             )),
         })
         .await?;
-    lab.s.run_ticks("chat get", 1).await?;
-    let chats = lab.s.session(ALPHA)?.trace().system_chats_since(mark)?;
+    // A settled quiet and `TickScript::handled` prove nothing about a chat command, so wait
+    // for the answer itself, and only then run the tick that closes the record.
     let mut found = None;
-    for chat in &chats {
-        let Ok(component) = plank_items::components::text::decode_component(
-            &plank_items::ops::NbtOps,
-            &chat.component,
-            0,
-        ) else {
-            continue;
-        };
-        let text = render_english(&component);
-        if text.contains("has the following block data") {
-            found = Some(text);
-        }
-    }
-    let text = found.with_context(|| format!("no data get answer for {path}"))?;
+    lab.s
+        .session(ALPHA)?
+        .pump_until(DELIMITER_TIMEOUT, &mut |trace| {
+            found = block_data_answer(trace, mark);
+            found.is_some()
+        })
+        .await?;
+    let text = found
+        .with_context(|| format!("no data get answer for {path} within {DELIMITER_TIMEOUT:?}"))?;
+    lab.s.run_ticks_since("chat get", 1, &marks).await?;
     let masked = mask_time(&text);
     lab.out.push(format!(
         "get {} {} {} {} = {masked}",
@@ -1013,7 +1028,17 @@ async fn refusal_body_inner(lab: &mut Lab<'_>) -> Result<()> {
 
     let from = lab.s.records().len();
     let beta_mark = lab.s.session(BETA)?.mark();
-    lab.s.use_on_step("beta opens", BETA, pos, 1).await?;
+    // Not `use_on_step_handled`: its barrier query needs operator rights, which Beta must
+    // not have here. The acknowledgement of the use reaches every player, and leaves after
+    // whatever the use itself sent.
+    let marks = lab.s.begin();
+    let sequence = lab
+        .s
+        .session(BETA)?
+        .use_item_on(InteractionHand::MainHand, pos, 1, face_centre(1))
+        .await?;
+    lab.s.acked(BETA, beta_mark, sequence).await?;
+    lab.s.end("beta opens", &marks).await?;
     ensure!(
         !got_block_data(lab, BETA, beta_mark, pos)?,
         "Beta received the block's data"

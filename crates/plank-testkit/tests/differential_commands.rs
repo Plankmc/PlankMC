@@ -22,6 +22,8 @@
 //!   same RCON commands (set comparison), each server loading the other's files (plus edge
 //!   entries) and saving them again, and the login refusals (ban with reason and expiry, not
 //!   whitelisted, IP ban, full server, check order).
+//! * [`rcon_level_differential`] (both versions): with the world spawn in the nether, the
+//!   level and position an RCON command runs at.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -66,7 +68,7 @@ use plank_testkit::client::{
 };
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, ensure_paper_26_4, launch_config_with, paper_26_4_props,
-    reference_settings, reference_world, start_plank_launch,
+    reference_settings, reference_world, start_plank_launch, with_dimensions,
 };
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
@@ -144,6 +146,8 @@ struct Setup {
     max_players: Option<u32>,
     /// The game version both servers speak (26.3 by default).
     version: GameVersion,
+    /// Whether the nether and the end are loaded.
+    dimensions: bool,
 }
 
 #[allow(
@@ -166,6 +170,9 @@ impl Server {
                 } else {
                     PaperProps::flat(VIEW_DISTANCE)
                 };
+                if setup.dimensions {
+                    props = props.with_dimensions();
+                }
                 if let Some(max) = setup.max_players {
                     props = props.with_env("MAX_PLAYERS", &max.to_string());
                 }
@@ -191,7 +198,10 @@ impl Server {
                 if let Some(max) = setup.max_players {
                     settings.max_players = max;
                 }
-                let config = reference_world(world.path());
+                let mut config = reference_world(world.path());
+                if setup.dimensions {
+                    config = with_dimensions(config);
+                }
                 let mut plank = PlankConfig::default();
                 plank.world.game_version = setup.version;
                 let mut launch = launch_config_with(&world, settings, config, None, plank).unwrap();
@@ -5005,6 +5015,69 @@ fn team_lines_differential() {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn team_lines_differential_26_4() {
     team_lines("team_lines_differential_26_4", GameVersion::V26_4);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: where an RCON command runs when the world spawn is in another level
+// ---------------------------------------------------------------------------------------------
+
+/// The answers to RCON commands without `execute in` while the world spawn is in the nether:
+/// `forceload query` names the command's level and chunk, `setworldspawn` without arguments
+/// its level and position (and moves the world spawn there, which the last commands undo).
+fn rcon_level_script(server: &Server) -> Report {
+    let mut rcon = server.connect();
+    let mut report = Report::default();
+    for command in [
+        "execute in minecraft:the_nether run setworldspawn 40 70 40",
+        "forceload query ~ ~",
+        "setworldspawn",
+        "execute in minecraft:the_nether run setworldspawn 40 70 40",
+        "execute in minecraft:overworld run setworldspawn 0 -60 0",
+        "forceload query ~ ~",
+    ] {
+        report.put(format!("rcon: {command}"), rcon.command(command).unwrap());
+    }
+    report
+}
+
+fn rcon_level(test: &str, version: GameVersion) {
+    log_to_stdout();
+    let setup = Setup {
+        version,
+        dimensions: true,
+        ..Setup::default()
+    };
+    let (paper_report, plank_report) =
+        on_both(|kind| rcon_level_script(&Server::start(kind, &setup)));
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    // Both answers come from the overworld, at the nether spawn's position.
+    for label in ["rcon: forceload query ~ ~", "rcon: setworldspawn"] {
+        let row = all.iter().find(|row| row.label == label).unwrap();
+        assert!(
+            row.paper.contains("minecraft:overworld"),
+            "{label}: {}",
+            row.paper
+        );
+    }
+    compare(test, &all, &[], &[]);
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn rcon_level_differential() {
+    rcon_level("rcon_level_differential", GameVersion::V26_3);
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn rcon_level_differential_26_4() {
+    rcon_level("rcon_level_differential_26_4", GameVersion::V26_4);
 }
 
 // ---------------------------------------------------------------------------------------------

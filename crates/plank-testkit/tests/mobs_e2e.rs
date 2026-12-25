@@ -433,7 +433,7 @@ fn spawn_eggs_spawn_their_mob_and_are_consumed() {
                 .await?;
             script.steps("settle", 2).await?;
             script
-                .use_on_step("egg", ALPHA, BlockPos::new(3, -61, 3), 1)
+                .use_on_step_handled("egg", ALPHA, BlockPos::new(3, -61, 3), 1)
                 .await?;
             script.steps("after", 2).await?;
             ensure!(spawned(&mut script).await?, "no cow spawned");
@@ -665,7 +665,7 @@ fn spawn_eggs_configure_spawners_and_spawn_in_water() {
                 .await?;
             script.steps("settle", 2).await?;
             script
-                .use_on_step("egg on spawner", ALPHA, BlockPos::new(2, -60, -2), 1)
+                .use_on_step_handled("egg on spawner", ALPHA, BlockPos::new(2, -60, -2), 1)
                 .await?;
             let spawner = saved_be(&mut script, BlockPos::new(2, -60, -2))
                 .await?
@@ -691,7 +691,7 @@ fn spawn_eggs_configure_spawners_and_spawn_in_water() {
                 "the potentials should hold the cow: {spawner:?}"
             );
             script
-                .use_on_step("egg on trial spawner", ALPHA, BlockPos::new(-2, -60, -2), 1)
+                .use_on_step_handled("egg on trial spawner", ALPHA, BlockPos::new(-2, -60, -2), 1)
                 .await?;
             let trial = saved_be(&mut script, BlockPos::new(-2, -60, -2))
                 .await?

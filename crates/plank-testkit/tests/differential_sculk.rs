@@ -235,7 +235,7 @@ async fn shrieker_body(lab: &mut Lab<'_>) -> Result<()> {
     // Four placements, 210 ticks apart (a warning's cooldown is 200 ticks).
     for i in 0..4 {
         lab.s
-            .use_on_step(
+            .use_on_step_handled(
                 &format!("place {i}"),
                 ALPHA,
                 BlockPos::new(2 + i, -61, 0),

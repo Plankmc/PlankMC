@@ -1292,7 +1292,7 @@ async fn s6_body(lab: &mut Lab<'_>) -> Result<()> {
     let window = lab.s.open_menu("e: open furnace", "Alpha", f1).await?;
     lab.write_last().await?;
     lab.s
-        .click_step(
+        .click_step_handled(
             "e: take the result",
             "Alpha",
             &blind(window, 2, 0, ClickType::QuickMove),

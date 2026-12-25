@@ -488,7 +488,7 @@ async fn cartographer_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.end("select the map", &marks).await?;
     lab.steps("selected", 2).await?;
     lab.s
-        .click_step("take", ALPHA, &blind(window, 2, 0, ClickType::QuickMove))
+        .click_step_handled("take", ALPHA, &blind(window, 2, 0, ClickType::QuickMove))
         .await?;
     lab.steps("taken", 3).await?;
     lab.s.close_menu("close", ALPHA, window).await?;
@@ -620,7 +620,7 @@ async fn chest_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .use_on_step("open", ALPHA, BlockPos::new(2, -60, 2), 1)
+        .use_on_step_handled("open", ALPHA, BlockPos::new(2, -60, 2), 1)
         .await?;
     lab.steps("menu", 2).await?;
     let window = last_open_id(lab, from).context("no chest screen opened")?;
@@ -631,7 +631,7 @@ async fn chest_body(lab: &mut Lab<'_>) -> Result<()> {
         .map(|(slot, _)| i16::try_from(*slot).unwrap())
         .context("the chest rolled no map")?;
     lab.s
-        .click_step("take", ALPHA, &blind(window, slot, 0, ClickType::QuickMove))
+        .click_step_handled("take", ALPHA, &blind(window, slot, 0, ClickType::QuickMove))
         .await?;
     lab.steps("taken", 2).await?;
     lab.s.close_menu("close", ALPHA, window).await?;

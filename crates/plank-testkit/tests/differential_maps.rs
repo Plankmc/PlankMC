@@ -691,7 +691,7 @@ async fn mark_banner_phase_a(server: &TickServer) -> Result<()> {
     s.end("use the empty map", &marks).await?;
     s.steps("paint", 20).await?;
     let from_mark = s.records().len();
-    s.use_on_step("mark the banner", ALPHA, BlockPos::new(2, -60, 2), 1)
+    s.use_on_step_handled("mark the banner", ALPHA, BlockPos::new(2, -60, 2), 1)
         .await?;
     s.steps("marked", 15).await?;
     let marked = script_lines(&s, from_mark, ALPHA, |line| line.starts_with("map "));

@@ -3843,7 +3843,7 @@ async fn fireworks_players_script(server: &TickServer) -> Result<Report> {
 
     // A rocket used on the floor: it spawns at the clicked point pushed along the face, with a
     // random life of 20 to 31 ticks.
-    s.use_on_step("rocket on the floor", "Alpha", p(4, -61, 0), 1)
+    s.use_on_step_handled("rocket on the floor", "Alpha", p(4, -61, 0), 1)
         .await?;
     let rockets = saved_of(&mut s, &chunks, &["firework_rocket"]).await?;
     put_shots(&mut s, "floor rocket", &rockets, &["Pos"], None);
