@@ -6,12 +6,12 @@
 //! item; the entity has no physics, no gravity and no passengers.
 //!
 //! **Tick** ([`tick`]): at `spawn_item_after_ticks - 36` the about-to-spawn sound plays at the
-//! block position whatever the item is; from `spawn_item_after_ticks` on [`spawn_item`] runs
+//! block position whatever the item is; from `spawn_item_after_ticks` on `spawn_item` runs
 //! (it does nothing for an empty item) and the entity is killed in every case (removal reason
 //! `Killed`, then the `ENTITY_DIE` game event with the entity as its source). A summon without
 //! data has a delay of 0, so it goes on its first tick.
 //!
-//! **Spawn** ([`spawn_item`]): a projectile item (arrow, potion, fire charge, wind charge,
+//! **Spawn** (`spawn_item`): a projectile item (arrow, potion, fire charge, wind charge,
 //! ...) is shot straight down with its dispense configuration's power and uncertainty (the
 //! item's override dispense event, if any, goes out first at the block position), owned by
 //! this entity; any other item becomes an item entity at the position. Level event 3021

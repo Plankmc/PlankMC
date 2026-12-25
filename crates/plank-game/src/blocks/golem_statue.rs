@@ -5,7 +5,7 @@
 //! and moves the pose to the next one (standing, sitting, running, star; the last wraps to
 //! the first), and posts `block_change` with the player. An empty hand does nothing.
 //!
-//! **Back to a golem** ([`remove_statue`]): an axe on the *unaffected* weathering statue
+//! **Back to a golem** (`remove_statue`): an axe on the *unaffected* weathering statue
 //! spawns the copper golem again: at the block centre (y at the block's bottom), facing the
 //! statue's facing, its head and body yaw set, the custom name the statue kept, the spawn
 //! sound; the block is removed without drops and the axe takes one damage. An axe on any

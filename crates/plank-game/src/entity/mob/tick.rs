@@ -35,7 +35,7 @@
 //!
 //! # The inactive tick ([`inactive_tick`], design D12)
 //!
-//! A villager first does its own part ([`inactive_villager_step`]: it keeps thinking). Then
+//! A villager first does its own part (`inactive_villager_step`: it keeps thinking). Then
 //! `noActionTime + 1`; for an aware mob, the goal selector's every-third full tick and the
 //! target selector's ([`crate::entity::ai::goal::selector::inactive_tick_selectors`]); then an
 //! ageable mob ages one step toward 0 ([`super::breeding::age_step`]: alive, and a baby only

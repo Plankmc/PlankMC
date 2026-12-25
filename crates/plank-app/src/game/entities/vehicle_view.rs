@@ -18,11 +18,12 @@
 
 use uuid::Uuid;
 
+use plank_game::entity::data::{DataValue, index as entity_index};
 use plank_game::entity::static_entity::StaticValue;
 use plank_game::entity::vehicle::tick::shows_fire;
 use plank_game::entity::vehicle::{MinecartKind, Vehicle, VehicleKind};
 use plank_game::entity::{Entity, EntityBase, EntityKind};
-use plank_protocol::packets::play::SetPassengers;
+use plank_protocol::packets::play::{EntityDataItem, SetPassengers};
 use plank_protocol::types::VarInt;
 
 use super::super::tracking::{EntityView, Pairing};
@@ -49,37 +50,16 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         horizontal_collision: base.horizontal_collision,
         needs_sync: base.needs_sync,
         data: data_items(vehicle, base),
-        // A hit changes the record's synched values and marks the base: the update then
-        // repeats them.
-        data_dirty: base.needs_sync,
+        // Nothing goes out for a mark alone: the changes come from the kind values below.
+        data_dirty: false,
         range,
         is_item: false,
         pairing: Pairing::default(),
     };
     view.pairing.dirty_on_add = true;
-    // Synched fields that change on their own, often back to their defaults: a command
-    // cart's command and last output (the editor and the output capture set them), and the
-    // wobble and damage of a vehicle that was hit (they decay every tick). Give the tracker
-    // the full indexed list so each change diffs against the last update and goes out,
-    // while the pairing above still sends only the non-default values.
-    if vehicle.wobbled
-        || matches!(
-            vehicle.kind,
-            VehicleKind::Minecart(MinecartKind::CommandBlock)
-        )
-    {
-        view.pairing.kind_values = Some(
-            with_fire(vehicle.indexed_values(base.type_id), base)
-                .into_iter()
-                .filter_map(|(index, value)| {
-                    Some(plank_protocol::packets::play::EntityDataItem {
-                        index,
-                        value: wire_value(value)?,
-                    })
-                })
-                .collect(),
-        );
-    }
+    // An update sends what changed since the last one, also back to the default, and
+    // nothing when nothing changed.
+    view.pairing.diff_values = true;
     // Boats and minecarts interpolate precisely (M10 capture: entity_position_sync).
     view.pairing.precise_position = true;
     // M11d MC/BT: the passenger diff (a mounted player or mob) is sent like a mob's.
@@ -107,19 +87,31 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
 }
 
 /// The synched values of a vehicle on the wire, in index order.
-fn data_items(
-    vehicle: &Vehicle,
-    base: &EntityBase,
-) -> Vec<plank_protocol::packets::play::EntityDataItem> {
-    with_fire(vehicle.synched_values(base.type_id), base)
+fn data_items(vehicle: &Vehicle, base: &EntityBase) -> Vec<EntityDataItem> {
+    let mut values = with_fire(vehicle.synched_values(base.type_id), base);
+    if vehicle.kind == VehicleKind::Minecart(MinecartKind::Furnace)
+        && shows_fuel(base)
+        && let Some(index) = entity_index(base.type_id, "DATA_ID_FUEL")
+    {
+        values.push((index, StaticValue::Boolean(true)));
+        values.sort_by_key(|(index, _)| *index);
+    }
+    values
         .into_iter()
         .filter_map(|(index, value)| {
-            Some(plank_protocol::packets::play::EntityDataItem {
+            Some(EntityDataItem {
                 index,
                 value: wire_value(value)?,
             })
         })
         .collect()
+}
+
+/// Whether the furnace cart's synched fuel flag is set, as its tick left it (`setHasFuel`).
+/// It lives in the record's synced data only: a loaded cart has it from its first tick.
+fn shows_fuel(base: &EntityBase) -> bool {
+    entity_index(base.type_id, "DATA_ID_FUEL")
+        .is_some_and(|index| base.data.get(index) == Some(&DataValue::Boolean(true)))
 }
 
 /// `values` with the on-fire bit the base tick set in the shared flags (the first entry; a

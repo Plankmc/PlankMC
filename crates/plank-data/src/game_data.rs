@@ -141,8 +141,10 @@ static DATA_26_4: OnceLock<GameData> = OnceLock::new();
 impl GameData {
     /// The data of `version`, built on first use. Every part is resolved on read and
     /// panics when read before `version`'s jar data was installed: the
-    /// [`worldgen`], [`registry_data`](GameData::registry_data), [`context_providers`]
-    /// and [`enchantment_providers`] parts all come from the official server jar.
+    /// [`worldgen`](GameData::worldgen), [`registry_data`](GameData::registry_data),
+    /// [`context_providers`](GameData::context_providers) and
+    /// [`enchantment_providers`](GameData::enchantment_providers) parts all come from the
+    /// official server jar.
     pub fn get(version: GameVersion) -> &'static GameData {
         let slot = match version {
             GameVersion::V26_3 => &DATA_26_3,

@@ -69,7 +69,7 @@
 //!
 //! Player detection also converts omens (`TrialSpawnerData.tryDetectPlayers`): a detected
 //! player's trial omen (or the last detected player's bad omen, converted into a trial omen of
-//! 18000 ticks per level) makes the spawner ominous ([`apply_ominous`]: the block state, level
+//! 18000 ticks per level) makes the spawner ominous (`apply_ominous`: the block state, level
 //! event 3020, the current wave discarded, the ominous config and its item spawner cooldown),
 //! exactly as `applyOminous`/`resetAfterBecomingOminous` do. The omen change itself is queued
 //! for the application, which owns the players ([`crate::world::OmenUpdate`]).

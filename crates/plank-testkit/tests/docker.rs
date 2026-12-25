@@ -47,6 +47,7 @@ mod differential_handler_rules;
 mod differential_hostiles;
 mod differential_interop;
 mod differential_inventory;
+mod differential_later_viewer;
 mod differential_living;
 mod differential_maps;
 mod differential_mob_hits;

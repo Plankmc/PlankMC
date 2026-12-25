@@ -747,7 +747,7 @@ pub fn test(condition: &Condition, ctx: &LootContext<'_>, random: &mut dyn Rando
     test_with_entity(condition, ctx, None, random)
 }
 
-/// [`test`] with the entity parameters of the context (`THIS_ENTITY` and friends), as
+/// [`test()`] with the entity parameters of the context (`THIS_ENTITY` and friends), as
 /// `/execute if predicate` gives them from its command source.
 pub fn test_with_entity(
     condition: &Condition,

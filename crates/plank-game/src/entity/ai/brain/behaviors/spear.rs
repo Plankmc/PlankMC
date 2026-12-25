@@ -13,7 +13,7 @@
 //!   at most 100 ticks of fleeing time), then forgets the status.
 //!
 //! Every speed is times the root vehicle's `chargeSpeedModifier`
-//! ([`charge_speed_modifier`]). The charge and flee points are stored as point trackers.
+//! (`charge_speed_modifier`). The charge and flee points are stored as point trackers.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ComponentValue};

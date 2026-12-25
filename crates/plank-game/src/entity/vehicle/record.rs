@@ -286,7 +286,6 @@ impl VehicleKind {
             kind: self,
             damage: 0.0,
             hurt_time: 0,
-            wobbled: false,
             hurt_dir: 1,
             data,
             leash: None,
@@ -504,10 +503,6 @@ pub struct Vehicle {
     /// `DATA_ID_HURTDIR` (the hurt wobble direction), synched and not saved; 1 by
     /// default.
     pub hurt_dir: i32,
-    /// Synched values are changing on their own (the wobble and damage of a hit decay, a
-    /// boat burns), which the tracker has to look for; false again once the last change has
-    /// gone out. Not saved.
-    pub wobbled: bool,
     /// The family data.
     pub data: VehicleData,
     /// The `leash` key as typed data (a holder UUID or a knot block, the saved forms of
@@ -519,6 +514,21 @@ pub struct Vehicle {
 }
 
 impl Vehicle {
+    /// Loads the decoded `loaded` onto this live vehicle: the synched values no stored key
+    /// holds (the hit's wobble and damage, a boat's paddles and bubble time) stay as they
+    /// are, as `Entity.load` leaves them.
+    pub(crate) fn load_over(&mut self, loaded: Self) {
+        let held = std::mem::replace(self, loaded);
+        self.damage = held.damage;
+        self.hurt_time = held.hurt_time;
+        self.hurt_dir = held.hurt_dir;
+        if let (VehicleData::Boat(new), VehicleData::Boat(old)) = (&mut self.data, held.data) {
+            new.paddle_left = old.paddle_left;
+            new.paddle_right = old.paddle_right;
+            new.bubble_time = old.bubble_time;
+        }
+    }
+
     /// The stored entity type name (`id`), modern or legacy.
     pub fn id(&self) -> Option<&str> {
         self.raw.string("id")
@@ -615,11 +625,5 @@ impl Vehicle {
     /// order (the pairing's `set_entity_data`).
     pub fn synched_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
         static_entity::filter_defaults(self.named_values(type_id), type_id)
-    }
-
-    /// Every value of [`Vehicle::named_values`] the type's layout has, defaults included,
-    /// in index order: the tracker diffs these so a cleared field still goes out.
-    pub fn indexed_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
-        static_entity::indexed_values(self.named_values(type_id), type_id)
     }
 }

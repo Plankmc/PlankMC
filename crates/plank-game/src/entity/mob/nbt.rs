@@ -25,7 +25,6 @@ use super::species::{SPECIES_KEYS, Species};
 use crate::attribute::{AttributeModifier, Operation};
 use crate::entity::item::uuid_tag;
 use crate::entity::{Entity, EntityBase, EntityKind};
-use crate::living::effects::Effects;
 use crate::living::impulse::ImpulseContext;
 use crate::util::java_random::JavaRandom;
 
@@ -185,7 +184,7 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
         .unwrap_or(0.0)
         .max(0.0);
     living.attributes.load(stored);
-    living.effects = Effects::from_nbt(stored);
+    living.effects = living.effects.reloaded(stored);
     let max = living.max_health();
     let health = stored.float("Health").unwrap_or(max);
     living.health = if health.is_nan() {

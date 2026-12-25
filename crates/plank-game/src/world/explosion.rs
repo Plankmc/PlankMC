@@ -48,7 +48,7 @@
 //! `ServerExplosion.hurtEntities` reads `isPushedByExplosions`, the controlling passenger and
 //! `canSimulateMovement` after the victim's `hurtServer`. A stored victim is hurt at once in
 //! Plank, so its decision reads the post-hurt record (a victim its own blast killed keeps the
-//! 26.4 impulse, while [`push_stored`] refuses a dead victim's motion). A player's hurt is
+//! 26.4 impulse, while `push_stored` refuses a dead victim's motion). A player's hurt is
 //! an [`EntityEvent::PlayerHurt`] drained later, so the player's decision uses its pre-hurt
 //! facts: in vanilla nothing in the hurt changes a player's spectator, creative-flying or
 //! passenger state (`die` does not dismount), whereas Plank's death dismounts the player at

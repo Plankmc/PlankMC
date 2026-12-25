@@ -413,7 +413,6 @@ fn boat_at(host: &mut Host, pos: Vec3) -> ContactBody {
             },
             damage: 0.0,
             hurt_time: 0,
-            wobbled: false,
             hurt_dir: 1,
             data: VehicleData::Boat(BoatData::default()),
             leash: None,

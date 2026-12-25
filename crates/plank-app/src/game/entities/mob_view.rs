@@ -30,6 +30,7 @@ use plank_protocol::packets::play::{
     EntityDataItem, EntityDataValue, ParticleOptions, SetPassengers, UpdateAttributes,
 };
 use plank_protocol::types::{EncodedStack, VarInt};
+use plank_protocol::{Decode, Encode};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -55,13 +56,6 @@ const SLOTS: [EquipmentSlot; 8] = [
 )]
 pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView> {
     let base = &entity.base;
-    let values: Vec<(u8, DataValue)> = base
-        .data
-        .values()
-        .iter()
-        .filter(|(index, value)| !is_default(base.type_id, *index, value))
-        .cloned()
-        .collect();
     let mut pairing = Pairing {
         head_yaw: Some(mob.mob.body.head_yaw),
         ..Pairing::default()
@@ -126,12 +120,27 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
         vertical_collision: base.vertical_collision,
         horizontal_collision: base.horizontal_collision,
         needs_sync: base.needs_sync,
-        data: wire_values(base.type_id, &values),
+        data: data_values(entity),
         data_dirty: base.data.is_dirty(),
         range,
         is_item: false,
         pairing,
     })
+}
+
+/// The mob's synced values that differ from the type's defaults, in wire form
+/// (`getNonDefaultValues`): what a new viewer is paired with.
+pub(super) fn data_values(entity: &Entity) -> Vec<EntityDataItem> {
+    let type_id = entity.base.type_id;
+    let values: Vec<(u8, DataValue)> = entity
+        .base
+        .data
+        .values()
+        .iter()
+        .filter(|(index, value)| !is_default(type_id, *index, value))
+        .cloned()
+        .collect();
+    wire_values(type_id, &values)
 }
 
 /// Whether `value` is the type's default at `index` (`getNonDefaultValues` leaves it out).
@@ -150,9 +159,10 @@ fn is_default(type_id: i32, index: u8, value: &DataValue) -> bool {
 }
 
 /// The synched effect values of the mob `entity` for its tracker update
-/// (`LivingEntity.updateDataBeforeSync`): the particle list (index 10), the ambience (index
-/// 11) and the invisibility and glowing bits of the shared flags (index 0), taken from the
-/// effects after their tick. Empty when nothing changed.
+/// (`LivingEntity.updateDataBeforeSync`): the particle list, the ambience and the
+/// invisibility and glowing bits of the shared flags, taken from the effects after their
+/// tick. They are stored in the record's synced data too, so that a later viewer's pairing
+/// has them. The result holds what changed; empty when nothing did.
 pub(super) fn take_effect_data(entity: &mut Entity) -> Vec<EntityDataItem> {
     let type_id = entity.base.type_id;
     let (changes, data) = {
@@ -163,13 +173,17 @@ pub(super) fn take_effect_data(entity: &mut Entity) -> Vec<EntityDataItem> {
         (changes, mob.living.effects.data().clone())
     };
     let mut items = Vec::new();
-    if let Some(index) = plank_game::entity::data::index(type_id, "DATA_SHARED_FLAGS_ID") {
+    if let Some(index) = entity_index(type_id, "DATA_SHARED_FLAGS_ID") {
         let old = match entity.base.data.get(index) {
             Some(DataValue::Byte(flags)) => flags.cast_signed(),
             _ => 0,
         };
         let mut flags = old;
-        for (bit, on) in [(5, data.invisible), (6, data.glowing)] {
+        // `updateGlowingStatus` asks `isCurrentlyGlowing`: the effect or the entity's own tag.
+        for (bit, on) in [
+            (5, data.invisible),
+            (6, data.glowing || entity.base.glowing),
+        ] {
             if on {
                 flags |= 1 << bit;
             } else {
@@ -180,36 +194,55 @@ pub(super) fn take_effect_data(entity: &mut Entity) -> Vec<EntityDataItem> {
             entity
                 .base
                 .data
-                .set(index, DataValue::Byte(flags.cast_unsigned()));
+                .set_typed(type_id, index, DataValue::Byte(flags.cast_unsigned()));
             items.push(EntityDataItem {
                 index,
                 value: EntityDataValue::Byte(flags.cast_unsigned()),
             });
         }
     }
-    if let Some(particles) = changes.particles {
-        items.push(EntityDataItem {
-            index: 10,
-            value: EntityDataValue::Particles(
-                particles
-                    .into_iter()
-                    .map(|particle| match particle {
-                        EffectParticle::Colored(argb) => ParticleOptions::EntityEffect(argb),
-                        EffectParticle::Simple(id) => {
-                            ParticleOptions::Simple(i32::try_from(id).unwrap_or(0))
-                        }
-                    })
-                    .collect(),
-            ),
-        });
+    if let Some(particles) = changes.particles
+        && let Some(index) = entity_index(type_id, "DATA_EFFECT_PARTICLES")
+    {
+        let value = EntityDataValue::Particles(
+            particles
+                .into_iter()
+                .map(|particle| match particle {
+                    EffectParticle::Colored(argb) => ParticleOptions::EntityEffect(argb),
+                    EffectParticle::Simple(id) => {
+                        ParticleOptions::Simple(i32::try_from(id).unwrap_or(0))
+                    }
+                })
+                .collect(),
+        );
+        if let Some(bytes) = stored_bytes(&value) {
+            entity.base.data.set_encoded(type_id, index, bytes);
+        }
+        items.push(EntityDataItem { index, value });
     }
-    if let Some(ambient) = changes.ambient {
+    if let Some(ambient) = changes.ambient
+        && let Some(index) = entity_index(type_id, "DATA_EFFECT_AMBIENCE_ID")
+    {
+        entity
+            .base
+            .data
+            .set_typed(type_id, index, DataValue::Boolean(ambient));
         items.push(EntityDataItem {
-            index: 11,
+            index,
             value: EntityDataValue::Boolean(ambient),
         });
     }
     items
+}
+
+/// The bytes the record keeps for `value` ([`DataValue::Encoded`]): its wire form without
+/// the serializer id.
+fn stored_bytes(value: &EntityDataValue) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    value.encode(&mut bytes).ok()?;
+    let mut rest: &[u8] = &bytes;
+    VarInt::decode(&mut rest).ok()?;
+    Some(rest.to_vec())
 }
 
 /// `getAttributesToSync` of the mob `entity`, drained: the `update_attributes` an update sends

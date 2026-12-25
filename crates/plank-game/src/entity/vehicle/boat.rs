@@ -862,14 +862,7 @@ pub(crate) fn fluid_base_tick_and_float(cx: &mut VehicleCtx<'_>) -> bool {
 /// boat is still there.
 fn base_tick(world: &mut dyn BlockWorld, id: i32, in_lava: bool) -> bool {
     inside::base_tick_stored(world, id, in_lava);
-    let Some(entity) = world.context().entities.get_mut(id) else {
-        return false;
-    };
-    let burning = entity.base.remaining_fire_ticks > 0 || super::tick::shows_fire(&entity.base);
-    if burning && let crate::entity::EntityKind::Vehicle(vehicle) = &mut entity.kind {
-        vehicle.wobbled = true;
-    }
-    true
+    world.context_ref().entities.get(id).is_some()
 }
 
 /// `AbstractBoat.tick`'s `move(MoverType.SELF, motion)` and the block contact pass.
