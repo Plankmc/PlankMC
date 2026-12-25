@@ -558,6 +558,13 @@ impl<'a> Script<'a> {
     /// nothing: the packet may still be on its way, and what it changes (equipment,
     /// advancements, the recipe book) goes out in the tick after it was handled, where it
     /// would fall into a later step's record.
+    ///
+    /// This proves **Alpha's** packets handled, not Bravo's: there is no order between two
+    /// connections, and Bravo, no gamemaster, gets no answer to such a query. His uses,
+    /// places and digs wait for their `block_changed_ack`; his held item and sign text have
+    /// only the two ticks and the quiet drain. Sign text is not ordered behind the query for
+    /// either player: the server applies `sign_update` in a later task, after the text filter,
+    /// and it too has only the ticks and the drain.
     async fn handled(&mut self) {
         self.queries += 1;
         let id = self.queries;
@@ -607,7 +614,8 @@ impl<'a> Script<'a> {
             .unwrap_or_else(|| panic!("time query gametime answered {answer:?}"))
     }
 
-    /// Waits until what was sent has been acted on ([`Script::handled`]), then drains both
+    /// Waits until what Alpha sent has been handled ([`Script::handled`], which
+    /// also says what that leaves of Bravo's), then drains both
     /// players (at the same time) until each received only connection noise (sliding items,
     /// time, latency) for [`QUIET`].
     async fn settle(&mut self) {
@@ -756,7 +764,11 @@ impl<'a> Script<'a> {
     /// `who` starts digging `pos` (creative and insta-mine break on this alone).
     async fn start_dig(&mut self, label: &str, who: Who, pos: BlockPos, face: u8) {
         let marks = self.marks();
-        self.player(who).start_dig(pos, face).await.unwrap();
+        let sequence = self.player(who).start_dig(pos, face).await.unwrap();
+        // Bravo's packets are behind no query of Alpha's: his dig has its own answer.
+        if matches!(who, Who::Bravo) {
+            self.wait_ack(who, sequence).await;
+        }
         self.end(label, marks).await;
     }
 
