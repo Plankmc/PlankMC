@@ -3521,6 +3521,44 @@ fn tridents(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> 
     Box::pin(tridents_script(server))
 }
 
+/// Alpha draws its trident and releases it at once, both within one server tick, recorded as
+/// `label`. A tracker pass sends the newest synched data only, so the using flag set and
+/// cleared within one tick shows once and across two ticks twice: at twenty ticks a second a
+/// tick fell between the two packets on one server and not on the other now and then. At one
+/// tick a second the command returns well inside the gap between two ticks.
+async fn released_within_a_tick(s: &mut TickScript<'_>, label: &str) -> Result<()> {
+    s.command("tick rate 1").await?;
+    let marks = s.begin();
+    aim(s, "Alpha", -90.0, 0.0).await?;
+    s.session("Alpha")?
+        .use_item(InteractionHand::MainHand, -90.0, 0.0)
+        .await?;
+    release_use(s, "Alpha").await?;
+    s.end(label, &marks).await?;
+    s.command("tick rate 20").await?;
+    Ok(())
+}
+
+/// Alpha, under water, draws its Riptide trident, holds it and spins off, recorded as
+/// `label`. Its air value goes out in every server tick, so whether the record's first air
+/// value shares a packet with the using flag depends on a tick passing before the draw is
+/// handled. The record starts and the draw is sent within one gap of a game at one tick a
+/// second, so the first tick of the record carries both.
+async fn riptide_drawn_within_a_tick(s: &mut TickScript<'_>, label: &str) -> Result<()> {
+    s.command("tick rate 1").await?;
+    let marks = s.begin();
+    aim(s, "Alpha", -90.0, -30.0).await?;
+    s.session("Alpha")?
+        .use_item(InteractionHand::MainHand, -90.0, -30.0)
+        .await?;
+    s.query("tick rate 20")?;
+    // Long enough for the rest of the slow tick and the ten ticks a draw needs.
+    s.wait(Duration::from_millis(2500)).await?;
+    release_use(s, "Alpha").await?;
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
 async fn tridents_script(server: &TickServer) -> Result<Report> {
     let mut s = start(
         server,
@@ -3538,15 +3576,7 @@ async fn tridents_script(server: &TickServer) -> Result<Report> {
 
     // Released at once: nothing is thrown. Held: thrown at Bravo, 8 damage, the trident
     // bounces off.
-    use_main(
-        &mut s,
-        "trident released at once",
-        "Alpha",
-        -90.0,
-        0.0,
-        Some(0),
-    )
-    .await?;
+    released_within_a_tick(&mut s, "trident released at once").await?;
     use_main(
         &mut s,
         "trident thrown at Bravo",
@@ -3651,15 +3681,7 @@ async fn tridents_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     s.wait(Duration::from_millis(500)).await?;
-    use_main(
-        &mut s,
-        "riptide in water",
-        "Alpha",
-        -90.0,
-        -30.0,
-        Some(1000),
-    )
-    .await?;
+    riptide_drawn_within_a_tick(&mut s, "riptide in water").await?;
     let marks = s.begin();
     s.wait(Duration::from_millis(1500)).await?;
     s.end("after the spin", &marks).await?;
