@@ -12,10 +12,10 @@
 // Test code: panicking on failure is the point, and the HMAC vectors are fixed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use plank_config::{EffectiveSettings, PlankConfig, ignored_settings};
 use plank_data::game_version::GameVersion;
@@ -23,8 +23,8 @@ use plank_protocol::State;
 use plank_protocol::ids_26_3::login::clientbound as login_cb;
 use plank_protocol::packets::login;
 use plank_testkit::client::{
-    JoinTrace, LoginOptions, TestClient, VelocityAnswer, decode, proxy_v1_header, proxy_v2_header,
-    proxy_v2_local_header,
+    JoinTrace, Kicked, LoginOptions, TestClient, VelocityAnswer, decode, proxy_v1_header,
+    proxy_v2_header, proxy_v2_local_header,
 };
 use plank_testkit::harness::{
     PAPER_26_4_CONTAINER, PlankUnderTest, TempWorld, ensure_paper, ensure_paper_26_4,
@@ -38,6 +38,9 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 const VIEW_DISTANCE: u8 = 4;
+/// How long a `logged in` line may take to reach a server's log (Paper writes it
+/// asynchronously).
+const LOG_WAIT: Duration = Duration::from_secs(30);
 const VELOCITY_SECRET: &str = "plank-proxy-e2e-secret";
 const VELOCITY_NAME: &str = "VelocityUser";
 const VELOCITY_ADDRESS: &str = "203.0.113.7";
@@ -240,24 +243,56 @@ fn run_cases(addr: SocketAddr, cases: &[Case]) -> Vec<Result<GameProfile, String
 // Servers
 // ---------------------------------------------------------------------------------------------
 
+/// A player whose `logged in` line a test reads, with the address it must show (`None`:
+/// whatever the socket's address is).
+type Expected<'a> = (&'a str, Option<&'a str>);
+
+/// Reads the log until it has every expected `logged in` line.
+fn wait_for_log(server: &str, expected: &[Expected<'_>], read: impl Fn() -> String) -> String {
+    let deadline = Instant::now() + LOG_WAIT;
+    loop {
+        let log = read();
+        let missing = expected.iter().find(|(name, ip)| match ip {
+            Some(ip) => !logged_in_from(&log, name, ip),
+            None => !log.contains(&format!("{name}[/")),
+        });
+        let Some((name, ip)) = missing else {
+            return log;
+        };
+        assert!(
+            Instant::now() < deadline,
+            "{server}: waiting for the `logged in` line of {name} from {ip:?}: \
+             none within {LOG_WAIT:?}\n{log}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Runs `cases` on a throwaway Paper with `props`, returning the outcomes and `latest.log`.
-fn on_paper(props: &PaperProps, cases: &[Case]) -> (Vec<Result<GameProfile, String>>, String) {
+fn on_paper(
+    props: &PaperProps,
+    cases: &[Case],
+    expected: &[Expected<'_>],
+) -> (Vec<Result<GameProfile, String>>, String) {
     let empty = tempfile::tempdir().unwrap();
     let paper = ThrowawayPaper::start(&empty.path().join("new"), props).unwrap();
     println!("Paper build: {}", paper.build());
     paper.rcon("gamerule spawn_monsters false").unwrap();
     let outcomes = run_cases(paper.addr(), cases);
-    // Paper writes its log asynchronously.
-    std::thread::sleep(Duration::from_secs(1));
-    let log = paper.log().unwrap();
+    let log = wait_for_log("Paper", expected, || paper.log().unwrap());
     (outcomes, log)
 }
 
 /// Runs `cases` on an in-process Plank with `plank`, returning the outcomes and its log.
-fn on_plank(plank: PlankConfig, cases: &[Case]) -> (Vec<Result<GameProfile, String>>, String) {
-    capture(|| {
+fn on_plank(
+    plank: PlankConfig,
+    cases: &[Case],
+    expected: &[Expected<'_>],
+) -> (Vec<Result<GameProfile, String>>, String) {
+    capture(|logs| {
         let server = start(plank);
         let outcomes = run_cases(server.local_addr(), cases);
+        wait_for_log("Plank", expected, || logs.text());
         server.shutdown();
         outcomes
     })
@@ -302,9 +337,27 @@ fn kick(reason: &str) -> Result<GameProfile, String> {
     Err(format!("login refused: {reason}"))
 }
 
-/// Whether a server log has the `logged in` line of `name` with the forwarded address.
+/// Whether a server log has the `logged in` line of `name` with the forwarded address,
+/// however the address is spelled (Java writes an IPv6 one in full and in brackets).
 fn logged_in_from(log: &str, name: &str, ip: &str) -> bool {
-    log.contains(&format!("{name}[/{ip}:"))
+    let wanted: IpAddr = ip.parse().unwrap();
+    log.split(&format!("{name}[/")).skip(1).any(|rest| {
+        rest.split_once("] logged in")
+            .and_then(|(address, _)| address.rsplit_once(':'))
+            .is_some_and(|(host, _)| {
+                let host = host.trim_start_matches('[').trim_end_matches(']');
+                host.parse() == Ok(wanted)
+            })
+    })
+}
+
+#[test]
+fn the_logged_address_is_read_however_it_is_spelled() {
+    let log = "A[/[2001:db8:0:0:0:0:0:61]:5] logged in\nB[/203.0.113.6:7] logged in";
+    assert!(logged_in_from(log, "A", "2001:db8::61"));
+    assert!(logged_in_from(log, "B", "203.0.113.6"));
+    assert!(!logged_in_from(log, "A", "2001:db8::60"));
+    assert!(!logged_in_from(log, "B", "203.0.113.60"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -315,15 +368,17 @@ fn logged_in_from(log: &str, name: &str, ip: &str) -> bool {
 #[ignore = "starts a throwaway Paper in Docker; run with --run-ignored all"]
 fn velocity_forwarding_matches_paper() {
     let cases = velocity_cases();
+    let expected = [(VELOCITY_NAME, Some(VELOCITY_ADDRESS))];
     let (paper, paper_log) = on_paper(
         &PaperProps::flat(VIEW_DISTANCE).with_velocity(VELOCITY_SECRET, true),
         &cases,
+        &expected,
     );
     let mut config = PlankConfig::default();
     config.proxies.velocity.enabled = true;
     config.proxies.velocity.online_mode = true;
     VELOCITY_SECRET.clone_into(&mut config.proxies.velocity.secret);
-    let (plank, plank_log) = on_plank(config, &cases);
+    let (plank, plank_log) = on_plank(config, &cases, &expected);
 
     compare(&cases, &paper, &plank);
 
@@ -360,11 +415,16 @@ fn velocity_forwarding_matches_paper() {
 #[ignore = "starts a throwaway Paper in Docker; run with --run-ignored all"]
 fn bungee_forwarding_matches_paper() {
     let cases = bungee_cases();
-    let (paper, paper_log) = on_paper(&PaperProps::flat(VIEW_DISTANCE).with_bungee(true), &cases);
+    let expected = [(BUNGEE_HELLO, Some(BUNGEE_ADDRESS))];
+    let (paper, paper_log) = on_paper(
+        &PaperProps::flat(VIEW_DISTANCE).with_bungee(true),
+        &cases,
+        &expected,
+    );
     let mut config = PlankConfig::default();
     config.proxies.bungee_cord.enabled = true;
     config.proxies.bungee_cord.online_mode = true;
-    let (plank, plank_log) = on_plank(config, &cases);
+    let (plank, plank_log) = on_plank(config, &cases, &expected);
 
     compare(&cases, &paper, &plank);
 
@@ -428,7 +488,7 @@ struct ProxyCase {
     name: &'static str,
     header: Option<Vec<u8>>,
     expect: ProxyExpect,
-    /// The address the server's `logged in` line must show, when it is an IPv4 one.
+    /// The forwarded address the server's `logged in` line must show.
     logged_ip: Option<&'static str>,
 }
 
@@ -480,7 +540,7 @@ fn accepted_cases() -> Vec<ProxyCase> {
             name: "ProxyV1V6",
             header: Some(v1_v6),
             expect: ProxyExpect::Login,
-            logged_ip: None,
+            logged_ip: Some("2001:db8::60"),
         },
         ProxyCase {
             label: "v2 IPv4",
@@ -494,7 +554,7 @@ fn accepted_cases() -> Vec<ProxyCase> {
             name: "ProxyV6",
             header: Some(v6),
             expect: ProxyExpect::Login,
-            logged_ip: None,
+            logged_ip: Some("2001:db8::61"),
         },
         ProxyCase {
             label: "v2 LOCAL",
@@ -578,29 +638,66 @@ fn run_proxy_cases(addr: SocketAddr, cases: &[ProxyCase]) -> Vec<Result<GameProf
                 proxy_header: case.header.clone(),
                 ..LoginOptions::default()
             };
-            outcome(runtime().block_on(TestClient::join_login(addr, case.name, 1, &login)))
+            match runtime().block_on(TestClient::join_login(addr, case.name, 1, &login)) {
+                Ok(trace) => outcome(Ok(trace)),
+                Err(error) => Err(ending(&error)),
+            }
         })
         .collect()
+}
+
+/// How a login that failed ended: `kicked: ...` with the server's text, `closed` without
+/// one, `timeout` when the server neither answered nor closed, or anything else in full.
+fn ending(error: &anyhow::Error) -> String {
+    if error.downcast_ref::<Kicked>().is_some() {
+        return format!("kicked: {error}");
+    }
+    if error
+        .chain()
+        .any(<dyn std::error::Error>::is::<tokio::time::error::Elapsed>)
+    {
+        return "timeout".to_owned();
+    }
+    let closed = error.chain().any(|cause| {
+        use std::io::ErrorKind;
+        cause.to_string() == "server closed the connection"
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
+                )
+            })
+    });
+    if closed {
+        "closed".to_owned()
+    } else {
+        format!("other: {error:#}")
+    }
 }
 
 fn on_paper_proxy(
     props: &PaperProps,
     cases: &[ProxyCase],
+    expected: &[Expected<'_>],
 ) -> (Vec<Result<GameProfile, String>>, String) {
     let empty = tempfile::tempdir().unwrap();
     let extras = ThrowawayExtras::default().file("banned-ips.json", BANNED_IPS_JSON);
     let paper = ThrowawayPaper::start_with(&empty.path().join("new"), props, &extras).unwrap();
     println!("Paper build: {}", paper.build());
     let outcomes = run_proxy_cases(paper.addr(), cases);
-    std::thread::sleep(Duration::from_secs(1));
-    (outcomes, paper.log().unwrap())
+    let log = wait_for_log("Paper", expected, || paper.log().unwrap());
+    (outcomes, log)
 }
 
 fn on_plank_proxy(
     plank: PlankConfig,
     cases: &[ProxyCase],
+    expected: &[Expected<'_>],
 ) -> (Vec<Result<GameProfile, String>>, String) {
-    capture(|| {
+    capture(|logs| {
         let world = TempWorld::empty().unwrap();
         std::fs::write(world.server_dir().join("banned-ips.json"), BANNED_IPS_JSON).unwrap();
         let mut settings = reference_settings();
@@ -616,6 +713,7 @@ fn on_plank_proxy(
         )
         .unwrap();
         let outcomes = run_proxy_cases(server.local_addr(), cases);
+        wait_for_log("Plank", expected, || logs.text());
         server.shutdown();
         outcomes
     })
@@ -626,10 +724,15 @@ fn on_plank_proxy(
 fn proxy_protocol_matches_paper() {
     let cases = proxy_cases();
     let paper_props = PaperProps::flat(VIEW_DISTANCE).with_proxy_protocol();
-    let (paper, paper_log) = on_paper_proxy(&paper_props, &cases);
+    let expected: Vec<Expected<'_>> = cases
+        .iter()
+        .filter_map(|case| case.logged_ip.map(|ip| (case.name, Some(ip))))
+        .chain([("ProxyLocal", None)])
+        .collect();
+    let (paper, paper_log) = on_paper_proxy(&paper_props, &cases, &expected);
     let mut config = PlankConfig::default();
     config.proxies.proxy_protocol = true;
-    let (plank, plank_log) = on_plank_proxy(config, &cases);
+    let (plank, plank_log) = on_plank_proxy(config, &cases, &expected);
 
     for ((case, paper), plank) in cases.iter().zip(&paper).zip(&plank) {
         match case.expect {
@@ -654,14 +757,11 @@ fn proxy_protocol_matches_paper() {
                 }
             }
             ProxyExpect::Closed => {
-                assert!(
-                    paper.is_err(),
-                    "{}: Paper accepted a connection it should close: {paper:?}",
-                    case.label
-                );
-                assert!(
-                    plank.is_err(),
-                    "{}: Plank accepted a connection it should close: {plank:?}",
+                assert_eq!(paper, plank, "{}: Paper vs Plank", case.label);
+                assert_eq!(
+                    paper,
+                    &Err("closed".to_owned()),
+                    "{}: the connection was not closed",
                     case.label
                 );
             }
@@ -726,14 +826,14 @@ impl<'a> MakeWriter<'a> for Logs {
 
 /// Runs `f` with a subscriber capturing INFO and above on this thread (and on the server
 /// threads that inherit its dispatcher). Returns `f`'s result and the captured text.
-fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
+fn capture<T>(f: impl FnOnce(&Logs) -> T) -> (T, String) {
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
         .finish();
-    let out = tracing::subscriber::with_default(subscriber, f);
+    let out = tracing::subscriber::with_default(subscriber, || f(&logs));
     (out, logs.text())
 }
 
