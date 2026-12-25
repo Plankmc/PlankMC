@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -489,7 +490,7 @@ fn linked_crates(
 
 fn is_licence_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    !name.ends_with(".rs")
+    Path::new(&name).extension().is_none_or(|e| e != "rs")
         && [
             "license",
             "licence",
@@ -547,14 +548,15 @@ fn licence_document(crates: &[Linked], reviewed: &Path, triple: &str) -> Result<
             texts.push((file, path));
         }
         let rule = "=".repeat(78);
-        document.push_str(&format!(
+        write!(
+            document,
             "\n{rule}\n{} {}\nLicence: {}\n{rule}\n",
             linked.name, linked.version, linked.licence
-        ));
+        )?;
         for (name, path) in texts {
             let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-            document.push_str(&format!("\n--- {name} ---\n\n{}\n", text.trim_end()));
+            write!(document, "\n--- {name} ---\n\n{}\n", text.trim_end())?;
         }
     }
     if !missing.is_empty() {
@@ -577,7 +579,7 @@ fn rust_copyright() -> Result<PathBuf> {
 
 /// Fills `packaging/README.txt`.
 fn readme(template: &str, version: &str, requirement: &str, program: &str) -> Result<String> {
-    let run = if program.ends_with(".exe") {
+    let run = if Path::new(program).extension().is_some_and(|e| e == "exe") {
         r".\plank.exe"
     } else {
         "./plank"
@@ -673,7 +675,9 @@ fn write_sums(out: &Path, version: &str) -> Result<String> {
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(out)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&prefix) && (name.ends_with(".zip") || name.ends_with(".tar.gz")) {
+        let archive =
+            name.ends_with(".tar.gz") || Path::new(&name).extension().is_some_and(|e| e == "zip");
+        if name.starts_with(&prefix) && archive {
             names.insert(name);
         }
     }
@@ -681,9 +685,9 @@ fn write_sums(out: &Path, version: &str) -> Result<String> {
     for name in names {
         let digest = Sha256::digest(fs::read(out.join(&name))?);
         for byte in digest {
-            sums.push_str(&format!("{byte:02x}"));
+            write!(sums, "{byte:02x}")?;
         }
-        sums.push_str(&format!("  {name}\n"));
+        writeln!(sums, "  {name}")?;
     }
     fs::write(out.join("SHA256SUMS.txt"), &sums)?;
     Ok(sums)

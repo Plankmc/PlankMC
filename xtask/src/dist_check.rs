@@ -18,8 +18,8 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::util;
 
 /// The download of the jar and a new world.
-const START_LIMIT: Duration = Duration::from_secs(900);
-const STOP_LIMIT: Duration = Duration::from_secs(300);
+const START_LIMIT: Duration = Duration::from_mins(15);
+const STOP_LIMIT: Duration = Duration::from_mins(5);
 
 /// Unpacks `archive` into `target/dist-check` and starts the program three times.
 pub fn run(archive: &Path) -> Result<()> {
@@ -61,7 +61,7 @@ pub fn run(archive: &Path) -> Result<()> {
 
 fn unpack(archive: &Path, into: &Path) -> Result<()> {
     let file = File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
-    if archive.to_string_lossy().ends_with(".zip") {
+    if archive.extension().is_some_and(|e| e == "zip") {
         zip::ZipArchive::new(file)?.extract(into)?;
     } else {
         tar::Archive::new(flate2::read::GzDecoder::new(file)).unpack(into)?;

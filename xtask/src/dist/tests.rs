@@ -89,7 +89,7 @@ fn a_zip_is_sorted_and_is_the_same_twice_and_sums_name_it() {
     assert_eq!(first, fs::read(&path).unwrap());
     let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
     let names: Vec<String> = (0..zip.len())
-        .map(|i| zip.by_index(i).unwrap().name().to_owned())
+        .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
         .collect();
     assert!(names.is_sorted(), "{names:?}");
     assert_eq!(names.len(), 6);
