@@ -116,6 +116,8 @@ fn log_to_stdout() {
 
 /// The first sequence number of the burst of uses.
 const BURST_SEQUENCE: i32 = 1000;
+/// Longer than the 300 ms over which Paper counts uses against its limit.
+const LIMITER_PASSED: Duration = Duration::from_millis(400);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -1056,12 +1058,21 @@ async fn blocks_script(server: &Server) -> Report {
         // Paper's spam limiter: more than eight use_item_on in 300 ms are dropped before the
         // acknowledgement.
         s.a().set_carried_item(3).await.unwrap();
-        s.settle().await;
+        // A tick among the ten would give a second acknowledgement. So the game ticks once a
+        // second here, and the ten leave in one write early in such a second: after the
+        // acknowledgement of an earlier use, which a tick sends, and after the limiter's
+        // window has passed again.
+        s.setup(&["tick rate 1".to_owned()]).await;
+        let sequence = s
+            .a()
+            .use_item(InteractionHand::MainHand, 0.0, 0.0)
+            .await
+            .unwrap();
+        s.wait_ack(Who::Alpha, sequence).await;
+        s.a().pump_for(LIMITER_PASSED).await.unwrap();
         let marks = s.marks();
-        // One write: the server then reads all ten in the same tick and acknowledges once,
-        // with the highest sequence it let through. Sent one by one, a tick could fall among
-        // them and give a second acknowledgement. The sequences are far above the session's
-        // own, which nothing here reads back.
+        // The server acknowledges the highest sequence it let through. These are far above
+        // the session's own, which nothing here reads back.
         let burst: Vec<UseItemOn> = (0..10)
             .map(|i| UseItemOn {
                 hand: InteractionHand::MainHand,
@@ -1077,6 +1088,7 @@ async fn blocks_script(server: &Server) -> Report {
             .collect();
         s.a().send_batch(&burst).await.unwrap();
         s.end("ten use_item_on in a burst (limiter)", marks).await;
+        s.setup(&["tick rate 20".to_owned()]).await;
     }
     // Last, with no stone left next to it: Paper's silverfish would hide in a neighbouring
     // stone block (with mob griefing on) and come out of it in a later step.
