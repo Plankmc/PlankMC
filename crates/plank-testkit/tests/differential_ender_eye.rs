@@ -368,6 +368,12 @@ fn all_lines(s: &TickScript<'_>) -> Vec<String> {
         .collect()
 }
 
+/// An `add_entity` line from its entity kind on.
+fn spawn_without_label(line: &str) -> Option<&str> {
+    let (_label, spawn) = line.strip_prefix("add_entity ")?.split_once(' ')?;
+    Some(spawn)
+}
+
 /// The structure coordinates `[x, ~, z]` out of a locate answer.
 fn locate_coords(answer: &str) -> Result<(i32, i32)> {
     let open = answer.find('[').context("no '[' in the locate answer")?;
@@ -531,7 +537,29 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         .flatten()
         .find(|line| line.contains("add_entity") && line.contains("eye_of_ender"))
         .context("Bravo never saw the eye spawn")?;
-    report.put("eye spawn bundle".to_owned(), spawn);
+    // Without its label, which only counts the entities spawned before it.
+    let eye = spawn_without_label(spawn).context("the eye's spawn line has no label")?;
+    report.put("eye spawn bundle".to_owned(), eye.to_owned());
+    // The blocks the generated world drops in the ticks before the throw, in rows of their
+    // own: no packet rows are compared here.
+    for name in [ALPHA, BRAVO] {
+        let mut falling: Vec<&str> = s
+            .records()
+            .iter()
+            .take_while(|record| record.label != "throw")
+            .filter_map(|record| record.players.iter().find(|player| player.name == name))
+            .flat_map(|player| player.early.iter().chain(player.lines.iter()))
+            .filter_map(|line| spawn_without_label(line))
+            .filter(|spawn| spawn.starts_with("falling_block "))
+            .collect();
+        falling.sort_unstable();
+        let value = if falling.is_empty() {
+            "-".to_owned()
+        } else {
+            falling.join(" | ")
+        };
+        report.put(format!("falling blocks before the throw @{name}"), value);
+    }
     // Exactly one fate branch ran: the dropped item or the shatter event. (Which one is
     // the unseeded survive roll, so it is not compared.) The branch's evidence is
     // observed over a few further steps: the death tick itself is asserted exact
