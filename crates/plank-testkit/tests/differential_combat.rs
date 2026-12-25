@@ -503,13 +503,16 @@ const ONE_TICK_RATE: u32 = 2;
 
 /// `steps`, sent right after a server tick ended while ticks are far apart, so that no tick
 /// falls between them: for the rows that read the attack strength 0 ticks after a reset. The
-/// rate returns to 20 once the attacker saw the damage.
+/// rate returns to 20 once the attacker saw the damage, and the steps end when a tick has run
+/// again.
 fn in_one_tick(steps: &[Act]) -> Vec<Act> {
     let mut all = vec![Act::TickRate(ONE_TICK_RATE), Act::NextTick];
     all.extend_from_slice(steps);
     all.extend([
         Act::until_seen(A, "damage_event Victim", 1),
         Act::TickRate(20),
+        // The tick already scheduled at the slow rate.
+        Act::NextTick,
     ]);
     all
 }
@@ -691,7 +694,7 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // end.
     let mut steps = in_one_tick(&[Act::drop_one(A), Act::attack(A, v), Act::punch(A)]);
     steps.extend([
-        Act::wait_ms(150),
+        Act::wait_ticks(2),
         Act::command("kill @e[type=minecraft:item]"),
     ]);
     act(s, r, "drop same write", &steps).await?;
