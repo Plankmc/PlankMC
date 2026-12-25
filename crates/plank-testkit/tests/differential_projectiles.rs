@@ -258,9 +258,11 @@ const STUCK_ROWS: &str = "stuck arrows of ";
 /// Takes the end of a stuck-arrow count (`entity_data @Charlie [12=0]`) out of the steps'
 /// rows: its step is the wall clock's, and it can fall between two recorded steps.
 /// `LivingEntity.tick` counts `removeArrowTime` down in the player's own ticks, and players
-/// tick while the game is frozen (`TickRateManager.isEntityFrozen`). What stays compared, per
-/// viewer and player, is the [`STUCK_ROWS`] row of everything received: it must read one
-/// arrow, then none, on both servers. Returns what does not.
+/// tick while the game is frozen (`TickRateManager.isEntityFrozen`). A row of what came before
+/// a step's `ticking_step` exists only when something did, so one that held nothing else is
+/// absent like the other server's. What stays compared, per viewer and player, is the
+/// [`STUCK_ROWS`] row of everything received: it must read one arrow, then none, on both
+/// servers. Returns what does not.
 fn arrow_count_end_at_any_step(rows: &mut [Row]) -> Vec<String> {
     let mut problems = Vec::new();
     let mut whole = 0;
@@ -274,6 +276,11 @@ fn arrow_count_end_at_any_step(rows: &mut [Row]) -> Vec<String> {
             }
             continue;
         }
+        let nothing = if row.label.contains(" (before ticking_step) @") {
+            "<absent>"
+        } else {
+            "-"
+        };
         for value in [&mut row.paper, &mut row.plank] {
             let kept: Vec<&str> = value
                 .split(" | ")
@@ -284,7 +291,7 @@ fn arrow_count_end_at_any_step(rows: &mut [Row]) -> Vec<String> {
                 })
                 .collect();
             *value = if kept.is_empty() {
-                "-".to_owned()
+                nothing.to_owned()
             } else {
                 kept.join(" | ")
             };
@@ -497,6 +504,10 @@ fn the_end_of_a_stuck_arrow_count_may_be_at_any_step() {
         &other,
         "entity_data @Delta [12=1]",
     ));
+    // Alone before a step on one server: a row the other one does not have at all.
+    let early = "pickup t=9 (before ticking_step) @Alpha";
+    all.push(row(early, &end("Charlie"), "<absent>"));
+    all.push(row(early, &other, "<absent>"));
     assert!(arrow_count_end_at_any_step(&mut all).is_empty());
     let steps: Vec<(&str, &str)> = all[12..]
         .iter()
@@ -504,7 +515,12 @@ fn the_end_of_a_stuck_arrow_count_may_be_at_any_step() {
         .collect();
     assert_eq!(
         steps,
-        [("-", "-"), ("sound x", "entity_data @Delta [12=1]")]
+        [
+            ("-", "-"),
+            ("sound x", "entity_data @Delta [12=1]"),
+            ("<absent>", "<absent>"),
+            ("sound x", "<absent>"),
+        ]
     );
     // Never ended, ended twice, a row missing.
     for plank in ["1", "1, 0, 0", "-"] {
