@@ -1444,6 +1444,15 @@ fn a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep() {
     assert!(heard(&names, "entity.player.attack.sweep"), "{names:?}");
 }
 
+/// [`a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep`] in 26.4.
+#[test]
+fn a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep_26_4() {
+    plank_data::game_data::with_version(
+        plank_data::GameVersion::V26_4,
+        a_server_tick_at_the_floor_ends_the_critical_and_allows_the_sweep,
+    );
+}
+
 /// Ticks between two move packets far above the ground change nothing: the fall of those
 /// ticks does not reach the floor. Both versions.
 #[test]
@@ -1501,6 +1510,15 @@ fn server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows() {
     assert_eq!(grounded, [10, 14]);
 }
 
+/// [`server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows`] in 26.4.
+#[test]
+fn server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows_26_4() {
+    plank_data::game_data::with_version(
+        plank_data::GameVersion::V26_4,
+        server_ticks_between_two_moves_reach_the_ground_as_the_fall_grows,
+    );
+}
+
 /// The Victim, fallen onto the floor without claiming the ground, then ten server ticks: the
 /// jump the first move started is over.
 fn a_victim_the_server_has_grounded(weapon: &str) -> Arena {
@@ -1523,6 +1541,15 @@ fn the_mace_smash_sound_reads_the_player_victim_server_ground() {
     arena.hit_with(&attacker, VICTIM);
     let names = sound_names(&arena.take(OBSERVER));
     assert!(heard(&names, "item.mace.smash_ground_heavy"), "{names:?}");
+}
+
+/// [`the_mace_smash_sound_reads_the_player_victim_server_ground`] in 26.4.
+#[test]
+fn the_mace_smash_sound_reads_the_player_victim_server_ground_26_4() {
+    plank_data::game_data::with_version(
+        plank_data::GameVersion::V26_4,
+        the_mace_smash_sound_reads_the_player_victim_server_ground,
+    );
 }
 
 /// `LivingEntity.knockback` of a player victim lifts it when the server has it on the ground,
