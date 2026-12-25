@@ -1,11 +1,7 @@
 # Roadmap
 
-Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
-
-**M11e — villagers, trades and raids:** implementation landed with persistent POIs,
-villager brains and schedules, commerce, wandering traders, village spawners, curing and
-the live raid chain ([ADR 0028](adr/0028-villagers-trades-and-raids.md)). The final
-differential and world-lab close is pending; see [testing](testing.md#villagers-trades-and-raids-m11e).
+Target version: **Minecraft Java 26.3** (protocol 777, data version 5023) and **26.4 / 26.4.1**
+(protocols 778 and 779, data version 5141) in one build; the version is a configuration setting.
 
 | Phase | Scope | Feasibility | Status |
 |---|---|---|---|
@@ -111,7 +107,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   spawn eggs, end crystals, sulfur cube ignition and knowledge books included), and every
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
-  the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
+  the `interact_with_*` statistics are awarded by their block uses. Scoreboards, teams and boss bars exist with team rules
   in combat (both sides' collision rules included), the official boss bar save (UUID audiences Paper and vanilla read back), the team packets on membership changes and the official per-tick criteria timing; the scoreboard engine (selector
   `scores`/`team`/`nbt`/`advancements` filters, holders of every entity and fake players,
   stored command results, the `/trigger` lock, the built-in and team-kill criteria,
@@ -131,7 +127,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   take their screen's edit and generate packets, and grow a structure from the block
   like vanilla; data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
-  arguments are relayed unsigned.
+  arguments are verified and relayed signed.
 - Ignored serverbound play packets: the test-block and test-instance-block editors
   are dropped; the known differences name them ("Ignored serverbound play packets").
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
@@ -140,15 +136,15 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   feature's replacement tries later targets where the official stops at the first matching
   one, and a density `upscale` node accepts only `interpolate_linear` with equal x and z
   axes (every mode the built-in data uses; other nodes fail at load).
-- Multi-version (ADR 0030): 26.4 clients log in and play, and the 26.3 mode stays the
-  regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
-  A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
+- Multi-version (ADR 0030): 26.4 and 26.4.1 clients log in and play on the 26.4 mode, and
+  the 26.3 mode stays the regression oracle; joining with a real 26.4 launcher client is
+  still a manual playtest. A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
   original never modified); a full DataFixerUpper port is still missing.
 - Worlds: old chunks are not blended.
 - Server operation: the GS4 query listener, the `rate-limit` connection kick, the code of
-  conduct prompt, chat text filtering and the JSON-RPC management server are not
-  implemented (their keys are written to a fresh `server.properties`); everything else in
-  `server.properties` is read, including the resource pack offer, `max-world-size`,
+  conduct prompt, chat text filtering, the pre-1.7 ping and the JSON-RPC management server are not
+  implemented (their keys are written to a fresh `server.properties`), and a few other keys
+  are not read either (see the known differences); the rest is read, including the resource pack offer, `max-world-size`,
   `pause-when-empty-seconds`, the broadcast percentage and the spam thresholds.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
