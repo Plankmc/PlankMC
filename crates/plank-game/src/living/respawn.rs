@@ -1024,7 +1024,7 @@ impl SpawnSearch {
     /// loads the named chunk and calls again. A tested column is not tested again.
     pub fn advance(&mut self, world: &dyn BlockWorld) -> SpawnStep {
         // A chunk counts once it is loaded and its stored entities have joined the level:
-        // the fit must see a stored boat or shulker (Paper loads them with the chunk).
+        // the fit must see a stored boat or shulker.
         let loaded = |x: i32, z: i32| {
             let pos = BlockPos::new(x, world.min_y(), z);
             world.is_loaded(pos) && !world.entities_pending(pos)
