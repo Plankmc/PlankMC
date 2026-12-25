@@ -722,6 +722,11 @@ async fn console_report(server: &Server) -> Report {
         "advancement revoke Alpha everything",
         "advancement grant Alpha only minecraft:story/mine_stone",
         "random roll 5..6",
+        // Names that the answers carry as translations of their own.
+        "effect give Alpha minecraft:speed 60",
+        "item replace entity Alpha weapon.mainhand with minecraft:diamond_sword",
+        "enchant Alpha minecraft:sharpness 3",
+        "attribute Alpha minecraft:max_health base get",
         "kill Alpha",
     ] {
         s.quietly(command).await.unwrap();
