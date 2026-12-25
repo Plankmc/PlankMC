@@ -9,10 +9,9 @@
 //! Plank-only keys use the `plank-` prefix and are read but never written, so a
 //! `server.properties` Plank creates or completes stays exactly what vanilla would write.
 //!
-//! One exception to vanilla defaults (M6 design D15): `white-list` defaults to `true` only in a
-//! file Plank creates. When an existing file lacks the key it is completed with
-//! `white-list=false`, the behaviour that server had before Plank read the key, and a notice is
-//! logged.
+//! One exception to vanilla defaults: `white-list` defaults to `false`, in a new file and in an
+//! existing file that lacks the key (the official server and Paper write `true`). A value written
+//! in the file is kept.
 //!
 //! Runtime changes (`/whitelist on|off` rewrites `white-list`) go through [`set_property`],
 //! run off the game thread by [`PropertiesWriter`] (the `ServerPropertiesStore` port).
@@ -319,8 +318,7 @@ pub const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 1024;
 /// from the origin (vanilla clamps positions to ±3.0E7 blocks), so a larger radius is a typo.
 pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
-/// The whitelist key. Its default is vanilla's (`true`) in a new file but `false` when an
-/// existing file lacks it (D15, see the crate docs).
+/// The whitelist key. Its default is `false`, unlike vanilla's (see the crate docs).
 pub const WHITE_LIST_KEY: &str = "white-list";
 
 /// Vanilla defaults (`DedicatedServerProperties`), as written to a new `server.properties`.
@@ -396,7 +394,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("text-filtering-version", "0"),
     ("use-native-transport", "true"),
     ("view-distance", "10"),
-    ("white-list", "true"),
+    ("white-list", "false"),
 ];
 
 /// The management server secret: 40 alphanumeric characters from the OS random source,
@@ -553,7 +551,7 @@ impl ServerProperties {
         // As the official server reads it: UTF-8, and a file that is not UTF-8 as
         // ISO-8859-1 (every byte is the character of its value).
         let mut latin1 = None;
-        let (mut props, existed) = match fs::read(path) {
+        let mut props = match fs::read(path) {
             Ok(bytes) => {
                 let text = String::from_utf8(bytes).unwrap_or_else(|e| {
                     info!(
@@ -564,22 +562,12 @@ impl ServerProperties {
                     latin1 = Some(text.clone());
                     text
                 });
-                (Properties::parse(&text), true)
+                Properties::parse(&text)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Properties::default(), false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
             Err(e) => return Err(io_err(e)),
         };
         let mut changed = false;
-        if existed && props.get(WHITE_LIST_KEY).is_none() {
-            // D15: keep the behaviour an existing server had (no whitelist).
-            props.set(WHITE_LIST_KEY, "false");
-            changed = true;
-            info!(
-                "{} has no {WHITE_LIST_KEY} key; added {WHITE_LIST_KEY}=false to keep the \
-                 server open (new files default to true, like vanilla)",
-                path.display()
-            );
-        }
         if props.get("management-server-secret").is_none() {
             props.set("management-server-secret", &management_secret());
             changed = true;
@@ -1286,12 +1274,12 @@ region-file-compression=lz4
     }
 
     #[test]
-    fn white_list_is_true_only_in_new_files() {
+    fn white_list_is_off_unless_the_file_turns_it_on() {
         let dir = TempDir::new("whitelist");
         let path = dir.0.join("server.properties");
-        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        assert!(!ServerProperties::load_or_create(&path).unwrap().white_list);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.lines().any(|l| l == "white-list=true"), "{text}");
+        assert!(text.lines().any(|l| l == "white-list=false"), "{text}");
         assert!(text.lines().any(|l| l == "rcon.port=25575"), "{text}");
         assert!(text.lines().any(|l| l == "op-permission-level=4"), "{text}");
 
@@ -1301,12 +1289,18 @@ region-file-compression=lz4
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.lines().any(|l| l == "white-list=false"), "{text}");
         assert!(text.contains("motd=Old server"), "{text}");
-        // ... and stays as written afterwards.
-        assert!(!ServerProperties::load_or_create(&path).unwrap().white_list);
 
-        // An existing value is never touched.
-        fs::write(&path, "white-list=true\n").unwrap();
-        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        // An existing value is kept.
+        for (value, on) in [("true", true), ("false", false)] {
+            fs::write(&path, format!("white-list={value}\n")).unwrap();
+            let props = ServerProperties::load_or_create(&path).unwrap();
+            assert_eq!(props.white_list, on);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                text.lines().any(|l| l == format!("white-list={value}")),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -1515,7 +1509,7 @@ region-file-compression=lz4
             "text-filtering-version=0",
             "use-native-transport=true",
             "view-distance=10",
-            "white-list=true",
+            "white-list=false",
         ] {
             assert!(lines.contains(&line), "fresh file has `{line}`:\n{text}");
         }
