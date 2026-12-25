@@ -577,6 +577,8 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("reopened menu", 2).await?;
     let mut restocked = false;
     for _ in 0..60 {
+        // Each check of the job site asks for the villager within reach, and it wanders.
+        stand_at_site(lab).await?;
         lab.s.run_ticks("waiting for the restock", 20).await?;
         let saved = saved_farmer(lab).await?;
         // Zero uses are omitted from the saved offer, like the codec's default.
@@ -588,10 +590,13 @@ async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
             break;
         }
     }
-    anyhow::ensure!(
-        restocked,
-        "the farmer never restocked at its job site with the menu open"
-    );
+    if !restocked {
+        let saved = saved_farmer(lab).await?;
+        anyhow::bail!(
+            "the farmer never restocked at its job site with the menu open: {:?}",
+            key_lines(&saved, &["Offers", "RestocksToday", "LastRestock", "Pos"])
+        );
+    }
     lab.steps("restock notices", 2).await?;
     let mut lines = offers_since(lab, reopened);
     lines.sort();

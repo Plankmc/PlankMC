@@ -99,6 +99,25 @@ mod http {
         }
     }
 
+    /// Performs a GET and reads at most [`MAX_BODY_BYTES`] of decoded body.
+    pub(crate) fn get(agent: &ureq::Agent, url: &str) -> Result<HttpResponse, HttpError> {
+        let mut response = agent
+            .get(url)
+            .call()
+            .map_err(|error| request_error(&error))?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY_BYTES)
+            .read_to_vec()
+            .map_err(|error| match error {
+                ureq::Error::BodyExceedsLimit(_) => HttpError::BodyTooLarge,
+                _ => request_error(&error),
+            })?;
+        Ok(HttpResponse { status, body })
+    }
+
     #[cfg(test)]
     mod tests {
         use std::io::ErrorKind;
@@ -135,25 +154,6 @@ mod http {
                 );
             }
         }
-    }
-
-    /// Performs a GET and reads at most [`MAX_BODY_BYTES`] of decoded body.
-    pub(crate) fn get(agent: &ureq::Agent, url: &str) -> Result<HttpResponse, HttpError> {
-        let mut response = agent
-            .get(url)
-            .call()
-            .map_err(|error| request_error(&error))?;
-        let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY_BYTES)
-            .read_to_vec()
-            .map_err(|error| match error {
-                ureq::Error::BodyExceedsLimit(_) => HttpError::BodyTooLarge,
-                _ => request_error(&error),
-            })?;
-        Ok(HttpResponse { status, body })
     }
 }
 
