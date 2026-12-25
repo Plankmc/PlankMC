@@ -12,6 +12,7 @@
 //!   its collar is dyed, food heals it, wolf armour equips; a cat sits; a parrot sits by an
 //!   item; a tamed horse takes its armour.
 //! * [`leash_fence`]: a lead on a wolf, then on a fence (the knot and the re-link).
+//! * [`leash_sitting_camel`]: a lead pulls a sitting camel with AI.
 //! * [`leash_holder_quit`]: a player leaves the server holding a cow on a leash.
 //! * [`leash_four_points`]: a camel and a llama leashed to a happy ghast each: the camel is held
 //!   at four points and the llama at one (26.3 and 26.4).
@@ -32,7 +33,7 @@
     clippy::cast_precision_loss
 )]
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
@@ -566,6 +567,65 @@ async fn four_points_body(lab: &mut Lab<'_>) -> Result<()> {
                 .then(|| l.to_owned())
         },
     );
+    Ok(())
+}
+
+// =============================================================================================
+// A sitting camel on a lead
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn leash_sitting_camel() {
+    differential("pets_leash_sitting_camel", |lab| {
+        Box::pin(sitting_camel_body(lab))
+    });
+}
+
+/// A sitting camel with AI, 8 blocks from the player holding its lead: the elastic pull stands
+/// it up. Compared are its pose, whether it still sits and where it is while it rises.
+async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    // `LastPoseTick:-1` sat down at the world's first tick: wait out the 40-tick sit-down.
+    lab.s.run_ticks("past the sit-down", 60).await?;
+    let from = lab.s.records().len();
+    let camel = lab
+        .summon(
+            "camel",
+            "camel",
+            [8.5, -60.0, 0.5],
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-1L,leash:{{UUID:{}}}}}",
+                owner()
+            ),
+        )
+        .await?;
+    lab.steps("pull", 5).await?;
+    lab.require_lines(from, "a lead on the camel", |l| {
+        l.starts_with("leash ") && !l.ends_with(" -> none")
+    })?;
+    let pose_tick = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] LastPoseTick")
+        .await?;
+    let pose_tick: i64 = pose_tick
+        .split_once("data: ")
+        .and_then(|(_, value)| value.trim_end_matches('L').parse().ok())
+        .with_context(|| format!("the camel's pose time: {pose_tick:?}"))?;
+    lab.out.push(format!("camel sitting: {}", pose_tick < 0));
+    let pos = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] Pos")
+        .await?;
+    lab.out.push(pos);
+    lab.section("the camel's pose", from, Style::QUIET, &|l| {
+        entry_of(l, &camel, "6")
+    });
     Ok(())
 }
 
