@@ -498,3 +498,32 @@ fn a_removed_vehicle_value_is_sent_as_its_default() {
         );
     });
 }
+
+/// `effect clear` and a `/data merge` between two tracker passes: the merge's load keeps the
+/// change the clear left to sync.
+#[test]
+fn a_merge_right_after_a_clear_still_syncs_the_clear() {
+    in_both_versions(|| {
+        let mut scene = Scene::new();
+        let id = scene.summon("minecraft:pig", &pig());
+        scene.give(id, "minecraft:invisibility", false);
+        scene.ticks(3);
+        scene.clear();
+        scene
+            .state
+            .console_command("effect clear @e[type=minecraft:pig]");
+        scene
+            .state
+            .console_command("data merge entity @e[type=minecraft:pig,limit=1] {Tags:[\"x\"]}");
+        scene.ticks(3);
+        assert_eq!(flags(&scene.alex, id), 0);
+        assert_eq!(
+            values(&scene.alex, id, 10),
+            [EntityDataValue::Particles(Vec::new())]
+        );
+        scene.clear();
+        scene.bring_back("Bob");
+        assert_eq!(flags(&scene.bob, id), 0);
+        assert!(values(&scene.bob, id, 10).is_empty());
+    });
+}

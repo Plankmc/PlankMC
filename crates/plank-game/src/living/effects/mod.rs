@@ -355,6 +355,8 @@ impl Effects {
     pub(crate) fn reloaded(&self, nbt: &Compound) -> Self {
         let mut effects = Self::from_nbt(nbt);
         effects.data = self.data.clone();
+        // `effectsDirty` survives a load: a change not synced yet still is.
+        effects.dirty |= self.dirty;
         effects
     }
 
