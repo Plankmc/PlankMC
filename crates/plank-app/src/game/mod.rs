@@ -503,7 +503,7 @@ impl Joiner {
                 "refusing {} (connection {}) in configuration: {}",
                 self.profile.name,
                 self.connection,
-                reason.to_plain_string()
+                commands::render_english(&reason)
             );
             let _ = gate.send(SpawnGate::Refused(reason));
         }
@@ -1495,7 +1495,7 @@ impl ServerState {
                 "Disconnecting {} ({}): {}",
                 pending.joiner.profile.name,
                 pending.joiner.address_text(self.settings.log_ips),
-                reason.to_plain_string()
+                commands::render_english(&reason)
             );
             pending.joiner.kick(reason);
         }
@@ -1558,7 +1558,7 @@ impl ServerState {
                 "Disconnecting {} ({}): {}",
                 joiner.profile.name,
                 joiner.address_text(self.settings.log_ips),
-                reason.to_plain_string()
+                commands::render_english(&reason)
             );
             joiner.kick(reason);
             return;
@@ -2808,7 +2808,7 @@ fn kick_request(request: &JoinRequest, reason: TextComponent) {
         "kicking {} (connection {}): {}",
         request.profile.name,
         request.connection,
-        reason.to_plain_string()
+        commands::render_english(&reason)
     );
     match encode_packet(&play::Disconnect { reason }) {
         Ok(packet) => {

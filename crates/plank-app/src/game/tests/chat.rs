@@ -754,3 +754,45 @@ fn console_lines_match_paper() {
         "lines out of order: {positions:?}\n{text}"
     );
 }
+
+/// The console shows a message's English text, as Paper's does, not its translation key.
+#[test]
+fn translatable_announcements_are_logged_in_english() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let (mut state, storage, rx) = state(2);
+        join_full(&mut state, &storage, &rx, 1, "Alpha");
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+        state.console_command("advancement grant Alpha only minecraft:story/mine_stone");
+        pump(&mut state, &storage, &rx);
+        state.console_command("random roll 5..6");
+        pump(&mut state, &storage, &rx);
+        state.console_command("kill Alpha");
+        pump(&mut state, &storage, &rx);
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let logged = |line: &str| text.lines().any(|l| l.trim() == line);
+    assert!(
+        logged("System chat: Alpha has made the advancement [Stone Age]"),
+        "{text}"
+    );
+    assert!(
+        logged("System chat: Server rolled 5 (from 5 to 6)")
+            || logged("System chat: Server rolled 6 (from 5 to 6)"),
+        "{text}"
+    );
+    assert!(logged("System chat: Alpha was killed"), "{text}");
+}
