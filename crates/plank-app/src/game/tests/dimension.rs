@@ -925,6 +925,24 @@ fn console_give_overflow_drops_in_the_players_level() {
     );
 }
 
+/// With the world spawn in the nether, RCON commands still run in the overworld while the
+/// console's run in the nether, both at the corner of the spawn block. A `/setworldspawn`
+/// over RCON therefore moves the world spawn back to the overworld.
+#[test]
+fn rcon_stays_in_the_overworld_when_the_world_spawn_is_in_the_nether() {
+    let (mut state, _storage, _rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    state.console_command("execute in minecraft:the_nether run setworldspawn 40 70 40");
+    let corner = Vec3::new(40.0, 70.0, 40.0);
+    let console = state.console_source();
+    assert_eq!((console.level, console.pos), (LevelId::NETHER, corner));
+    let rcon = state.rcon_source(1);
+    assert_eq!((rcon.level, rcon.pos), (LevelId::OVERWORLD, corner));
+
+    let (reply, _answer) = flume::bounded(1);
+    state.rcon_command(1, "setworldspawn 8 80 8", reply);
+    assert_eq!(state.spawn_level(), LevelId::OVERWORLD);
+}
+
 /// `/setworldspawn` in the nether stores the spawn there: only the nether's players get the
 /// packet (Paper), joining players and the console follow it, and a player who dies
 /// respawns at it in the nether.
