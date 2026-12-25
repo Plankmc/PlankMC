@@ -242,7 +242,11 @@ fn sleeping_pose_seen(trace: &JoinTrace, mark: usize) -> bool {
 /// (destroyed on leave).
 async fn straw_bed_facts(addr: SocketAddr, rcon: &mut Rcon) -> anyhow::Result<BTreeSet<String>> {
     let mut setup_answers = Vec::new();
-    for command in ["gamerule players_sleeping_percentage 1", "time set 13000"] {
+    for command in [
+        "gamerule players_sleeping_percentage 1",
+        "time set 13000",
+        "scoreboard objectives add straw minecraft.custom:minecraft.sleep_in_straw_bed",
+    ] {
         setup_answers.push(rcon.command(command)?);
     }
     let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
@@ -336,6 +340,16 @@ async fn straw_bed_facts(addr: SocketAddr, rcon: &mut Rcon) -> anyhow::Result<BT
     facts.insert(format!("head is air after wake: {head_air}"));
     let foot_straw = rcon.command("execute if block 2 -60 0 minecraft:straw_bed")?;
     facts.insert(format!("foot still straw: {foot_straw}"));
+    let statistic = rcon.command("scoreboard players get Alpha straw")?;
+    facts.insert(format!("straw bed statistic: {statistic}"));
+    // The clock was set to 13000 of the first day; a skipped night ends at the next morning.
+    let time = rcon.command("time query time")?;
+    let ticks: i64 = time
+        .split(|c: char| !c.is_ascii_digit())
+        .rfind(|word| !word.is_empty())
+        .and_then(|word| word.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("time query time answered {time:?}"))?;
+    facts.insert(format!("night skipped: {}", ticks >= 24000));
     session.disconnect().await?;
     Ok(facts)
 }
@@ -367,6 +381,16 @@ fn straw_bed_sleep_matches_the_vanilla_26_4_server() {
     assert!(
         plank_facts.contains("slept pose: true"),
         "the player actually slept: {plank_facts:?}"
+    );
+    assert!(
+        plank_facts.contains("night skipped: true"),
+        "the night was skipped: {plank_facts:?}"
+    );
+    assert!(
+        plank_facts
+            .iter()
+            .any(|fact| fact.starts_with("straw bed statistic: Alpha has 1 ")),
+        "the straw bed statistic was counted: {plank_facts:?}"
     );
 }
 
