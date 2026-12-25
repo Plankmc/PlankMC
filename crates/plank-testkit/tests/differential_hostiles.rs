@@ -5,10 +5,12 @@
 //! received, normalised), and the texts must be equal. Anything a random decides is masked.
 //!
 //! * [`summons`]: the packets of a `/summon` of each new kind, with NBT (no AI, values
-//!   compared) and bare (`finalizeSpawn`: shapes only).
+//!   compared) and with an empty tag (shapes only), and what eight kinds hold after a
+//!   `/summon` without a tag, the only form that runs `finalizeSpawn`. The others' drawn
+//!   set-up is not covered.
 //! * [`hit_death`]: a fist hit and a killing hit on a representative of each family.
 //! * [`conversions`]: zombie to drowned, skeleton to stray, piglin and hoglin zombification,
-//!   each with a short timer in its NBT.
+//!   each with a short saved timer.
 //! * [`charged_creeper`]: a creeper struck by `/summon lightning_bolt`.
 //! * [`fangs`]: an evoker fangs entity.
 //! * [`infested_block`]: a silverfish from a broken infested block.
@@ -34,8 +36,8 @@ use anyhow::{Context, Result};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, hit_line, no_graze_floor, preamble, shape_only,
-    victim,
+    ALPHA, Lab, Style, clear_victims, differential, finalized_mainhands, hit_line, no_graze_floor,
+    preamble, shape_only, victim,
 };
 
 /// The new kinds that are plain mobs (summoned without AI in a grid). Left out: the shulker
@@ -185,7 +187,20 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.window("bare summons (shape only)", from_bare, Style::SHAPE, &|l| {
         shape_only(l)
     });
-    Ok(())
+    finalized_mainhands(
+        lab,
+        &[
+            ("stray", "bow"),
+            ("bogged", "bow"),
+            ("parched", "bow"),
+            ("wither_skeleton", "stone_sword"),
+            ("vindicator", "iron_axe"),
+            ("pillager", "crossbow"),
+            ("piglin_brute", "golden_axe"),
+            ("vex", "iron_sword"),
+        ],
+    )
+    .await
 }
 
 // =============================================================================================
@@ -292,6 +307,9 @@ fn conversions() {
 
 /// Each mob keeps its AI (a conversion timer does not run without it) and a timer of a few
 /// ticks; what follows is the set of removals, spawns, sounds and events, positions dropped.
+/// The zombie stands in a water column and the skeleton in powder snow, or the timer is
+/// dropped; the skeleton gets its timer by `/data merge` once it is in the snow, because a
+/// summoned one has not felt the snow on its first tick.
 async fn conversions_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     let nbt = "Tags:[\"m\"],PersistenceRequired:1b";
@@ -300,14 +318,9 @@ async fn conversions_body(lab: &mut Lab<'_>) -> Result<()> {
             "zombie",
             "zombie",
             format!("{{{nbt},DrownedConversionTime:10}}"),
-            "zombie",
+            "drowned",
         ),
-        (
-            "skeleton",
-            "skeleton",
-            format!("{{{nbt},StrayConversionTime:10}}"),
-            "skeleton",
-        ),
+        ("skeleton", "skeleton", format!("{{{nbt}}}"), "stray"),
         (
             "piglin",
             "piglin",
@@ -322,14 +335,25 @@ async fn conversions_body(lab: &mut Lab<'_>) -> Result<()> {
         ),
     ];
     for (label, kind, tag, expected) in &cases {
+        match *label {
+            "zombie" => medium(lab, "minecraft:water").await?,
+            "skeleton" => medium(lab, "minecraft:powder_snow").await?,
+            _ => {}
+        }
         let from = lab.s.records().len();
         lab.summon(label, kind, [3.5, -60.0, 3.5], tag).await?;
-        // Step until the spawn this case compares (the summon itself, or the converted mob
-        // for the piglin and hoglin) reached the client, rather than a fixed tick count.
+        if *label == "skeleton" {
+            lab.steps("into the snow", 2).await?;
+            lab.cmd("data merge entity @e[type=skeleton,tag=m,limit=1] {StrayConversionTime:10}")
+                .await?;
+        }
+        // Step until the converted mob reached the client, rather than a fixed tick count: the
+        // saved timers convert at once, and without them none of the four does so this soon.
         let mut saw = false;
         for step in 1..=100 {
             lab.steps(&format!("convert {step}"), 1).await?;
-            let found = (from..lab.s.records().len()).any(|record| {
+            // From the record after the summon's own, which shows the mob before it converts.
+            let found = (from + 1..lab.s.records().len()).any(|record| {
                 lab.record_lines(record, Style::QUIET).iter().any(|line| {
                     line.starts_with("add_entity ") && line.split(' ').nth(2) == Some(*expected)
                 })
@@ -347,8 +371,17 @@ async fn conversions_body(lab: &mut Lab<'_>) -> Result<()> {
             coarse(l)
         });
         lab.cmd("kill @e[type=!minecraft:player]").await?;
+        lab.cmd("fill 2 -60 2 4 -58 4 minecraft:air").await?;
         lab.steps("clear", 22).await?;
     }
+    Ok(())
+}
+
+/// A one-block shaft three blocks high at 3 -60 3, in glass, filled with `block`; what stood
+/// there before is replaced.
+async fn medium(lab: &mut Lab<'_>, block: &str) -> Result<()> {
+    lab.cmd("fill 2 -60 2 4 -58 4 minecraft:glass").await?;
+    lab.cmd(&format!("fill 3 -60 3 3 -58 3 {block}")).await?;
     Ok(())
 }
 

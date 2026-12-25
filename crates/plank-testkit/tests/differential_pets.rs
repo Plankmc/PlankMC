@@ -4,8 +4,9 @@
 //! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
 //! received, normalised), and the texts must be equal. Anything a random decides is masked.
 //!
-//! * [`summons`]: `/summon` of every pet kind, with NBT (no AI, values compared) and bare
-//!   (`finalizeSpawn`: shapes only).
+//! * [`summons`]: `/summon` of every pet kind, with NBT (no AI, values compared) and with an
+//!   empty tag (shapes only). Neither runs `finalizeSpawn` (only a `/summon` without a tag
+//!   does), and what it sets on these kinds is drawn: it is not covered here.
 //! * [`pet_states`]: the tame/owner states: a sitting wolf stands and sits by an empty hand,
 //!   its collar is dyed, food heals it, wolf armour equips; a cat sits; a parrot sits by an
 //!   item; a tamed horse takes its armour.
