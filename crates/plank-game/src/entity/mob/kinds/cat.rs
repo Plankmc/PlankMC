@@ -313,7 +313,8 @@ pub fn set_relax_state_one(cx: &mut MobCtx<'_>, value: bool) {
 pub const CAT_WAKING_UP_GIFT_CHANCE: f32 = 0.7;
 
 /// `CatRelaxOnOwnerGoal.giveMorningGift`: the cat randomly teleports around its block
-/// position, or its leash holder's when leashed (three `E` draws), then the `cat_morning_gift` loot drops in front of its body.
+/// position, or its leash holder's when leashed (three `E` draws), then the
+/// `cat_morning_gift` loot drops in front of its body.
 pub fn give_morning_gift(cx: &mut MobCtx<'_>) {
     let holder_block = cx
         .mob()
