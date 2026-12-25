@@ -60,9 +60,10 @@ use plank_items::ItemStack;
 use plank_net::RconSettings;
 use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
-use plank_protocol::packets::play::{BlockChangedAck, BlockEntityTagQuery, InteractionHand};
-use plank_protocol::types::VarInt;
-use plank_protocol::types::direction;
+use plank_protocol::packets::play::{
+    BlockChangedAck, BlockEntityTagQuery, InteractionHand, UseItemOn,
+};
+use plank_protocol::types::{BlockHitResult, VarInt, direction};
 use plank_protocol::{Decode, State};
 use plank_testkit::blocks_cases::{
     OWN_QUERY_IDS, border_chunks, canon, current_chunks, folded_light, is_noise, light_as_compared,
@@ -112,6 +113,9 @@ fn log_to_stdout() {
         .with_test_writer()
         .try_init();
 }
+
+/// The first sequence number of the burst of uses.
+const BURST_SEQUENCE: i32 = 1000;
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -1054,12 +1058,24 @@ async fn blocks_script(server: &Server) -> Report {
         s.a().set_carried_item(3).await.unwrap();
         s.settle().await;
         let marks = s.marks();
-        let a = s.a();
-        for _ in 0..10 {
-            a.place_against(p(10, FLOOR - 1, 5), direction::UP)
-                .await
-                .unwrap();
-        }
+        // One write: the server then reads all ten in the same tick and acknowledges once,
+        // with the highest sequence it let through. Sent one by one, a tick could fall among
+        // them and give a second acknowledgement. The sequences are far above the session's
+        // own, which nothing here reads back.
+        let burst: Vec<UseItemOn> = (0..10)
+            .map(|i| UseItemOn {
+                hand: InteractionHand::MainHand,
+                hit: BlockHitResult {
+                    pos: p(10, FLOOR - 1, 5),
+                    face: direction::UP,
+                    cursor: face_centre(direction::UP),
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(BURST_SEQUENCE + i),
+            })
+            .collect();
+        s.a().send_batch(&burst).await.unwrap();
         s.end("ten use_item_on in a burst (limiter)", marks).await;
     }
     // Last, with no stone left next to it: Paper's silverfish would hide in a neighbouring
