@@ -1187,6 +1187,37 @@ fn m11e_bj_go_to_potential_job_site_walks_and_releases() {
     assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(1));
 }
 
+/// The walk to a potential job site starts in idle, work and play only (or before any
+/// activity is active): not while resting, meeting, panicking or in a raid.
+#[test]
+fn a_villager_walks_to_a_potential_job_site_only_in_idle_work_and_play() {
+    use crate::entity::ai::brain::activity::Activity;
+
+    let mut h = harness();
+    let mut memories = new_memories(&[MemoryId::PotentialJobSite]);
+    set_global(&mut memories, MemoryId::PotentialJobSite, pos(0, 64, 2));
+    let mut kind = VillagerBehavior::GoToPotentialJobSite;
+    assert!(h.run(|cx| kind.check_extra(cx, &mut memories)), "none");
+    for (activity, starts) in [
+        (Activity::Idle, true),
+        (Activity::Work, true),
+        (Activity::Play, true),
+        (Activity::Rest, false),
+        (Activity::Meet, false),
+        (Activity::Panic, false),
+        (Activity::PreRaid, false),
+        (Activity::Raid, false),
+        (Activity::Hide, false),
+    ] {
+        memories.set_active_activities(Activity::Core.bit() | activity.bit());
+        assert_eq!(
+            h.run(|cx| kind.check_extra(cx, &mut memories)),
+            starts,
+            "{activity:?}"
+        );
+    }
+}
+
 /// The job site's chunk is not loaded when the villager gives up: the application is asked to
 /// free the ticket.
 #[test]

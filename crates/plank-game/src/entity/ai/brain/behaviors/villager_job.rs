@@ -967,13 +967,16 @@ fn reset_profession(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
 mod go_to_potential_job_site {
     use super::{Memories, MemoryId, PositionTracker, set_walk_and_look};
     use crate::entity::ai::AiCx;
+    use crate::entity::ai::brain::activity::Activity;
     use crate::entity::mob::kinds::villager::{PoiClaim, release_poi};
 
     /// `checkExtraStartConditions`: the active non-core activity is idle, work or play (or
-    /// none). A behavior cannot read the brain's activity: the schedule is BA's and the check
-    /// is not available here, so it answers true (the source's `orElse(true)`).
-    pub fn check_extra(_cx: &mut AiCx<'_, '_>, _memories: &mut Memories) -> bool {
-        true
+    /// none).
+    pub fn check_extra(_cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
+        Activity::ALL
+            .iter()
+            .filter(|&&activity| activity != Activity::Core && memories.is_active(activity))
+            .all(|&activity| matches!(activity, Activity::Idle | Activity::Work | Activity::Play))
     }
 
     /// `canStillUse`: the potential job site is still there.
