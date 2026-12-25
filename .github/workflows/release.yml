@@ -1,0 +1,70 @@
+# Builds the release archives of a version tag and puts them in a DRAFT release. Publishing the
+# draft stays a manual step.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      matrix:
+        # Linux on the oldest system the public runners offer, so that the program asks for
+        # as old a glibc as possible.
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build the archive (fails when the tag is not the version in Cargo.toml)
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: cargo xtask dist --tag "$TAG"
+      # Unpacks the archive and starts the program: EULA refused, accepted, `stop` on the
+      # console, and a second start. It downloads Mojang's server jar on the runner.
+      - name: Start the program from the archive
+        shell: bash
+        run: cargo xtask dist-check target/dist/plank-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plank-${{ matrix.os }}
+          path: target/dist/plank-*
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum plank-* > SHA256SUMS.txt
+      - name: Create the draft release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: >-
+          gh release create "$TAG" --draft --verify-tag --title "Plank $TAG"
+          --notes "See CHANGELOG.md."
+          plank-* SHA256SUMS.txt

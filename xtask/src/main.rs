@@ -10,6 +10,8 @@
 mod affected;
 mod arch;
 mod codegen;
+mod dist;
+mod dist_check;
 mod export;
 mod extract;
 mod extract_game;
@@ -165,6 +167,22 @@ enum Command {
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
     },
+    /// Build `plank` for this system and pack it, with the licence texts, into a release
+    /// archive with `SHA256SUMS.txt`.
+    Dist {
+        /// Where the archive goes (default `dist` in the target directory).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Fail unless this release tag is `v` and the version in `Cargo.toml`.
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Unpack a release archive and start the program in it: once without the EULA, then
+    /// twice with it, stopped from the console. Accepts the Minecraft EULA for that folder.
+    DistCheck {
+        /// The `.tar.gz` or `.zip` that `dist` wrote for this system.
+        archive: std::path::PathBuf,
+    },
     /// Enforce the hexagonal dependency rules between workspace crates.
     CheckArch,
     /// Print the working-tree diff (or the named files) gzip-compressed and base64-encoded
@@ -277,6 +295,8 @@ fn main() -> anyhow::Result<()> {
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
+        Command::Dist { out, tag } => dist::run(out.as_deref(), tag.as_deref()),
+        Command::DistCheck { archive } => dist_check::run(&archive),
         Command::CheckArch => arch::run(),
         Command::Export { paths } => export::run(&paths),
         Command::Affected { base, print } => affected::run(&base, print),
