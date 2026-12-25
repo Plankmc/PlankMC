@@ -241,10 +241,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         let parent = crate::entity::mob::breeding::interact(cx, player, hand);
         if parent == InteractionResult::Pass {
             let sitting = data(&cx.mob().species).is_some_and(|data| data.tame.sitting);
-            update(cx, |data| {
-                data.tame.sitting = !sitting;
-                data.in_sitting_pose = !sitting;
-            });
+            // Only the order changes; the sit goal changes the shown pose.
+            update(cx, |data| data.tame.sitting = !sitting);
             // The toggle uses no item up.
             return InteractionResult::Success(SwingSource::Client);
         }

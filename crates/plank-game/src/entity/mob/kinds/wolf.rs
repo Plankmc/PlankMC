@@ -444,7 +444,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             equip_armor(cx, player, hand);
             return InteractionResult::Success(SwingSource::Client);
         }
-        if wolf.tame.sitting
+        if wolf.sitting_pose
             && owned
             && !body.is_empty()
             && body.damage() > 0
@@ -502,7 +502,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         wolf.tame.set_owner(uuid);
         wolf.tame.tame = true;
         wolf.tame.sitting = true;
-        wolf.sitting_pose = true;
         set_wolf_data(cx, &wolf);
         apply_taming_side_effects(cx);
         let fact = super::super::tame::fact_of_cx(cx);
@@ -543,8 +542,8 @@ fn play_dye_sound(cx: &mut MobCtx<'_>, player: i32) {
 /// The sitting toggle of a tamed, owned wolf (`setOrderedToSit(!isOrderedToSit)` and the
 /// navigation, jumping and target resets).
 fn toggle_sitting(cx: &mut MobCtx<'_>, mut wolf: WolfData) -> InteractionResult {
+    // Only the order changes; the sit goal changes the shown pose.
     wolf.tame.sitting = !wolf.tame.sitting;
-    wolf.sitting_pose = wolf.tame.sitting;
     set_wolf_data(cx, &wolf);
     cx.mob_mut().mob.body.jumping = false;
     stop_navigation(cx);
@@ -877,7 +876,7 @@ pub fn mate_allowed(cx: &MobCtx<'_>, partner: i32) -> bool {
                 crate::entity::EntityKind::Mob(partner) => wolf_data_of(partner),
                 _ => None,
             });
-    partner_wolf.is_some_and(|partner| partner.tame.tame && !partner.tame.sitting)
+    partner_wolf.is_some_and(|partner| partner.tame.tame && !partner.sitting_pose)
 }
 
 /// Stores the wolf fields of the mob in `cx` and writes its synched values.

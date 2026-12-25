@@ -240,7 +240,7 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
         InteractionResult::Success(SwingSource::Client)
     );
     assert!(cat_data(&mut h).tame.sitting);
-    assert!(cat_data(&mut h).in_sitting_pose);
+    assert!(!cat_data(&mut h).in_sitting_pose, "a click sets no pose");
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
         InteractionResult::Success(SwingSource::Client)
