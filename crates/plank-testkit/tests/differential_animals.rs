@@ -612,6 +612,9 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
             "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
         )
         .await?;
+    // The shears are still in hand, and in creative the stew would not take the bowl's place.
+    lab.cmds(&["gamemode survival Alpha", "clear Alpha"])
+        .await?;
     lab.cmd("give Alpha minecraft:bowl 1").await?;
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
@@ -624,6 +627,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    holding(lab, "stew", Some("mushroom_stew")).await?;
     Ok(())
 }
 
