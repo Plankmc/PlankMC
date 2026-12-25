@@ -168,6 +168,15 @@ pub const GROUND: i32 = -60;
 /// is margin for slow ticks.
 pub const STEP_QUIET: Duration = Duration::from_millis(400);
 
+/// The objective [`TickScript::another_server_tick`] counts server ticks with: each player's
+/// play time, which goes up by one in the player's own tick, once in every server tick, frozen
+/// or not. It is in no display slot, so no client hears of it.
+const TICK_OBJECTIVE: &str = "plank_ticks";
+
+/// How long [`TickScript::another_server_tick`] sees no counter move before it asks whether
+/// any player still has a tick of its own.
+const TICK_STANDSTILL: Duration = Duration::from_secs(1);
+
 /// The longest a step or an action may keep sending rendered packets.
 pub const STEP_MAX: Duration = Duration::from_secs(10);
 
@@ -2352,6 +2361,13 @@ impl<'a> TickScript<'a> {
         if !answer.to_ascii_lowercase().contains("frozen") {
             bail!("tick freeze answered {answer:?}");
         }
+        // Before anyone joins, so no operator is told of it.
+        let answer = rcon.command(&format!(
+            "scoreboard objectives add {TICK_OBJECTIVE} minecraft.custom:minecraft.play_time"
+        ))?;
+        if !(answer.contains(TICK_OBJECTIVE) || answer.contains("already exists")) {
+            bail!("scoreboard objectives add {TICK_OBJECTIVE} answered {answer:?}");
+        }
         let mut joined = Vec::new();
         for &name in players {
             let login = crate::client::LoginOptions::for_version(server.addr(), server.version);
@@ -2496,9 +2512,11 @@ impl<'a> TickScript<'a> {
         &self.records
     }
 
-    /// Runs `command` through RCON between ticks and settles; nothing is recorded (set-up).
+    /// Runs `command` through RCON between ticks and settles after one more server tick;
+    /// nothing is recorded (set-up).
     pub async fn command(&mut self, command: &str) -> Result<String> {
         let answer = self.rcon_command(command).await?;
+        self.another_server_tick().await?;
         self.settle().await?;
         Ok(answer)
     }
@@ -2510,6 +2528,7 @@ impl<'a> TickScript<'a> {
         for command in commands {
             answers.push(self.rcon_command(command).await?);
         }
+        self.another_server_tick().await?;
         self.settle().await?;
         Ok(answers)
     }
@@ -2654,8 +2673,68 @@ impl<'a> TickScript<'a> {
         self.players.iter().map(|p| p.session.mark()).collect()
     }
 
-    /// Settles, then records what every player received since `marks` as an action.
+    /// `name`'s counter of [`TICK_OBJECTIVE`] (`None` before its first tick).
+    async fn counted_ticks(&mut self, name: &str) -> Result<Option<i64>> {
+        let command = format!("scoreboard players get {name} {TICK_OBJECTIVE}");
+        let answer = self.rcon_command(&command).await?;
+        Ok(parse_score(&answer))
+    }
+
+    /// Whether `name` is dead and its body has left its level: such a player has no tick of
+    /// its own until it respawns, and no level sends it anything.
+    async fn body_removed(&mut self, name: &str) -> Result<bool> {
+        let command = format!("data get entity {name} DeathTime");
+        let answer = self.rcon_command(&command).await?;
+        Ok(death_time(&answer).is_some_and(|ticks| ticks >= 20))
+    }
+
+    /// Waits until one more whole server tick has run, reading every player: RCON commands
+    /// run between ticks, so a player's tick counter that went up between two reads shows a
+    /// tick that began after the first one. Everything that tick's levels and menus sent is
+    /// then on its way, however long the server took to start it. What the last tick's
+    /// block entities changed is sent by this tick, so a record that must hold it ends only
+    /// after this wait and the quiet. Without a player there is nothing to wait for, and none
+    /// is waited for when every player's body is out of its level.
+    async fn another_server_tick(&mut self) -> Result<()> {
+        let names: Vec<String> = self.players.iter().map(|p| p.name.clone()).collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let mut before = Vec::with_capacity(names.len());
+        for name in &names {
+            before.push(self.counted_ticks(name).await?);
+        }
+        let started = Instant::now();
+        loop {
+            for (name, &before) in names.iter().zip(&before) {
+                if self.counted_ticks(name).await? > before {
+                    return Ok(());
+                }
+            }
+            if started.elapsed() >= TICK_STANDSTILL {
+                let mut removed = 0;
+                for name in &names {
+                    removed += usize::from(self.body_removed(name).await?);
+                }
+                if removed == names.len() {
+                    return Ok(());
+                }
+            }
+            if started.elapsed() >= DELIMITER_TIMEOUT {
+                bail!(
+                    "no server tick counted for {names:?} within {DELIMITER_TIMEOUT:?} \
+                     (counters stood at {before:?})"
+                );
+            }
+            self.read_all(Some(Duration::from_millis(5))).await?;
+        }
+    }
+
+    /// Settles, then records what every player received since `marks` as an action. One more
+    /// server tick runs before the settling: what a command changed between two ticks is
+    /// broadcast by the next one.
     pub async fn end(&mut self, label: &str, marks: &Marks) -> Result<&StepRecord> {
+        self.another_server_tick().await?;
         self.settle().await?;
         let (options, extras, entities) = (self.options, self.extras, self.entities);
         let labels = &mut self.labels;
@@ -2745,6 +2824,8 @@ impl<'a> TickScript<'a> {
             }
             self.read_all(Some(Duration::from_millis(20))).await?;
         }
+        // What the stepped tick's block entities changed leaves with the next tick.
+        self.another_server_tick().await?;
         self.settle().await?;
         let (options, extras, entities) = (self.options, self.extras, self.entities);
         let labels = &mut self.labels;
@@ -3744,6 +3825,18 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
     outputs.into_iter().flatten().collect()
 }
 
+/// The score in a `scoreboard players get` answer (`None` when the holder has none yet).
+fn parse_score(answer: &str) -> Option<i64> {
+    let (_, rest) = answer.rsplit_once(" has ")?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// The `DeathTime` in a `data get entity` answer.
+fn death_time(answer: &str) -> Option<i64> {
+    let (_, rest) = answer.rsplit_once(": ")?;
+    rest.trim().trim_end_matches('s').parse().ok()
+}
+
 /// The game time in a `time query gametime` answer (its last number).
 ///
 /// # Errors
@@ -3791,6 +3884,22 @@ mod tests {
 
     fn stone() -> i32 {
         1
+    }
+
+    #[test]
+    fn the_tick_counter_answers_are_read() {
+        assert_eq!(parse_score("Alpha has 12 [plank_ticks]"), Some(12));
+        assert_eq!(
+            parse_score("Can't get value of plank_ticks for Alpha; none is set"),
+            None
+        );
+        // No counter yet is below every count.
+        assert!(None < parse_score("Alpha has 0 [plank_ticks]"));
+        assert_eq!(
+            death_time("Alpha has the following entity data: 20s"),
+            Some(20)
+        );
+        assert_eq!(death_time("No entity was found"), None);
     }
 
     #[test]

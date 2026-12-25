@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use plank_nbt::Compound;
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{
@@ -654,10 +654,10 @@ fn trial_spawner_sight_uses_visual_shapes() {
     differential("trial_spawner_sight_uses_visual_shapes", &setup(), |lab| {
         Box::pin(async {
             preamble(lab).await?;
-            lab.cmd("time set 6000").await?;
+            // Night, as the preamble leaves it: the sun would wear a zombie's helmet down at random.
             lab.cmd("gamerule spawn_mobs true").await?;
             lab.cmd("gamemode survival Alpha").await?;
-            lab.steps("settle", 2).await?;
+            settle_at(lab, 18).await?;
             let from = lab.s.records().len();
             for (z, wall) in [(0, "glass"), (6, "stone")] {
                 lab.cmd(&format!(
@@ -671,9 +671,11 @@ fn trial_spawner_sight_uses_visual_shapes() {
                 lab.cmd(&format!("setblock 6 -60 {z} minecraft:{wall}"))
                     .await?;
             }
-            for i in 1..=40 {
+            // A spawn comes forty ticks after the look at the earliest.
+            for i in 1..=70 {
                 lab.steps(&format!("sight {i}"), 1).await?;
             }
+            ensure!(spawned_since(lab, from), "nothing spawned behind the glass");
             lab.window("the spawns through the walls", from, Style::QUIET, &|l| {
                 spawn_shape(l)
             });
@@ -690,10 +692,10 @@ fn trial_spawner_equipment() {
     differential("trial_spawner_equipment", &setup(), |lab| {
         Box::pin(async {
             preamble(lab).await?;
-            lab.cmd("time set 6000").await?;
+            // Night, as the preamble leaves it: the sun would wear a zombie's helmet down at random.
             lab.cmd("gamerule spawn_mobs true").await?;
             lab.cmd("gamemode survival Alpha").await?;
-            lab.steps("settle", 2).await?;
+            settle_at(lab, 18).await?;
             let from = lab.s.records().len();
             lab.cmd(
                 "setblock 6 -60 0 minecraft:trial_spawner{required_player_range:14,\
@@ -703,15 +705,38 @@ fn trial_spawner_equipment() {
                  equipment:{loot_table:\"minecraft:equipment/trial_chamber_melee\",slot_drop_chances:0.0f}}}]}}",
             )
             .await?;
-            for i in 1..=20 {
+            // A spawn comes forty ticks after the look at the earliest.
+            for i in 1..=70 {
                 lab.steps(&format!("equip {i}"), 1).await?;
             }
+            ensure!(spawned_since(lab, from), "the spawner spawned nothing");
             lab.window("the equipped spawn packets", from, Style::QUIET, &|l| {
                 spawn_shape(l)
             });
             Ok(())
         })
     });
+}
+
+/// Whether an entity spawned in a record from index `from` on.
+fn spawned_since(lab: &Lab<'_>, from: usize) -> bool {
+    (from..lab.s.records().len()).any(|index| {
+        lab.record_lines(index, Style::QUIET)
+            .iter()
+            .filter_map(|l| spawn_shape(l))
+            .any(|l| l.starts_with("add_entity "))
+    })
+}
+
+/// Settles for two to twenty-one ticks until the game time is `phase` ticks past a multiple of
+/// twenty. A trial spawner looks for players in every twentieth game tick only, and the two
+/// servers are frozen at different game times: without this the look comes at another step on
+/// each of them. The spawner at [`SPAWNER`] looks when the game time is a multiple of twenty.
+async fn settle_at(lab: &mut Lab<'_>, phase: i64) -> Result<()> {
+    let now = lab.s.game_time()?;
+    let ticks = 2 + (phase - 2 - now).rem_euclid(20);
+    lab.s.run_ticks("settle", u32::try_from(ticks)?).await?;
+    Ok(())
 }
 
 async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
@@ -721,7 +746,7 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("gamerule spawn_mobs true").await?;
     // Trial spawners ignore creative players.
     lab.cmd("gamemode survival Alpha").await?;
-    lab.steps("settle", 2).await?;
+    settle_at(lab, 5).await?;
     let from = lab.s.records().len();
     lab.cmd(
         "setblock 6 -60 0 minecraft:trial_spawner{required_player_range:14,\
@@ -730,6 +755,7 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
          ticks_between_spawn:20,spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}]}}",
     )
     .await?;
+    // The spawner looks at step 15: still waiting at the first sample, active at the second.
     let mut states = Vec::new();
     for i in 1..=80 {
         lab.steps(&format!("trial {i}"), 1).await?;
@@ -743,13 +769,7 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     // The spawn position among the candidates is drawn from the level random: step on in tens
     // until the spawner has spawned, so a first miss is not a difference.
     for _ in 0..20 {
-        let spawned = (from..lab.s.records().len()).any(|index| {
-            lab.record_lines(index, Style::QUIET)
-                .iter()
-                .filter_map(|l| spawn_shape(l))
-                .any(|l| l.starts_with("add_entity "))
-        });
-        if spawned {
+        if spawned_since(lab, from) {
             break;
         }
         lab.steps("trial extra", 10).await?;

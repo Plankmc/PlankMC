@@ -1083,9 +1083,14 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         .place_against(BlockPos::new(2, -61, 0), direction::UP)
         .await
         .unwrap();
+    // The answer itself, then the quiet: under load it can take longer than the quiet.
+    session
+        .pump_until(MAX, &mut |t| block_update_at(t, mark, target).is_some())
+        .await
+        .unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let placed = block_update_at(session.trace(), mark, target)
-        .expect("the server acknowledged the placed block");
+        .unwrap_or_else(|| panic!("{who} sent no update of the placed block"));
     assert_ne!(placed, 0, "placing left a block");
     assert_eq!(
         plank_data::blocks::block_of_state(u16::try_from(placed).unwrap()).map(|b| b.name),
@@ -1094,9 +1099,14 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     );
     let mark = session.mark();
     session.start_dig(target, direction::NORTH).await.unwrap();
+    // The answer itself, then the quiet: under load it can take longer than the quiet.
+    session
+        .pump_until(MAX, &mut |t| block_update_at(t, mark, target).is_some())
+        .await
+        .unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let broken = block_update_at(session.trace(), mark, target)
-        .expect("the server acknowledged the broken block");
+        .unwrap_or_else(|| panic!("{who} sent no update of the broken block"));
     assert_eq!(broken, 0, "breaking leaves air");
 
     // Inventory: a shift click in window 0 moves the dirt from the hotbar to the first
