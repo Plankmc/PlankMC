@@ -1076,6 +1076,7 @@ impl<'a> CombatScript<'a> {
     }
 
     /// Sends the packets of one step (not a wait or a command).
+    #[allow(clippy::too_many_lines, reason = "one arm per step")]
     async fn send_step(&mut self, step: &Act) -> Result<()> {
         match step {
             Act::Attack { who, target } => {
