@@ -105,6 +105,11 @@ fn main() -> Result<ExitCode> {
         }
     });
     config.set_world_location(container, args.world);
+    // Before anything is created in or beside a world folder.
+    if let Err(e) = config.follow_world_container() {
+        error!("Failed to start the server: {e:#}");
+        return Err(e);
+    }
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
     }

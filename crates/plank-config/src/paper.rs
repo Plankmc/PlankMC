@@ -4,6 +4,7 @@
 //! The files are only read. A file that cannot be read or understood stops the start, so a
 //! server never comes up open because its settings were skipped.
 
+use std::io::Read as _;
 use std::path::Path;
 
 use plank_data::game_version::GameVersion;
@@ -119,6 +120,101 @@ fn fail(dir: &Path, file: &str, problem: impl Into<String>) -> ConfigError {
         path: dir.join(file).display().to_string(),
         problem: problem.into(),
     }
+}
+
+/// Bukkit's configuration: `settings.world-container`.
+const BUKKIT_FILE: &str = "bukkit.yml";
+
+/// The folder `level-name` is relative to, as the files of a Paper server state it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorldContainer {
+    /// No file names one, or it names the server folder (`.` or nothing).
+    Unset,
+    /// The folder, as written.
+    Named {
+        /// The value: a path, relative ones against the server folder.
+        value: String,
+        /// The file.
+        file: &'static str,
+        /// The key.
+        key: &'static str,
+    },
+    /// The system refused the file, so what it names is not known.
+    Unknown {
+        /// The file.
+        file: &'static str,
+        /// The system's reason.
+        problem: String,
+    },
+}
+
+/// The world container of the Paper files in `dir` for the release `version`:
+/// `settings.world-container` of `bukkit.yml`, and from 26.4, once `paper-global.yml` holds
+/// the settings of `bukkit.yml`, its `misc.world-container`.
+///
+/// Fails when the file that holds the key states it but cannot be understood: a server that
+/// guessed would open, or create, another world.
+pub fn world_container(dir: &Path, version: GameVersion) -> Result<WorldContainer, ConfigError> {
+    let refused = |file: &str, problem: String| ConfigError::WorldContainer {
+        path: dir.join(file).display().to_string(),
+        problem,
+    };
+    let merged = if version == GameVersion::V26_4 {
+        yaml::read(&dir.join(GLOBAL_FILE))
+            .ok()
+            .flatten()
+            .filter(holds_spigot)
+    } else {
+        None
+    };
+    let (file, key, found) = if let Some(global) = &merged {
+        let key = "misc.world-container";
+        let found = value(global, &["misc", "world-container"])
+            .map_err(|problem| refused(GLOBAL_FILE, problem))?;
+        (GLOBAL_FILE, key, found.cloned())
+    } else {
+        let key = "settings.world-container";
+        let root = match yaml::read(&dir.join(BUKKIT_FILE)) {
+            Ok(Some(root)) => root,
+            Ok(None) => return Ok(WorldContainer::Unset),
+            Err(yaml::FileError::Io(kind)) => {
+                return Ok(WorldContainer::Unknown {
+                    file: BUKKIT_FILE,
+                    problem: kind.to_string(),
+                });
+            }
+            Err(error) if mentions_world_container(&dir.join(BUKKIT_FILE)) => {
+                return Err(refused(BUKKIT_FILE, error.to_string()));
+            }
+            // A broken file without the key: the report of ignored settings names it.
+            Err(_) => return Ok(WorldContainer::Unset),
+        };
+        let found = match bukkit_value(&root, &["settings", "world-container"]) {
+            Some(Node::Map(_) | Node::Seq(_)) => {
+                return Err(refused(BUKKIT_FILE, format!("`{key}` needs a folder name")));
+            }
+            found => found.cloned(),
+        };
+        (BUKKIT_FILE, key, found)
+    };
+    Ok(match found {
+        Some(Node::Scalar { text, .. }) if !text.is_empty() && text != "." => {
+            WorldContainer::Named {
+                value: text,
+                file,
+                key,
+            }
+        }
+        _ => WorldContainer::Unset,
+    })
+}
+
+/// Whether the text of a file the YAML reader refused names the key.
+fn mentions_world_container(path: &Path) -> bool {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(1 << 20).read_to_end(&mut bytes))
+        .is_ok_and(|_| String::from_utf8_lossy(&bytes).contains("world-container"))
 }
 
 /// A file as a mapping, `None` when it does not exist.

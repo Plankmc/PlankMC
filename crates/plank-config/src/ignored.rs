@@ -468,6 +468,10 @@ impl Walk<'_> {
                     .map(|value| value.max(0.0))
                     .is_some_and(|value| value != THROTTLE_MS && value != ours);
         }
+        // From 26.4 the server follows this folder itself (`world_container`).
+        if key == "misc.world-container" && self.config.world.game_version == GameVersion::V26_4 {
+            return false;
+        }
         if same(node, default) || spells_default(key, node) {
             return false;
         }

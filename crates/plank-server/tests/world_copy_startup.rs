@@ -609,3 +609,95 @@ fn a_world_newer_than_26_4_1_is_refused() {
     assert_eq!(snapshot(&dir.path().join("world")), before);
     assert!(!dir.path().join("world_v2").exists());
 }
+
+/// `settings.world-container` of `bukkit.yml`: the world, its settings scan and the copy of
+/// a world with data packs are in that folder.
+#[test]
+fn the_world_container_of_bukkit_yml_is_followed() {
+    let dir = server_dir();
+    fs::write(
+        dir.path().join("bukkit.yml"),
+        "settings:\n  world-container: worlds\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("worlds")).unwrap();
+
+    let first = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&first);
+    assert!(first.status.success(), "{text}");
+    assert!(
+        text.contains("settings.world-container in bukkit.yml"),
+        "{text}"
+    );
+    assert!(
+        dir.path().join("worlds/world/level.dat").is_file(),
+        "{text}"
+    );
+    assert!(!dir.path().join("world").exists(), "{text}");
+
+    fs::write(
+        dir.path().join("worlds/world/paper-world.yml"),
+        "chunks:\n  auto-save-interval: 100\n",
+    )
+    .unwrap();
+    add_pack(&dir.path().join("worlds"));
+    let second = run(dir.path(), &["--world-copy=yes", "--port", "0"], true);
+    let text = text_of(&second);
+    assert!(second.status.success(), "{text}");
+    assert!(
+        text.contains("paper-world.yml") && text.contains("chunks.auto-save-interval"),
+        "{text}"
+    );
+    assert!(
+        dir.path().join("worlds/world_v2/level.dat").is_file(),
+        "{text}"
+    );
+    assert!(!dir.path().join("world_v2").exists(), "{text}");
+    let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
+    assert!(props.contains("level-name=world_v2"), "{props}");
+
+    let third = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&third);
+    assert!(third.status.success(), "{text}");
+    assert!(
+        text.contains("Preparing level \"world_v2\"") && !dir.path().join("world_v2").exists(),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_missing_world_container_stops_the_binary_before_anything_is_made() {
+    let dir = server_dir();
+    fs::remove_file(dir.path().join("eula.txt")).unwrap();
+    fs::write(
+        dir.path().join("bukkit.yml"),
+        "settings:\n  world-container: worlds\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("Failed to start the server: stopping the server: settings.world-container"),
+        "{text}"
+    );
+    assert!(!dir.path().join("worlds").exists(), "{text}");
+    assert!(!dir.path().join("world").exists(), "{text}");
+    assert!(!dir.path().join("eula.txt").exists(), "{text}");
+}
+
+/// A server without the key is silent about containers.
+#[test]
+fn a_default_start_says_nothing_of_a_world_container() {
+    let dir = server_dir();
+    fs::write(
+        dir.path().join("bukkit.yml"),
+        "settings:\n  allow-end: true\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("container"), "{text}");
+    assert!(dir.path().join("world/level.dat").is_file(), "{text}");
+}

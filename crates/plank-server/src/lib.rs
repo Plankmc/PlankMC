@@ -60,7 +60,8 @@ use plank_auth::{
     UserCacheFile, VelocitySettings,
 };
 use plank_config::{
-    EffectiveSettings, PlankConfig, PropertiesWriter, ServerProperties, ignored_settings,
+    EffectiveSettings, PlankConfig, PropertiesWriter, ServerProperties, WorldContainer,
+    ignored_settings, world_container,
 };
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{
@@ -72,7 +73,7 @@ use plank_ports::{
     ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore, SpawnPoint,
     StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
-use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, log_text};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
@@ -353,13 +354,100 @@ impl LaunchConfig {
             .world_container
             .clone()
             .unwrap_or_else(|| self.server_dir.clone());
-        self.world.dir = base.join(&self.world.level_name);
+        self.set_world_dir(base.join(&self.world.level_name));
+    }
+
+    /// The world folder, and the status icon that may come from it.
+    fn set_world_dir(&mut self, dir: PathBuf) {
+        self.world.dir = dir;
         self.settings.favicon = load_status_icon(&self.server_dir, &self.world.dir).map(|png| {
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(png)
             )
         });
+    }
+
+    /// Follows the world container the Paper files name (`settings.world-container` of
+    /// `bukkit.yml`; from 26.4 `misc.world-container` of `paper-global.yml`), as Paper does
+    /// when the command line names none: `level-name` is then relative to it, while
+    /// `usercache.json` and the other server files stay in the server folder.
+    ///
+    /// Call it after [`LaunchConfig::set_world_location`]; [`launch`] calls it too. A world
+    /// folder that was already placed elsewhere is left alone.
+    ///
+    /// Fails, without creating anything, when the named folder is not there, or when it holds
+    /// no world of the level name while the server folder does: a new world would look like
+    /// a lost one.
+    pub fn follow_world_container(&mut self) -> Result<()> {
+        let in_server_dir = self.server_dir.join(&self.world.level_name);
+        if self.world_container.is_some() || self.world.dir != in_server_dir {
+            return Ok(());
+        }
+        // A folder that cannot be looked into counts as holding a world: opening it says why.
+        let holds_world = |dir: &Path| {
+            ["level.dat", "level.dat_old"]
+                .iter()
+                .any(|file| !matches!(dir.join(file).try_exists(), Ok(false)))
+        };
+        let (value, file, key) =
+            match world_container(&self.server_dir, self.plank.world.game_version)? {
+                WorldContainer::Unset => return Ok(()),
+                WorldContainer::Unknown { file, problem } => {
+                    anyhow::ensure!(
+                        holds_world(&in_server_dir),
+                        "stopping the server: {} cannot be read ({problem}), and there is no \
+                         world \"{}\" in {}. The file may name the folder of the worlds: give \
+                         the server read access to it. Nothing was created",
+                        self.server_dir.join(file).display(),
+                        log_text(&self.world.level_name),
+                        self.server_dir.display()
+                    );
+                    return Ok(());
+                }
+                WorldContainer::Named { value, file, key } => (value, file, key),
+            };
+        let container = self.server_dir.join(&value);
+        let named = format!(
+            "{key} in {file} names \"{}\" ({})",
+            log_text(&value),
+            log_text(&container.display().to_string())
+        );
+        match std::fs::metadata(&container) {
+            Ok(found) => anyhow::ensure!(
+                found.is_dir(),
+                "stopping the server: {named}, which is not a folder. Correct the value or \
+                 remove the key, or give the folder with --world-dir. Nothing was created"
+            ),
+            Err(error) => anyhow::bail!(
+                "stopping the server: {named}, which cannot be opened ({error}). Create the \
+                 folder, correct the value or remove the key, or give the folder with \
+                 --world-dir. Nothing was created"
+            ),
+        }
+        // The server folder itself under another spelling.
+        if std::fs::canonicalize(&container)
+            .is_ok_and(|real| std::fs::canonicalize(&self.server_dir).is_ok_and(|dir| dir == real))
+        {
+            return Ok(());
+        }
+        let dir = container.join(&self.world.level_name);
+        anyhow::ensure!(
+            holds_world(&dir) || !holds_world(&in_server_dir),
+            "stopping the server: {named}, which holds no world \"{}\", but {} holds one. Move \
+             that world (with its _nether and _the_end folders, if any) to {}, or remove the \
+             key. No new world was created",
+            log_text(&self.world.level_name),
+            log_text(&in_server_dir.display().to_string()),
+            log_text(&container.display().to_string())
+        );
+        info!(
+            "The world \"{}\" is in {}: {key} in {file}",
+            log_text(&self.world.level_name),
+            log_text(&container.display().to_string())
+        );
+        self.set_world_dir(dir);
+        Ok(())
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png`, `plank.toml`
@@ -1064,7 +1152,8 @@ pub fn launch_cancellable(
     if !eula::check(server_dir(&config)) {
         return Err(anyhow::Error::new(eula::EulaNotAccepted));
     }
-    let config = apply_plank_settings(config);
+    let mut config = apply_plank_settings(config);
+    config.follow_world_container()?;
     let version = config.settings.game_version;
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
@@ -3982,6 +4071,157 @@ permissions-level = 1
             Path::new("srv"),
             "eula.txt and usercache.json stay in the server directory"
         );
+    }
+
+    /// A server folder with `level-name=world` and the given files.
+    fn server_folder(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    fn bukkit(value: &str) -> String {
+        format!("settings:\n  world-container: {value}\n")
+    }
+
+    /// What follows the container: the configuration after it, or the refusal.
+    fn followed(dir: &Path, version: Option<plank_data::GameVersion>) -> Result<LaunchConfig> {
+        let mut config = LaunchConfig::load_for(dir, version)?;
+        config.follow_world_container()?;
+        // `launch` calls it again.
+        let once = config.world.clone();
+        config.follow_world_container()?;
+        assert_eq!(config.world, once);
+        Ok(config)
+    }
+
+    fn holds_world(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("level.dat"), b"").unwrap();
+    }
+
+    #[test]
+    fn no_container_leaves_the_world_where_it_was() {
+        let same = [".", "''", "~", "./", "'.'"].map(bukkit);
+        let mut files = vec![None, Some("settings:\n  allow-end: true\n".to_owned())];
+        files.extend(same.map(Some));
+        for text in files {
+            let dir = server_folder(&[]);
+            if let Some(text) = &text {
+                std::fs::write(dir.path().join("bukkit.yml"), text).unwrap();
+            }
+            holds_world(&dir.path().join("world"));
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(
+                config.world.dir.as_os_str(),
+                dir.path().join("world").as_os_str(),
+                "{text:?}"
+            );
+            assert_eq!(config.world_container, None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_container_of_bukkit_yml_holds_the_world() {
+        let absolute = tempfile::tempdir().unwrap();
+        for value in ["worlds", &absolute.path().display().to_string()] {
+            let dir = server_folder(&[("bukkit.yml", &bukkit(value))]);
+            std::fs::create_dir_all(dir.path().join(value)).unwrap();
+            // Neither folder holds a world: a new one is made in the container.
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(config.world.dir, dir.path().join(value).join("world"));
+            // As on Paper, the user cache stays in the server folder.
+            assert_eq!(user_cache_dir(&config), dir.path());
+        }
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_container_of_the_files() {
+        let dir = server_folder(&[("bukkit.yml", &bukkit("nowhere"))]);
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        config.set_world_location(Some(dir.path().join("maps")), None);
+        config.follow_world_container().unwrap();
+        assert_eq!(config.world.dir, dir.path().join("maps").join("world"));
+    }
+
+    #[test]
+    fn a_container_that_is_no_folder_stops_the_start_and_creates_nothing() {
+        for (value, expected) in [("nowhere", "cannot be opened"), ("a-file", "not a folder")] {
+            let dir = server_folder(&[("bukkit.yml", &bukkit(value)), ("a-file", "")]);
+            let error = followed(dir.path(), None).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(
+                error.contains("settings.world-container in bukkit.yml"),
+                "{error}"
+            );
+            assert!(!dir.path().join("nowhere").exists());
+            assert!(!dir.path().join("world").exists());
+        }
+    }
+
+    #[test]
+    fn an_empty_container_beside_a_world_stops_the_start() {
+        let dir = server_folder(&[("bukkit.yml", &bukkit("worlds"))]);
+        std::fs::create_dir(dir.path().join("worlds")).unwrap();
+        holds_world(&dir.path().join("world"));
+        let error = followed(dir.path(), None).unwrap_err().to_string();
+        assert!(
+            error.contains(&dir.path().join("worlds").display().to_string())
+                && error.contains(&dir.path().join("world").display().to_string()),
+            "{error}"
+        );
+        assert!(!dir.path().join("worlds/world").exists());
+        // With a world in both, the container's is opened, as on Paper.
+        holds_world(&dir.path().join("worlds/world"));
+        let config = followed(dir.path(), None).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("worlds/world"));
+    }
+
+    #[test]
+    fn a_broken_bukkit_yml_stops_the_start_only_when_it_names_a_container() {
+        let broken = server_folder(&[("bukkit.yml", "settings:\n\tworld-container: worlds\n")]);
+        let error = followed(broken.path(), None).unwrap_err().to_string();
+        assert!(error.contains("where the worlds are"), "{error}");
+        let other = server_folder(&[("bukkit.yml", "settings:\n\tallow-end: true\n")]);
+        let config = followed(other.path(), None).unwrap();
+        assert_eq!(config.world.dir, other.path().join("world"));
+    }
+
+    /// A link to nothing is a file the system refuses, for any user.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_bukkit_yml_stops_a_start_that_would_create_a_world() {
+        let dir = server_folder(&[]);
+        std::os::unix::fs::symlink("gone", dir.path().join("bukkit.yml")).unwrap();
+        let error = followed(dir.path(), None).unwrap_err().to_string();
+        assert!(error.contains("bukkit.yml cannot be read"), "{error}");
+        holds_world(&dir.path().join("world"));
+        let config = followed(dir.path(), None).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("world"));
+    }
+
+    #[test]
+    fn from_26_4_the_merged_paper_global_names_the_container() {
+        let global = "_version: 32\nmisc:\n  world-container: merged\n";
+        let dir = server_folder(&[
+            ("bukkit.yml", &bukkit("worlds")),
+            ("config/paper-global.yml", global),
+        ]);
+        std::fs::create_dir(dir.path().join("merged")).unwrap();
+        std::fs::create_dir(dir.path().join("worlds")).unwrap();
+        let new = followed(dir.path(), Some(plank_data::GameVersion::V26_4)).unwrap();
+        assert_eq!(new.world.dir, dir.path().join("merged").join("world"));
+        let old = followed(dir.path(), Some(plank_data::GameVersion::V26_3)).unwrap();
+        assert_eq!(old.world.dir, dir.path().join("worlds").join("world"));
+
+        // Not merged yet: bukkit.yml still holds it.
+        std::fs::write(dir.path().join("config/paper-global.yml"), "_version: 31\n").unwrap();
+        let unmerged = followed(dir.path(), Some(plank_data::GameVersion::V26_4)).unwrap();
+        assert_eq!(unmerged.world.dir, dir.path().join("worlds").join("world"));
     }
 
     /// Paper's launcher world options select the world folder; an explicit world container

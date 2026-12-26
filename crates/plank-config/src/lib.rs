@@ -40,6 +40,7 @@ use plank_types::{Difficulty, GameMode};
 use tracing::{info, warn};
 
 pub use ignored::{EffectiveSettings, IgnoredReport, IgnoredSetting, ignored_settings};
+pub use paper::{WorldContainer, world_container};
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
     DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,
@@ -91,6 +92,17 @@ pub enum ConfigError {
          the file or move it away"
     )]
     PaperFile {
+        /// The file.
+        path: String,
+        /// What is wrong with it.
+        problem: String,
+    },
+    /// A file that names the folder of the worlds cannot be understood.
+    #[error(
+        "{path}: {problem}. Plank does not start without knowing where the worlds are: \
+         correct the file or move it away"
+    )]
+    WorldContainer {
         /// The file.
         path: String,
         /// What is wrong with it.
