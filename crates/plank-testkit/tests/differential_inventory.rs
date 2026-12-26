@@ -659,6 +659,9 @@ async fn mount_screens(s: &mut Script<'_>) -> Result<()> {
             .close(window));
         s.quietly(&format!("kill @e[type=minecraft:{kind}]"))
             .await?;
+        // Its 20 ticks of dying end before the next step.
+        s.wait_server_ticks(25).await?;
+        s.settle().await?;
     }
     Ok(())
 }
