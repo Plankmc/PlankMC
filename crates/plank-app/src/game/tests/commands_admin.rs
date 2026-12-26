@@ -844,7 +844,10 @@ impl IoCompletionSink for NoSink {
 #[test]
 fn a_list_that_could_not_be_read_is_not_changed_by_commands() {
     let (mut state, _storage, _rx) = state(2);
-    let store = Arc::new(MemoryAdminLists::new(AdminLists::default(), Arc::new(NoSink)));
+    let store = Arc::new(MemoryAdminLists::new(
+        AdminLists::default(),
+        Arc::new(NoSink),
+    ));
     store.make_unreadable(AdminListKind::Ops);
     store.make_unreadable(AdminListKind::Whitelist);
     state.admin = AdminState::new(
@@ -878,10 +881,7 @@ fn a_list_that_could_not_be_read_is_not_changed_by_commands() {
          (see the log)"
     );
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        text.contains("ERROR Failed to load white-list: "),
-        "{text}"
-    );
+    assert!(text.contains("ERROR Failed to load white-list: "), "{text}");
     assert!(store.saves().is_empty());
 }
 
