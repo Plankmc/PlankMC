@@ -1148,13 +1148,10 @@ mod tests {
             // Not to be read: the load stops the start.
             ("[world\n", true),
         ] {
-            std::fs::write(dir.path().join("plank.toml"), text).unwrap();
-            assert_eq!(
-                PlankConfig::chooses_game_version(dir.path()),
-                chosen,
-                "{text:?}"
-            );
+            std::fs::write(dir.join("plank.toml"), text).unwrap();
+            assert_eq!(PlankConfig::chooses_game_version(&dir), chosen, "{text:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.
