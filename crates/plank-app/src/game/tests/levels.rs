@@ -540,3 +540,63 @@ fn every_level_draws_from_one_sequence_store() {
         );
     }
 }
+
+/// Runs `line` at the console.
+fn at_console(state: &mut ServerState, line: &str) {
+    state.handle(
+        Inbound::Console {
+            line: line.to_owned(),
+        },
+        Instant::now(),
+    );
+}
+
+fn ticks_entities(state: &ServerState, level: LevelId, pos: ChunkPos) -> bool {
+    state
+        .level_world(level)
+        .is_some_and(|world| world.chunks.is_entity_ticking(pos))
+}
+
+/// `/forceload` in a level nobody is in loads and ticks the chunk, and once the last forced
+/// chunk is removed the level holds nothing again.
+#[test]
+fn a_forced_chunk_loads_in_a_level_without_a_player() {
+    let pos = ChunkPos::new(20, 20);
+    for (level, name) in [
+        (LevelId::NETHER, "minecraft:the_nether"),
+        (LevelId::END, "minecraft:the_end"),
+    ] {
+        let (mut state, storage, rx) =
+            state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+        run(&mut state, &storage, &rx, 3);
+        at_console(
+            &mut state,
+            &format!("execute in {name} run forceload add 320 320"),
+        );
+        run(&mut state, &storage, &rx, 20);
+        assert!(ticks_entities(&state, level, pos), "{name} ticks it");
+        at_console(
+            &mut state,
+            &format!("execute in {name} run forceload remove 320 320"),
+        );
+        run(&mut state, &storage, &rx, 400);
+        let world = state.level_world(level).unwrap();
+        assert!(world.is_idle(false), "{name} is idle again");
+    }
+}
+
+/// Stored forced chunks load at the start with nobody there, in every level.
+#[test]
+fn stored_forced_chunks_load_at_the_start() {
+    let pos = ChunkPos::new(20, 20);
+    let mut world = three_levels();
+    world.forced_chunks = vec![pos];
+    for level in &mut world.levels {
+        level.forced_chunks = vec![pos];
+    }
+    let (mut state, storage, rx) = state_with_levels(world, &[LevelId::NETHER, LevelId::END]);
+    run(&mut state, &storage, &rx, 20);
+    for level in [LevelId::OVERWORLD, LevelId::NETHER, LevelId::END] {
+        assert!(ticks_entities(&state, level, pos), "{level:?}");
+    }
+}
