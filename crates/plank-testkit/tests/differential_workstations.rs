@@ -575,8 +575,29 @@ async fn stonecutter_script(server: &TickServer) -> Result<Report> {
     button(&mut s, "select recipe 0", w, 0).await?;
     s.click_step_handled("take one", ALPHA, &click(w, 1, ClickType::Pickup))
         .await?;
-    s.click_step_handled("drop it back", ALPHA, &click(w, 38, ClickType::Pickup))
+    // Menu slot 2 is the first main-inventory slot (the menu's slots are 0-37: input, result,
+    // main inventory, then the hotbar at 29-37), and it is empty. The click used to name slot
+    // 38, which does not exist, so both servers ignored it.
+    s.click_step_handled("drop it back", ALPHA, &click(w, 2, ClickType::Pickup))
         .await?;
+    ensure!(
+        last_lines(&s).iter().any(|line| {
+            (line.starts_with("slot w") && line.contains(" #2 ") && !line.ends_with(" -"))
+                || (line.starts_with("content w")
+                    && (line.contains("[2=") || line.contains(", 2=")))
+        }),
+        "{:?}: drop it back: menu slot 2 got nothing: {:?}",
+        s.kind(),
+        last_lines(&s)
+    );
+    // Main-inventory slot 9 is menu slot 2: the taken result must be in Alpha's inventory there.
+    let id = s.query("data get entity Alpha Inventory[{Slot:9b}].id")?;
+    ensure!(
+        id.contains("has the following"),
+        "{:?}: drop it back: nothing landed in the first main-inventory slot: {id}",
+        s.kind()
+    );
+    fact(&mut s, "drop it back: first main slot", &id);
     s.click_step_handled("shift-take", ALPHA, &click(w, 1, ClickType::QuickMove))
         .await?;
     s.steps("done", 2).await?;
