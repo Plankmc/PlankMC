@@ -60,7 +60,7 @@ fn light_changes(first: &Path, second: &Path, square: &WorldSpec, interior: u32)
             Some(square),
             disk::PAPER_LABEL,
         )
-        .unwrap();
+        .expect("reading a saved world");
         world.retain_square(&WorldSpec {
             radius: interior,
             ..square.clone()
