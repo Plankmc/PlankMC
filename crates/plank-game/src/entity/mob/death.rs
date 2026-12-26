@@ -26,9 +26,8 @@
 //! [`tick_death`] (`tickDeath`, from the base tick while dying) counts `deathTime` up; at 20 the
 //! mob broadcasts entity event 60 and is removed as killed ([`super::remove_mob`]).
 //!
-//! Left to other owners: the kill score and a player killer's `killedEntity` (M11e), Paper's
-//! "silent death" of a kill that was not a full-damage hit (the pipeline's outbox does not
-//! reach here; the sound always plays).
+//! Left to other owners: Paper's "silent death" of a kill that was not a full-damage hit
+//! (the pipeline's outbox does not reach here; the sound always plays).
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};

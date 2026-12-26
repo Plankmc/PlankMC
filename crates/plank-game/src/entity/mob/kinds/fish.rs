@@ -43,8 +43,7 @@
 //! [`load_from_bucket`] and `FromBucket` set. A fish from a bucket never despawns and is
 //! persistent; a named fish never despawns far away.
 //!
-//! Known differences: Paper's `PlayerBucketEntityEvent` cannot replace the bucket item; the
-//! `filled_bucket` advancement trigger is not modelled.
+//! Known difference: Paper's `PlayerBucketEntityEvent` cannot replace the bucket item.
 
 use plank_data::shapes::Aabb;
 use std::sync::Arc;
