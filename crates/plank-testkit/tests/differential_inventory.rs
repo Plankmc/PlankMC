@@ -1197,9 +1197,10 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
 
     // ---- 3x3 and hopper ------------------------------------------------------------------
     // Menu slot 9 of the dispenser (container slots 0-8, then the main inventory, then the
-    // hotbar) is the first main-inventory slot. Put a known stack there before opening, or
-    // "quick move 9 back" shift-clicks an empty slot and proves nothing.
-    s.quietly("item replace entity Alpha inventory.9 with minecraft:snowball 7")
+    // hotbar) is the first main-inventory slot: slot source `inventory.0` (inventory index
+    // 9). Put a known stack there before opening, or "quick move 9 back" shift-clicks an
+    // empty slot and proves nothing.
+    s.quietly("item replace entity Alpha inventory.0 with minecraft:snowball 7")
         .await?;
     open(s, "open dispenser", "Alpha", DISPENSER).await?;
     click(
@@ -1236,8 +1237,9 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     open(s, "open dropper", "Alpha", DROPPER).await?;
     close(s, "close dropper", "Alpha").await?;
     // Menu slot 5 of the hopper (container slots 0-4, then the main inventory) is the same
-    // first main-inventory slot: give it a known stack before opening, for the same reason.
-    s.quietly("item replace entity Alpha inventory.9 with minecraft:gravel 4")
+    // first main-inventory slot (`inventory.0`): give it a known stack before opening, for
+    // the same reason.
+    s.quietly("item replace entity Alpha inventory.0 with minecraft:gravel 4")
         .await?;
     open(s, "open hopper", "Alpha", HOPPER).await?;
     click(s, "hopper: take 2", "Alpha", 2, 0, ClickType::Pickup).await?;
