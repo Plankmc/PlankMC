@@ -952,3 +952,203 @@ fn the_missing_world_option_leaves_other_stops_alone() {
     assert!(!output.status.success(), "{}", text_of(&output));
     assert!(!dir.path().join("worlds").exists(), "lists come first");
 }
+
+/// The words of the one line that says the world chose the version.
+const FROM_THE_WORLD: &str = "so the server starts as Minecraft 26.4.1";
+
+/// Writes `plank.toml` with a `[world]` table of `lines`.
+fn world_table(dir: &Path, lines: &str) {
+    write_server_files(dir);
+    let path = dir.join("plank.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{text}[world]\n{lines}\n")).unwrap();
+}
+
+/// Makes a world with a 26.4.1 start of the server itself.
+fn make_26_4_world(dir: &Path, args: &[&str]) {
+    let mut all = vec!["--game-version", "26.4", "--port", "0"];
+    all.extend_from_slice(args);
+    let output = run(dir, &all, true);
+    assert!(output.status.success(), "{}", text_of(&output));
+}
+
+/// A start without a version that the world moves to 26.4.1.
+fn starts_as_26_4(dir: &Path, args: &[&str]) -> String {
+    let mut all = args.to_vec();
+    all.extend_from_slice(&["--port", "0"]);
+    let output = run(dir, &all, true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(text.matches(FROM_THE_WORLD).count(), 1, "{text}");
+    assert!(text.contains("for Minecraft 26.4.1"), "{text}");
+    assert!(!text.contains("Created a new world"), "{text}");
+    text
+}
+
+/// A start without a version that stays at 26.3 and says nothing of the choice.
+fn starts_as_26_3(dir: &Path) {
+    let output = run(dir, &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("starts as Minecraft"), "{text}");
+    assert!(!text.contains("--game-version"), "{text}");
+    assert!(text.contains("for Minecraft 26.3"), "{text}");
+    assert_eq!(stored_data_version(&dir.join("world")), Some(5023));
+}
+
+#[test]
+fn a_26_4_1_world_without_a_choice_starts_as_26_4_1() {
+    let dir = server_dir();
+    world_table(dir.path(), "# game-version = \"26.3\"");
+    make_26_4_world(dir.path(), &[]);
+
+    let text = starts_as_26_4(dir.path(), &[]);
+    assert!(text.contains("was saved by Minecraft 26.4.1"), "{text}");
+    assert_eq!(stored_data_version(&dir.path().join("world")), Some(5141));
+}
+
+#[test]
+fn a_chosen_26_3_is_kept_and_the_refusal_names_the_way_out() {
+    let dir = server_dir();
+    make_26_4_world(dir.path(), &[]);
+    let before = snapshot(&dir.path().join("world"));
+    let refused = |args: &[&str]| {
+        let output = run(dir.path(), args, true);
+        let text = text_of(&output);
+        assert!(!output.status.success(), "{text}");
+        assert!(!text.contains("starts as Minecraft"), "{text}");
+        assert!(text.contains("never downgrades"), "{text}");
+        assert!(text.contains("--game-version 26.4.1"), "{text}");
+        assert!(text.contains("game-version = \"26.4.1\""), "{text}");
+        assert_eq!(snapshot(&dir.path().join("world")), before);
+    };
+    refused(&["--game-version", "26.3", "--port", "0"]);
+    world_table(dir.path(), "game-version = \"26.3\"");
+    refused(&["--port", "0"]);
+}
+
+#[test]
+fn an_empty_folder_and_a_26_3_world_start_as_26_3_in_silence() {
+    let dir = server_dir();
+    starts_as_26_3(dir.path());
+    starts_as_26_3(dir.path());
+}
+
+#[test]
+fn a_world_only_where_one_paper_file_names_it_decides_the_version() {
+    // Named by paper-global.yml, which only 26.4 follows.
+    let dir = server_dir();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::write(
+        dir.path().join("config/paper-global.yml"),
+        "_version: 32\nmisc:\n  world-container: merged\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("merged")).unwrap();
+    make_26_4_world(dir.path(), &[]);
+    assert!(dir.path().join("merged/world/level.dat").is_file());
+    starts_as_26_4(dir.path(), &[]);
+    assert!(!dir.path().join("world").exists());
+
+    // Named by bukkit.yml.
+    let dir = server_dir();
+    name_container(dir.path(), "worlds");
+    fs::create_dir(dir.path().join("worlds")).unwrap();
+    make_26_4_world(dir.path(), &[]);
+    assert!(dir.path().join("worlds/world/level.dat").is_file());
+    starts_as_26_4(dir.path(), &[]);
+    assert!(!dir.path().join("world").exists());
+}
+
+#[test]
+fn worlds_of_both_releases_in_two_folders_stop_the_start() {
+    let dir = server_dir();
+    create_world(dir.path());
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::write(
+        dir.path().join("config/paper-global.yml"),
+        "_version: 32\nmisc:\n  world-container: merged\n",
+    )
+    .unwrap();
+    let merged = dir.path().join("merged");
+    create_world(&merged);
+    set_data_version(&merged.join("world"), 5141);
+    let old = snapshot(&dir.path().join("world"));
+    let new = snapshot(&merged.join("world"));
+
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    for part in [
+        "there is a world of Minecraft 26.3 at",
+        "and one of Minecraft 26.4.1 at",
+        "--game-version 26.3",
+        "--game-version 26.4.1",
+        "plank.toml",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(
+        text.contains(&merged.join("world").display().to_string()),
+        "{text}"
+    );
+    assert_eq!(snapshot(&dir.path().join("world")), old);
+    assert_eq!(snapshot(&merged.join("world")), new);
+
+    let output = run(dir.path(), &["--game-version", "26.3", "--port", "0"], true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert_eq!(snapshot(&merged.join("world")), new);
+}
+
+#[test]
+fn the_world_of_the_command_line_decides_the_version() {
+    let dir = server_dir();
+    let args = ["--world-dir", "maps", "--world", "survival"];
+    make_26_4_world(dir.path(), &args);
+    starts_as_26_4(dir.path(), &args);
+    assert!(!dir.path().join("world").exists());
+}
+
+#[test]
+fn an_older_newer_or_broken_world_is_refused_as_before() {
+    for version in [Some(4903), Some(5200), None] {
+        let dir = server_dir();
+        create_world(dir.path());
+        let world = dir.path().join("world");
+        if let Some(version) = version {
+            set_data_version(&world, version);
+        } else {
+            fs::write(world.join("level.dat"), b"broken").unwrap();
+            let _ = fs::remove_file(world.join("level.dat_old"));
+        }
+        let output = run(dir.path(), &["--port", "0"], true);
+        let text = text_of(&output);
+        assert!(!output.status.success(), "{version:?}: {text}");
+        assert!(!text.contains("starts as Minecraft"), "{version:?}: {text}");
+        assert!(text.contains("for Minecraft 26.3"), "{version:?}: {text}");
+        assert!(!dir.path().join("world_v2").exists(), "{version:?}: {text}");
+    }
+}
+
+#[test]
+fn a_26_4_world_found_by_itself_still_asks_for_its_copy() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5136);
+    let text = starts_as_26_4(dir.path(), &["--world-copy=yes"]);
+    assert!(text.contains("was saved by Minecraft 26.4,"), "{text}");
+    assert_eq!(stored_data_version(&dir.path().join("world")), Some(5136));
+    assert_eq!(
+        stored_data_version(&dir.path().join("world_v2")),
+        Some(5141)
+    );
+}
+
+#[test]
+fn the_start_after_an_upgrade_copy_needs_no_choice() {
+    let dir = server_dir();
+    create_world(dir.path());
+    make_26_4_world(dir.path(), &["--world-copy=yes"]);
+    let text = starts_as_26_4(dir.path(), &[]);
+    assert!(text.contains("Preparing level \"world_v2\""), "{text}");
+}
