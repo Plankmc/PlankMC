@@ -290,3 +290,113 @@ fn an_owner_waiting_to_leave_the_end_is_told() {
     die(&mut state, &storage, &rx, "wolf", &nbt, "kill PET");
     assert_eq!(deaths(&alex).len(), 1);
 }
+
+/// The console lines of a session in which `scene` runs with Alex and Steve online.
+fn console_of(scene: impl FnOnce(&mut ServerState, &MemoryStorage, &Channel)) -> Vec<String> {
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let (mut state, storage, rx, _alex, _steve) = two_players();
+        console(&mut state, "difficulty normal");
+        scene(&mut state, &storage, &rx);
+    });
+    let bytes = lines.0.lock().unwrap().clone();
+    String::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .collect()
+}
+
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The lines about a death or a lightning strike.
+fn about_deaths(lines: &[String]) -> Vec<&String> {
+    lines
+        .iter()
+        .filter(|line| line.contains(" died") || line.contains("struck by lightning"))
+        .filter(|line| !line.contains("System chat"))
+        .collect()
+}
+
+/// Whether `line` reads `start`, an entity id and a position, then `end`.
+fn reads(line: &str, start: &str, end: &str) -> bool {
+    line.starts_with(&format!("INFO {start}/")) && line.ends_with(end)
+}
+
+#[test]
+fn the_console_says_how_a_villager_died() {
+    let lines = console_of(|state, storage, rx| {
+        die(state, storage, rx, "villager", "NoAI:1b", "kill PET");
+    });
+    let lines = about_deaths(&lines);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        reads(
+            lines[0],
+            "Villager Villager['Villager'",
+            "l='ServerLevel[world]', x=0.50, y=-60.00, z=0.50] died, message: 'Villager was killed'"
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn the_console_says_how_a_named_mob_died_and_nothing_about_the_others() {
+    let lines = console_of(|state, storage, rx| {
+        die(state, storage, rx, "cow", "NoAI:1b", "kill PET");
+        die(
+            state,
+            storage,
+            rx,
+            "zombie",
+            "NoAI:1b,CustomName:\"Bo\\nb\"",
+            "kill PET",
+        );
+    });
+    let lines = about_deaths(&lines);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        reads(
+            lines[0],
+            "Named entity Zombie['Bo b'",
+            "z=0.50] died: Bo b was killed"
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn the_console_says_that_lightning_struck_a_villager() {
+    let lines = console_of(|state, storage, rx| {
+        console(state, "summon minecraft:villager 0.5 -60 0.5 {NoAI:1b}");
+        run(state, storage, rx, 2);
+        console(state, "summon minecraft:lightning_bolt 0.5 -60 0.5");
+        run(state, storage, rx, 5);
+    });
+    let lines = about_deaths(&lines);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        reads(lines[0], "Villager Villager['Villager'", "z=0.50].")
+            && lines[0].contains("] was struck by lightning LightningBolt['Lightning Bolt'/"),
+        "{lines:?}"
+    );
+}

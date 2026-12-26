@@ -41,9 +41,10 @@ use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
 use crate::entity::players::NoPlayers;
-use crate::entity::{EntityKind, RemovalReason};
+use crate::entity::{Entity, EntityKind, EntityRef, EntityStore, RemovalReason};
 use crate::hooks::{Decision, EntityDeath, EntityDropItem, ItemRef, Observed};
 use crate::living::damage::{DamageSource, secondary_hurt_sound};
+use crate::living::state::LivingState;
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
@@ -84,6 +85,7 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
+    log_death(world, id);
     // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero,
     // before `LivingEntity.die` asks the death event: a cancelled death has left too.
     raider_leaves_raid(world, id, source);
@@ -92,6 +94,65 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     super::kinds::villager::release_all_pois(world, id);
     die_as_living(world, id, source, &facts);
     super::kinds::villager::stop_trading_at_death(world, id);
+}
+
+/// The console's lines about a death are for villagers and for mobs with a custom name.
+fn log_death(world: &mut dyn BlockWorld, id: i32) {
+    let now = world.game_time();
+    let context = world.context();
+    let Some(entity) = context.entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    if entity.base.custom_name.is_none()
+        && crate::entity::types::type_name(entity.base.type_id) != Some("minecraft:villager")
+    {
+        return;
+    }
+    let (credit, attackers) = referred(&context.entities, &mob.living, now);
+    let event = EntityEvent::MobDied {
+        victim: Box::new(entity.clone()),
+        credit,
+        combat: Box::new(mob.living.combat.clone()),
+        attackers,
+    };
+    context.events.entities.push(event);
+}
+
+/// The kill credit and the records of the entities that the combat record and the credit
+/// refer to, as a death message needs them.
+fn referred(
+    entities: &EntityStore,
+    living: &LivingState,
+    now: i64,
+) -> (Option<EntityRef>, Vec<Entity>) {
+    let credit = match living.kill_credit_at(now) {
+        Some(player) => Some(EntityRef::Player(player)),
+        None => living
+            .last_hurt_by_mob
+            .filter(|(_, stamp)| now - stamp <= crate::living::state::KILL_CREDIT_TICKS)
+            .map(|(attacker, _)| attacker),
+    };
+    let mut ids: Vec<i32> = living
+        .combat
+        .entries
+        .iter()
+        .flat_map(|entry| [entry.source.causing, entry.source.direct])
+        .chain([credit])
+        .filter_map(|who| match who {
+            Some(EntityRef::Stored(attacker)) => Some(attacker),
+            _ => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let records = ids
+        .into_iter()
+        .filter_map(|attacker| entities.get(attacker).cloned())
+        .collect();
+    (credit, records)
 }
 
 /// `TamableAnimal.die` before `LivingEntity.die`: with `show_death_messages` on, a tamed
@@ -112,30 +173,7 @@ fn tell_owner(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let living = &mob.living;
-    let credit = match living.kill_credit_at(now) {
-        Some(player) => Some(crate::entity::EntityRef::Player(player)),
-        None => living
-            .last_hurt_by_mob
-            .filter(|(_, stamp)| now - stamp <= crate::living::state::KILL_CREDIT_TICKS)
-            .map(|(attacker, _)| attacker),
-    };
-    let mut referred: Vec<i32> = living
-        .combat
-        .entries
-        .iter()
-        .flat_map(|entry| [entry.source.causing, entry.source.direct])
-        .chain([credit])
-        .filter_map(|who| match who {
-            Some(crate::entity::EntityRef::Stored(attacker)) => Some(attacker),
-            _ => None,
-        })
-        .collect();
-    referred.sort_unstable();
-    referred.dedup();
-    let attackers = referred
-        .into_iter()
-        .filter_map(|attacker| context.entities.get(attacker).cloned())
-        .collect();
+    let (credit, attackers) = referred(&context.entities, living, now);
     let event = EntityEvent::PetDied {
         id,
         owner,

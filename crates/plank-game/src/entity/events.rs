@@ -109,6 +109,27 @@ pub enum EntityEvent {
         /// The source.
         source: DamageSource,
     },
+    /// A villager or a mob with a custom name dies: the console's lines about it
+    /// (`Villager.die` and `LivingEntity.die`), before the death event is asked.
+    MobDied {
+        /// The mob at the death.
+        victim: Box<super::Entity>,
+        /// The kill credit at the death.
+        credit: Option<super::EntityRef>,
+        /// The mob's combat record at the death.
+        combat: Box<crate::living::combat_tracker::CombatTracker>,
+        /// The records of the entities that record and the credit refer to.
+        attackers: Vec<super::Entity>,
+    },
+    /// Lightning turns a villager into a witch: the console's line (`Villager.thunderHit`).
+    VillagerStruck {
+        /// The villager as the bolt hit it.
+        victim: Box<super::Entity>,
+        /// The bolt's entity id.
+        bolt: i32,
+        /// Where the bolt is.
+        bolt_pos: Vec3,
+    },
     /// A tamable animal with an owner died (`TamableAnimal.die`): its owner reads the death
     /// message, when a player of this server.
     PetDied {
