@@ -708,8 +708,11 @@ fn direct_sound(event: &LivingEvent, silent: bool) -> Option<EntityEvent> {
 /// ([`super::kinds::sounds`]), else the type's probed sounds, else `LivingEntity`'s defaults
 /// (no ambient sound, the generic hurt and death sounds).
 pub fn species_sound(mob: &Mob, type_id: i32, kind: SoundKind) -> Option<u32> {
-    // A scared armadillo has no ambient sound (no fallback either).
-    if kind == SoundKind::Ambient && super::kinds::armadillo::mutes_ambient(mob) {
+    // A scared armadillo and a sleeping villager have no ambient sound (no fallback either).
+    if kind == SoundKind::Ambient
+        && (super::kinds::armadillo::mutes_ambient(mob)
+            || super::kinds::villager::mutes_ambient(mob))
+    {
         return None;
     }
     let set = super::kinds::sounds(mob, type_id);

@@ -2366,10 +2366,13 @@ impl Session {
 
     /// Sends `chat_command`, reads until a `system_chat` answered it and the server is then
     /// quiet for [`COMMAND_QUIET`] (each at most 10 s), and returns the `system_chat` messages
-    /// that arrived meanwhile.
+    /// that arrived meanwhile. Any `system_chat` after the command counts as its answer: the
+    /// protocol does not tie one to the other.
     ///
     /// # Errors
-    /// Fails when no `system_chat` arrives. A command that may answer nothing (`/me`, a game
+    /// Fails when no `system_chat` arrives. A server that then keeps sending past the limit
+    /// is reported on standard error: the answer has shown that the command was read. A
+    /// command that may answer nothing (`/me`, a game
     /// mode the player already has, feedback switched off) goes through
     /// [`Session::run_unanswered_command`].
     pub async fn run_command(&mut self, command: &str) -> Result<Vec<SystemMessage>> {
@@ -2389,8 +2392,12 @@ impl Session {
         if !answered {
             bail!("no system_chat within {COMMAND_MAX_WAIT:?} after `/{command}`");
         }
-        self.pump_until_quiet(COMMAND_QUIET, COMMAND_MAX_WAIT)
-            .await?;
+        if !self
+            .pump_until_quiet(COMMAND_QUIET, COMMAND_MAX_WAIT)
+            .await?
+        {
+            eprintln!("still receiving {COMMAND_MAX_WAIT:?} after the answer to `/{command}`");
+        }
         self.trace.system_chats_since(mark)
     }
 

@@ -112,7 +112,7 @@ use plank_testkit::client::{Captured, Session};
 use plank_testkit::combat_cases::{KnownCombat, Names, compare_combat, render_packet};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
-    Expect, Known, Report, Row, clip, compare, rows, side_by_side,
+    Expect, Known, Report, Row, clip, compare_subset, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
     EntityRender, EventFilter, Kind, OPERATOR_LEVEL, RenderOptions, TickScript, TickServer,
@@ -705,12 +705,15 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
     // fixes of `FIXES_PROJECTILES` (nothing else may differ).
     let (pinned_rows, other_rows): (Vec<Row>, Vec<Row>) =
         rows.iter().cloned().partition(|r| pinned(&r.label));
-    let mut failures: Vec<String> = compare(&pinned_rows, &known)
+    let mut failures: Vec<String> = compare_subset(&pinned_rows, &known)
         .iter()
         .chain(compare_combat(test, &other_rows, &fixes).iter())
         .map(|failure| clip(failure, 2500))
         .collect();
     failures.append(&mut stale);
+    if rows.is_empty() {
+        failures.push("NO ROWS: nothing was compared".to_owned());
+    }
     for row in &rows {
         if row.label.starts_with(CHECK) && !pinned(&row.label) {
             for (side, value) in [("Paper", &row.paper), ("Plank", &row.plank)] {

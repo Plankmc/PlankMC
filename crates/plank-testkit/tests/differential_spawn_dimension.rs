@@ -20,7 +20,9 @@
 // Test code: panicking on failure and printing progress are the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::panic::Location;
 use std::path::Path;
 use std::time::Duration;
 
@@ -49,7 +51,9 @@ const DIMENSIONS: [&str; 3] = [
     "minecraft:the_end",
 ];
 const QUIET: Duration = Duration::from_millis(1200);
-const MAX: Duration = Duration::from_secs(20);
+const MAX: Duration = Duration::from_secs(60);
+/// The longest wait for the `respawn` packet after a death.
+const RESPAWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -262,16 +266,43 @@ fn seen(session: &Session, from: usize) -> Vec<(String, String)> {
     rows
 }
 
-async fn settle(session: &mut Session) {
-    session
-        .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
-            !matches!(
-                p.name().trim_start_matches("minecraft:"),
-                "keep_alive" | "set_time" | "ping"
-            )
-        })
-        .await
-        .unwrap();
+/// The packets received since `mark`, counted by name and the most frequent first: what kept
+/// a drain from getting quiet.
+fn noisy(session: &Session, mark: usize) -> String {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for packet in &session.trace().packets[mark..] {
+        *counts.entry(packet.name()).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    format!("{counts:?}")
+}
+
+/// Reads until nothing but periodic packets and block changes arrived for [`QUIET`]; fails,
+/// naming the calling line, when that does not happen within [`MAX`].
+///
+/// Block changes are the exception: in the nether the lava flows on for minutes, so
+/// `block_update` and `section_blocks_update` never stop on either server.
+#[track_caller]
+fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
+    let step = Location::caller();
+    async move {
+        let mark = session.mark();
+        let quiet = session
+            .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
+                !matches!(
+                    p.name().trim_start_matches("minecraft:"),
+                    "keep_alive" | "set_time" | "ping" | "block_update" | "section_blocks_update"
+                )
+            })
+            .await
+            .unwrap();
+        assert!(
+            quiet,
+            "{step}: not quiet within {MAX:?}: {}",
+            noisy(session, mark)
+        );
+    }
 }
 
 /// The player `name` joins; then the console runs `commands`; then, when `die`, the player is
@@ -307,7 +338,19 @@ async fn play(
         let mark = session.mark();
         let reply = rcon.command(&format!("kill {name}")).unwrap();
         rows.push(("death kill".to_owned(), reply.trim().to_owned()));
-        // The client asks to respawn as soon as it is told it died.
+        // The client asks to respawn as soon as it is told it died; the server answers once the
+        // chunks of the spawn are ready.
+        let back = session
+            .pump_until(RESPAWN, &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.name().trim_start_matches("minecraft:") == "respawn")
+            })
+            .await
+            .unwrap();
+        assert!(back, "no respawn packet for {name} within {RESPAWN:?}");
         settle(&mut session).await;
         let death = seen(&session, mark);
         assert!(
@@ -412,7 +455,8 @@ fn run(
                 ))
             });
             std::thread::sleep(Duration::from_secs(1));
-            let _ = rcon.command("save-all");
+            let saved = rcon.command("save-all").unwrap();
+            assert!(saved.contains("Saved the game"), "save-all: {saved:?}");
             std::thread::sleep(Duration::from_secs(2));
             let stopped = plank.shutdown();
             copy_tree(stopped.path(), &dest).unwrap();

@@ -307,7 +307,6 @@ impl super::d1::Hooks for Hooks {
                 && data.tame.sitting
             {
                 data.tame.sitting = false;
-                data.sitting_pose = false;
                 Some(data.clone())
             } else {
                 None
@@ -455,16 +454,9 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             .tame
             .is_owned_by_entity(cx, crate::entity::EntityRef::Player(player))
     {
-        let type_id = cx.type_id();
-        let updated = if let Some(data) = parrot_of_mut(cx) {
+        // Only the order changes; the sit goal changes the shown pose.
+        if let Some(data) = parrot_of_mut(cx) {
             data.tame.sitting = !data.tame.sitting;
-            data.sitting_pose = data.tame.sitting;
-            Some(data.clone())
-        } else {
-            None
-        };
-        if let Some(data) = updated {
-            sync_data(type_id, &data, &mut cx.base_mut().data);
         }
         cx.mob_mut().mob.body.jumping = false;
         // The sitting toggle uses no item up.
@@ -487,7 +479,6 @@ fn tame(cx: &mut MobCtx<'_>, player: i32) {
     let updated = if let Some(data) = parrot_of_mut(cx) {
         data.tame.set_owner(uuid);
         data.tame.tame = true;
-        data.sitting_pose = data.tame.sitting;
         Some(data.clone())
     } else {
         None

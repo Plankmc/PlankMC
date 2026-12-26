@@ -100,7 +100,9 @@ it with `eula=false` when it is missing or unreadable) and stop with "You need t
 EULA in order to run the server. Go to eula.txt for more info." until the file says
 `eula=true`. Paper also accepts the `com.mojang.eula.agree` system property. Plank does the
 same (the property is read from the environment), and its check runs **before** the download:
-a start whose EULA is not accepted makes no network call and writes no jar.
+a start whose EULA is not accepted makes no network call and writes no jar. Plank also asks at
+an interactive console and takes `--eula true` or the environment variable `EULA=true`; each of
+these writes `eula=true` to the file.
 
 `plank_data::lang::install`, `plank_data::worldgen::install_worldgen`,
 `plank_data::worldgen::install_structure_templates`, the registry installers,

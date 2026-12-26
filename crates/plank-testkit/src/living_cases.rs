@@ -1211,11 +1211,11 @@ impl LivingCrew {
         Ok(answers)
     }
 
-    /// Full health again: instant health V, then [`HEAL_TICKS`] of `name`'s own ticks (past
+    /// Full health again: instant health V, then `HEAL_TICKS` of `name`'s own ticks (past
     /// the 10-tick hurt window of an earlier hit) and a moment for their packets.
     ///
     /// # Errors
-    /// Fails when `name`'s ticks are not counted for [`HEAL_STANDSTILL`].
+    /// Fails when `name`'s ticks are not counted for `HEAL_STANDSTILL`.
     pub async fn heal(&mut self, name: &str) -> Result<()> {
         self.rcon(&format!("effect give {name} minecraft:instant_health 1 5"))
             .await?;

@@ -85,10 +85,12 @@ macro_rules! step {
     };
     ($s:ident, $label:expr, $wait:expr, |$p:ident| $body:expr) => {{
         let marks = $s.begin();
+        let before = $s.sequence("Alpha")?;
         {
             let $p = $s.session("Alpha")?;
             $body.await?;
         }
+        $s.handled_since("Alpha", before).await?;
         if $wait > Duration::ZERO {
             $s.wait($wait).await?;
         }
@@ -271,6 +273,7 @@ async fn recipes(s: &mut Script<'_>) -> Result<()> {
     for _ in 0..25 {
         s.session("Alpha")?.place_recipe(w, pickaxe, false).await?;
     }
+    s.handled("Alpha").await?;
     s.end("table: 25 place_recipe at once", &marks).await?;
     let ghosts = s.events_of("Alpha", marks[0].unwrap_or(0), OPTIONS)?;
     s.put(
