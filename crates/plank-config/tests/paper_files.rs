@@ -567,7 +567,7 @@ fn a_26_4_folder_is_checked_where_26_4_keeps_the_settings() {
     let folder = Folder::with(&[
         (
             "config/paper-global.yml",
-            "_version: 32\nmisc:\n  enable-end: false\n",
+            "_version: 32\nmisc:\n  enable-end: false\n  world-container: worlds\n",
         ),
         (
             "config/paper-world-defaults.yml",
