@@ -66,6 +66,7 @@ use crate::rcon::Rcon;
 use crate::stacks::{self, MenuView};
 pub use crate::tick_cases::Kind;
 use crate::tick_cases::{OPERATOR_LEVEL, TickServer};
+use crate::tick_cases::{add_tick_objective, parse_score, player_ticks_command};
 
 /// One client tick.
 pub const CLIENT_TICK: Duration = Duration::from_millis(50);
@@ -585,6 +586,12 @@ impl LivingPlayer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks(Vec<usize>);
 
+/// The ticks [`LivingCrew::heal`] counts.
+const HEAL_TICKS: i64 = 12;
+
+/// How long [`LivingCrew::heal`] waits for the next of them.
+const HEAL_STANDSTILL: Duration = Duration::from_secs(10);
+
 /// The players of one server, pumped together (see the module documentation).
 pub struct LivingCrew {
     players: Vec<LivingPlayer>,
@@ -599,7 +606,9 @@ impl LivingCrew {
     /// Joins `names` in order (each waits for permission level 4 when it is an operator of
     /// `server`, and for its `player_loaded`), then pumps everyone for a second.
     pub async fn join(server: &TickServer, names: &[&str]) -> Result<Self> {
-        let rcon = server.connect()?;
+        // Before anyone joins, for [`LivingCrew::heal`].
+        let mut rcon = server.connect()?;
+        add_tick_objective(&mut rcon)?;
         let mut players = Vec::new();
         for name in names {
             let mut player = LivingPlayer::connect(server, name).await?;
@@ -1202,12 +1211,30 @@ impl LivingCrew {
         Ok(answers)
     }
 
-    /// Full health again: instant health V, then 0.6 s of pumping (past the 10-tick hurt
-    /// window of an earlier hit).
+    /// Full health again: instant health V, then `HEAL_TICKS` of `name`'s own ticks (past
+    /// the 10-tick hurt window of an earlier hit) and a moment for their packets.
+    ///
+    /// # Errors
+    /// Fails when `name`'s ticks are not counted for `HEAL_STANDSTILL`.
     pub async fn heal(&mut self, name: &str) -> Result<()> {
         self.rcon(&format!("effect give {name} minecraft:instant_health 1 5"))
             .await?;
-        self.pump(Duration::from_millis(600)).await
+        let command = player_ticks_command(name);
+        let start = parse_score(&self.rcon(&command).await?).unwrap_or(0);
+        let (mut most, mut moved) = (0, Instant::now());
+        loop {
+            self.pump(CLIENT_TICK).await?;
+            let counted = parse_score(&self.rcon(&command).await?).unwrap_or(0) - start;
+            if counted >= HEAL_TICKS {
+                break;
+            }
+            if counted > most {
+                (most, moved) = (counted, Instant::now());
+            } else if moved.elapsed() >= HEAL_STANDSTILL {
+                bail!("heal {name}: {most} of {HEAL_TICKS} ticks counted and no more");
+            }
+        }
+        self.pump(Duration::from_millis(100)).await
     }
 
     /// Pumps until `name` is dead (a `set_health` of 0 or less) or `timeout` elapses.

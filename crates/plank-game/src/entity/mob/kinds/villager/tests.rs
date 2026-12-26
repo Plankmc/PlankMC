@@ -1719,3 +1719,38 @@ fn an_off_hand_click_without_offers_consumes_silently() {
     );
     assert_eq!(state_of(cx.world, id).unhappy_counter, 0);
 }
+
+/// A sleeping villager has no ambient sound; its timer rolls on and no pitch is drawn.
+#[test]
+fn a_sleeping_villager_has_no_ambient_sound() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => {
+            mob.mob.sleeping_pos = Some(plank_types::BlockPos::new(0, 64, 0));
+        }
+        _ => panic!("not a mob"),
+    }
+    world.context().entity_random.set_seed(42);
+    let mut reference = crate::util::java_random::JavaRandom::new(42);
+    let hits = (0..400)
+        .filter(|_| {
+            reference.next_int(1000);
+            crate::entity::mob::sounds::tick_ambient(&mut world, id)
+        })
+        .count();
+    assert!(hits > 0);
+    assert!(
+        !world
+            .context()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| matches!(event, crate::entity::events::EntityEvent::Sound { .. }))
+    );
+    assert_eq!(
+        world.context().entity_random.next_int_unbounded(),
+        reference.next_int_unbounded()
+    );
+}
