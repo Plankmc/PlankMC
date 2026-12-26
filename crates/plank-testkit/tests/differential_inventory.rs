@@ -1322,6 +1322,8 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         "stonecutter: nothing dropped"
     );
     close_quietly(s, "Alpha").await?;
+    // What was dropped lies where Alpha respawns below.
+    s.quietly("kill @e[type=minecraft:item]").await?;
 
     // ---- Death with a crafting table open ---------------------------------------------------
     // A log in the grid and seven diamonds on the cursor: dying drops both at the death
