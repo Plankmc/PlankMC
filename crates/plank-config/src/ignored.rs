@@ -58,11 +58,14 @@ pub struct IgnoredReport {
     pub warnings: Vec<String>,
 }
 
+/// The keys of one file, under what happens instead of each.
+type Groups<'a> = Vec<(&'static str, Vec<&'a str>)>;
+
 impl fmt::Display for IgnoredReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Plank does not apply these settings of the files of this server:")?;
         // One line for each file, its keys grouped by what happens instead.
-        let mut files: Vec<(&str, Vec<(&str, Vec<&str>)>)> = Vec::new();
+        let mut files: Vec<(&str, Groups<'_>)> = Vec::new();
         for setting in &self.settings {
             let at = files.iter().position(|(file, _)| *file == setting.file);
             let at = at.unwrap_or_else(|| {
