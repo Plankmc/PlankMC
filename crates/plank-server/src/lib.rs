@@ -3194,12 +3194,7 @@ mod tests {
                     world-settings.default.hopper-amount: not applied; \
                     world-settings.default.view-distance: every world uses view-distance of \
                     server.properties";
-        // A string that goes on in the next source line drops the leading spaces.
-        assert_eq!(
-            log.lines().nth(1),
-            Some(&*format!("  {}", line.trim_start())),
-            "{log}"
-        );
+        assert_eq!(log.lines().nth(1), Some(line), "{log}");
     }
 
     #[test]
