@@ -22,7 +22,7 @@ use std::time::Duration;
 use anyhow::Result;
 use plank_protocol::packets::play::{ClickType, InteractionHand};
 use plank_protocol::types::direction;
-use plank_testkit::inventory_cases::{Options, PICKUP_WAIT, Report, Script, Server, blind};
+use plank_testkit::inventory_cases::{Options, PICKUP_WAIT, Report, Script, Server, blind, settle};
 use plank_types::BlockPos;
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -433,3 +433,29 @@ const DROPS: &[(&str, &str)] = &[
         "kicked Invalid hotbar selection (Hacking?)",
     ),
 ];
+
+/// Both waits fail at their limit: packets that never stop, and an awaited one that never
+/// comes.
+#[test]
+fn a_reached_limit_fails_the_step() {
+    let server = Server::plank_new().unwrap();
+    server.prepare().unwrap();
+    runtime().block_on(async {
+        let mut s = Script::new(&server, &["Alpha"], Options::default()).unwrap();
+        s.join("Alpha").await.unwrap();
+        let marks = s.begin();
+        let error = s.end_when("never", &marks, |_, _| false).await.unwrap_err();
+        assert!(format!("{error:#}").contains("never"), "{error:#}");
+        let mut rcon = server.connect().unwrap();
+        let chatter = std::thread::spawn(move || {
+            for _ in 0..40 {
+                rcon.command("tellraw @a \"x\"").unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let session = s.session("Alpha").unwrap();
+        let limited = settle(session, Duration::from_millis(450), Duration::from_secs(2)).await;
+        assert!(limited.is_err(), "the chatter never paused");
+        chatter.join().unwrap();
+    });
+}

@@ -582,7 +582,7 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(1, GoalKind::Float(float));
-    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5)));
+    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5).environmental()));
     goals.add(2, GoalKind::SitWhenOrderedTo(SitWhenOrderedToGoal::new()));
     goals.add(
         3,
@@ -1057,6 +1057,15 @@ fn armor_to_absorb(
         return None;
     }
     Some(armor)
+}
+
+/// Whether the wolf armor of the stored wolf `id` takes a hit from `source` instead of it.
+pub fn armor_takes(
+    world: &dyn crate::world::BlockWorld,
+    id: i32,
+    source: &crate::living::damage::DamageSource,
+) -> bool {
+    armor_to_absorb(world, id, source).is_some()
 }
 
 /// `Wolf.actuallyHurt`'s armor branch: the wolf armor takes the hit as durability instead of

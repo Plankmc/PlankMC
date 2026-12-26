@@ -367,3 +367,58 @@ fn follow_parent_follows_the_nearest_adult_from_three_blocks() {
     h.run(|cx| goal.stop(cx));
     assert_eq!(goal.parent, None);
 }
+
+/// Whether the panic goal `type_name` registers starts after `damage`, the mob burning beside
+/// water so that no random position is needed.
+fn registered_panic_starts(type_name: &str, damage: &str, baby: bool) -> bool {
+    let mut h = Harness::new(type_name, Vec3::new(0.5, 64.0, 0.5));
+    let water = plank_data::blocks::default_state("minecraft:water").expect("water");
+    for pos in [BlockPos::new(-1, 63, 0), BlockPos::new(-1, 64, 0)] {
+        h.world.put(pos, water);
+    }
+    let id = h.id;
+    if baby {
+        mob_mut(&mut h, id).mob.ageable.as_mut().unwrap().age = -100;
+    }
+    let mut goal = mob_mut(&mut h, id)
+        .ai
+        .as_ref()
+        .unwrap()
+        .goals
+        .goals
+        .iter()
+        .find(|wrapped| wrapped.goal.java_name().ends_with("PanicGoal"))
+        .map(|wrapped| wrapped.goal.clone())
+        .expect("a panic goal");
+    hurt_by(&mut h, damage);
+    h.mob(|mob| mob.base_mut().remaining_fire_ticks = 40);
+    h.run(|cx| goal.can_use(cx))
+}
+
+/// Each mob names the damage it flees from: every panic cause, or only the environmental ones.
+#[test]
+fn a_hit_starts_the_panic_only_of_the_mobs_that_flee_from_it() {
+    for (type_name, baby, flees_from_a_hit) in [
+        ("minecraft:cow", false, true),
+        ("minecraft:wolf", false, false),
+        ("minecraft:panda", false, false),
+        ("minecraft:polar_bear", false, false),
+        ("minecraft:polar_bear", true, true),
+    ] {
+        for hit in [
+            "minecraft:mob_attack",
+            "minecraft:player_attack",
+            "minecraft:arrow",
+        ] {
+            assert_eq!(
+                registered_panic_starts(type_name, hit, baby),
+                flees_from_a_hit,
+                "{type_name} baby={baby} after {hit}"
+            );
+        }
+        assert!(
+            registered_panic_starts(type_name, "minecraft:on_fire", baby),
+            "{type_name} baby={baby} flees from fire"
+        );
+    }
+}

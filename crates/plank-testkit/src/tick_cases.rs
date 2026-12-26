@@ -239,7 +239,7 @@ const RCON_READY: Duration = Duration::from_secs(60);
 /// `save-all flush` over a full scene take seconds in a debug server, and over
 /// twenty on a loaded runner (the caps scene: some 140 monsters ticking beside
 /// two players); the 20 s default made the reply itself the failure. A genuine
-/// stall still stops at [`TickScript::run_ticks`]' game-time deadline.
+/// stall still stops at [`TickScript::run_ticks`]' standstill limit.
 const TICK_RCON_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The overworld's region folder inside a 26.3 world folder.
@@ -3867,7 +3867,7 @@ pub(crate) fn parse_score(answer: &str) -> Option<i64> {
 }
 
 /// The `DeathTime` in a `data get entity` answer.
-fn death_time(answer: &str) -> Option<i64> {
+pub(crate) fn death_time(answer: &str) -> Option<i64> {
     let (_, rest) = answer.rsplit_once(": ")?;
     rest.trim().trim_end_matches('s').parse().ok()
 }

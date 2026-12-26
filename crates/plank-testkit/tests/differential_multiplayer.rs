@@ -52,6 +52,8 @@ use uuid::Uuid;
 const VIEW_DISTANCE: u8 = 4;
 /// How long without a new chunk counts as "the view is complete".
 const CHUNKS_QUIET: Duration = Duration::from_millis(700);
+/// The longest [`settle_chunks`] waits for the chunks to stop arriving.
+const CHUNKS_MAX: Duration = Duration::from_secs(60);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -265,11 +267,18 @@ async fn join_settled(addr: SocketAddr, name: &str) -> Result<Session> {
 }
 
 async fn settle_chunks(session: &mut Session) -> Result<()> {
+    let deadline = std::time::Instant::now() + CHUNKS_MAX;
     loop {
         let seen = session.trace().chunks;
         session.pump_for(CHUNKS_QUIET).await?;
         if seen > 0 && session.trace().chunks == seen {
             return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "settle_chunks: {} chunks, still arriving after {CHUNKS_MAX:?}",
+                session.trace().chunks
+            );
         }
     }
 }
@@ -1079,10 +1088,7 @@ async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
     let mut alpha = Session::join_op(addr, "Alpha", 4).await?;
     settle_chunks(&mut alpha).await?;
     let spawn = spawn_of(alpha.trace())?;
-    // Silent when the saved player is in creative mode already.
-    alpha
-        .run_unanswered_command("gamemode creative Alpha")
-        .await?;
+    alpha.run_command("gamemode creative Alpha").await?;
     quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
@@ -1204,10 +1210,7 @@ async fn two_riders_pairing(addr: SocketAddr) -> Result<TwoRiderFacts> {
     let mut alpha = Session::join_op(addr, "Alpha", 4).await?;
     settle_chunks(&mut alpha).await?;
     let spawn = spawn_of(alpha.trace())?;
-    // Silent when the saved player is in creative mode already.
-    alpha
-        .run_unanswered_command("gamemode creative Alpha")
-        .await?;
+    alpha.run_command("gamemode creative Alpha").await?;
     quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
