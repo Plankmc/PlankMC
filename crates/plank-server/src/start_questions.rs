@@ -370,7 +370,8 @@ mod tests {
             &mut screen,
             &mut || {}
         ));
-        typist.send("say hello\n").expect("typed");
+        // The reader may have ended already, and its input with it.
+        let _ = typist.send("say hello\n");
         assert_eq!(after.recv(), Ok(Some(b"create\n".to_vec())));
         // The reader ends without taking the next line, and drops its end.
         assert!(after.recv().is_err());
