@@ -751,7 +751,7 @@ impl ServerState {
             },
             spawn_protections_cache: block_world::SpawnProtectionsCache::default(),
             entities: entities::Entities::default(),
-            spawning: spawning::SpawnScheduler::default(),
+            spawning: spawning::SpawnScheduler::from_saved(info.wandering_trader.as_ref()),
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
@@ -2477,6 +2477,12 @@ impl ServerState {
                 save.stopwatches = stopwatches.take();
                 save.random_sequences = random_sequences.take();
                 save.command_storage.clone_from(&command_storage);
+                save.wandering_trader = self
+                    .spawning
+                    .custom
+                    .wandering_trader
+                    .take_changes()
+                    .map(Box::new);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,
                 )));
