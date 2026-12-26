@@ -1403,6 +1403,44 @@ fn cart_loop() {
     });
 }
 
+/// A mob riding a cart still plans paths: a pig in a standing cart turns to walk to the player
+/// who holds a carrot (the cart holds it in its seat, only its yaw shows the path).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn cart_passenger_path() {
+    differential("vehicles_cart_passenger_path", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "setblock 5 -60 0 minecraft:rail[shape=east_west]",
+                "item replace entity Alpha weapon.mainhand with minecraft:carrot",
+            ])
+            .await?;
+            lab.summon(
+                "cart",
+                "minecart",
+                [5.0, -60.0, 0.0],
+                "{Tags:[\"m\"],Silent:1b,Passengers:[{id:\"minecraft:pig\",Tags:[\"p\"],Silent:1b,PersistenceRequired:1b}]}",
+            )
+            .await?;
+            lab.steps("tempted", 40).await?;
+            let answer = lab
+                .cmd("data get entity @e[tag=p,limit=1] Rotation")
+                .await?;
+            let yaw = answer
+                .split_once('[')
+                .and_then(|(_, rest)| rest.split_once('f'))
+                .and_then(|(yaw, _)| yaw.parse::<f32>().ok())
+                .with_context(|| format!("the pig's rotation: {answer:?}"))?;
+            // The player stands toward -x: a yaw of 0 would mean no path on either server.
+            anyhow::ensure!(yaw > 45.0, "the pig never turned: {answer:?}");
+            lab.out.push(format!("pig yaw {yaw}"));
+            Ok(())
+        })
+    });
+}
+
 /// The lines of a `section` regrouped per cart: under `## E<n>`, its motion packets and its
 /// positions, each position only when it changes.
 ///
