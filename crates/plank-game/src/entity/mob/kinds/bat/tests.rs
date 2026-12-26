@@ -33,6 +33,10 @@ fn harness() -> Harness {
     h
 }
 
+fn ty() -> i32 {
+    crate::entity::types::type_id("minecraft:bat").unwrap()
+}
+
 fn bat(h: &mut Harness) -> BatData {
     match &h.world.context_ref().entities.get(h.id).unwrap().kind {
         EntityKind::Mob(mob) => match &mob.species {
@@ -362,7 +366,7 @@ fn spawn_rule_draws_a_boolean_then_the_light_test_under_the_surface() {
     for seed in 0..16 {
         let mut l = LegacyRandom::new(seed);
         let mut reference = LegacyRandom::new(seed);
-        let ok = check_spawn_rules(&world, SpawnReason::Natural, at, &mut l);
+        let ok = check_spawn_rules(&world, ty(), SpawnReason::Natural, at, &mut l);
         let expected = reference.next_int_bounded(2) == 0 && reference.next_int_bounded(4) >= 0;
         assert_eq!(ok, expected, "seed {seed}");
         assert_eq!(l.next_long(), reference.next_long(), "seed {seed}");
@@ -374,7 +378,13 @@ fn spawn_rule_refuses_at_or_above_the_surface_without_draws() {
     let world = cave();
     let at = BlockPos::new(8, 5, 8);
     let mut l = LegacyRandom::new(3);
-    assert!(!check_spawn_rules(&world, SpawnReason::Natural, at, &mut l));
+    assert!(!check_spawn_rules(
+        &world,
+        ty(),
+        SpawnReason::Natural,
+        at,
+        &mut l
+    ));
     assert_eq!(l.next_long(), LegacyRandom::new(3).next_long());
 }
 
@@ -387,6 +397,12 @@ fn spawn_rule_needs_a_bat_floor() {
         plank_data::blocks::default_state("minecraft:oak_planks").unwrap(),
     );
     let mut l = LegacyRandom::new(0);
-    assert!(!check_spawn_rules(&world, SpawnReason::Natural, at, &mut l));
+    assert!(!check_spawn_rules(
+        &world,
+        ty(),
+        SpawnReason::Natural,
+        at,
+        &mut l
+    ));
     let _ = world.min_y();
 }

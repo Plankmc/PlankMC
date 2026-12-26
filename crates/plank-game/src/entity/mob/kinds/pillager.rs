@@ -250,8 +250,8 @@ pub fn check_spawn_rules(
     pos: BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
-    super::illager::patrolling_spawn_rule(world, reason, pos)
+    let _ = l;
+    super::illager::patrolling_spawn_rule(world, type_id, reason, pos)
 }
 
 /// `customServerAiStep`.
@@ -539,14 +539,14 @@ fn has_chunks_at(world: &dyn BlockWorld, center: BlockPos, radius: i32) -> bool 
 /// finalized with the reason `PATROL` at the local difficulty of `pos` and added. Whether it
 /// was created (a cancelled add still counts, as in vanilla).
 pub fn spawn_patrol_member(world: &mut dyn BlockWorld, pos: BlockPos, leader: bool) -> bool {
-    if !super::zombie::valid_empty(world.as_dyn(), pos)
-        || !super::illager::patrolling_spawn_rule(world.as_dyn(), SpawnReason::Patrol, pos)
-    {
-        return false;
-    }
     let Some(type_id) = crate::entity::types::type_id("minecraft:pillager") else {
         return false;
     };
+    if !super::zombie::valid_empty(world.as_dyn(), pos)
+        || !super::illager::patrolling_spawn_rule(world.as_dyn(), type_id, SpawnReason::Patrol, pos)
+    {
+        return false;
+    }
     if crate::entity::mob::spawn::refused_in_peaceful(world.as_dyn(), type_id) {
         return false;
     }

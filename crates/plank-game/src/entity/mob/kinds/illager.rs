@@ -194,6 +194,7 @@ pub fn patrolling_stays(species: &super::super::species::Species, dist_sqr: f64)
 /// floor below). No draws; peaceful is refused where the pillager is created.
 pub fn patrolling_spawn_rule(
     world: &dyn crate::world::BlockWorld,
+    type_id: i32,
     reason: crate::hooks::SpawnReason,
     pos: plank_types::BlockPos,
 ) -> bool {

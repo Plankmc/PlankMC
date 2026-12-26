@@ -324,6 +324,7 @@ pub fn sounds(_mob: &Mob, _type_id: i32) -> MobSoundSet {
 /// module documentation).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
+    type_id: i32,
     reason: SpawnReason,
     pos: BlockPos,
     l: &mut dyn RandomSource,

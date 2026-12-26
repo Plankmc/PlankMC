@@ -191,7 +191,7 @@ pub fn check_type_rule(
         | Species::Armadillo(_)
         | Species::Pig(_)
         | Species::Sheep(_) => animal_rule(world, reason, pos),
-        Species::Bat(_) => super::kinds::bat::check_spawn_rules(world, reason, pos, l),
+        Species::Bat(_) => super::kinds::bat::check_spawn_rules(world, type_id, reason, pos, l),
         Species::GlowSquid(_) => glow_squid_rule(world, pos),
         Species::Squid(_) | Species::Cod(_) | Species::Salmon(_) | Species::Pufferfish(_) => {
             surface_water_rule(world, pos)
