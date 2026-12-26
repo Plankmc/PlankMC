@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Default)]
 pub struct Properties {
     entries: Vec<(String, String)>,
+    /// The keys whose entry was read from several lines joined by a backslash.
+    joined: Vec<String>,
 }
 
 impl PartialEq for Properties {
@@ -43,16 +45,32 @@ impl Properties {
                 logical.push_str(&line[..line.len() - 1]);
                 continue;
             }
+            let joined = !logical.is_empty();
             logical.push_str(line);
-            let (key, value) = split_key_value(&logical);
-            props.put(unescape(&key), unescape(&value));
+            props.put_read(&logical, joined);
             logical.clear();
         }
         if !logical.is_empty() {
-            let (key, value) = split_key_value(&logical);
-            props.put(unescape(&key), unescape(&value));
+            props.put_read(&logical, true);
         }
         props
+    }
+
+    /// Takes one entry of a file, a later one replacing an earlier one.
+    fn put_read(&mut self, line: &str, joined: bool) {
+        let (key, value) = split_key_value(line);
+        let key = unescape(&key);
+        self.joined.retain(|other| *other != key);
+        if joined {
+            self.joined.push(key.clone());
+        }
+        self.put(key, unescape(&value));
+    }
+
+    /// Whether the value of `key` was read from joined lines, and so may hold the text of
+    /// another key's line.
+    pub(crate) fn is_joined(&self, key: &str) -> bool {
+        self.joined.iter().any(|other| other == key)
     }
 
     /// The value of `key`, unescaped.
@@ -261,6 +279,17 @@ mod tests {
     fn line_continuation() {
         let props = Properties::parse("motd=Hello \\\n    World\n");
         assert_eq!(props.get("motd"), Some("Hello World"));
+    }
+
+    #[test]
+    fn a_value_from_joined_lines_is_known() {
+        let props = Properties::parse("a=1\\\nb=2\nc=3\nd=4\\\n");
+        assert_eq!(props.get("a"), Some("1b=2"));
+        assert!(props.is_joined("a"));
+        assert!(!props.is_joined("c"));
+        assert!(props.is_joined("d"));
+        let again = Properties::parse("a=1\\\n2\na=3\n");
+        assert!(!again.is_joined("a"));
     }
 
     #[test]
