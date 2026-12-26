@@ -577,8 +577,10 @@ mod tests {
     fn everything_grants_and_revokes_the_whole_tree() {
         let mut server = server();
         server.run("advancement grant Alex everything");
+        // The announcements come first, as each award sends its own; then the answer.
+        let chats = server.chats();
         assert_eq!(
-            key(&server.chats()[0]),
+            key(chats.last().unwrap()),
             "commands.advancement.grant.many.to.one.success"
         );
         server.run("advancement revoke Alex everything");
@@ -659,9 +661,13 @@ mod tests {
     fn granting_a_done_advancement_fails() {
         let mut server = server();
         server.run("advancement grant Alex only minecraft:adventure/kill_a_mob minecraft:zombie");
+        let keys: Vec<String> = server.chats().iter().map(key).collect();
         assert_eq!(
-            server.only_key(),
-            "commands.advancement.grant.criterion.to.one.success"
+            keys,
+            [
+                "chat.type.advancement.task",
+                "commands.advancement.grant.criterion.to.one.success"
+            ]
         );
         server.run("advancement grant Alex only minecraft:adventure/kill_a_mob");
         assert_eq!(
