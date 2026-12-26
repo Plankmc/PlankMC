@@ -6099,7 +6099,9 @@ jar instead of being part of the program. Against a build with only those change
 +0.65 MiB [+0.60..+1.69] in 26.3 and +0.28 MiB [-0.50..+0.62] in 26.4, with a noise of up to
 1.8 %; the heap did not grow.
 
-New world, 10 bots that join the process that created it, about 260 s after the join:
+New world, 10 bots that join the process that created it about 400 s after its start and stay
+for about 260 s. The peak is that of the whole session; the server CPU is measured over the last
+200 s of it, after 60 s for the join to settle:
 
 | | 26.3 | 26.4 |
 |---|---:|---:|
