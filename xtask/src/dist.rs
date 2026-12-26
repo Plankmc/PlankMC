@@ -7,6 +7,8 @@
 //!
 //! The program must not name the machine that built it: build paths are remapped, and the
 //! finished program is searched for them.
+//!
+//! The program names the commit it is built from (see [`source_commit`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -132,7 +134,8 @@ pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
     let target_dir = metadata.target_directory.clone().into_std_path_buf();
     let remaps = remaps(&root, &target_dir);
 
-    let program = build(&root, &target_dir, &target, &remaps)?;
+    let commit = source_commit(&root)?;
+    let program = build(&root, &target_dir, &target, &remaps, commit.as_deref())?;
     let data = fs::read(&program).with_context(|| format!("reading {}", program.display()))?;
     check_paths(&data, &remaps, target.system)?;
     let requirement = match target.system {
@@ -204,6 +207,30 @@ fn check_tag(tag: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
+/// The commit of the checkout in `root`, for the program to name. A source archive has no
+/// checkout: the commit is then what `PLANK_COMMIT` says, and none without it.
+pub fn source_commit(root: &Path) -> Result<Option<String>> {
+    // Without this test, git would answer for a repository around the unpacked sources.
+    if !root.join(".git").exists() {
+        let named = std::env::var("PLANK_COMMIT").ok();
+        return Ok(named.filter(|commit| !commit.is_empty()));
+    }
+    let git = |args: &[&str]| util::output(Command::new("git").current_dir(root).args(args));
+    let head = git(&["rev-parse", "HEAD"]).context("the commit of the checkout")?;
+    let changes = git(&["status", "--porcelain", "--untracked-files=normal"])?;
+    Ok(Some(commit_name(&head, &changes)))
+}
+
+/// Nine hex digits, whatever the depth of the clone, and `-dirty` when the working tree holds
+/// changes that are not committed.
+fn commit_name(head: &str, changes: &str) -> String {
+    let mut name: String = head.trim().chars().take(9).collect();
+    if !changes.trim().is_empty() {
+        name.push_str("-dirty");
+    }
+    name
+}
+
 /// The user folders of this machine. Windows names its own in `USERPROFILE`, which `cargo`
 /// uses, and a shell may set `HOME` to another one.
 fn homes() -> Vec<PathBuf> {
@@ -245,7 +272,13 @@ fn remaps(root: &Path, target_dir: &Path) -> Vec<Remap> {
 }
 
 /// `cargo build --release --locked` with the remapped paths; the path of the program.
-fn build(root: &Path, target_dir: &Path, target: &Target, remaps: &[Remap]) -> Result<PathBuf> {
+fn build(
+    root: &Path,
+    target_dir: &Path,
+    target: &Target,
+    remaps: &[Remap],
+    commit: Option<&str>,
+) -> Result<PathBuf> {
     let mut rustflags: Vec<OsString> = Vec::new();
     for remap in remaps {
         let mut flag = OsString::from("--remap-path-prefix=");
@@ -271,6 +304,10 @@ fn build(root: &Path, target_dir: &Path, target: &Target, remaps: &[Remap]) -> R
         .args(["build", "--release", "--locked", "-p", PACKAGE, "--target"])
         .arg(&target.triple)
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}".as_ref()));
+    match commit {
+        Some(commit) => command.env("PLANK_COMMIT", commit),
+        None => command.env_remove("PLANK_COMMIT"),
+    };
     if target.system == System::Linux {
         // The C and assembly sources of dependencies record their directories too.
         let flags: Vec<String> = remaps

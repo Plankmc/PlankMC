@@ -288,3 +288,19 @@ fn the_packed_readme_has_no_placeholder_left() {
     }
     assert!(readme("{unknown}", "1.0.0", "x", "plank").is_err());
 }
+
+#[test]
+fn the_commit_is_nine_digits_and_says_when_the_tree_changed() {
+    let head = "0123456789abcdef0123456789abcdef01234567\n";
+    assert_eq!(commit_name(head, ""), "012345678");
+    assert_eq!(commit_name(head, " M Cargo.toml\n"), "012345678-dirty");
+}
+
+#[test]
+fn a_source_archive_has_no_commit_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let named = std::env::var("PLANK_COMMIT")
+        .ok()
+        .filter(|commit| !commit.is_empty());
+    assert_eq!(source_commit(dir.path()).unwrap(), named);
+}

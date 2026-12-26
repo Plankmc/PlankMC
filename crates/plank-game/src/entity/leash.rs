@@ -267,7 +267,7 @@ fn decode(tag: &Tag) -> Option<Holder> {
 
 /// An int stream as `DynamicOps` reads it: an int, byte or long array, or a list of
 /// numbers.
-fn int_stream(tag: &Tag) -> Option<Vec<i32>> {
+pub(crate) fn int_stream(tag: &Tag) -> Option<Vec<i32>> {
     match tag {
         Tag::List(items) => items.iter().map(int_value).collect(),
         Tag::ByteArray(values) => Some(values.iter().map(|&v| i32::from(v)).collect()),
