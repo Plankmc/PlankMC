@@ -1136,8 +1136,10 @@ mod tests {
 
     #[test]
     fn only_a_written_game_version_is_a_choice() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!PlankConfig::chooses_game_version(dir.path()));
+        let dir = std::env::temp_dir().join(format!("plank-toml-choice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("plank.toml"));
+        assert!(!PlankConfig::chooses_game_version(&dir));
         for (text, chosen) in [
             ("", false),
             ("[world]\n# game-version = \"26.4\"\n", false),

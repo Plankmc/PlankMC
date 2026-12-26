@@ -796,8 +796,8 @@ mod tests {
 
     #[test]
     fn the_level_name_is_read_without_touching_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("server.properties");
+        let dir = TempDir::new("levelname");
+        let path = dir.0.join("server.properties");
         let read = || ServerProperties::stored_level_name(&path);
         assert_eq!(read().as_deref(), Some("world"));
         assert!(!path.exists());
