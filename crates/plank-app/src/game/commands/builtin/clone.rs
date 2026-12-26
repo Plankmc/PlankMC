@@ -517,7 +517,9 @@ fn collect(
         if !accepted {
             continue;
         }
-        let block_entity = world.block_entity(pos).map(|entity| entity.nbt.clone());
+        let block_entity = world
+            .block_entity(pos)
+            .map(|entity| entity.saved_nbt().into_owned());
         let block = CopyBlock {
             pos,
             state,
@@ -764,6 +766,33 @@ mod tests {
         let entity = world.block_entity(BlockPos::new(5, -60, 5)).unwrap();
         assert_eq!(entity.nbt.string("CustomName"), Some("Box"));
         assert_eq!(entity.nbt.int("x"), Some(5));
+    }
+
+    /// A brushable block's `hit_direction` is no saved data: `execute if blocks` compares
+    /// without it, and a clone does not copy it.
+    #[test]
+    fn a_hit_direction_is_neither_compared_nor_copied() {
+        let mut server = server();
+        let source = BlockPos::new(0, -60, 0);
+        let copy = BlockPos::new(5, -60, 5);
+        server.run("setblock 0 -60 0 suspicious_sand");
+        server.run("setblock 5 -60 5 suspicious_sand");
+        server
+            .state
+            .level_blocks()
+            .block_entity_mut(source)
+            .unwrap()
+            .nbt
+            .insert("hit_direction", plank_nbt::Tag::Byte(3));
+        server.chats();
+        server.run("execute if blocks 0 -60 0 0 -60 0 5 -60 5 all");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.execute.conditional.pass_count");
+        server.run("setblock 5 -60 5 air");
+        server.run("clone 0 -60 0 0 -60 0 5 -60 5");
+        let world = server.state.level_blocks();
+        let entity = world.block_entity(copy).unwrap();
+        assert_eq!(entity.nbt.byte("hit_direction"), None);
     }
 
     #[test]

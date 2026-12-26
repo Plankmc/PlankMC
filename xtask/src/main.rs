@@ -109,9 +109,10 @@ enum Command {
     /// the per packet report and coverage. Downloads and verifies the server jar when needed;
     /// runs in a JDK container (Docker).
     PacketOracle {
-        /// Directory with the tap's `.frames` files (relative to the workspace root).
-        #[arg(long, default_value = "target/packet-tap")]
-        frames: std::path::PathBuf,
+        /// Directory with the tap's `.frames` files of `--version` (relative to the
+        /// workspace root); without it, `target/packet-tap/<version family>`.
+        #[arg(long)]
+        frames: Option<std::path::PathBuf>,
         /// Report file (default `target/packet-oracle/report.jsonl`).
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -135,14 +136,14 @@ enum Command {
         /// Only this Minecraft version.
         #[arg(long)]
         version: Option<String>,
-        /// Directory for the recorded frames.
+        /// Directory for the recorded frames; each version's go to its `<version>` folder in it.
         #[arg(long, default_value = "target/packet-check")]
         frames: std::path::PathBuf,
     },
-    /// Runs a cargo command with the clientbound packet tap on (frames in `--frames`), keeping
-    /// the frames even when the command fails.
+    /// Runs a cargo command with the clientbound packet tap on (frames in
+    /// `--frames/<version family>`), keeping the frames even when the command fails.
     PacketAudit {
-        /// Directory the tap writes to.
+        /// Directory the tap writes to; each family's frames go to its folder in it.
         #[arg(long, default_value = "target/packet-tap")]
         frames: std::path::PathBuf,
         /// The cargo command and its arguments, after `--`.
@@ -267,7 +268,7 @@ fn main() -> anyhow::Result<()> {
             version,
         } => packet_oracle::run(
             &version,
-            &frames,
+            frames.as_deref(),
             out.as_deref(),
             reencode,
             strict,

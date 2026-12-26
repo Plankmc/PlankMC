@@ -269,7 +269,7 @@ impl Conn {
 
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
         let packet = self.adapter.clientbound(self.state, packet)?;
-        tap::record(self.state, &packet);
+        tap::record(self.adapter.session(), self.state, &packet);
         self.write_packet(&packet).await
     }
 
@@ -279,7 +279,7 @@ impl Conn {
         let mut packet = Vec::new();
         VarInt(id).encode(&mut packet)?;
         body.encode(&mut packet)?;
-        tap::record(self.state, &packet);
+        tap::record(self.adapter.session(), self.state, &packet);
         self.write_packet(&packet).await
     }
 
@@ -1813,7 +1813,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
     let result = match message {
         Outbound::Packet(packet) => match adapter.clientbound_cow(State::Play, &packet) {
             Ok(packet) => {
-                tap::record(State::Play, &packet);
+                tap::record(adapter.session(), State::Play, &packet);
                 encode_into(encoder, &packet, buffer)
             }
             Err(error) => {

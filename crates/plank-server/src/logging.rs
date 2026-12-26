@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
 use time::macros::format_description;
-use tracing::{Event, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{FilterFn, filter_fn};
 use tracing_subscriber::fmt::format::Writer;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
-use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::layer::{Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -133,6 +134,23 @@ impl Write for RollingWriter {
     }
 }
 
+/// Keeps the line editor's messages below warnings out of the log, whatever `PLANK_LOG` says.
+/// On Windows it logs one for each line it is handed to show, and that message would be such
+/// a line again, without end.
+fn without_editor_chatter() -> FilterFn<impl Fn(&Metadata<'_>) -> bool> {
+    filter_fn(|metadata| {
+        !metadata.target().starts_with("rustyline") || *metadata.level() <= Level::WARN
+    })
+}
+
+/// The time of day as `HH:MM:SS`, in local time (UTC when the local offset is unavailable).
+pub(crate) fn clock() -> String {
+    OffsetDateTime::now_local()
+        .unwrap_or_else(|_| OffsetDateTime::now_utc())
+        .format(format_description!("[hour]:[minute]:[second]"))
+        .unwrap_or_default()
+}
+
 /// Formats events like Paper's console.
 struct PaperFormat;
 
@@ -147,14 +165,23 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
-        let clock = now
-            .format(format_description!("[hour]:[minute]:[second]"))
-            .unwrap_or_default();
+        let clock = clock();
         write!(writer, "[{clock} {}]: ", event.metadata().level())?;
         ctx.field_format().format_fields(writer.by_ref(), event)?;
         writeln!(writer)
     }
+}
+
+/// The log as the console shows it: without escape codes, as in the file.
+fn console_layer<S, W>(writer: W) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .event_format(PaperFormat)
+        .with_ansi(false)
+        .with_writer(writer)
 }
 
 /// Installs console logging plus `logs/latest.log` under `dir`. Returns a guard that must be
@@ -171,7 +198,8 @@ pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::Worke
     let filter = EnvFilter::try_from_env("PLANK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().event_format(PaperFormat))
+        .with(without_editor_chatter())
+        .with(console_layer(crate::console::LogOutput))
         .with(
             tracing_subscriber::fmt::layer()
                 .event_format(PaperFormat)
@@ -203,6 +231,51 @@ mod tests {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut decoder, &mut text).unwrap();
         text
+    }
+
+    #[test]
+    fn no_setting_lets_the_line_editor_log_below_warnings() {
+        let log = tracing_subscriber::registry()
+            .with(EnvFilter::new("trace,rustyline=trace"))
+            .with(without_editor_chatter());
+        tracing::subscriber::with_default(log, || {
+            assert!(!tracing::enabled!(target: "rustyline", Level::DEBUG));
+            assert!(!tracing::enabled!(target: "rustyline::tty", Level::INFO));
+            assert!(tracing::enabled!(target: "rustyline", Level::WARN));
+            assert!(tracing::enabled!(target: "plank_server", Level::TRACE));
+        });
+    }
+
+    /// Fields are written as plain text: no escape code reaches a console, a pipe or a file
+    /// that the console's output is redirected to.
+    #[test]
+    fn the_console_writes_fields_without_escape_codes() {
+        use std::sync::{Arc, Mutex};
+
+        struct Shown(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shown {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&shown);
+        let log =
+            tracing_subscriber::registry().with(console_layer(move || Shown(Arc::clone(&into))));
+        tracing::subscriber::with_default(log, || tracing::info!(count = 2, "loaded the key set"));
+
+        let shown = String::from_utf8(shown.lock().unwrap().clone()).unwrap();
+        assert!(
+            shown.ends_with("]: loaded the key set count=2\n"),
+            "{shown:?}"
+        );
+        assert!(!shown.contains('\x1b'), "{shown:?}");
     }
 
     #[test]

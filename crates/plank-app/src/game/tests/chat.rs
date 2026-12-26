@@ -754,3 +754,90 @@ fn console_lines_match_paper() {
         "lines out of order: {positions:?}\n{text}"
     );
 }
+
+/// The console shows a message's English text, as Paper's does, not its translation key.
+#[test]
+fn translatable_announcements_are_logged_in_english() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let (mut state, storage, rx) = state(2);
+        join_full(&mut state, &storage, &rx, 1, "Alpha");
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+        state.console_command("advancement grant Alpha only minecraft:story/mine_stone");
+        pump(&mut state, &storage, &rx);
+        state.console_command("random roll 5..6");
+        pump(&mut state, &storage, &rx);
+        state.console_command("kill Alpha");
+        pump(&mut state, &storage, &rx);
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let logged = |line: &str| text.lines().any(|l| l.trim() == line);
+    assert!(
+        logged("System chat: Alpha has made the advancement [Stone Age]"),
+        "{text}"
+    );
+    assert!(
+        logged("System chat: Server rolled 5 (from 5 to 6)")
+            || logged("System chat: Server rolled 6 (from 5 to 6)"),
+        "{text}"
+    );
+    assert!(logged("System chat: Alpha was killed"), "{text}");
+}
+
+/// The death line of a weapon whose name repeats translation arguments is cut short.
+#[test]
+fn a_death_line_with_a_repeating_item_name_is_short() {
+    // `levels` translations, each naming its one argument ten times.
+    let name = (0..5).fold("{text:\"abc\"}".to_owned(), |inner, _| {
+        format!("{{translate:\"{}\",with:[{inner}]}}", "%1$s".repeat(10))
+    });
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let (mut state, storage, rx) = state(2);
+        for (connection, player) in [(1, "Alpha"), (2, "Bravo")] {
+            join_full(&mut state, &storage, &rx, connection, player);
+            state.handle(
+                Inbound::Packet {
+                    connection,
+                    packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+                },
+                Instant::now(),
+            );
+        }
+        state.console_command(&format!(
+            "item replace entity Bravo weapon.mainhand with minecraft:stick[custom_name={name}]"
+        ));
+        state.console_command("damage Alpha 1000 minecraft:player_attack by Bravo");
+        pump(&mut state, &storage, &rx);
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains("System chat: Alpha was slain by Bravo using "))
+        .unwrap_or_else(|| {
+            let start: String = text.chars().take(2000).collect();
+            panic!("no death line in {start}")
+        });
+    assert!(line.len() < 500, "{} characters", line.len());
+    assert!(line.ends_with("..."), "{line}");
+}

@@ -9,8 +9,10 @@
 //! drop positions) is masked. The packet goldens of spike X0
 //! (`tests/fixtures/26.3/m11a/x0/`) describe the same sequences.
 //!
-//! * [`summons`]: the packets of a `/summon` of each mob, with NBT (values compared) and bare
-//!   (`finalizeSpawn`: shapes only).
+//! * [`summons`]: the packets of a `/summon` of each mob, with NBT (values compared) and with
+//!   an empty tag (shapes only), and the bow of a skeleton summoned without a tag, the only
+//!   form that runs `finalizeSpawn`. The drawn set-ups (babies, jockeys, equipment, variants,
+//!   attribute modifiers) are not covered.
 //! * [`hit_death`]: a fist hit and a killing hit on each mob: `damage_event`, hurt and death
 //!   sound, orbs before items, `entity_event 3`, then `entity_event 60` and the removal at the
 //!   20th tick.
@@ -94,8 +96,8 @@ pub(crate) struct Style {
     pub(crate) entities: EntityRender,
     /// Hide movement, head turns and ambient sounds (what a mob's own wandering decides).
     pub(crate) quiet: bool,
-    /// Show data values (metadata, attribute bases and modifiers); off for bare summons whose
-    /// `finalizeSpawn` draws random values.
+    /// Show data values (metadata, attribute bases and modifiers); off for the summons with
+    /// an empty tag, of which only the shapes are compared.
     pub(crate) values: bool,
 }
 
@@ -1253,6 +1255,42 @@ pub(crate) async fn no_graze_floor(lab: &mut Lab<'_>, kind: &str, pos: [f64; 3])
     .map(|_| ())
 }
 
+/// Summons one of each kind without any tag, the only form that runs `finalizeSpawn`, and
+/// compares the item it holds, which is the same on every draw. Each server must show the
+/// expected one, so two empty answers cannot pass.
+pub(crate) async fn finalized_mainhands(lab: &mut Lab<'_>, kinds: &[(&str, &str)]) -> Result<()> {
+    lab.cmd("kill @e[type=!minecraft:player]").await?;
+    lab.steps("clear", 22).await?;
+    lab.out
+        .push("## held after a summon without a tag".to_owned());
+    for (i, (kind, item)) in kinds.iter().enumerate() {
+        let x = 3.5 + 2.0 * i as f64;
+        // Sent as written: the lab's summon ends the line with a space when the tag is empty.
+        let answer = lab
+            .s
+            .command_step(
+                &format!("{kind} finalized"),
+                &format!("summon minecraft:{kind} {x} -60 6.5"),
+            )
+            .await?;
+        anyhow::ensure!(
+            answer.to_ascii_lowercase().contains("summoned"),
+            "{kind} without a tag: {answer:?}"
+        );
+        let answer = lab
+            .cmd(&format!(
+                "data get entity @e[type=minecraft:{kind},limit=1] equipment.mainhand.id"
+            ))
+            .await?;
+        anyhow::ensure!(
+            answer.contains(&format!("\"minecraft:{item}\"")),
+            "{kind} summoned without a tag holds no {item}: {answer:?}"
+        );
+        lab.out.push(format!("  {kind} {item}"));
+    }
+    Ok(())
+}
+
 const SPECIES: [&str; 6] = ["zombie", "husk", "skeleton", "cow", "chicken", "armadillo"];
 
 // =============================================================================================
@@ -1265,7 +1303,7 @@ fn summons() {
     differential("summons", |lab| Box::pin(summons_body(lab)));
 }
 
-/// Bare summons draw random parts (`finalizeSpawn`): keep the packet kinds.
+/// The packet kinds only.
 pub(crate) fn shape_only(l: &str) -> Option<String> {
     match l.split(' ').next().unwrap_or("") {
         "bundle" | "add_entity" | "~tick~" => Some(l.to_owned()),
@@ -1336,7 +1374,8 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.window("bare summons (shape only)", from_bare, Style::SHAPE, &|l| {
         shape_only(l)
     });
-    Ok(())
+    // Of the others, nothing that `finalizeSpawn` sets is the same on every draw.
+    finalized_mainhands(lab, &[("skeleton", "bow")]).await
 }
 
 // =============================================================================================
@@ -1410,19 +1449,23 @@ async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
         (
             "pig scale 2",
             "pig",
-            "{Tags:[\"m\",\"s1\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b,Attributes:[{id:\"minecraft:scale\",base:2.0d}]}".to_owned(),
+            "{Tags:[\"m\",\"s1\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b,attributes:[{id:\"minecraft:scale\",base:2.0d}]}".to_owned(),
         ),
         (
             "piglet scale 2",
             "pig",
             format!(
-                "{nbt},Age:-24000,Attributes:[{{id:\"minecraft:scale\",base:1.0d,modifiers:[{{id:\"minecraft:generic.scale_test\",amount:1.0d,operation:\"add_value\"}}]}}]}}"
+                "{},Age:-24000,attributes:[{{id:\"minecraft:scale\",base:1.0d,modifiers:[{{id:\"minecraft:generic.scale_test\",amount:1.0d,operation:\"add_value\"}}]}}]}}",
+                nbt.replace("\"m\"", "\"m\",\"s2\"")
             ),
         ),
         (
             "zombie baby scale half",
             "zombie",
-            format!("{nbt},IsBaby:1b,Attributes:[{{id:\"minecraft:scale\",base:0.5d}}]}}"),
+            format!(
+                "{},IsBaby:1b,attributes:[{{id:\"minecraft:scale\",base:0.5d}}]}}",
+                nbt.replace("\"m\"", "\"m\",\"s3\"")
+            ),
         ),
     ];
     for (i, (label, kind, tag)) in cases.iter().enumerate() {
@@ -1430,6 +1473,19 @@ async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.summon(label, kind, [x, -60.0, 0.5], tag).await?;
     }
     lab.steps("scaled ticks", 3).await?;
+    // The scale each server holds: an ignored tag would leave all three at normal size, alike.
+    for (tag, scale) in [("s1", "2.0"), ("s2", "2.0"), ("s3", "0.5")] {
+        let answer = lab
+            .cmd(&format!(
+                "attribute @e[tag={tag},limit=1] minecraft:scale get"
+            ))
+            .await?;
+        anyhow::ensure!(
+            answer.ends_with(&format!(" {scale}")),
+            "{tag}: the scale is not {scale}: {answer:?}"
+        );
+        lab.out.push(format!("{tag} scale {scale}"));
+    }
     lab.cmd("attribute @e[tag=s1] minecraft:scale base set 3")
         .await?;
     lab.steps("scaled set", 3).await?;

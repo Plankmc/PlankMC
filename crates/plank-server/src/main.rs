@@ -5,6 +5,7 @@ mod start_lines;
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal};
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,7 @@ use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 use plank_app::ConsoleInput;
+use plank_server::console::{self, Typed};
 use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
 use plank_server::{LaunchConfig, eula, launch_cancellable, logging};
 use tracing::{error, info};
@@ -60,6 +62,9 @@ struct Args {
     /// interactive console asks.
     #[arg(long, value_name = "true|false", value_parser = parse_eula)]
     eula: Option<bool>,
+    /// No input line at a terminal: plain lines, as without one (Paper: --nojline).
+    #[arg(long)]
+    nojline: bool,
     /// Accepted for compatibility with Paper start scripts; Plank never opens a GUI.
     #[arg(long)]
     nogui: bool,
@@ -73,7 +78,7 @@ struct Args {
 const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --world-dir/--universe/--world-container/-W <dir> (world container), \
      --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
-     --nogui (also -nogui); plus --dir, --game-version, --world-copy and --eula";
+     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy and --eula";
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
@@ -139,7 +144,8 @@ fn main() -> Result<ExitCode> {
     let cancel = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<&'static str>();
     let console = Arc::new(Mutex::new(ConsoleRelay::default()));
-    console_handler(stop_tx.clone(), Arc::clone(&cancel), Arc::clone(&console))?;
+    // Dropped when `main` returns, which puts the terminal back.
+    let prompt = console_handler(&stop_tx, &cancel, &console, args.nojline)?;
     ctrlc_handler(stop_tx.clone(), Arc::clone(&cancel))?;
 
     let server = match launch_cancellable(config, cancel) {
@@ -161,6 +167,14 @@ fn main() -> Result<ExitCode> {
     // `/stop` from a player or RCON stops the server like a console `stop` (M6 D10).
     if let Ok(mut relay) = console.lock() {
         relay.connect(server.server().console_input());
+    }
+    // The watchdog's halt ends the process without dropping anything.
+    if let Some(prompt) = &prompt {
+        let restore = prompt.restorer();
+        server.server().on_watchdog_halt(move || {
+            restore();
+            std::process::exit(1);
+        });
     }
     let failed = server.server().failure_flag();
     let failure = Arc::clone(&failed);
@@ -288,6 +302,7 @@ fn normalize_args(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         "world-copy",
         "eula",
         "nogui",
+        "nojline",
     ];
     argv.into_iter()
         .map(|arg| {
@@ -351,19 +366,38 @@ impl ConsoleRelay {
     }
 }
 
-/// Reads console lines and runs them as console commands in the game loop (M6 D10). `stop`
-/// keeps its fast path: it sets the cancel flag, which ends a running pregeneration, and sends
-/// the stop request at once; once the server runs it also goes to the game loop first, so its
-/// feedback is logged and broadcast to ops before the shutdown sequence.
+/// Reads console lines and runs them as console commands in the game loop (M6 D10): at a
+/// prompt when the console is a terminal, else plain lines. `stop` keeps its fast path: it
+/// sets the cancel flag, which ends a running pregeneration, and sends the stop request at
+/// once; once the server runs it also goes to the game loop first, so its feedback is logged
+/// and broadcast to ops before the shutdown sequence.
 fn console_handler(
-    stop: Sender<&'static str>,
-    cancel: Arc<AtomicBool>,
-    console: Arc<Mutex<ConsoleRelay>>,
-) -> Result<()> {
+    stop: &Sender<&'static str>,
+    cancel: &Arc<AtomicBool>,
+    console: &Arc<Mutex<ConsoleRelay>>,
+    nojline: bool,
+) -> Result<Option<console::Console>> {
+    let handles = || (stop.clone(), Arc::clone(cancel), Arc::clone(console));
+    if console::wanted(nojline) {
+        let (stop, cancel, console) = handles();
+        let prompt = console::start(move |typed| match typed {
+            Typed::Line(line) => take_line(line, &stop, &cancel, &console),
+            // What the signal listener does for Ctrl+C without a prompt.
+            Typed::Interrupt => {
+                cancel.store(true, Ordering::SeqCst);
+                let _ = stop.send("interrupt");
+                ControlFlow::Break(())
+            }
+        });
+        if prompt.is_some() {
+            return Ok(prompt);
+        }
+    }
+    let (stop, cancel, console) = handles();
     std::thread::Builder::new()
         .name("Server console handler".into())
         .spawn(move || read_console(std::io::stdin().lock(), &stop, &cancel, &console))?;
-    Ok(())
+    Ok(None)
 }
 
 /// The console reader's loop, until `stop` or the end of the input. Bytes that are not UTF-8
@@ -388,27 +422,40 @@ fn read_console(
         let line = String::from_utf8_lossy(&bytes);
         let line = line.strip_suffix('\n').unwrap_or(&line);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
-        // mark before the first line.
-        let line = line.trim_start_matches('\u{feff}');
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.strip_prefix('/').unwrap_or(trimmed) == "stop" {
-            if let Ok(relay) = console.lock()
-                && let Some(input) = &relay.input
-            {
-                let _ = input.submit(line.to_owned());
-            }
-            cancel.store(true, Ordering::SeqCst);
-            let _ = stop.send("console");
+        if take_line(line, stop, cancel, console).is_break() {
             break;
         }
-        if let Ok(mut relay) = console.lock() {
-            relay.submit(line.to_owned());
-        }
     }
+}
+
+/// One console line; breaks at `stop`, after which nothing is read.
+fn take_line(
+    line: &str,
+    stop: &Sender<&'static str>,
+    cancel: &AtomicBool,
+    console: &Mutex<ConsoleRelay>,
+) -> ControlFlow<()> {
+    // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
+    // mark before the first line.
+    let line = line.trim_start_matches('\u{feff}');
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return ControlFlow::Continue(());
+    }
+    if trimmed.strip_prefix('/').unwrap_or(trimmed) == "stop" {
+        if let Ok(relay) = console.lock()
+            && let Some(input) = &relay.input
+        {
+            let _ = input.submit(line.to_owned());
+        }
+        cancel.store(true, Ordering::SeqCst);
+        let _ = stop.send("console");
+        return ControlFlow::Break(());
+    }
+    if let Ok(mut relay) = console.lock() {
+        relay.submit(line.to_owned());
+    }
+    ControlFlow::Continue(())
 }
 
 /// Sets the cancel flag and sends a stop request when the process is asked to stop, using a
@@ -515,6 +562,8 @@ mod tests {
         for argv in [
             vec!["-nogui"],
             vec!["--nogui"],
+            vec!["--nojline"],
+            vec!["-nojline"],
             vec!["--world-dir", "maps"],
             vec!["--universe", "maps"],
             vec!["--world-container", "maps"],
