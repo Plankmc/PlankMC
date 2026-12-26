@@ -236,6 +236,7 @@ impl ServerState {
             placer.mode == GameMode::Creative,
         ) {
             self.store_hand_stack(connection, hand, stack.clone());
+            self.report_stick_wear(connection, hand, before, stack);
             self.sync_inventory_after_use(connection, placer, hand, before);
             self.swing(connection, hand, SwingSource::Server);
             return true;
@@ -251,6 +252,31 @@ impl ServerState {
             );
         }
         false
+    }
+
+    /// The wear half of `hurtAndConvertOnBreak` for a boost that turned `before` into
+    /// `after`: the break event and what `hurtAndBreak` reports. A stick that broke is
+    /// already the fishing rod here; a spared one is unchanged.
+    fn report_stick_wear(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        before: &ItemStack,
+        after: &ItemStack,
+    ) {
+        if after == before {
+            return;
+        }
+        let mut worn = after.clone();
+        if after.item() != before.item() {
+            let event = match hand {
+                Hand::Main => super::MAINHAND_BREAK_EVENT,
+                Hand::Off => super::use_item_on::OFFHAND_BREAK_EVENT,
+            };
+            self.broadcast_entity_event_and_self(connection, event);
+            worn = super::broken_stack(before);
+        }
+        self.report_wear(connection, worn);
     }
 
     /// `KnowledgeBookItem.use`: one book is consumed first; an empty recipe list or an id the
