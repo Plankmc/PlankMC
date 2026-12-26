@@ -6062,3 +6062,66 @@ autosave): peak 270.3 to 266.3 MiB in 26.3 and 281.4 to 274.3 MiB in 26.4; time 
 `Done` 2.68 to 2.71 s and 2.34 to 2.41 s (1 to 3 % longer, the one-thread
 conversion). Restart of a saved world without players, three runs per arm, CPU 15 s
 after `Done`: 3.67 to 0.46 s and 3.59 to 0.38 s (the stored ring positions).
+
+## 2026-12-26 - v1.0.0 against the head of 2026-12-22
+
+The last measurement before the release: `d0e35eabd` against `bf971188b`, the head of
+2026-12-22, and at the end the released `c551883cd` against `d0e35eabd`. 6-vCPU cloud VMs,
+server pinned to 4 CPUs, cold release builds. Every comparison is made inside one VM, in
+rotated order, with the older build run twice; three blocks, medians over the blocks with the
+lowest and the highest in brackets. "Noise" is the largest difference between the two runs of
+the older build. The 26.4 columns compare 26.4 with 26.4.1, so a part of a difference there can
+come from the game update.
+
+Chunk generation, CPU per chunk:
+
+| | change | noise |
+|---|---:|---:|
+| 26.3, pregeneration, 1 worker | +0.4 % [+0.4..+0.5] | 0.4 % |
+| 26.4, pregeneration, 1 worker | -1.9 % [-2.1..-1.5] | 0.2 % |
+| 26.4, pregeneration, 4 workers | -1.6 % [-2.8..+0.3] | 1.8 % |
+| 26.4, a player loads a new area | -0.7 % [-1.2..+0.3] | 1.0 % |
+
+All 4,225 stored 26.3 chunks are the same with both builds, in every block.
+
+Memory and start without players:
+
+| | 26.3 | 26.4 |
+|---|---:|---:|
+| saved world, idle | 57.5 to 62.5 MiB | 57.8 to 63.0 MiB |
+| new world, idle | +2.4 MiB (+3.2 %) | +1.4 MiB (+1.8 %) |
+| start of a saved world | +0.09 s | +0.10 s |
+| start of a new world | +0.13 s | +0.11 s |
+
+Most of the memory of a saved world came with the game data that is now read from the server
+jar instead of being part of the program. Against a build with only those changes the rest is
++0.65 MiB [+0.60..+1.69] in 26.3 and +0.28 MiB [-0.50..+0.62] in 26.4, with a noise of up to
+1.8 %; the heap did not grow.
+
+New world, 10 bots that join the process that created it, about 260 s after the join:
+
+| | 26.3 | 26.4 |
+|---|---:|---:|
+| session peak | 309.1 to 276.1 MiB (-10.4 %) | 315.5 to 283.5 MiB (-10.3 %) |
+| time to `Done` | 2.42 to 2.70 s | 2.17 to 2.39 s |
+| all 10 bots joined after | 1.80 to 2.38 s | 1.82 to 2.43 s |
+| server CPU, bots standing | +4.8 % [+3.5..+8.2] | +5.5 % [+1.5..+13.9] |
+
+The longer join and the CPU of standing bots are above the noise (up to 3.7 % and 2.1 %) and
+not traced yet.
+
+Network, 26.3 mode, 25 bots and about 2,200 mobs, against `2feea332`, the last build that
+served one version only: the network threads use 1.61 times the CPU [1.51..1.67] (noise 5.7 %),
+the whole server 1.17 times [1.14..1.19] per tick. Both keep 20 ticks per second. This is the
+price of serving both versions from one canonical engine plus the behaviour added since.
+
+100 villagers that sit in minecarts and boats in one-block cells with a workstation each, 100
+beds, 4 bots near, 26.3, average tick over three times of day: mobs in vehicles plan paths
+since `f17341e03`, so these villagers now find their workstations, and the tick rose from 3.4 to
+3.6 ms to 5.1 to 5.4 ms (three blocks). The path searches were 0.5 % of it. A lookup of the
+villager's entity type by name, for every neighbour in the workstation check, was 20 %. Looked
+up once per check (`d0b564081`): 4.9 to 5.1 ms down to 4.0 to 4.2 ms, 17 % less (two blocks).
+
+`c551883cd` against `d0e35eabd`: saved world idle -0.19 MiB [-0.24..+0.77] in 26.3 and
+-0.03 MiB [-0.85..+0.14] in 26.4, start times within 0.01 s (three blocks), average tick with
+2,200 mobs -0.5 % (two blocks, noise 1.6 %): no change.
