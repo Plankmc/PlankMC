@@ -15,7 +15,7 @@ Please do not open a public issue for a security problem. Report it privately, i
 
 A useful report includes:
 
-- the PlankMC version (or commit) and the Minecraft version it was started for (26.3 or 26.4);
+- the PlankMC version (or commit) and the Minecraft version it was started for (26.3, 26.4 or 26.4.1);
 - the operating system and any relevant settings (`online-mode`, proxy forwarding, RCON);
 - what an attacker can do and what access they need (an unauthenticated connection, a logged-in
   player, an operator, local access);
@@ -31,11 +31,15 @@ X25519-based session exchange instead and does not use this path.
 
 The `rsa` crate version Plank uses (0.9.10) has a published timing advisory,
 RUSTSEC-2023-0071: its padding check is not constant-time, so response timing can carry
-information about the private key. `cargo deny` allows this one advisory as a named
+information about the private key. `cargo deny` allows it as a named
 exception in `deny.toml`, and `docs/adr/0011-auth-crypto-and-proxies.md` records the
 reasoning — including why the exposure stays narrow here (one decryption per connection
 under a key that lives for a single server start, with the client supplying only
 ciphertext) and that moving to `rsa` 0.10 is planned as a separate change.
+
+`deny.toml` has one more exception, RUSTSEC-2026-0620 for `curve25519-dalek` 4.1.3, which the 26.4
+login uses. The fault is in a part that only a nightly compiler builds, while Plank pins a stable
+one, and the advisory names the one operation Plank uses as unaffected.
 
 ## What to expect
 

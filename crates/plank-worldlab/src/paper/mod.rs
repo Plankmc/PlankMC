@@ -35,8 +35,6 @@
 //!
 //! A [`PaperContainer`] removes its container when dropped (best effort), so errors and panics
 //! do not leak containers.
-//!
-//! **Owner: WP-A.** Private fields and child modules are yours; the public API is shared.
 
 pub mod pregen;
 pub mod runtime;

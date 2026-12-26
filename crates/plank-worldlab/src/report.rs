@@ -7,8 +7,6 @@
 //! * **HTML:** one self-contained page (inline CSS, light and dark): the same content and a
 //!   chunk map per comparison (grid of chunks coloured equal / known / different / missing,
 //!   from [`DiffReport::chunk_map`]).
-//!
-//! **Owner: WP-B.** Types are shared (run and net fill them).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

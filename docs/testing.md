@@ -196,7 +196,7 @@ throwaway Paper is up), so a suite takes about as long as its Paper half. A step
 when every player, all read at the same time, has received no rendered packet for a quiet
 period: 700 ms in `inventory_differential` and `inventory_e2e`, 450 ms in
 `containers_differential` and `blocks_differential` (sliding, connection noise ignored), 300 ms
-in `recipes_differential`. The windows come from gaps measured on the QA host: the longest wait
+in `recipes_differential`. The windows come from gaps measured on one host: the longest wait
 between two rendered packets of one step was 248–252 ms on Paper (its 5-tick chest and lid
 timers) and 49 ms in the recipe script. The block suite's join and rejoin waits ignore the
 periodic packets of an idle connection (time, keep-alives) but count chunks.

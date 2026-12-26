@@ -54,8 +54,9 @@ pub enum Use {
     Clicked,
     /// A container cart's menu must open (the container package's; no swing by itself).
     OpenContainer,
-    /// A command block cart's editor click: the application decides by the player's
-    /// game-master rights (the editor itself is not implemented).
+    /// A command block cart's editor click: the application consumes it for a player
+    /// with the command-block right. The client editor opens from the cart's synched
+    /// data, and its edits come back as `set_command_minecart`.
     CommandBlock,
 }
 

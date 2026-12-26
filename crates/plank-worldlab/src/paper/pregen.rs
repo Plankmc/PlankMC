@@ -26,8 +26,6 @@
 //! A center of `c * 16 + 8` with a radius of `r * 16` blocks makes Chunky cover exactly the
 //! chunks `c - r ..= c + r` (radius 2 processed 25 chunks); flat chunks generate at about
 //! 1600 chunks per second.
-//!
-//! **Owner: WP-A.**
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

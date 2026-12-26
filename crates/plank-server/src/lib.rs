@@ -23,7 +23,7 @@
 //! 6. The game loop, the network and the game thread start; `Done` is logged; then the remote
 //!    console (RCON) starts when `enable-rcon` is on, as in vanilla.
 //!
-//! Steps 1-4 run on one dedicated thread with an 8 MiB stack (lead amendment 3): decoding and
+//! Steps 1-4 run on one dedicated thread with an 8 MiB stack: decoding and
 //! cloning untrusted NBT can recurse deeply, and the platform default stack (1 MiB on
 //! Windows) is too small for that.
 
@@ -750,7 +750,7 @@ pub fn parse_level_type(level_type: &str) -> ParsedLevelType {
 }
 
 /// Stack size of the game thread and of the world setup thread. Chunk NBT can nest deeply,
-/// and deep `Clone`/`PartialEq` of NBT recurse (lead amendment 3), so these threads get the
+/// and deep `Clone`/`PartialEq` of NBT recurse, so these threads get the
 /// same 8 MiB as storage workers instead of the platform default (1 MiB on Windows).
 const LARGE_STACK: usize = 8 * 1024 * 1024;
 
@@ -1522,7 +1522,7 @@ fn start_rcon(
 }
 
 /// Steps 1-4 of the startup on a dedicated 8 MiB thread that is joined before the network
-/// binds (lead amendment 3). The thread logs to the caller's subscriber.
+/// binds. The thread logs to the caller's subscriber.
 ///
 /// A panic on that thread unwinds through the storage handle, whose drop shuts storage down
 /// and releases the lock; it is reported as an error.

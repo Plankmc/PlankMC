@@ -23,8 +23,6 @@
 //! as trusted, so that light reads as unknown (the D36 pin,
 //! [`crate::known::WRITE_TRUSTED_DEFAULT`]).
 //! Blocks, biomes and heightmaps compare as usual.
-//!
-//! **Owner: WP-B.**
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;

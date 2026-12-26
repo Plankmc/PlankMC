@@ -3,7 +3,7 @@
 //! baby play, bed jumping, sleeping, the trading-player follow, block-memory walking and the
 //! home/closest-village fallbacks.
 //!
-//! Each behavior follows the 26.3 source (see `dev-notes/m11e/notes/ba.md`): the same
+//! Each behavior follows the 26.3 source: the same
 //! entry conditions, the same draws from the same random source, and the same memory
 //! effects. Per-instance state lives in the behavior's struct (carried by its
 //! `VillagerBehavior` variant), never reconstructed from memories.

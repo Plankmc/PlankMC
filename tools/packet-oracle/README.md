@@ -91,10 +91,15 @@ is written to `target/packet-oracle/report.jsonl`, and the command prints a tabl
 plus the coverage of `data/26.3/packets.json`'s clientbound ids. `--strict` fails on a decode
 error.
 
-Docker and network access to Mojang's manifest are needed. The oracle never runs on a
-developer PC in this repository's workflow: `PROFILE=standard-x86-docker
-run-remote.sh <worktree> run -p xtask -- packet-oracle --reencode --version 26.3` runs it on the
-remote sandbox.
+This needs Docker. It also needs network access to Mojang's manifest for the jar download.
+Run it directly, one version after the other:
+
+```sh
+cargo xtask packet-oracle --reencode --version 26.3
+cargo xtask packet-oracle --reencode --version 26.4
+```
+
+The same commands work on any machine with Docker.
 
 ## Frames
 

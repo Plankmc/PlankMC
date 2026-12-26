@@ -21,7 +21,6 @@
 //! by name, so ids and UUIDs never show; positions that come from a random are not rendered.
 //! Each test stages `target/fixture-staging/m11a/x0/<test>/` (`timeline.txt` with every packet
 //! including movement, `notes.txt` with the measurements the findings quote, `paper.log`).
-//! The findings are in `dev-notes/spikes/X0.md`.
 //!
 //! * [`spawn`]: a zombie and a skeleton summoned bare (`finalizeSpawn` runs, random parts) and
 //!   with NBT (no `finalizeSpawn`), then a few ticks.

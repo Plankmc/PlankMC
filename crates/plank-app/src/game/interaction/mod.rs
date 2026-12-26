@@ -147,7 +147,7 @@ fn broken_stack(before: &ItemStack) -> ItemStack {
 
 impl ServerState {
     /// `handlePlayerAction`: actions 0–3 (digging) here; the others belong to the item entity
-    /// (4, 5) and inventory (6, 7, 8) packages, merged into this dispatch by the lead.
+    /// (4, 5) and inventory (6, 7, 8) packages.
     pub(super) fn handle_player_action(&mut self, connection: ConnectionId, packet: PlayerAction) {
         use plank_game::interaction::dig::DigAction;
         let action = match packet.action {

@@ -1617,7 +1617,7 @@ mod tests {
     use crate::structure::{StructureStart, TerrainAdaptation};
     use plank_types::ChunkPos;
 
-    /// The oracle's `ST` lines for strongholds (`dev-notes/oracle/data/structure-starts-*`):
+    /// The oracle's `ST` lines for strongholds (`structure-starts-*`):
     /// start chunk, piece count, start box and the hash of the start's canonical tag.
     const ORACLE: [(i64, i32, i32, usize, [i32; 6], u64); 5] = [
         (

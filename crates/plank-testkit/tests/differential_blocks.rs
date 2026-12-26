@@ -87,7 +87,7 @@ const SIMULATION_DISTANCE: u8 = 2;
 /// Spawn protection radius; Alpha is an operator (exempt), Bravo is not.
 const SPAWN_PROTECTION: i32 = 16;
 /// A step is complete once a player received nothing but connection noise for this long.
-/// Measured on the QA host (T1): in the recorded steps the longest wait between two such
+/// Measured on the test host (T1): in the recorded steps the longest wait between two such
 /// packets was 252 ms on Paper (its 5-tick lid and loot events) and 147 ms on Plank, which
 /// leaves four ticks of margin. Longer waits only follow set-up commands (a killed mob's
 /// removal after its 20-tick death animation), whose late packets land in the next set-up's

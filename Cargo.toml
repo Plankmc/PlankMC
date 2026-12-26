@@ -4,7 +4,7 @@ members = ["crates/*", "xtask"]
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
@@ -118,7 +118,7 @@ print_stderr = "warn"
 [profile.dev]
 # Line tables only (T1). Test builds are bound by memory and disk writes, and full debug info
 # made up about 80 % of a test binary, written again by every link. Panics and backtraces keep
-# file and line for our frames. Measured on the QA host (all test binaries, Docker included):
+# file and line for our frames. Measured on the test host (all test binaries, Docker included):
 # 3.2 GB and 52 s to rebuild after touching plank-types with full debug info, 1.1 GB and 33 s
 # with line tables. For a debugger session, build with `CARGO_PROFILE_DEV_DEBUG=true`.
 # `split-debuginfo` is no option here: `unpacked` is rejected on Windows MSVC.

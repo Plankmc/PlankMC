@@ -1,5 +1,5 @@
 //! GP tests: the gossip container against the official 26.3 gossip oracle
-//! (`GossipGolden` in `dev-notes/oracle`, captured in `data/e2`), the Java
+//! (`GossipGolden`, captured output), the Java
 //! `HashMap` iteration order, the lossless codec and Paper's reputation API.
 
 use super::{GossipContainer, GossipType, Reputation, ReputationEvent, UuidMap, target_uuid};

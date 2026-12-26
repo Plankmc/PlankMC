@@ -1941,7 +1941,7 @@ mod tests {
     use crate::structure::StartCache;
     use crate::structure::nbt::{canonical_hash, piece_tag, start_tag};
 
-    /// The oracle's `ST` lines for mansions (`dev-notes/oracle/data/structure-starts-*.txt`):
+    /// The oracle's `ST` lines for mansions (`structure-starts-*.txt`):
     /// every start within 128 chunks of the origin plus the case chunks, as start chunk,
     /// piece count, box and the canonical hash of the start tag.
     const ORACLE: &[(i64, &str)] = &[

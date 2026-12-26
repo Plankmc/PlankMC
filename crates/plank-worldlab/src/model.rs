@@ -12,10 +12,6 @@
 //! * block entities as a sorted set;
 //! * on disk only, per world: the saved scheduled tick lists of each chunk ([`ChunkTicks`],
 //!   M9), kept in [`NormalizedWorld::ticks`] because only Anvil worlds carry them.
-//!
-//! **Owner: WP-B.** The type definitions are shared by every work package: do not change
-//! existing fields or variants without agreeing with the other packages (adding `impl` blocks
-//! and helpers is fine). The helpers marked "shared" are used by WP-C too.
 
 use std::collections::BTreeMap;
 use std::fmt;

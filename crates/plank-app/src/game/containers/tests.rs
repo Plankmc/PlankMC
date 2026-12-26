@@ -1434,7 +1434,7 @@ fn data_slots_refreshed_before_broadcast() {
     assert!(data_updates(&game.take(ALEX)).is_empty());
 }
 
-/// D26 (lead), M10 D16 (S6): taking a smelted result from a furnace menu pays the furnace's
+/// D26, M10 D16 (S6): taking a smelted result from a furnace menu pays the furnace's
 /// `RecipesUsed` experience at the player's feet (vanilla `getRecipesToAwardAndPopExperience`
 /// adds the orbs recipe by recipe, each paired at once), then awards the used recipes the
 /// player did not know in one `recipe_book_add`, before the click's slot updates, and clears

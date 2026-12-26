@@ -1,5 +1,5 @@
 //! Jigsaw tests: pool data decoding, and starts against the structure oracle
-//! (`dev-notes/oracle/data/structure-starts-<seed>.txt`, lines `ST`, `PH`, `PC`).
+//! (`structure-starts-<seed>.txt`, lines `ST`, `PH`, `PC`).
 
 use std::fmt::Write as _;
 
@@ -82,7 +82,7 @@ fn every_jigsaw_pool_decodes() {
 }
 
 /// One oracle `ST` line per jigsaw structure kind, seed 0
-/// (`dev-notes/oracle/data/structure-starts-0.txt`): piece count, box and start hash.
+/// (`structure-starts-0.txt`): piece count, box and start hash.
 const ORACLE_SEED_0: [&str; 10] = [
     "ST minecraft:village_plains -117 -120 123 -1963 36 -1964 -1811 119 -1829 6230837554795625698",
     "ST minecraft:village_desert 104 -168 64 1610 50 -2722 1710 98 -2633 -5892854001403502237",

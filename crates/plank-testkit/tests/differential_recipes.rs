@@ -55,7 +55,7 @@ use plank_types::BlockPos;
 
 /// The crafting table.
 const TABLE: BlockPos = BlockPos::new(2, -60, -1);
-/// The quiet period of the script. Measured on the QA host (T1): the longest wait between two
+/// The quiet period of the script. Measured on the test host (T1): the longest wait between two
 /// rendered packets of one step was 47 ms on Paper and 49 ms on Plank (no block events or
 /// timers in this script), so 300 ms leaves five ticks of margin.
 const QUIET: Duration = Duration::from_millis(300);

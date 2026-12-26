@@ -8,8 +8,6 @@
 //!
 //! The chunk file is written first and the manifest last, so an interrupted write is not
 //! mistaken for a dump. Light arrays are base64 strings (see [`crate::model::LightState`]).
-//!
-//! **Owner: WP-B.**
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
