@@ -36,8 +36,10 @@ use plank_testkit::harness::TempWorld;
 use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::paper::{PaperProps, ThrowawayPaper};
 use plank_testkit::tick_cases::{
-    EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, entity_text,
+    EntityRender, Kind, OVERWORLD_REGIONS, RenderExtras, RenderOptions, TickScript, TickServer,
+    TickSetup, entity_text,
 };
+use plank_testkit::world_scan::full_chunks;
 use plank_types::{BlockPos, ChunkPos};
 
 const ALPHA: &str = "Alpha";
@@ -140,10 +142,48 @@ fn normal_world(version: plank_data::GameVersion) -> TempWorld {
     paper.rcon("fill 0 -60 0 8 -58 8 minecraft:air").unwrap();
     paper.rcon("setblock 4 -58 4 minecraft:glowstone").unwrap();
     paper.rcon("forceload remove all").unwrap();
+    complete_chunks(&paper);
     let out = TempWorld::empty().unwrap();
     std::fs::remove_dir(out.path()).unwrap();
     paper.stop_and_copy_world(out.path()).unwrap();
+    let full = full_chunks(&out.path().join(OVERWORLD_REGIONS)).unwrap();
+    let unfinished: Vec<ChunkPos> = seen_chunks().filter(|c| !full.contains(c)).collect();
+    assert!(
+        unfinished.is_empty(),
+        "not full in the copy: {unfinished:?}"
+    );
     out
+}
+
+/// How far in chunks from the spawn's chunk the players of the throw can see.
+const SEEN_RADIUS: i32 = 8;
+
+/// The chunks the players of the throw can see.
+fn seen_chunks() -> impl Iterator<Item = ChunkPos> {
+    (-SEEN_RADIUS..=SEEN_RADIUS)
+        .flat_map(|x| (-SEEN_RADIUS..=SEEN_RADIUS).map(move |z| ChunkPos::new(x, z)))
+}
+
+/// Generates every chunk the players can see. A chunk the copy holds unfinished is completed
+/// by each server on its own, and its trees, with the sand that hangs beside them, can then
+/// differ.
+fn complete_chunks(paper: &ThrowawayPaper) {
+    let (low, high) = (-SEEN_RADIUS * 16, SEEN_RADIUS * 16 + 15);
+    // In two halves: one command takes at most 256 chunks.
+    for (from, to) in [(low, -1), (0, high)] {
+        paper
+            .rcon(&format!("forceload add {low} {from} {high} {to}"))
+            .unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(180);
+    for chunk in seen_chunks() {
+        let at = format!("execute if loaded {} 0 {}", chunk.x * 16, chunk.z * 16);
+        while !paper.rcon(&at).unwrap().contains("Test passed") {
+            assert!(Instant::now() < deadline, "chunk {chunk:?} did not load");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    paper.rcon("forceload remove all").unwrap();
 }
 
 /// A private copy of `world`.
@@ -257,7 +297,6 @@ const SOUTH_MID: BlockPos = BlockPos::new(2, -60, 4);
 /// An insertion into an incomplete ring, then the completing insertion.
 async fn frame_script(server: &TickServer) -> Result<Report> {
     let mut s = start_flat(server).await?;
-    let mut report = Report::default();
     let mut commands = vec![
         "clear Alpha".to_owned(),
         "give Alpha minecraft:ender_eye 3".to_owned(),
@@ -279,7 +318,8 @@ async fn frame_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("insert eye", ALPHA, NORTH_MID, UP)
         .await?;
     s.steps("after insert", 1).await?;
-    report.put("ring after insert".to_owned(), ring_row(&mut s).await?);
+    let row = ring_row(&mut s).await?;
+    s.put("ring after insert", row);
 
     // The second insertion completes the ring and opens the portal. Bravo watches
     // from 100 blocks east (past the 4-chunk view distance, so the completion step
@@ -292,7 +332,8 @@ async fn frame_script(server: &TickServer) -> Result<Report> {
     s.use_on_step_handled("complete ring", ALPHA, SOUTH_MID, UP)
         .await?;
     s.steps("after complete", 1).await?;
-    report.put("ring after complete".to_owned(), ring_row(&mut s).await?);
+    let row = ring_row(&mut s).await?;
+    s.put("ring after complete", row);
     s.finish().await
 }
 
@@ -365,6 +406,12 @@ fn all_lines(s: &TickScript<'_>) -> Vec<String> {
             })
         })
         .collect()
+}
+
+/// An `add_entity` line from its entity kind on.
+fn spawn_without_label(line: &str) -> Option<&str> {
+    let (_label, spawn) = line.strip_prefix("add_entity ")?.split_once(' ')?;
+    Some(spawn)
 }
 
 /// The structure coordinates `[x, ~, z]` out of a locate answer.
@@ -530,7 +577,29 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         .flatten()
         .find(|line| line.contains("add_entity") && line.contains("eye_of_ender"))
         .context("Bravo never saw the eye spawn")?;
-    report.put("eye spawn bundle".to_owned(), spawn);
+    // Without its label, which only counts the entities spawned before it.
+    let eye = spawn_without_label(spawn).context("the eye's spawn line has no label")?;
+    report.put("eye spawn bundle".to_owned(), eye.to_owned());
+    // The blocks the generated world drops in the ticks before the throw, in rows of their
+    // own: no packet rows are compared here.
+    for name in [ALPHA, BRAVO] {
+        let mut falling: Vec<&str> = s
+            .records()
+            .iter()
+            .take_while(|record| record.label != "throw")
+            .filter_map(|record| record.players.iter().find(|player| player.name == name))
+            .flat_map(|player| player.early.iter().chain(player.lines.iter()))
+            .filter_map(|line| spawn_without_label(line))
+            .filter(|spawn| spawn.starts_with("falling_block "))
+            .collect();
+        falling.sort_unstable();
+        let value = if falling.is_empty() {
+            "-".to_owned()
+        } else {
+            falling.join(" | ")
+        };
+        report.put(format!("falling blocks before the throw @{name}"), value);
+    }
     // Exactly one fate branch ran: the dropped item or the shatter event. (Which one is
     // the unseeded survive roll, so it is not compared.) The branch's evidence is
     // observed over a few further steps: the death tick itself is asserted exact
@@ -623,8 +692,10 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         })
         .context("no count in the clear answer")?;
     report.put("eyes left after the throw".to_owned(), left.to_string());
-    // No per-step packet rows: movement packets ride the wall clock on Paper.
-    s.finish_with(|_| Vec::new()).await
+    // Only the script's own rows: movement packets ride the wall clock on Paper, and how many
+    // records there are depends on how each server's use and save timing landed.
+    s.finish().await?;
+    Ok(report)
 }
 
 fn throw_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {

@@ -59,7 +59,7 @@ use crate::interaction::Click;
 use crate::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use crate::rcon::{Rcon, RconTarget};
 use crate::stacks;
-use crate::tick_cases::{add_tick_objective, parse_score, player_ticks_command};
+use crate::tick_cases::{add_tick_objective, death_time, parse_score, player_ticks_command};
 
 /// View and simulation distance of both servers.
 pub const VIEW_DISTANCE: u8 = 2;
@@ -407,12 +407,30 @@ impl Known {
 
 /// Compares the rows: equal values pass; a row covered by `known` must show the pinned value
 /// on each side, every pin must cover at least one row and (see [`Known`]) at least one of its
-/// rows must differ. Returns every problem found.
+/// rows must differ. No rows at all and a script's `…: error` row are problems too: two
+/// servers stopped by the same error compare equal and nothing after it is compared.
+/// Returns every problem found.
 pub fn compare(rows: &[Row], known: &[Known]) -> Vec<String> {
+    let mut failures = compare_subset(rows, known);
+    if rows.is_empty() {
+        failures.push("NO ROWS: nothing was compared".to_owned());
+    }
+    failures
+}
+
+/// [`compare`] for a part of a scene's rows, which may hold none: the caller fails when the
+/// scene has no row at all.
+pub fn compare_subset(rows: &[Row], known: &[Known]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
     let mut differing = BTreeSet::new();
     for row in rows {
+        if row.label.ends_with(": error") {
+            failures.push(format!(
+                "SCRIPT STOPPED {}\n  Paper: {}\n  Plank: {}",
+                row.label, row.paper, row.plank
+            ));
+        }
         match known.iter().find(|k| k.covers(&row.label)) {
             Some(k) => {
                 used.insert(k.label);
@@ -461,8 +479,11 @@ pub fn assert_rows(test: &str, rows: &[Row], known: &[Known]) {
     }
     let failures = compare(rows, known);
     println!(
-        "{test}: {} rows compared, {} problems",
+        "{test}: {} rows compared ({} of them `-` on both sides), {} problems",
         rows.len(),
+        rows.iter()
+            .filter(|row| row.paper == "-" && row.plank == "-")
+            .count(),
         failures.len()
     );
     assert!(
@@ -1125,15 +1146,15 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
     outputs.into_iter().flatten().collect()
 }
 
-/// Reads `session` until no rendered packet arrived for `quiet` (at most `max`). A kick is
-/// an error carrying a [`Kicked`].
+/// Reads `session` until no rendered packet arrived for `quiet`. A kick is an error carrying a
+/// [`Kicked`].
+///
+/// # Errors
+/// Fails too when the packets have not stopped after `max`.
 pub async fn settle(session: &mut Session, quiet: Duration, max: Duration) -> Result<()> {
     let deadline = tokio::time::Instant::now() + max;
     loop {
         let now = tokio::time::Instant::now();
-        if now >= deadline {
-            return Ok(());
-        }
         let mark = session.mark();
         let window = quiet.min(deadline - now);
         let busy = session
@@ -1143,8 +1164,12 @@ pub async fn settle(session: &mut Session, quiet: Duration, max: Duration) -> Re
                     .is_some_and(|new| new.iter().any(is_signal))
             })
             .await?;
-        if !busy {
+        // A window cut short by `max` proves no quiet.
+        if !busy && window == quiet {
             return Ok(());
+        }
+        if window < quiet {
+            bail!("rendered packets did not stop for {quiet:?} within {max:?}");
         }
     }
 }
@@ -1356,7 +1381,7 @@ impl<'a> Script<'a> {
             if let Err(e) = read {
                 let player = &mut self.players[index];
                 if e.downcast_ref::<Kicked>().is_none() {
-                    bail!("{} lost its connection: {e:#}", player.name);
+                    bail!("reading {} failed: {e:#}", player.name);
                 }
                 player.online = false;
             }
@@ -1394,6 +1419,43 @@ impl<'a> Script<'a> {
                 sequence: VarInt(sequence),
             })
             .await?;
+        self.acknowledged(name, mark, sequence).await
+    }
+
+    /// The sequence number of the last use or dig `name` sent (0 before the first).
+    pub fn sequence(&mut self, name: &str) -> Result<i32> {
+        Ok(self.session(name)?.last_sequence())
+    }
+
+    /// [`Script::handled`] after an action of `name`, whatever it was: when it sent uses or
+    /// digs since [`Script::sequence`] gave `before`, the acknowledgement of the last one is
+    /// that proof (and stays in the row), and no use of this script's takes its place. A
+    /// player that was kicked, before or by this action, has nothing left to handle.
+    ///
+    /// # Errors
+    /// Fails when no acknowledgement arrives within [`MAX`].
+    pub async fn handled_since(&mut self, name: &str, before: i32) -> Result<()> {
+        if !self.players[self.index(name)?].online {
+            return Ok(());
+        }
+        let last = self.sequence(name)?;
+        let handled = if last == before {
+            self.handled(name).await
+        } else {
+            self.acknowledged(name, 0, last).await
+        };
+        match handled {
+            Err(e) if e.downcast_ref::<Kicked>().is_some() => {
+                let index = self.index(name)?;
+                self.players[index].online = false;
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    async fn acknowledged(&mut self, name: &str, mark: usize, sequence: i32) -> Result<()> {
+        let session = self.session(name)?;
         let acked = session
             .pump_until(MAX, &mut |t| {
                 t.play_since(mark, cb::BLOCK_CHANGED_ACK).any(|p| {
@@ -1466,7 +1528,9 @@ impl<'a> Script<'a> {
     /// Settles, then records what each player online at `marks` received since, as rows
     /// `<label> @<name>`.
     pub async fn end(&mut self, label: &str, marks: &Marks) -> Result<()> {
-        self.settle().await?;
+        self.settle()
+            .await
+            .with_context(|| format!("step `{label}`"))?;
         self.record(label, marks);
         Ok(())
     }
@@ -1476,8 +1540,10 @@ impl<'a> Script<'a> {
     /// as usual so packets flushed with the awaited one are still recorded. For a step whose
     /// one awaited packet can arrive well after a quiet window [QUIET] under load (a player
     /// receives nothing else in the step, so its quiet starts running at once). The bound is
-    /// [`MAX`]; past it the step is settled and recorded anyway, and the comparison shows
-    /// what is missing.
+    /// [`MAX`].
+    ///
+    /// # Errors
+    /// Fails when `done` does not hold within [`MAX`].
     pub async fn end_when<F>(&mut self, label: &str, marks: &Marks, mut done: F) -> Result<()>
     where
         F: FnMut(&Self, &Marks) -> bool,
@@ -1485,6 +1551,9 @@ impl<'a> Script<'a> {
         let deadline = tokio::time::Instant::now() + MAX;
         while !done(self, marks) && tokio::time::Instant::now() < deadline {
             self.read_online(Some(Duration::from_millis(100))).await?;
+        }
+        if !done(self, marks) {
+            bail!("step `{label}`: the awaited packet did not arrive within {MAX:?}");
         }
         self.settle().await?;
         self.record(label, marks);
@@ -1495,7 +1564,9 @@ impl<'a> Script<'a> {
     /// from timers that fire at a different point of the tick on each server (a container's
     /// 5-tick viewer recheck).
     pub async fn end_unordered(&mut self, label: &str, marks: &Marks) -> Result<()> {
-        self.settle().await?;
+        self.settle()
+            .await
+            .with_context(|| format!("step `{label}`"))?;
         self.record_lines(label, marks, true);
         Ok(())
     }
@@ -1526,18 +1597,65 @@ impl<'a> Script<'a> {
     /// Runs `command` through RCON and records the answer and what everyone received.
     pub async fn rcon(&mut self, command: &str) -> Result<String> {
         let marks = self.begin();
-        let answer = self.rcon.command(command)?;
+        let answer = self.command(command)?;
         self.report
             .put(format!("rcon: {command} answer"), answer.clone());
+        self.after_command().await?;
         self.end(&format!("rcon: {command}"), &marks).await?;
         Ok(answer)
     }
 
     /// Runs `command` through RCON and settles, recording nothing (setup).
     pub async fn quietly(&mut self, command: &str) -> Result<String> {
-        let answer = self.rcon.command(command)?;
+        let answer = self.command(command)?;
+        self.after_command().await?;
         self.settle().await?;
         Ok(answer)
+    }
+
+    /// Runs `command` through RCON and returns the answer, waiting for nothing.
+    pub fn command(&mut self, command: &str) -> Result<String> {
+        self.rcon.command(command)
+    }
+
+    /// Runs `command` through RCON until `done` holds for its answer, reading every online
+    /// player between the tries.
+    ///
+    /// # Errors
+    /// Fails when `done` does not hold within 30 s.
+    pub async fn command_until(&mut self, command: &str, done: fn(&str) -> bool) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let answer = self.command(command)?;
+            if done(&answer) {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("`{command}` still answered {answer:?} after 30 s");
+            }
+            self.read_online(Some(Duration::from_millis(20))).await?;
+        }
+    }
+
+    /// Waits until one server tick has run after a command, so what the command changed is on
+    /// its way. Nothing is waited for without an online player, or when every player's body
+    /// has left its level (such a player has no tick of its own).
+    async fn after_command(&mut self) -> Result<()> {
+        let names: Vec<&str> = self
+            .players
+            .iter()
+            .filter(|p| p.online)
+            .map(|p| p.name)
+            .collect();
+        let mut removed = 0;
+        for name in &names {
+            let answer = self.command(&format!("data get entity {name} DeathTime"))?;
+            removed += usize::from(death_time(&answer).is_some_and(|ticks| ticks >= 20));
+        }
+        if removed == names.len() {
+            return Ok(());
+        }
+        self.wait_server_ticks(1).await
     }
 
     /// Adds a row.
@@ -1601,6 +1719,14 @@ mod tests {
         };
         assert_eq!(line(3).as_deref(), Some("ack 3"));
         assert_eq!(line(OWN_SEQUENCES + 1), None);
+    }
+
+    #[test]
+    fn a_stopped_script_or_no_rows_do_not_pass() {
+        let stopped = [Row::new("containers: error", "no menu", "no menu")];
+        assert_eq!(compare(&stopped, &[]).len(), 1);
+        assert_eq!(compare(&[], &[]).len(), 1);
+        assert!(compare_subset(&[], &[]).is_empty());
     }
 
     #[test]

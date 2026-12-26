@@ -36,6 +36,10 @@ base64.workspace = true
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+# Dropping typed-ahead terminal input before the EULA question.
+rustix = { workspace = true, features = ["termios"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 plank-testkit.workspace = true

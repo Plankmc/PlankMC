@@ -1050,13 +1050,16 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     }
 }
 
-/// `getMaxHeadXRot`: 180 for the guardians and the shulker (M11c1 GS), 40 otherwise.
+/// `getMaxHeadXRot`: 180 for the guardians and the shulker (M11c1 GS), 20 for a wolf in its
+/// sitting pose, 40 otherwise.
 pub fn max_head_pitch(mob: &Mob) -> f32 {
     if guardian::is_guardian(&mob.species) || shulker::is_shulker(&mob.species) {
         guardian::MAX_HEAD_X_ROT
     } else if matches!(mob.species, Species::Dolphin(_)) {
         // M11d DM: `Dolphin.getMaxHeadXRot`.
         dolphin::MAX_HEAD_ROT
+    } else if matches!(&mob.species, Species::Wolf(wolf) if wolf.sitting_pose) {
+        wolf::SITTING_MAX_HEAD_X_ROT
     } else {
         crate::entity::ai::control::DEFAULT_MAX_HEAD_X_ROT
     }

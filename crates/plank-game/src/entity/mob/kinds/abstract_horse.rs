@@ -430,6 +430,20 @@ pub fn with_horse_mut<'a, R>(
     Some(f(data))
 }
 
+/// `AbstractHorse.onElasticLeashPull`: a pulled horse, donkey, mule or llama stops eating.
+/// The eating counter keeps its value.
+pub fn stop_eating(cx: &mut crate::entity::mob::MobCtx<'_>) {
+    if with_horse(cx.mob(), HorseData::is_eating) != Some(true) {
+        return;
+    }
+    with_horse_mut(cx.mob_mut(), |horse| horse.set_eating(false));
+    if let Some(horse) = with_horse(cx.mob(), Clone::clone) {
+        // Only the flags byte can differ; llamas share it.
+        let type_id = cx.type_id();
+        super::horse::sync_data(type_id, &horse, &mut cx.base_mut().data);
+    }
+}
+
 /// `AbstractHorse.dropEquipment`'s inventory: every non-empty stack of the horse's chest
 /// inventory that is not protected from dropping.
 pub fn capture_inventory_drops(

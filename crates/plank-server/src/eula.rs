@@ -5,9 +5,17 @@
 //! unreadable file is written with `eula=false` first. Unless the file says `eula=true`,
 //! the server logs one message and stops. Paper keeps the gate and also accepts the
 //! `com.mojang.eula.agree` system property; Plank reads it from the environment.
+//!
+//! Beyond both, Plank lets the operator accept at the start itself ([`settle`]): the
+//! `--eula` option, the [`VARIABLE`] environment variable, or a question at an interactive
+//! console. Each explicit acceptance is written to the file; nothing else ever writes
+//! `eula=true`.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use tracing::{info, warn};
 
 /// The name of the agreement file, in the server directory (next to `server.properties`).
@@ -18,6 +26,9 @@ pub const EULA_URL: &str = "https://aka.ms/MinecraftEULA";
 
 /// Paper's system property (an environment variable for Plank) that accepts the EULA.
 pub const AGREE_PROPERTY: &str = "com.mojang.eula.agree";
+
+/// The environment variable that accepts or refuses the EULA, for containers.
+pub const VARIABLE: &str = "EULA";
 
 /// The official message logged when the EULA is not accepted.
 const NEED_AGREEMENT: &str =
@@ -49,21 +60,163 @@ pub fn not_accepted(error: &anyhow::Error) -> bool {
 /// file, but the file is still read and written first, as Paper builds its `Eula` before it
 /// checks the property.
 pub fn check(dir: &Path) -> bool {
-    let agreed_by_property =
-        std::env::var(AGREE_PROPERTY).is_ok_and(|value| value.eq_ignore_ascii_case("true"));
-    check_with(dir, agreed_by_property)
+    check_with(dir, agreed_by_property())
+}
+
+/// `true` or `false` in any case, as `--eula` and [`VARIABLE`] take them.
+pub fn parse_value(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The answer given with the start command: the `--eula` option, else the value of
+/// [`VARIABLE`]. A variable with any other value than `true` or `false` is ignored.
+pub fn given_answer(option: Option<bool>, variable: Option<&OsStr>) -> Option<bool> {
+    let variable = variable.and_then(|value| {
+        let parsed = value.to_str().and_then(parse_value);
+        if parsed.is_none() {
+            warn!(
+                "Ignoring the environment variable {VARIABLE}={}: only true and false count",
+                value.to_string_lossy()
+            );
+        }
+        parsed
+    });
+    option.or(variable)
+}
+
+/// The console of an interactive start.
+pub struct Console<'a> {
+    /// Where the answer is typed.
+    pub input: &'a mut dyn BufRead,
+    /// Where the question is shown.
+    pub output: &'a mut dyn Write,
+    /// Drops what was typed before the question, so that it does not count as the answer.
+    pub discard_typed: &'a mut dyn FnMut(),
+}
+
+/// The EULA gate of a start by an operator: whether the server may start, after `given`
+/// (see [`given_answer`]) or, with a `console` and no other acceptance, a question there.
+///
+/// An acceptance writes `eula=true` to the file, so that the later [`check`] of the launch
+/// sees it. A refusal writes no `eula=true`; as in [`check`], a missing or unreadable file
+/// is replaced with the defaults.
+///
+/// # Errors
+///
+/// The EULA was accepted and the file cannot be written.
+pub fn settle(dir: &Path, given: Option<bool>, console: Option<Console<'_>>) -> Result<bool> {
+    settle_with(dir, given, agreed_by_property(), console)
+}
+
+/// [`settle`] with the property decision injected.
+fn settle_with(
+    dir: &Path,
+    given: Option<bool>,
+    agreed_by_property: bool,
+    console: Option<Console<'_>>,
+) -> Result<bool> {
+    let path = file_path(dir);
+    match given {
+        Some(true) => {
+            // A file that is not there yet is no load failure to report.
+            if !(path.exists() && read_or_default(&path)) {
+                accept(&path)?;
+            }
+            Ok(true)
+        }
+        Some(false) => {
+            if read_or_default(&path) {
+                info!(
+                    "The EULA was refused for this start, so the server does not start. {} \
+                     was not changed.",
+                    path.display()
+                );
+            } else {
+                info!("{NEED_AGREEMENT}");
+            }
+            Ok(false)
+        }
+        None => {
+            if check_with(dir, agreed_by_property) {
+                return Ok(true);
+            }
+            let Some(console) = console else {
+                return Ok(false);
+            };
+            let accepted = ask(console);
+            if accepted {
+                accept(&path)?;
+            }
+            Ok(accepted)
+        }
+    }
+}
+
+/// Shows the EULA link and the question, and reads one line. Only `true` accepts; anything
+/// else, the end of the input or a failed read refuses.
+fn ask(console: Console<'_>) -> bool {
+    let Console {
+        input,
+        output,
+        discard_typed,
+    } = console;
+    discard_typed();
+    // A question that could not be shown is not answered.
+    let shown = write!(
+        output,
+        "Minecraft EULA: {EULA_URL}\nType true to accept it; anything else stops the server.\n\
+         EULA="
+    )
+    .and_then(|()| output.flush());
+    if shown.is_err() {
+        return false;
+    }
+    let mut line = Vec::new();
+    let read = input.read_until(b'\n', &mut line);
+    // Without a typed line end the next log line would run into the prompt.
+    if !line.ends_with(b"\n") {
+        let _ = writeln!(output);
+    }
+    read.is_ok()
+        && String::from_utf8_lossy(&line)
+            .trim()
+            .eq_ignore_ascii_case("true")
+}
+
+/// Writes the accepted agreement.
+fn accept(path: &Path) -> Result<()> {
+    store(path, true).with_context(|| {
+        format!(
+            "the EULA was accepted, but {} cannot be written",
+            path.display()
+        )
+    })?;
+    info!(
+        "The EULA was accepted: wrote eula=true to {}",
+        path.display()
+    );
+    Ok(())
+}
+
+/// `dir/eula.txt` with the platform's separators throughout.
+fn file_path(dir: &Path) -> PathBuf {
+    dir.join(EULA_FILE).components().collect()
+}
+
+/// Paper's [`AGREE_PROPERTY`], read from the environment.
+fn agreed_by_property() -> bool {
+    std::env::var(AGREE_PROPERTY).is_ok_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 /// [`check`] with the property decision injected, so tests never touch the environment.
 fn check_with(dir: &Path, agreed_by_property: bool) -> bool {
-    let path = dir.join(EULA_FILE);
-    let agreed = read(&path).unwrap_or_else(|| {
-        // The official `readFile` warns that loading failed, then `saveDefaults` warns
-        // again only if saving fails too.
-        warn!("Failed to load {}", path.display());
-        save_defaults(&path);
-        false
-    });
+    let agreed = read_or_default(&file_path(dir));
     if agreed_by_property {
         warn!("You have used the command line EULA agreement flag.");
         warn!(
@@ -81,6 +234,20 @@ fn check_with(dir: &Path, agreed_by_property: bool) -> bool {
         }
         agreed
     }
+}
+
+/// Whether the file says `eula=true`; a file that cannot be read is replaced with the
+/// defaults first.
+fn read_or_default(path: &Path) -> bool {
+    read(path).unwrap_or_else(|| {
+        // The official `readFile` warns that loading failed, then `saveDefaults` warns
+        // again only if saving fails too.
+        warn!("Failed to load {}", path.display());
+        if let Err(error) = store(path, false) {
+            warn!("Failed to save {}: {error}", path.display());
+        }
+        false
+    })
 }
 
 /// The file's `eula` value, or `None` when it cannot be read or parsed (the caller then
@@ -103,17 +270,15 @@ fn read(path: &Path) -> Option<bool> {
     )
 }
 
-/// Writes what Java's `Properties.store` writes for the official defaults: the agreement
-/// comment with the EULA URL, a date comment, then `eula=false`.
-fn save_defaults(path: &Path) {
+/// Writes what Java's `Properties.store` writes for the official file: the agreement
+/// comment with the EULA URL, a date comment, then the `eula` value.
+fn store(path: &Path, agreed: bool) -> std::io::Result<()> {
     let text = format!(
         "#By changing the setting below to TRUE you are indicating your agreement to our EULA \
-         ({EULA_URL}).\n#{}\neula=false\n",
+         ({EULA_URL}).\n#{}\neula={agreed}\n",
         date_comment()
     );
-    if let Err(error) = std::fs::write(path, text) {
-        warn!("Failed to save {}: {error}", path.display());
-    }
+    std::fs::write(path, text)
 }
 
 /// The current time as Java's `Date.toString` writes it ("Sat Dec 19 12:34:56 UTC 2026"), the
@@ -379,5 +544,168 @@ mod tests {
         let dir = dir();
         assert!(check_with(dir.path(), true));
         assert_defaults(&dir.path().join(EULA_FILE));
+    }
+
+    /// Runs the gate on a file saying `eula=false` with `typed` at the console, and returns
+    /// the answer, what the console showed and the file afterwards.
+    fn typed(typed: &[u8]) -> (bool, String, String) {
+        let dir = dir();
+        let path = dir.path().join(EULA_FILE);
+        fs::write(&path, "eula=false\n").unwrap();
+        let (mut input, mut output, mut discarded) = (typed, Vec::new(), 0);
+        let mut discard = || discarded += 1;
+        let console = Console {
+            input: &mut input,
+            output: &mut output,
+            discard_typed: &mut discard,
+        };
+        let accepted = settle_with(dir.path(), None, false, Some(console)).unwrap();
+        assert_eq!(
+            discarded, 1,
+            "typed-ahead input is dropped once, at the question"
+        );
+        // The launch's own check agrees with the answer, so nothing asks twice.
+        assert_eq!(check_with(dir.path(), false), accepted);
+        (
+            accepted,
+            String::from_utf8(output).unwrap(),
+            fs::read_to_string(&path).unwrap(),
+        )
+    }
+
+    const QUESTION: &str = "Minecraft EULA: https://aka.ms/MinecraftEULA\n\
+                            Type true to accept it; anything else stops the server.\nEULA=";
+
+    #[test]
+    fn typing_true_accepts_and_writes_the_file() {
+        for line in ["true\n", "TRUE\r\n", "  True \t\n"] {
+            let (accepted, shown, file) = typed(line.as_bytes());
+            assert!(accepted, "{line:?}");
+            assert_eq!(shown, QUESTION, "{line:?}");
+            let lines: Vec<&str> = file.lines().collect();
+            assert_eq!(lines.len(), 3, "{file}");
+            assert!(lines[0].contains(EULA_URL), "{file}");
+            assert_eq!(lines[2], "eula=true");
+        }
+        // The end of the input right after the word: the prompt line is still closed.
+        let (accepted, shown, _) = typed(b"true");
+        assert!(accepted);
+        assert_eq!(shown, format!("{QUESTION}\n"));
+    }
+
+    #[test]
+    fn any_other_answer_refuses_and_keeps_the_file() {
+        for line in [
+            &b""[..],
+            b"\n",
+            b"false\n",
+            b"yes\n",
+            b"y\n",
+            b"eula=true\n",
+            b"true true\n",
+            b"\xff\n",
+            b"\ntrue\n",
+        ] {
+            let (accepted, shown, file) = typed(line);
+            assert!(!accepted, "{line:?}");
+            assert!(shown.starts_with(QUESTION), "{shown}");
+            assert!(shown.ends_with('\n') || line.ends_with(b"\n"), "{shown}");
+            assert_eq!(file, "eula=false\n", "{line:?}");
+        }
+    }
+
+    #[test]
+    fn no_question_without_a_console_or_after_an_acceptance() {
+        let dir1 = dir();
+        assert!(!settle_with(dir1.path(), None, false, None).unwrap());
+        assert_defaults(&dir1.path().join(EULA_FILE));
+
+        fs::write(dir1.path().join(EULA_FILE), "eula=true\n").unwrap();
+        for (given, property) in [(None, false), (None, true), (Some(true), false)] {
+            let (mut input, mut output, mut discarded) = (&b""[..], Vec::new(), 0);
+            let mut discard = || discarded += 1;
+            let console = Console {
+                input: &mut input,
+                output: &mut output,
+                discard_typed: &mut discard,
+            };
+            assert!(settle_with(dir1.path(), given, property, Some(console)).unwrap());
+            assert!(output.is_empty());
+            // Nothing is asked, so what was typed stays for the server console.
+            assert_eq!(discarded, 0);
+        }
+    }
+
+    #[test]
+    fn a_given_true_writes_the_file() {
+        let dir = dir();
+        let path = dir.path().join(EULA_FILE);
+        let text = captured(|| {
+            assert!(settle_with(dir.path(), Some(true), false, None).unwrap());
+        });
+        assert!(!text.contains("Failed to load"), "{text}");
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("\neula=true\n")
+        );
+    }
+
+    #[test]
+    fn a_given_false_refuses_without_asking_or_changing_the_file() {
+        let dir = dir();
+        let path = dir.path().join(EULA_FILE);
+        for (text, property) in [("eula=true\n", false), ("eula=false\n", true)] {
+            fs::write(&path, text).unwrap();
+            let (mut input, mut output) = (&b"true\n"[..], Vec::new());
+            let console = Console {
+                input: &mut input,
+                output: &mut output,
+                discard_typed: &mut || {},
+            };
+            assert!(!settle_with(dir.path(), Some(false), property, Some(console)).unwrap());
+            assert!(output.is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn the_option_wins_over_the_variable() {
+        let variable = |value: &'static str| Some(OsStr::new(value));
+        assert_eq!(given_answer(None, None), None);
+        assert_eq!(given_answer(None, variable("TRUE")), Some(true));
+        assert_eq!(given_answer(None, variable("False")), Some(false));
+        assert_eq!(given_answer(Some(false), variable("true")), Some(false));
+        assert_eq!(given_answer(Some(true), variable("false")), Some(true));
+        assert_eq!(given_answer(Some(true), variable("maybe")), Some(true));
+        for other in ["", "yes", "1", " true"] {
+            let text = captured(|| assert_eq!(given_answer(None, Some(OsStr::new(other))), None));
+            assert!(
+                text.contains(&format!("Ignoring the environment variable EULA={other}")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_acceptance_that_cannot_be_written_is_an_error() {
+        let dir = dir();
+        let path = dir.path().join(EULA_FILE);
+        fs::create_dir(&path).unwrap();
+        for typed in [false, true] {
+            let (mut input, mut output) = (&b"true\n"[..], Vec::new());
+            let console = Console {
+                input: &mut input,
+                output: &mut output,
+                discard_typed: &mut || {},
+            };
+            let result = if typed {
+                settle_with(dir.path(), None, false, Some(console))
+            } else {
+                settle_with(dir.path(), Some(true), false, None)
+            };
+            let error = format!("{:#}", result.expect_err("not written"));
+            assert!(error.contains(&path.display().to_string()), "{error}");
+        }
     }
 }
