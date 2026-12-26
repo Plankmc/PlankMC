@@ -27,8 +27,6 @@
 //!
 //! A raider on its back leaves it its goals; any other mob that controls it takes them
 //! (`updateControlFlags`, see the mob tick).
-//!
-//! Known difference: the game event of the roar is not modelled.
 
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;

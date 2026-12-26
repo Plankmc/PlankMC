@@ -771,8 +771,11 @@ async fn ridden_ravager_body(lab: &mut Lab<'_>) -> Result<()> {
         }
     }
     anyhow::ensure!(hit, "the ravager never hit the golem in 600 ticks");
+    anyhow::ensure!(
+        passed(lab, "execute if entity @e[tag=target]").await?,
+        "the golem is gone, so its health says nothing of a hit"
+    );
     for (what, command) in [
-        ("golem still there", "execute if entity @e[tag=target]"),
         ("rider still on", rider),
         (
             "ravager left its end of the pen",
