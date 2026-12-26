@@ -9,9 +9,12 @@
 //! `flush` the success follows at once, once the writes are queued; with `flush` the command
 //! is pending (M6 D18) until storage reports every write submitted before it as done
 //! ([`IoCompletion::Flushed`](plank_ports::IoCompletion::Flushed), whose token is the pending
-//! token), and the success (and an RCON reply) is sent then. When a write failed in between
-//! ([`WorldStorage::write_failures`](plank_ports::WorldStorage::write_failures)), the answer
-//! is an error with their number instead; the log has each failure. Without `flush` the
+//! token), and the success (and an RCON reply) is sent then. When writes are not on disk at
+//! that point, the answer is an error with their number instead; the log has each failure.
+//! These are the writes that failed for good since the command
+//! ([`WorldStorage::write_failures`](plank_ports::WorldStorage::write_failures)) and those
+//! storage still holds after one more try, whenever they failed
+//! ([`WorldStorage::held_writes`](plank_ports::WorldStorage::held_writes)). Without `flush` the
 //! writes are not waited for, and `commands.save.failed` is never sent.
 
 use plank_brigadier::{Requirement, literal};
@@ -43,7 +46,8 @@ fn save_all(exec: &mut Exec<'_>, flush: bool) -> CommandResult {
     }
     let result = exec.pending(move |exec, _flushed| {
         let failures = exec.state().storage.write_failures();
-        let failed = failures.saturating_sub(failures_before);
+        // What failed for good since the command, and what is still held from any time.
+        let failed = failures.saturating_sub(failures_before) + exec.state().storage.held_writes();
         if failed > 0 {
             exec.failure(TextComponent::text(format!(
                 "The game was not saved: {failed} write(s) failed, see the server log"

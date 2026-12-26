@@ -246,6 +246,10 @@ impl Hook {
         self.always.lock().unwrap().insert(point, action);
     }
 
+    fn clear_always(&self) {
+        self.always.lock().unwrap().clear();
+    }
+
     fn saw(&self, point: FaultPoint) -> bool {
         self.seen.lock().unwrap().contains(&point)
     }
@@ -2181,10 +2185,10 @@ fn low_space_lines(log: &Mutex<Vec<u8>>) -> usize {
         .count()
 }
 
-/// A failed chunk write and a failed level save are counted, a later success takes nothing
-/// back, and a nearly full disk is logged once, not at every failure.
+/// A write that fails once is tried again at the flush and is then no failure; the nearly
+/// full disk is logged once, not at every failure.
 #[test]
-fn failed_writes_are_counted_and_a_full_disk_is_logged_once() {
+fn a_write_that_succeeds_at_the_flush_is_no_failure_and_a_full_disk_is_logged_once() {
     let log = process_log();
     let engine = Engine::new(1);
     let a = key(3, 4);
@@ -2192,19 +2196,135 @@ fn failed_writes_are_counted_and_a_full_disk_is_logged_once() {
     engine
         .hook
         .once(FaultPoint::ChunkSave(a), FaultAction::IoError);
-    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.storage.save_chunk(a, save(a, 9, SaveIntent::Update));
     engine.flush(1);
-    assert_eq!(engine.storage.write_failures(), 1);
-    assert_eq!(low_space_lines(&log), 1);
-
+    assert_eq!(engine.storage.write_failures(), 0);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(marker(&engine.load(a)), 9);
     engine.hook.once(FaultPoint::Meta, FaultAction::IoError);
     engine
         .storage
         .save_level(LevelSave::new(100, Vec::new(), GameMode::Creative));
-    engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
     engine.flush(2);
-    assert_eq!(engine.storage.write_failures(), 2);
+    assert_eq!(engine.storage.held_writes(), 0);
     assert_eq!(low_space_lines(&log), 1);
+}
+
+/// Saves one of each kind of write: a chunk, its entities and points, a player, the level
+/// and a map.
+fn save_one_of_each(engine: &Engine, a: ChunkKey) {
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities: vec![Compound::new().with("id", "minecraft:item")],
+            raw: None,
+        },
+    );
+    engine.storage.save_poi(
+        a,
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: -4,
+                valid: true,
+                records: Vec::new(),
+            }],
+        },
+    );
+    engine.storage.save_player(
+        Uuid::from_u128(0x77),
+        PlayerSave {
+            raw: None,
+            fields: PlayerFields {
+                dimension: LevelId::OVERWORLD,
+                pos: [1.0, 2.0, 3.0],
+                rotation: [0.0, 0.0],
+                motion: [0.0; 3],
+                fall_distance: 0.0,
+                on_ground: false,
+                game_type: 0,
+                previous_game_type: None,
+                abilities: StoredAbilities::default(),
+                selected_slot: 0,
+                health_reset: false,
+                items: None,
+                recipe_book: None,
+                stats_json: None,
+                advancements_json: None,
+            },
+            name: "Gone".to_owned(),
+            world_uuid: None,
+            login_ms: 1,
+        },
+    );
+    engine
+        .storage
+        .save_level(LevelSave::new(100, Vec::new(), GameMode::Creative));
+    engine.storage.save_maps(MapsSave {
+        maps: vec![(0, Compound::new().with("scale", 1_i8))],
+        last_map_id: Some(0),
+    });
+}
+
+/// Writes nobody submits again stay held, and every flush counts them, until one gets them on
+/// disk: chunk, entities, points, player, level and map alike.
+#[test]
+fn every_held_write_is_counted_at_each_flush_until_it_is_on_disk() {
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    for point in [
+        FaultPoint::ChunkSave(a),
+        FaultPoint::EntitySave(a),
+        FaultPoint::PoiSave(a),
+        FaultPoint::Meta,
+    ] {
+        engine.hook.always(point, FaultAction::IoError);
+    }
+    save_one_of_each(&engine, a);
+    for token in 1..=2 {
+        engine.flush(token);
+        assert_eq!(engine.storage.held_writes(), 6, "flush {token}");
+        assert_eq!(engine.storage.write_failures(), 0);
+    }
+    engine.hook.clear_always();
+    engine.flush(3);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(engine.storage.write_failures(), 0);
+    assert_eq!(marker(&engine.load(a)), 1);
+    assert_eq!(engine.storage.shutdown().failures, 0);
+}
+
+/// The entities a new chunk carries are held like a failed entity save.
+#[test]
+fn failed_generated_entities_are_held() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .always(FaultPoint::EntitySave(a), FaultAction::IoError);
+    let mut save = save(a, 1, SaveIntent::CreateIfAbsent);
+    save.chunk
+        .set_generated_entities(vec![Compound::new().with("id", "minecraft:villager")]);
+    engine.storage.save_chunk(a, save);
+    engine.flush(1);
+    assert_eq!(engine.storage.held_writes(), 1);
+    engine.hook.clear_always();
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+}
+
+/// A region that cannot be synced counts: its data may not be on disk.
+#[test]
+fn a_failed_region_sync_is_a_failed_write() {
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    engine
+        .hook
+        .always(FaultPoint::RegionSync, FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+    assert!(engine.storage.write_failures() >= 1);
+    assert_eq!(engine.storage.held_writes(), 0);
 }
 
 /// A level save asks for the free space; 64 MiB are enough and say nothing.

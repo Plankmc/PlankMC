@@ -2,6 +2,7 @@
 //! alone, in whatever level the owner is, and the console's lines about villagers and named
 //! mobs.
 
+use plank_game::entity::events::DeathLine;
 use plank_game::entity::{Entity, EntityKind, EntityRef};
 use plank_game::living::combat_tracker::{CombatTracker, NamedEntity};
 use plank_game::living::death_message::{death_message, source_death_message};
@@ -65,6 +66,7 @@ impl ServerState {
     /// does not read `spigot.yml`'s two switches: both lines are on, as by default.
     pub(super) fn log_mob_death(
         &self,
+        line: DeathLine,
         record: &Entity,
         credit: Option<EntityRef>,
         combat: &CombatTracker,
@@ -78,19 +80,21 @@ impl ServerState {
         let victim = in_team_format(&self.scoreboard.board, &shown);
         let combat = self.named_combat(credit, combat, attackers);
         let entity = self.entity_text(record, info.name);
-        if info.name == "minecraft:villager" {
-            let message = source_death_message(&combat, victim.clone());
-            info!(
-                "Villager {entity} died, message: '{}'",
-                log_line(&render_english(&message))
-            );
-        }
-        if record.base.custom_name.is_some() {
-            let message = death_message(&combat, victim);
-            info!(
-                "Named entity {entity} died: {}",
-                log_line(&render_english(&message))
-            );
+        match line {
+            DeathLine::Villager => {
+                let message = source_death_message(&combat, victim);
+                info!(
+                    "Villager {entity} died, message: '{}'",
+                    log_line(&render_english(&message))
+                );
+            }
+            DeathLine::Named => {
+                let message = death_message(&combat, victim);
+                info!(
+                    "Named entity {entity} died: {}",
+                    log_line(&render_english(&message))
+                );
+            }
         }
     }
 

@@ -28,8 +28,14 @@ pub enum FaultPoint {
     ChunkLoad(ChunkKey),
     /// Writing a chunk to its region file.
     ChunkSave(ChunkKey),
-    /// A job of the meta worker (player files, level data).
+    /// A job of the meta worker (player files, level data, maps).
     Meta,
+    /// Writing a chunk's entity record.
+    EntitySave(ChunkKey),
+    /// Writing a chunk's POI record.
+    PoiSave(ChunkKey),
+    /// Syncing a written region file at a flush.
+    RegionSync,
 }
 
 /// What the job at a [`FaultPoint`] does.

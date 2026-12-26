@@ -1,5 +1,7 @@
 //! A tamed animal's death tells its owner.
 
+use plank_game::hooks::HookId;
+use plank_game::hooks::recording::{Answer, RecordingHooks};
 use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::SystemChat;
@@ -397,6 +399,39 @@ fn the_console_says_that_lightning_struck_a_villager() {
     assert!(
         reads(lines[0], "Villager Villager['Villager'", "z=0.50].")
             && lines[0].contains("] was struck by lightning LightningBolt['Lightning Bolt'/"),
+        "{lines:?}"
+    );
+}
+
+/// `LivingEntity.die` writes its line once the death event let the death happen; the
+/// villager's own line comes before the event.
+#[test]
+fn a_cancelled_death_leaves_only_the_villagers_line() {
+    let lines = console_of(|state, storage, rx| {
+        let hooks = Arc::new(RecordingHooks::new());
+        super::install_hooks(state, hooks.clone());
+        hooks.answer(HookId::EntityDeath, Answer::Cancel);
+        die(
+            state,
+            storage,
+            rx,
+            "zombie",
+            "NoAI:1b,CustomName:\"Bob\"",
+            "kill PET",
+        );
+        die(
+            state,
+            storage,
+            rx,
+            "villager",
+            "NoAI:1b,CustomName:\"Ann\"",
+            "kill PET",
+        );
+    });
+    let lines = about_deaths(&lines);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("INFO Villager Villager['Ann'/"),
         "{lines:?}"
     );
 }

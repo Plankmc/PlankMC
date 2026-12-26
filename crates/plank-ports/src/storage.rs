@@ -541,9 +541,16 @@ pub trait WorldStorage: Send + Sync {
     /// The current backlog.
     fn backlog(&self) -> StorageBacklog;
 
-    /// How many writes have failed or were lost since the storage started. Two readings around
-    /// a [`WorldStorage::flush`] tell whether what it waited for is on disk.
+    /// How many writes have failed for good since the storage started: nothing holds them for
+    /// another try. Two readings around a [`WorldStorage::flush`] count those in between.
     fn write_failures(&self) -> u64 {
+        0
+    }
+
+    /// How many writes are not on disk although they were accepted, as of the last completed
+    /// flush: failed ones the storage still holds after trying them once more, whenever they
+    /// failed, and lost ones.
+    fn held_writes(&self) -> u64 {
         0
     }
 

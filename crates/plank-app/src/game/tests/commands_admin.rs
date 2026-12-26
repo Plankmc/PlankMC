@@ -961,8 +961,8 @@ fn save_all_saves_everything_and_flush_waits_for_storage() {
     );
     assert!(state.pending_commands.is_empty());
 
-    // A write that failed since the command: an error with their number, not "saved".
-    storage.fail_saves(Some(StorageErrorKind::Io));
+    // Writes that failed for good since the command: an error with their number.
+    storage.fail_saves(Some(StorageErrorKind::TooLarge));
     let answer = rcon_pending(&mut state, "save-all flush");
     pump(&mut state, &storage, &rx);
     let answer = answer.try_recv().unwrap();
@@ -971,8 +971,17 @@ fn save_all_saves_everything_and_flush_waits_for_storage() {
             && answer.ends_with(" write(s) failed, see the server log"),
         "{answer}"
     );
-    // The retry succeeds, and the failure before the command does not count.
+    // Failures before the command do not count, unless their data is still held.
     storage.fail_saves(None);
+    storage.set_held_writes(2);
+    let answer = rcon_pending(&mut state, "save-all flush");
+    pump(&mut state, &storage, &rx);
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        "Saving the game (this may take a moment!)The game was not saved: 2 write(s) failed, \
+         see the server log"
+    );
+    storage.set_held_writes(0);
     let answer = rcon_pending(&mut state, "save-all flush");
     pump(&mut state, &storage, &rx);
     assert_eq!(

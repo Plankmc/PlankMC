@@ -460,9 +460,16 @@ impl ChunkWorker {
         if !self.barriers.iter().any(|&(seq, _)| ready(seq)) {
             return;
         }
-        for _ in 0..self.cache.sync_written() {
-            self.env.count_failure(StorageErrorKind::Io);
+        // One more try for what failed before; what still fails stays held, and counted.
+        self.retry_held();
+        let fault = self.env.fault.clone();
+        let unsynced = self
+            .cache
+            .sync_written(|| fault::check(fault.as_deref(), FaultPoint::RegionSync));
+        for _ in 0..unsynced {
+            self.env.count_unheld();
         }
+        self.env.me().held.store(self.held(), Ordering::SeqCst);
         let (done, waiting): (Vec<_>, Vec<_>) =
             self.barriers.drain(..).partition(|&(seq, _)| ready(seq));
         self.barriers = waiting;
@@ -912,6 +919,9 @@ impl ChunkWorker {
                 &format!("level {} is not stored", key.level.0),
             ));
         }
+        if let Err(e) = fault::check(self.env.fault(), FaultPoint::EntitySave(key)) {
+            return Err(slot_io_failure(WHAT, pos, path, &e));
+        }
         if save.clears() {
             // One clear (ADR 0010): an empty slot, or a missing region, stays as it is.
             match self.cache.for_read(path) {
@@ -953,6 +963,9 @@ impl ChunkWorker {
         // The points of a chunk that is not used are not those of the terrain shown instead.
         if dimension_of(key.level).is_none() || self.refused.contains(&key) {
             return Ok(());
+        }
+        if let Err(e) = fault::check(self.env.fault(), FaultPoint::PoiSave(key)) {
+            return Err(slot_io_failure(WHAT, pos, path, &e));
         }
         let saving = work.save.is_some();
         let region = match self.cache.for_read(path) {
@@ -1203,8 +1216,18 @@ impl ChunkWorker {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             self.write_entities(key, &entities, &path)
         }));
-        if let Err(payload) = outcome {
-            self.slot_write_panicked("entities", key, &path, payload.as_ref());
+        match outcome {
+            Ok(Ok(())) => {}
+            // Held like a failed entity save, for the next flush or the shutdown.
+            Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                self.seq += 1;
+                self.failed_entities.insert(key, (self.seq, entities));
+            }
+            Ok(Err(error)) => self.env.count_failure(error.kind),
+            Err(payload) => {
+                let error = self.slot_write_panicked("entities", key, &path, payload.as_ref());
+                self.env.count_failure(error.kind);
+            }
         }
     }
 
@@ -1334,61 +1357,87 @@ impl ChunkWorker {
         }
     }
 
-    /// The end of a shutdown: retries each failed write once, closes (pads, syncs) the
-    /// regions and releases every barrier.
-    fn finish_shutdown(&mut self) {
+    /// How many failed writes are kept for another try.
+    fn held(&self) -> usize {
+        self.failed.len() + self.failed_entities.len() + self.failed_poi.len()
+    }
+
+    /// Tries each held write once more, oldest first. One that fails with an I/O error again
+    /// stays held; the number of those given up for good is returned.
+    fn retry_held(&mut self) -> u64 {
+        let mut given_up = Vec::new();
         let mut failed: Vec<(ChunkKey, (u64, ChunkSave))> = self.failed.drain().collect();
         failed.sort_by_key(|(_, (seq, _))| *seq);
-        for (key, (_, save)) in failed {
+        for (key, (seq, save)) in failed {
             let path = self.region_path(key);
-            let counters = Arc::clone(&self.env.counters);
             match catch_unwind(AssertUnwindSafe(|| self.write(key, &save, &path))) {
                 Ok(Ok(Written::Stored)) => {
-                    counters.chunks_written.fetch_add(1, Ordering::SeqCst);
+                    self.env
+                        .counters
+                        .chunks_written
+                        .fetch_add(1, Ordering::SeqCst);
                     self.store_generated_entities(key, &save);
                 }
                 Ok(Ok(Written::Skipped)) => {}
-                Ok(Err(_)) => {
-                    counters.failures.fetch_add(1, Ordering::SeqCst);
+                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                    self.failed.insert(key, (seq, save));
                 }
+                Ok(Err(error)) => given_up.push(error.kind),
                 Err(payload) => {
-                    self.write_panicked(key, &path, payload.as_ref());
-                    counters.failures.fetch_add(1, Ordering::SeqCst);
+                    given_up.push(self.write_panicked(key, &path, payload.as_ref()).kind);
                 }
             }
         }
         let mut failed: Vec<(ChunkKey, (u64, EntitySave))> = self.failed_entities.drain().collect();
         failed.sort_by_key(|(_, (seq, _))| *seq);
-        for (key, (_, save)) in failed {
+        for (key, (seq, save)) in failed {
             let path = self.slot_path(entities::FOLDER, key);
-            let outcome = catch_unwind(AssertUnwindSafe(|| self.write_entities(key, &save, &path)));
-            let succeeded = match outcome {
-                Ok(result) => result.is_ok(),
-                Err(payload) => {
-                    self.slot_write_panicked("entities", key, &path, payload.as_ref());
-                    false
+            match catch_unwind(AssertUnwindSafe(|| self.write_entities(key, &save, &path))) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                    self.failed_entities.insert(key, (seq, save));
                 }
-            };
-            if !succeeded {
-                self.env.counters.failures.fetch_add(1, Ordering::SeqCst);
+                Ok(Err(error)) => given_up.push(error.kind),
+                Err(payload) => {
+                    let error = self.slot_write_panicked("entities", key, &path, payload.as_ref());
+                    given_up.push(error.kind);
+                }
             }
         }
         let mut failed: Vec<(ChunkKey, (u64, PoiWork))> = self.failed_poi.drain().collect();
         failed.sort_by_key(|(_, (seq, _))| *seq);
-        for (key, (_, work)) in failed {
+        for (key, (seq, work)) in failed {
             let path = self.slot_path(poi::FOLDER, key);
-            let outcome = catch_unwind(AssertUnwindSafe(|| self.write_poi(key, &work, &path)));
-            let succeeded = match outcome {
-                Ok(result) => result.is_ok(),
-                Err(payload) => {
-                    self.slot_write_panicked("POI", key, &path, payload.as_ref());
-                    false
+            match catch_unwind(AssertUnwindSafe(|| self.write_poi(key, &work, &path))) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                    self.failed_poi.insert(key, (seq, work));
                 }
-            };
-            if !succeeded {
-                self.env.counters.failures.fetch_add(1, Ordering::SeqCst);
+                Ok(Err(error)) => given_up.push(error.kind),
+                Err(payload) => {
+                    let error = self.slot_write_panicked("POI", key, &path, payload.as_ref());
+                    given_up.push(error.kind);
+                }
             }
         }
+        for kind in &given_up {
+            self.env.count_failure(*kind);
+        }
+        u64::try_from(given_up.len()).unwrap_or(u64::MAX)
+    }
+
+    /// The end of a shutdown: retries each failed write once, closes (pads, syncs) the
+    /// regions and releases every barrier.
+    fn finish_shutdown(&mut self) {
+        let given_up = self.retry_held();
+        let held = u64::try_from(self.held()).unwrap_or(u64::MAX);
+        self.env
+            .counters
+            .failures
+            .fetch_add(given_up.saturating_add(held), Ordering::SeqCst);
+        self.failed.clear();
+        self.failed_entities.clear();
+        self.failed_poi.clear();
         self.cache.close_all();
         for (_, barrier) in self.barriers.drain(..) {
             barrier.arrive();

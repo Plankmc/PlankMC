@@ -227,6 +227,7 @@ struct State {
     shut_down: bool,
     next_save_request: u64,
     write_failures: u64,
+    held_writes: u64,
 }
 
 #[allow(
@@ -297,6 +298,11 @@ impl MemoryStorage {
     /// Makes every write executed from now on fail with `kind` (`None` restores success).
     pub fn fail_saves(&self, kind: Option<StorageErrorKind>) {
         self.state().fail_saves = kind;
+    }
+
+    /// Makes [`WorldStorage::held_writes`] answer `held`.
+    pub fn set_held_writes(&self, held: u64) {
+        self.state().held_writes = held;
     }
 
     /// Makes [`WorldStorage::backlog`] return `backlog` instead of the queued counts.
@@ -416,7 +422,10 @@ impl State {
             | IoCompletion::PlayerSaveFailed { error, .. }
             | IoCompletion::LevelSaveFailed { error },
         ) = &completion
-            && error.kind != StorageErrorKind::Refused
+            && matches!(
+                error.kind,
+                StorageErrorKind::Encode | StorageErrorKind::TooLarge
+            )
         {
             self.write_failures += 1;
         }
@@ -912,6 +921,10 @@ impl WorldStorage for MemoryStorage {
 
     fn write_failures(&self) -> u64 {
         self.state().write_failures
+    }
+
+    fn held_writes(&self) -> u64 {
+        self.state().held_writes
     }
 
     fn shutdown(&self) -> ShutdownReport {

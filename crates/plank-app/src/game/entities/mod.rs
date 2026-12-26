@@ -2391,11 +2391,12 @@ impl ServerState {
                 attackers,
             } => self.tell_pet_owner(*id, *owner, *credit, combat, attackers),
             EntityEvent::MobDied {
+                line,
                 victim,
                 credit,
                 combat,
                 attackers,
-            } => self.log_mob_death(victim, *credit, combat, attackers),
+            } => self.log_mob_death(*line, victim, *credit, combat, attackers),
             EntityEvent::VillagerStruck {
                 victim,
                 bolt,

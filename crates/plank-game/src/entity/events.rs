@@ -25,6 +25,15 @@ use crate::living::damage::DamageSource;
 use crate::world::events::SoundSource;
 use crate::world::explosion::ExplosionOutcome;
 
+/// A console line about a death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathLine {
+    /// `Villager.die`: before the death event is asked.
+    Villager,
+    /// `LivingEntity.die`, a mob with a custom name: once the death event let it happen.
+    Named,
+}
+
 /// One entity side effect or request, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityEvent {
@@ -109,9 +118,10 @@ pub enum EntityEvent {
         /// The source.
         source: DamageSource,
     },
-    /// A villager or a mob with a custom name dies: the console's lines about it
-    /// (`Villager.die` and `LivingEntity.die`), before the death event is asked.
+    /// A villager or a mob with a custom name dies: one of the console's lines about it.
     MobDied {
+        /// Which line.
+        line: DeathLine,
         /// The mob at the death.
         victim: Box<super::Entity>,
         /// The kill credit at the death.

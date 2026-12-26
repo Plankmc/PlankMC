@@ -37,7 +37,7 @@ use super::spawn::SoundKind;
 use super::{MobCtx, remove_mob};
 use crate::attribute::definitions::names;
 use crate::entity::data::DataValue;
-use crate::entity::events::EntityEvent;
+use crate::entity::events::{DeathLine, EntityEvent};
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
 use crate::entity::players::NoPlayers;
 use crate::entity::store::EntityStore;
@@ -85,7 +85,9 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
-    log_death(world, id);
+    if crate::entity::types::type_name(facts.type_id) == Some("minecraft:villager") {
+        log_death(world, id, DeathLine::Villager);
+    }
     // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero,
     // before `LivingEntity.die` asks the death event: a cancelled death has left too.
     raider_leaves_raid(world, id, source);
@@ -96,8 +98,9 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     super::kinds::villager::stop_trading_at_death(world, id);
 }
 
-/// The console's lines about a death are for villagers and for mobs with a custom name.
-fn log_death(world: &mut dyn BlockWorld, id: i32) {
+/// Queues one of the console's lines about the death of the mob `id`; the line for a named
+/// mob only when it has a custom name.
+fn log_death(world: &mut dyn BlockWorld, id: i32, line: DeathLine) {
     let now = world.game_time();
     let context = world.context();
     let Some(entity) = context.entities.get(id) else {
@@ -106,13 +109,12 @@ fn log_death(world: &mut dyn BlockWorld, id: i32) {
     let EntityKind::Mob(mob) = &entity.kind else {
         return;
     };
-    if entity.base.custom_name.is_none()
-        && crate::entity::types::type_name(entity.base.type_id) != Some("minecraft:villager")
-    {
+    if line == DeathLine::Named && entity.base.custom_name.is_none() {
         return;
     }
     let (credit, attackers) = referred(&context.entities, &mob.living, now);
     let event = EntityEvent::MobDied {
+        line,
         victim: Box::new(entity.clone()),
         credit,
         combat: Box::new(mob.living.combat.clone()),
@@ -291,6 +293,8 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     // drinks and charges nothing (a mob's spear would stab on through the death animation).
     cx.mob_mut().living.use_state.stop();
     super::kinds::skeleton::sync_living_flags(&mut cx);
+    // Paper logs a named mob here: a cancelled death leaves no line.
+    log_death(&mut *cx.world, id, DeathLine::Named);
     // The species' own killing blow (the ender dragon keeps one health and starts dying).
     if !super::kinds::handle_killing_blow(&mut cx) {
         cx.mob_mut().living.dead = true;
