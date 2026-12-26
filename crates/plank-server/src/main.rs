@@ -83,8 +83,8 @@ struct Args {
 const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --world-dir/--universe/--world-container/-W <dir> (world container), \
      --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
-     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy, --missing-world and \
-     --eula";
+     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy, \
+     --missing-world and --eula";
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
@@ -92,25 +92,7 @@ fn main() -> Result<ExitCode> {
     // Before the configuration is read, so that its errors are reported below.
     info!("{}", start_lines::system());
 
-    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
-        Ok(config) => config,
-        Err(e) => {
-            error!("Failed to load the configuration: {e:#}");
-            return Err(e);
-        }
-    };
-    let release = config.plank.world.game_version.release_name();
-    info!("{}", start_lines::loading(release));
-    // Paper's launcher overrides: a relative world container is resolved against the server
-    // directory, as it is against the working directory there.
-    let container = args.world_dir.map(|dir| {
-        if dir.is_absolute() {
-            dir
-        } else {
-            args.dir.join(dir)
-        }
-    });
-    config.set_world_location(container, args.world);
+    let mut config = load_config(&args)?;
     // Before anything is created in or beside a world folder.
     let console = at_a_console();
     let missing = logged(start_questions::follow(
@@ -229,6 +211,30 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The configuration of the server folder, with the world folder of the command line.
+fn load_config(args: &Args) -> Result<LaunchConfig> {
+    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
+        Ok(config) => config,
+        Err(e) => {
+            error!("Failed to load the configuration: {e:#}");
+            return Err(e);
+        }
+    };
+    let release = config.plank.world.game_version.release_name();
+    info!("{}", start_lines::loading(release));
+    // Paper's launcher overrides: a relative world container is resolved against the server
+    // directory, as it is against the working directory there.
+    let container = args.world_dir.clone().map(|dir| {
+        if dir.is_absolute() {
+            dir
+        } else {
+            args.dir.join(dir)
+        }
+    });
+    config.set_world_location(container, args.world.clone());
+    Ok(config)
+}
+
 /// How long the watchdog's exit waits for the log file.
 const LOG_CLOSE_LIMIT: Duration = Duration::from_millis(1500);
 
@@ -313,7 +319,8 @@ fn discard_typed_input() {
     let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
 }
 
-/// Without a safe call for it, what was typed before the question stays and answers it.
+/// Without a safe call for it, what was typed before the EULA question stays and answers it;
+/// the other questions drop it themselves ([`start_questions::confirm`]).
 #[cfg(not(unix))]
 fn discard_typed_input() {}
 
