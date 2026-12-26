@@ -216,6 +216,9 @@ pub struct ExplosionDamage {
     /// A TNT that went through a portal (`PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`): the
     /// Nether portal block neither resists the blast nor breaks.
     pub used_portal: bool,
+    /// A primed TNT minecart (`MinecartTNT`): rails, and every block with a rail on it,
+    /// neither resist the blast (their fluid included) nor break.
+    pub spares_rails: bool,
     /// A position whose resistance is fixed whatever is there (the respawn anchor's own cell
     /// when water would flow into it: `Blocks.WATER.getExplosionResistance()`).
     pub resistance_override: Option<(BlockPos, f32)>,
@@ -229,6 +232,7 @@ impl ExplosionDamage {
         immune_blocks: None,
         spares_flying_players: false,
         used_portal: false,
+        spares_rails: false,
         resistance_override: None,
     };
 
@@ -240,6 +244,7 @@ impl ExplosionDamage {
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
         used_portal: false,
+        spares_rails: false,
         resistance_override: None,
     };
 
@@ -251,6 +256,7 @@ impl ExplosionDamage {
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
         used_portal: false,
+        spares_rails: false,
         resistance_override: None,
     };
 
@@ -258,6 +264,12 @@ impl ExplosionDamage {
     /// portal blocks are crossed without resistance and left standing.
     pub const USED_PORTAL: Self = Self {
         used_portal: true,
+        ..Self::DEFAULT
+    };
+
+    /// The calculator of a primed TNT minecart's own explosion.
+    pub const PRIMED_TNT_CART: Self = Self {
+        spares_rails: true,
         ..Self::DEFAULT
     };
 
@@ -643,10 +655,14 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         break;
                     }
                     let state = world.state(pos);
+                    let spared =
+                        params.damage.spares_rails && rail_at_or_above(world.as_dyn(), pos, state);
                     if let Some(resistance) = params.damage.resistance_at(pos, state) {
+                        let resistance = if spared { 0.0 } else { resistance };
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0
+                        && !spared
                         && params.damage.should_block_explode(state)
                         && judged.insert(pos)
                         && is_destroyable(state)
@@ -664,6 +680,14 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
         }
     }
     list
+}
+
+/// Whether `state`, at `pos`, or the block above it is a rail (`#minecraft:rails`), as the
+/// level holds it now.
+fn rail_at_or_above(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
+    let is_rail = |state| crate::blocks::families::state::in_tag(state, "minecraft:rails");
+    let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+    is_rail(state) || (world.in_bounds(above) && is_rail(world.state(above)))
 }
 
 /// Paper's headless-piston fix: a moving piston that is its piston's own part adds the

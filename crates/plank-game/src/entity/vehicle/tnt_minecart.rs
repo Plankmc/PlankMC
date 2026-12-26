@@ -7,6 +7,9 @@
 //! `explosion_power + explosion_speed_factor × random × 1.5 × min(sqrt(speed²), 5)` with the
 //! defaults 4 and 1, through the shared explosion code with the cart as the source.
 //!
+//! A primed cart's explosion spares rails and the blocks under them
+//! ([`ExplosionDamage::PRIMED_TNT_CART`](crate::world::explosion::ExplosionDamage)).
+//!
 //! The activator rail primes a TNT cart; the fire, arrow and destroy paths are MH's
 //! remaining slice (they need the damage source at the cart's hurt hooks).
 
@@ -233,7 +236,13 @@ pub fn explode_with(
         interaction,
         source: Some(crate::entity::EntityRef::Stored(id)),
         damage_source: None,
-        damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+        // The cart's own rule asks whether it is primed: a fall, a hit at speed or a burning
+        // arrow can explode one that is not, and that breaks rails like any blast.
+        damage: if is_primed(world, id) {
+            crate::world::explosion::ExplosionDamage::PRIMED_TNT_CART
+        } else {
+            crate::world::explosion::ExplosionDamage::DEFAULT
+        },
         particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
         sets_impulse: false,
         indirect_source: None,
