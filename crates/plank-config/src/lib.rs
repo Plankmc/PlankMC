@@ -572,9 +572,9 @@ impl ServerProperties {
             |_| bytes.iter().map(|&b| char::from(b)).collect(),
             str::to_owned,
         );
-        Self::from_properties(&Properties::parse(&text))
-            .ok()
-            .map(|props| props.level_name)
+        // Only this key: the other readers warn, and the load of the file warns once.
+        let props = Properties::parse(&text);
+        Some(props.get("level-name").unwrap_or("world").to_owned())
     }
 
     /// Loads `path`, creating it with vanilla defaults if it does not exist, and adding any

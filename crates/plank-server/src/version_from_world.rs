@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use plank_anvil::upgrade::{source_version, stored_release};
-use plank_anvil::world_copy::stored_data_version;
+use plank_anvil::world_copy::{WorldCopyError, stored_data_version};
 use plank_config::{PlankConfig, ServerProperties, WorldContainer, world_containers};
 use plank_data::GameVersion;
 use tracing::info;
 
 use crate::shown;
+use crate::world_copy::minecraft;
 
 /// A world in the folder one mode would open it from.
 struct Found {
@@ -29,6 +30,9 @@ struct Found {
 /// `level_name` are those of the command line.
 ///
 /// Says in one line when the world moves the start away from the default.
+///
+/// A level file that is there for 26.3 and cannot be read leaves the version alone, so that
+/// the start stops on it.
 ///
 /// # Errors
 ///
@@ -49,52 +53,57 @@ pub fn settle(
         return Ok(None);
     };
     let of = |version| world_of(server_dir, version, container, &name);
-    let Some(newer) = of(GameVersion::V26_4) else {
+    // For 26.4 an unreadable world is none: the start stays where it was.
+    let Ok(Some(newer)) = of(GameVersion::V26_4) else {
         return Ok(None);
     };
-    if let Some(older) = of(GameVersion::V26_3) {
+    let Ok(older) = of(GameVersion::V26_3) else {
+        return Ok(None);
+    };
+    if let Some(older) = older {
         bail!(
-            "stopping the server: there is a world of Minecraft {} at {} and one of Minecraft {} \
+            "stopping the server: there is a world of {} at {} and one of {} \
              at {}, and no version is chosen. Start with --game-version {} or --game-version {} \
              for the one you want, or set game-version under [world] in plank.toml. Nothing was \
              changed",
-            older.release,
+            minecraft(older.release),
             shown(&older.world),
-            newer.release,
+            minecraft(newer.release),
             shown(&newer.world),
             GameVersion::V26_3.release_name(),
             GameVersion::V26_4.release_name(),
         );
     }
     info!(
-        "The world at {} was saved by Minecraft {}, so the server starts as Minecraft {}. To \
+        "The world at {} was saved by {}, so the server starts as Minecraft {}. To \
          choose the version, use --game-version or game-version in plank.toml",
         shown(&newer.world),
-        newer.release,
+        minecraft(newer.release),
         GameVersion::V26_4.release_name()
     );
     Ok(Some(GameVersion::V26_4))
 }
 
-/// The world the mode `version` would open, when that mode reads what saved it.
+/// The world the mode `version` would open, when that mode reads what saved it. An error is
+/// a level file that is there and cannot be read.
 fn world_of(
     server_dir: &Path,
     version: GameVersion,
     container: Option<&Path>,
     level_name: &str,
-) -> Option<Found> {
+) -> Result<Option<Found>, WorldCopyError> {
     let container = match container {
         Some(container) => container.to_path_buf(),
         // A file the start cannot use leaves this mode without a folder.
-        None => match world_containers(server_dir, version).ok()?.counting {
-            WorldContainer::Named(named) => server_dir.join(named.value),
-            WorldContainer::Unset | WorldContainer::Unknown { .. } => server_dir.to_path_buf(),
+        None => match world_containers(server_dir, version).map(|found| found.counting) {
+            Ok(WorldContainer::Named(named)) => server_dir.join(named.value),
+            Ok(WorldContainer::Unset | WorldContainer::Unknown { .. }) => server_dir.to_path_buf(),
+            Err(_) => return Ok(None),
         },
     };
     let world = container.join(level_name);
-    let stored = stored_data_version(&world).ok().flatten()?;
-    (source_version(stored) == Some(version)).then_some(Found {
-        world,
-        release: stored_release(stored)?,
-    })
+    let release = stored_data_version(&world)?
+        .filter(|&stored| source_version(stored) == Some(version))
+        .and_then(stored_release);
+    Ok(release.map(|release| Found { world, release }))
 }

@@ -316,6 +316,15 @@ fn guard_data_packs(
     Ok(adopt_copy(config, target, new_level_name))
 }
 
+/// "Minecraft 26.4" for a release as the upgrade names it; a pre-release comes with its
+/// article, which goes before the game's name.
+pub(crate) fn minecraft(release: &str) -> String {
+    release.strip_prefix("a ").map_or_else(
+        || format!("Minecraft {release}"),
+        |rest| format!("a Minecraft {rest}"),
+    )
+}
+
 /// Why an upgrade is offered.
 enum Found {
     /// The world is stored by an older release.
@@ -328,7 +337,7 @@ impl Found {
     /// The end of "the world ...", for messages.
     fn describe(&self, survey: &Survey) -> String {
         match self {
-            Self::Release(release) => format!("was saved by Minecraft {release}"),
+            Self::Release(release) => format!("was saved by {}", minecraft(release)),
             Self::LeftBehind => format!(
                 "still holds data stored by Minecraft 26.3 ({})",
                 left_behind_counts(survey)
@@ -368,12 +377,12 @@ fn guard_game_version(
         (Some(from), Some(to)) if from > to => {
             let way = from.release_name();
             return Err(anyhow!(
-                "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
+                "refusing to open the world \"{}\": it was saved by {} (DataVersion \
                  {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
                  was not modified. To run it, start with --game-version {way}, or set \
                  game-version = \"{way}\" under [world] in plank.toml",
                 config.world.level_name,
-                stored_release.unwrap_or("a newer version"),
+                minecraft(stored_release.unwrap_or("a newer version")),
                 version.stored,
                 to.release_name()
             ));
