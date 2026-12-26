@@ -295,7 +295,11 @@ fn armor_stand_flags_poses_equipment() {
 fn end_crystal_beam_given_as_a_list() {
     for list in [
         Tag::List(vec![Tag::Int(0), Tag::Int(128), Tag::Int(0)]),
-        Tag::List(vec![Tag::Double(0.5), Tag::Double(128.0), Tag::Double(0.0)]),
+        Tag::List(vec![
+            Tag::Double(-0.5),
+            Tag::Double(128.0),
+            Tag::Double(0.0),
+        ]),
         Tag::ByteArray(vec![0, 127, 0]),
     ] {
         let y = if matches!(list, Tag::ByteArray(_)) {
