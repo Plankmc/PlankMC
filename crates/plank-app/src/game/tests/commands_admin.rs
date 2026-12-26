@@ -866,6 +866,8 @@ fn a_list_that_could_not_be_read_is_not_changed_by_commands() {
                   and run /whitelist reload";
     assert_eq!(rcon(&mut state, "whitelist add Alex"), listed);
     assert_eq!(rcon(&mut state, "whitelist remove Alex"), listed);
+    assert_eq!(rcon(&mut state, "whitelist on"), listed);
+    assert!(!state.admin.white_list());
     let logs = Logs::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()

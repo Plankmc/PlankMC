@@ -1277,6 +1277,8 @@ pub fn launch_cancellable(
     check_port(config.net.bind)?;
 
     let inbox = GameInbox::new();
+    // Before a world is opened or made: a list that cannot be read may stop the start.
+    let (admin_store, lists) = load_admin_lists(&config, inbox.io_sink())?;
     let assets = match load_jar_and_registries(&config, true, &cancel) {
         Err(e) if plank_mojang::cache::cancelled(&e) => return Ok(None),
         loaded => loaded?,
@@ -1291,13 +1293,6 @@ pub fn launch_cancellable(
     load_templates(&assets)?;
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel, early_rings)? else {
         return Ok(None);
-    };
-    let (admin_store, lists) = match load_admin_lists(&config, inbox.io_sink()) {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            stop_storage(world.storage.as_ref());
-            return Err(e);
-        }
     };
     // The M5 driven adapters: Mojang session checks, the services key set and the name cache.
     // The admin name resolution needs the cache and the profile client, so both come first.
@@ -1434,6 +1429,17 @@ fn warn_velocity_with_online_mode(config: &LaunchConfig) {
     }
 }
 
+/// Fails, changing nothing, when an admin list the server must not start without cannot be
+/// read. A launcher calls it before it copies or upgrades a world; [`launch`] loads the
+/// lists before it opens one.
+pub fn check_admin_lists(config: &LaunchConfig) -> Result<()> {
+    if let Some(dir) = &config.admin_dir {
+        plank_userfiles::check_lists(dir, config.settings.white_list)
+            .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
+    }
+    Ok(())
+}
+
 /// Loads the admin lists from the server folder (step 5); without a folder they are empty
 /// and never written.
 fn load_admin_lists(
@@ -1443,7 +1449,7 @@ fn load_admin_lists(
     let Some(dir) = &config.admin_dir else {
         return Ok((Arc::new(NullAdminListStore::new()), AdminLists::default()));
     };
-    let store = Arc::new(UserFiles::open(dir.clone(), sink));
+    let store = Arc::new(UserFiles::open(dir.clone(), sink).white_list(config.settings.white_list));
     let lists = store
         .load_all()
         .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
@@ -2262,6 +2268,21 @@ mod tests {
         let reply_id = i32::from_le_bytes(rest[0..4].try_into().unwrap());
         let text = String::from_utf8(rest[8..rest.len() - 2].to_vec()).unwrap();
         (reply_id, text)
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_stops_the_start_before_a_world_is_made() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("banned-ips.json")).unwrap();
+        let Err(error) = launch(accepted_config(dir.path())) else {
+            panic!("started without its bans");
+        };
+        assert!(
+            format!("{error:#}").contains("banned-ips.json"),
+            "{error:#}"
+        );
+        assert!(!dir.path().join("world").exists());
     }
 
     #[test]

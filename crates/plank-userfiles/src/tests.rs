@@ -387,3 +387,71 @@ fn a_reload_that_cannot_read_blocks_saves_until_one_succeeds() {
     assert_eq!(read(dir.path(), "whitelist.json"), "[]");
     assert!(sink.0.lock().unwrap().is_empty());
 }
+
+/// A corrupt ban list beside a list that stops the start: nothing may be recovered then, or
+/// the good bans are gone at the next start.
+#[test]
+fn a_start_that_stops_leaves_a_corrupt_ban_list_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = r#"[{"uuid": "7a1c8d0e-6f2b-3b5e-9c55-2c1d1b8f3e10", "name": "Kept"},
+                   {"name": "NoUuid"}]"#;
+    write(dir.path(), "banned-players.json", text);
+    std::fs::create_dir(dir.path().join("banned-ips.json")).unwrap();
+    let (files, _) = store(dir.path());
+    files.load_all().unwrap_err();
+    files.shutdown();
+    assert_eq!(read(dir.path(), "banned-players.json"), text);
+    assert!(!dir.path().join("banned-players.json.backup").exists());
+
+    std::fs::remove_dir(dir.path().join("banned-ips.json")).unwrap();
+    let (files, _) = store(dir.path());
+    let bans = files.load_all().unwrap().banned_players;
+    files.shutdown();
+    assert_eq!(bans.len(), 1);
+    assert!(read(dir.path(), "banned-players.json").contains("Kept"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_nothing_is_a_list_that_cannot_be_read() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bans = dir.path().join("banned-players.json");
+    symlink(dir.path().join("gone"), &bans).unwrap();
+    let (files, _) = store(dir.path());
+    let error = files.load_all().unwrap_err().to_string();
+    files.shutdown();
+    assert!(error.contains("points to nothing"), "{error}");
+    assert!(bans.is_symlink());
+
+    std::fs::remove_file(&bans).unwrap();
+    let ops = dir.path().join("ops.json");
+    symlink(dir.path().join("gone"), &ops).unwrap();
+    let (files, _) = store(dir.path());
+    assert!(files.load_all().unwrap().ops.is_empty());
+    assert!(files.unreadable(AdminListKind::Ops));
+    files.shutdown();
+    assert!(ops.is_symlink());
+}
+
+#[test]
+fn a_white_list_that_is_off_does_not_stop_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("whitelist.json");
+    std::fs::create_dir(&path).unwrap();
+    check_lists(dir.path(), true).unwrap_err();
+    check_lists(dir.path(), false).unwrap();
+    let lines = logged(|| {
+        let (files, sink) = store(dir.path());
+        let files = files.white_list(false);
+        files.load_all().unwrap();
+        assert!(files.unreadable(AdminListKind::Whitelist));
+        files.save(AdminListEntries::Whitelist(Vec::new()));
+        files.shutdown();
+        assert!(sink.0.lock().unwrap().is_empty());
+    });
+    let errors: Vec<_> = lines.iter().filter(|line| line.contains("ERROR")).collect();
+    assert_eq!(errors.len(), 1, "{lines:?}");
+    assert!(errors[0].contains("whitelist.json"), "{lines:?}");
+}

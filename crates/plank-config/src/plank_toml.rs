@@ -96,7 +96,8 @@ fn key_at<'a, 'i>(table: &'a DeTable<'i>, at: usize) -> Option<(String, &'a Span
 /// What the schema asks for, in our words, from the end of a parser message. That end names
 /// types and our own keys and choices, never what the file holds.
 fn allowed(key: &str, kind: TomlErrorKind, message: &str) -> Option<String> {
-    if key.contains("secret") {
+    // An unknown key has no value to hide: its message lists the keys there are.
+    if key.contains("secret") && kind != TomlErrorKind::UnknownKey {
         return Some("a quoted text".to_owned());
     }
     if message.contains("is not a supported nether ceiling height")
@@ -1196,6 +1197,11 @@ mod tests {
                 "[proxies.velocity]\nenabled = true\nsecret = 987654321\n",
                 "line 3, column 10: invalid configuration value: `proxies.velocity.secret`; \
                  allowed is a quoted text",
+            ),
+            (
+                "[proxies]\nsecret = \"987654321\"\n",
+                "line 2, column 1: unknown configuration key: `proxies.secret`; the keys there \
+                 are one of `proxy-protocol`, `velocity`, `bungee-cord`",
             ),
             (
                 "[proxies]\nvelocity = \"987654321\"\n",

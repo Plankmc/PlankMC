@@ -4,7 +4,8 @@
 //! * `on` / `off`: `commands.whitelist.alreadyOn|alreadyOff`, else the switch changes (and
 //!   `white-list` is rewritten in `server.properties`, off-thread),
 //!   `commands.whitelist.enabled|disabled` is broadcast and, for `on`, unlisted players are
-//!   kicked when the whitelist is enforced.
+//!   kicked when the whitelist is enforced. `on` is refused while `whitelist.json` cannot be
+//!   read.
 //! * `list`: `commands.whitelist.none`, or `commands.whitelist.list` (count, names joined
 //!   with `, `), to the source only.
 //! * `add` / `remove`: per profile not yet listed / listed, `commands.whitelist.add|remove.
@@ -66,6 +67,10 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 fn switch(exec: &mut Exec<'_>, enabled: bool) -> CommandOutcome {
+    // A list the server never read would keep everybody out but the operators.
+    if enabled && !exec.state().admin.white_list() {
+        writable(exec, AdminListKind::Whitelist)?;
+    }
     let state = exec.state();
     let players = online(state);
     let outcome = state.admin.set_white_list(enabled, &players);

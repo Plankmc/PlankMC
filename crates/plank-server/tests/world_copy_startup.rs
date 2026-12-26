@@ -701,3 +701,18 @@ fn a_default_start_says_nothing_of_a_world_container() {
     assert!(!text.contains("container"), "{text}");
     assert!(dir.path().join("world/level.dat").is_file(), "{text}");
 }
+
+/// A ban list that cannot be read stops the start before the world is copied.
+#[test]
+fn an_unreadable_ban_list_stops_before_the_world_copy() {
+    let dir = server_dir();
+    create_world(dir.path());
+    add_pack(dir.path());
+    fs::create_dir(dir.path().join("banned-players.json")).unwrap();
+
+    let output = run(dir.path(), &["--world-copy=yes", "--port", "0"], true);
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("banned-players.json"), "{text}");
+    assert!(!dir.path().join("world_v2").exists(), "{text}");
+}
