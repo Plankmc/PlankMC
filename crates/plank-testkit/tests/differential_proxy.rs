@@ -845,7 +845,6 @@ fn the_files_a_fresh_paper_writes_report_only_the_throttle() {
                 "bukkit.yml",
                 "server.properties",
                 "commands.yml",
-                "help.yml",
                 world,
             ][..],
             ("bukkit.yml", "settings.connection-throttle"),
@@ -853,13 +852,7 @@ fn the_files_a_fresh_paper_writes_report_only_the_throttle() {
         (
             GameVersion::V26_4,
             PAPER_26_4_CONTAINER,
-            &[
-                "config",
-                "server.properties",
-                "commands.yml",
-                "help.yml",
-                world,
-            ][..],
+            &["config", "server.properties", "commands.yml", world][..],
             ("config/paper-global.yml", "misc.connection-throttle"),
         ),
     ] {
