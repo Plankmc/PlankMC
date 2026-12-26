@@ -162,10 +162,9 @@ impl RegionCache {
                 .enumerate()
                 .min_by_key(|(_, open)| open.used)
                 .map(|(index, _)| index)
+            && !close(self.open.swap_remove(oldest))
         {
-            if !close(self.open.swap_remove(oldest)) {
-                self.close_failures += 1;
-            }
+            self.close_failures += 1;
         }
         self.clock += 1;
         self.open.push(Open {
