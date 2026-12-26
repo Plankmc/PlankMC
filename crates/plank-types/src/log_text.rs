@@ -10,7 +10,7 @@ use std::borrow::Cow;
 const VALUE_CHARS: usize = 256;
 
 /// The characters of a whole rendered message, which may hold several such values.
-const LINE_CHARS: usize = 4096;
+const LINE_CHARS: usize = 32 * 1024;
 
 /// What follows a value that was cut.
 const CUT: &str = "...";
@@ -23,7 +23,7 @@ pub fn log_text(text: &str) -> Cow<'_, str> {
 }
 
 /// A whole message rendered to English that holds texts from outside, cleaned like
-/// [`log_text`], with room for 4096 characters.
+/// [`log_text`], with room for 32768 characters.
 pub fn log_line(text: &str) -> Cow<'_, str> {
     bounded(text, LINE_CHARS)
 }
@@ -47,7 +47,11 @@ fn bounded(text: &str, limit: usize) -> Cow<'_, str> {
 /// Control characters (line breaks, tab and the escape of terminal codes among them), the
 /// Unicode line and paragraph separators and the overrides that reorder the text around them.
 fn unsafe_in_log(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 #[cfg(test)]
@@ -72,6 +76,7 @@ mod tests {
     #[test]
     fn a_tab_and_a_direction_override_become_spaces() {
         assert_eq!(log_text("a\tb\u{202e}c"), "a b c");
+        assert_eq!(log_text("a\u{200e}b\u{200f}c\u{61c}d"), "a b c d");
     }
 
     #[test]

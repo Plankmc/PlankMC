@@ -25,7 +25,7 @@ use plank_protocol::packets::play::SystemChat;
 use plank_types::text::{
     Content, NamedColor, ObjectContent, ObjectInfo, TextColor, TranslationArg,
 };
-use plank_types::{Identifier, ProfileBody, TextComponent};
+use plank_types::{Identifier, ProfileBody, TextComponent, log_line};
 use tracing::{info, warn};
 
 use super::{CommandBlockTarget, CommandSource, Feedback, Sender};
@@ -442,7 +442,9 @@ impl ServerState {
                     Err(e) => warn!("failed to encode command feedback: {e}"),
                 }
             }
-            Delivery::Console(message) => info!("System chat: {}", render_english(&message)),
+            Delivery::Console(message) => {
+                info!("System chat: {}", log_line(&render_english(&message)));
+            }
             Delivery::Rcon(message) => rcon.push_str(&render_english(&message)),
             Delivery::CommandBlockOutput { target, message } => {
                 self.capture_command_block_output(target, message);

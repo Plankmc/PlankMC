@@ -44,7 +44,8 @@ pub const AUTH_FAILURE_ID: i32 = -1;
 pub const AUTH_FAILURE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 /// Failed logins after which a connection is closed.
 pub const MAX_FAILED_AUTH: u32 = 3;
-/// How long a connection may stay silent between requests before it is closed.
+/// How long a connection that has not logged in may stay silent before it is closed. A
+/// logged-in one may stay silent without limit, as on the official server.
 pub const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// RCON settings (`enable-rcon`, `rcon.port`, `rcon.password`; the address is `rcon.ip`,
@@ -160,10 +161,14 @@ async fn client(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let mut authed = false;
     let mut failed_auths: u32 = 0;
     loop {
-        // A connection silent past the idle timeout is closed.
-        let read = match tokio::time::timeout(shared.idle_timeout, stream.read(&mut buf)).await {
-            Ok(read) => read?,
-            Err(_) => return Ok(()),
+        // Without a login, a connection silent past the idle timeout is closed.
+        let read = if authed {
+            stream.read(&mut buf).await?
+        } else {
+            match tokio::time::timeout(shared.idle_timeout, stream.read(&mut buf)).await {
+                Ok(read) => read?,
+                Err(_) => return Ok(()),
+            }
         };
         if read < 10 {
             return Ok(());
@@ -537,15 +542,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_idle_connection_times_out() {
+    async fn an_idle_connection_without_a_login_times_out() {
         let (addr, _gateway) = start_tuned(Duration::ZERO, 3, Duration::from_millis(150)).await;
+        let mut silent = TcpStream::connect(addr).await.unwrap();
+        assert!(
+            closed(&mut silent).await,
+            "a connection silent past the idle timeout is closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_logged_in_connection_may_stay_silent() {
+        let idle = Duration::from_millis(150);
+        let (addr, _gateway) = start_tuned(Duration::ZERO, 3, idle).await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
         request(&mut stream, 1, TYPE_AUTH, "secret").await;
         assert_eq!(read_packet(&mut stream).await.0, 1);
-        assert!(
-            closed(&mut stream).await,
-            "a connection silent past the idle timeout is closed"
-        );
+        tokio::time::sleep(idle * 4).await;
+        request(&mut stream, 2, TYPE_COMMAND, "list").await;
+        assert_eq!(read_packet(&mut stream).await.2, "ran list");
     }
 
     #[test]
