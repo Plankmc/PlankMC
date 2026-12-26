@@ -2267,6 +2267,8 @@ fn ice_mechanics_26_4() {
             }
             s.put("check: brittle ice cracked", "true");
             cmd(&mut s, "kill @e[type=minecraft:zombie]").await?;
+            // Alpha back at the spawn for the steps after this one, as the script had him.
+            cmd(&mut s, "tp Alpha 0.5 -60.0 0.5").await?;
             // 2. Water beside blue ice turns into brittle ice.
             build(
                 &mut s,
