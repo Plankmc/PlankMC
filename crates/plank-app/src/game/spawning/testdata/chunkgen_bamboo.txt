@@ -1,0 +1,67 @@
+# Chunk-generation creature passes in bamboo jungle from the official 26.3 server, structures
+# off, seeds 1 and 42, default dedicated-server level (easy, day 0), the 3x3 around each chunk
+# decorated rows north to south, each west to east. Written by
+# xtask/probe/CreaturePassProbe.java; two runs gave identical lines. One G line per chunk:
+# G <dimension> <seed> <chunk x> <chunk z> <corner biome> <biome at y 0> n=<count> mobs=<entries>
+# Each mob entry is kind@x,y,z,yaw in IEEE-754 hex bits followed by | and its variant
+# fields (variant, sound, color, rabbit), or - when the kind has none.
+G minecraft:overworld 1 -29 58 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -35 63 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -41 61 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -46 73 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:chicken@c086e80000000000,404f800000000000,4092700000000000,430ce8a7|variant=minecraft:warm+sound=minecraft:picky
+G minecraft:overworld 1 11 128 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -148 23 minecraft:bamboo_jungle minecraft:bamboo_jungle n=0 mobs=
+G minecraft:overworld 1 -152 34 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -155 21 minecraft:bamboo_jungle minecraft:bamboo_jungle n=0 mobs=
+G minecraft:overworld 1 -161 30 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -170 20 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -174 9 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -176 24 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -180 39 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -181 30 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -183 23 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -186 36 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -187 16 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -190 2 minecraft:bamboo_jungle minecraft:bamboo_jungle n=0 mobs=
+G minecraft:overworld 1 -190 26 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 1 -193 33 minecraft:bamboo_jungle minecraft:dripstone_caves n=2 mobs=minecraft:panda@c0a8100000000000,4052000000000000,40808a6666600000,433017e0|-;minecraft:panda@c0a8160000000000,4052000000000000,4080980000000000,3e97fc20|-
+G minecraft:overworld 1 166 -138 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@40a4c29999980000,4053000000000000,c0a1320000000000,435f77e2|-
+G minecraft:overworld 1 172 -129 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@40a59a0000000000,4051c00000000000,c0a01a0000000000,43565b7a|-
+G minecraft:overworld 1 173 -137 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 175 -144 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 166 -148 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 181 -148 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 181 -132 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@40a6ac0000000000,4051c00000000000,c0a07d6666680000,431c92fd|-
+G minecraft:overworld 1 181 -124 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 175 -153 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 187 -141 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@40a7760000000000,4055c00000000000,c0a1980000000000,43b260d4|-
+G minecraft:overworld 42 77 88 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 107 109 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 113 106 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 114 81 minecraft:bamboo_jungle minecraft:lush_caves n=2 mobs=minecraft:panda@409c853333300000,404f800000000000,4094580000000000,43b15e7d|-;minecraft:panda@409c900000000000,4050000000000000,4094680000000000,4392a992|-
+G minecraft:overworld 42 116 100 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 119 108 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 122 101 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@409e8c0000000000,4050000000000000,4099580000000000,434779af|-
+G minecraft:overworld 42 123 82 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@409efaccccd00000,4051400000000000,4094900000000000,42f3ebf6|-
+G minecraft:overworld 42 125 107 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 129 99 minecraft:bamboo_jungle minecraft:lush_caves n=4 mobs=minecraft:pig@40a021cccccc0000,404f800000000000,4098e40000000000,43576012|variant=minecraft:warm+sound=minecraft:big;minecraft:pig@40a0220000000000,404f800000000000,4098e00000000000,43498b12|variant=minecraft:warm+sound=minecraft:big;minecraft:pig@40a0220000000000,404f800000000000,4098e40000000000,4312fab9|variant=minecraft:warm+sound=minecraft:classic;minecraft:pig@40a021cccccc0000,404f800000000000,4098e00000000000,4391bac5|variant=minecraft:warm+sound=minecraft:big
+G minecraft:overworld 42 131 105 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 17 165 minecraft:bamboo_jungle minecraft:bamboo_jungle n=0 mobs=
+G minecraft:overworld 42 9 170 minecraft:bamboo_jungle minecraft:bamboo_jungle n=0 mobs=
+G minecraft:overworld 42 0 161 minecraft:bamboo_jungle minecraft:bamboo_jungle n=1 mobs=minecraft:parrot@402e000000000000,4059c00000000000,40a4380000000000,434b2f06|-
+G minecraft:overworld 42 82 199 minecraft:bamboo_jungle minecraft:dripstone_caves n=1 mobs=minecraft:panda@4094853333300000,4051000000000000,40a8ea0000000000,42a151ac|-
+G minecraft:overworld 42 76 202 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 42 89 202 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 42 95 202 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 42 82 206 minecraft:bamboo_jungle minecraft:dripstone_caves n=2 mobs=minecraft:parrot@4094bc0000000000,4055800000000000,40a9d00000000000,439fbcc1|-;minecraft:parrot@4094bc0000000000,4055800000000000,40a9ce0000000000,4398b612|-
+G minecraft:overworld 42 72 210 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 42 84 224 minecraft:bamboo_jungle minecraft:dripstone_caves n=1 mobs=minecraft:sheep@40951c0000000000,4050000000000000,40ac060000000000,43504ba7|color=12
+G minecraft:overworld 42 -75 156 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@c092900000000000,4051400000000000,40a38e0000000000,4361fdae|-
+G minecraft:overworld 42 -81 159 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@c0942c0000000000,4050c00000000000,40a3f60000000000,43539fb2|-
+G minecraft:overworld 42 249 131 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 253 137 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 -87 154 minecraft:bamboo_jungle minecraft:lush_caves n=1 mobs=minecraft:panda@c095baccccd00000,4050000000000000,40a3520000000000,42d76d1b|-
+G minecraft:overworld 42 256 131 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 42 -119 -81 minecraft:bamboo_jungle minecraft:dripstone_caves n=1 mobs=minecraft:panda@c09dbaccccd00000,4051c00000000000,c094240000000000,436c0a5d|-
+G minecraft:overworld 42 -121 -75 minecraft:bamboo_jungle minecraft:dripstone_caves n=0 mobs=
+G minecraft:overworld 42 -124 -88 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=

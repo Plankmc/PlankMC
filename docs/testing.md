@@ -935,6 +935,7 @@ in-process case with a real bot player.
 |---|---|---|
 | Spawn oracle digests (no Docker) | `plank-game` `entity::ai::testdata/spawn.digest` | Below |
 | Chunk-generation golden (no Docker) | `plank-app` `game::spawning/testdata/chunkgen.txt` | Vanilla's creature pass per generation seed: the mobs as IEEE bits and both randoms' next longs |
+| Generated-chunk creature passes (no Docker) | `plank-app` `game::spawning/testdata/chunkgen_26_4.txt`, `chunkgen_bamboo.txt`, `chunkgen_bamboo_26_4.txt` | The official server's pass over real generated chunks (26.4; bamboo jungle on 26.3 and 26.4): biomes, kind, position, yaw and variant of every mob. The bamboo jungle files come from `cargo xtask worldgen-probe --source xtask/probe/CreaturePassProbe.java` |
 | Domain (no Docker) | `plank-game` (`entity::mob::{natural, placement, despawn, mount}`, `block_entity::{spawner, trial_spawner}`, `entity::mob::kinds`) | The pack loop on a `MemoryWorld` with a fake `NearbyPlayerAccess`, pre-spawn cancel and abort with backoff, unsupported picks consuming their draws, structure overrides on hand-built saved starts, despawn bands and persistence, both spawners' saved state and ticks, the mount seam, each species |
 | App (no Docker) | `plank-app` `game::{spawning, chunks, entities}` | `NearbyPlayers` buckets and allowances, the scaled-cap and 400-tick cadence arithmetic, `InhabitedTime` of spawning chunks only and its save round trip, the creature pass on a fixture world against the golden |
 | End to end (no Docker) | `spawning_e2e.rs` (in `tests/inprocess.rs`) | Below |
