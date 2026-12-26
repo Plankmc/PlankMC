@@ -1253,6 +1253,7 @@ dependencies = [
  "plank-types",
  "plank-userfiles",
  "plank-worldgen",
+ "rustix",
  "tempfile",
  "time",
  "tokio",

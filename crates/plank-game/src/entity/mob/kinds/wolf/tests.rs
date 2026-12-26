@@ -319,7 +319,8 @@ fn m11d_wf_taming_rolls_one_in_three() {
     assert_eq!(result, InteractionResult::Success(SwingSource::Server));
     let wolf = wolf_of(&world, id);
     assert!(wolf.tame.tame);
-    assert!(wolf.tame.sitting, "a freshly tamed wolf sits");
+    assert!(wolf.tame.sitting, "a freshly tamed wolf is ordered to sit");
+    assert!(!wolf.sitting_pose, "the pose waits for the sit goal");
     assert_eq!(wolf.tame.owner, Some(u128::from(PLAYER.cast_unsigned())));
     assert_eq!(mob_of(&world, id).living.health, 40.0);
     assert!(
@@ -359,6 +360,7 @@ fn m11d_wf_an_owned_wolf_toggles_sitting_with_an_empty_hand() {
         InteractionResult::SuccessWithoutItem(SwingSource::Client)
     );
     assert!(wolf_of(&world, id).tame.sitting);
+    assert!(!wolf_of(&world, id).sitting_pose, "a click sets no pose");
     interact(&mut world, id, Hand::Main);
     assert!(!wolf_of(&world, id).tame.sitting);
     let flags = index(wolf_type(), "DATA_FLAGS_ID").unwrap();
@@ -710,6 +712,60 @@ fn m11d_wf_sit_when_ordered_sets_the_pose() {
     assert!(!wolf_of(&h.world, h.id).sitting_pose);
 }
 
+/// An ordered wolf stays up while its owner within 12 blocks was recently hurt.
+#[test]
+fn an_ordered_wolf_does_not_sit_while_its_owner_is_attacked_nearby() {
+    use crate::entity::ai::goal::tame::SitWhenOrderedToGoal;
+    use crate::entity::ai::test_support::Harness;
+    let owner: i32 = 100;
+    for (distance, hurt, sits) in [(5.0, false, true), (5.0, true, false), (13.0, true, true)] {
+        let mut h = Harness::new("minecraft:wolf", AT);
+        if let Some(entity) = h.world.context().entities.get_mut(h.id) {
+            entity.base.on_ground = true;
+        }
+        edit_wolf(&mut h.world, h.id, |wolf| {
+            wolf.tame.set_owner(Some(u128::from(owner.unsigned_abs())));
+            wolf.tame.tame = true;
+            wolf.tame.sitting = true;
+        });
+        let facts = PlayerFacts::standing(owner, Vec3::new(AT.x + distance, AT.y, AT.z));
+        h.world.add_player(facts);
+        let mut players = crate::world::memory::MemoryPlayers::new();
+        players.add(facts);
+        if hurt {
+            players.get_mut(owner).unwrap().last_hurt_by =
+                Some((crate::entity::EntityRef::Stored(h.id), 1));
+        }
+        let mut mob = MobCtx {
+            world: &mut h.world,
+            players: &mut players,
+            id: h.id,
+        };
+        let mut cx = crate::entity::ai::AiCx {
+            mob: &mut mob,
+            nav: &mut h.nav,
+            moves: &mut h.moves,
+            look: &mut h.look,
+            jump: &mut h.jump,
+            sensing: &mut h.sensing,
+        };
+        assert_eq!(
+            SitWhenOrderedToGoal::new().can_use(&mut cx),
+            sits,
+            "distance {distance}, hurt {hurt}"
+        );
+    }
+}
+
+#[test]
+fn a_sitting_wolf_raises_its_head_less() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    let pitch = |world: &MemoryWorld| kinds::max_head_pitch(mob_of(world, id));
+    assert!((pitch(&world) - 40.0).abs() < f32::EPSILON);
+    edit_wolf(&mut world, id, |wolf| wolf.sitting_pose = true);
+    assert!((pitch(&world) - 20.0).abs() < f32::EPSILON);
+}
+
 #[test]
 fn m11d_wf_beg_goal_sets_the_interested_flag_and_draws_the_look() {
     use crate::entity::ai::goal::adjusted_tick_delay;
@@ -997,7 +1053,7 @@ fn m11d_wf_wolf_armor_equips_repairs_and_is_sheared_off() {
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
         mob.mob.equipment.set(EquipmentSlot::Body, damaged);
     }
-    edit_wolf(&mut world, id, |wolf| wolf.tame.sitting = true);
+    edit_wolf(&mut world, id, sit);
     world.set_players(vec![facts(item("minecraft:armadillo_scute"))]);
     assert_eq!(
         interact(&mut world, id, Hand::Main),
@@ -1166,7 +1222,7 @@ fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
         "the stage change still bursts"
     );
     // ... nor the repair.
-    edit_wolf(&mut world, id, |wolf| wolf.tame.sitting = true);
+    edit_wolf(&mut world, id, sit);
     world.set_players(vec![facts(item("minecraft:armadillo_scute"))]);
     assert_eq!(
         interact(&mut world, id, Hand::Main),
@@ -1390,6 +1446,13 @@ fn set_wolf(world: &mut MemoryWorld, id: i32, tame: bool, sitting: bool) {
     };
     data.tame.tame = tame;
     data.tame.sitting = sitting;
+    data.sitting_pose = sitting;
+}
+
+/// A wolf ordered to sit and showing it.
+fn sit(wolf: &mut WolfData) {
+    wolf.tame.sitting = true;
+    wolf.sitting_pose = true;
 }
 
 /// `Wolf.canMate`: a tamed wolf only, a tamed partner only, and never with a
