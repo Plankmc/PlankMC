@@ -1,6 +1,9 @@
 //! On Windows a double click gives the program a console window of its own, which closes
-//! the moment the program ends. After an error the program waits for Enter first, so that
-//! the text can be read.
+//! the moment the program ends. After an error, or a EULA that was not accepted, the program
+//! waits for Enter first, so that the text can be read.
+//!
+//! A service wrapper or a task scheduler can give a program a console of its own that nobody
+//! sees: there is no wait in the services' session, and no wait is longer than [`LIMIT`].
 //!
 //! [`Closing::hold`] is the last thing `main` does: the world is saved, its lock released,
 //! the log file closed and the terminal put back by then. The watchdog's halt and a panic
@@ -13,7 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What the user is asked.
-const PROMPT: &str = "Press Enter to close this window";
+const PROMPT: &str = "Press Enter to close this window (it closes by itself in 5 minutes)";
+
+/// The longest wait after the question.
+const LIMIT: Duration = Duration::from_mins(5);
 
 /// Lines that arrive within this time of each other were typed before the question.
 const QUIET: Duration = Duration::from_millis(300);
@@ -27,6 +33,11 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 struct Facts {
     /// The program ends with an error.
     error: bool,
+    /// The program ends without an error, with a text that must be read.
+    unread: bool,
+    /// Windows, and the session of the services, where nobody sees a window, or a session
+    /// that cannot be told.
+    service: bool,
     /// Windows, and no other process shares the console.
     alone: bool,
     input_terminal: bool,
@@ -37,8 +48,9 @@ struct Facts {
 
 /// Whether the program waits for Enter before it ends.
 fn waits(facts: Facts) -> bool {
-    facts.error
+    (facts.error || facts.unread)
         && facts.alone
+        && !facts.service
         && facts.input_terminal
         && facts.output_terminal
         && !facts.interrupted
@@ -65,6 +77,7 @@ pub struct Closing {
 
 struct Shared {
     failed: AtomicBool,
+    kept_open: AtomicBool,
     interrupted: AtomicBool,
     waiting: AtomicBool,
     /// The threads that read the console.
@@ -92,6 +105,7 @@ impl Closing {
         Self {
             shared: Arc::new(Shared {
                 failed: AtomicBool::new(false),
+                kept_open: AtomicBool::new(false),
                 interrupted: AtomicBool::new(false),
                 waiting: AtomicBool::new(false),
                 readers: AtomicUsize::new(0),
@@ -104,6 +118,11 @@ impl Closing {
     /// The program will end with an error.
     pub fn failed(&self) {
         self.shared.failed.store(true, Ordering::SeqCst);
+    }
+
+    /// The program ends without an error, and its text must be read all the same.
+    pub fn keep_open(&self) {
+        self.shared.kept_open.store(true, Ordering::SeqCst);
     }
 
     /// The program was asked to stop: it does not wait, and a wait ends.
@@ -130,26 +149,33 @@ impl Closing {
         waiting
     }
 
-    /// Waits for Enter where the window would otherwise take an error's text with it.
+    /// Waits for Enter where the window would otherwise take a text with it.
     pub fn hold(&self) {
         let facts = Facts {
             error: self.shared.failed.load(Ordering::SeqCst),
+            unread: self.shared.kept_open.load(Ordering::SeqCst),
+            service: in_service_session(),
             alone: alone_in_console(),
             input_terminal: io::stdin().is_terminal(),
             output_terminal: io::stdout().is_terminal() && io::stderr().is_terminal(),
             interrupted: self.shared.interrupted.load(Ordering::SeqCst),
         };
         if waits(facts) {
-            self.wait(&mut io::stdout(), || {
+            self.wait(&mut io::stdout(), LIMIT, || {
                 let mut line = Vec::new();
                 matches!(io::stdin().lock().read_until(b'\n', &mut line), Ok(1..))
             });
         }
     }
 
-    /// Asks and returns at the next line. `read_line` waits for one and says whether there
-    /// was one; it is used only while no console reader is left.
-    fn wait(&self, output: &mut dyn Write, read_line: impl Fn() -> bool + Clone + Send + 'static) {
+    /// Asks and returns at the next line, or after `limit`. `read_line` waits for a line and
+    /// says whether there was one; it is used only while no console reader is left.
+    fn wait(
+        &self,
+        output: &mut dyn Write,
+        limit: Duration,
+        read_line: impl Fn() -> bool + Clone + Send + 'static,
+    ) {
         let shared = &self.shared;
         let received = shared
             .received
@@ -194,7 +220,8 @@ impl Closing {
         {
             return;
         }
-        while let Ok(Key::Gone) = received.recv() {
+        let asked = Instant::now();
+        while let Ok(Key::Gone) = received.recv_timeout(limit.saturating_sub(asked.elapsed())) {
             read_when_nobody_does();
         }
     }
@@ -220,14 +247,36 @@ fn alone_in_console() -> bool {
     false
 }
 
+/// Whether this process runs in session 0, the services' own. A session that cannot be told
+/// counts as that one.
+#[cfg(windows)]
+#[allow(unsafe_code)] // one read-only system call that no dependency wraps
+fn in_service_session() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ProcessIdToSessionId(process_id: u32, session_id: *mut u32) -> i32;
+    }
+    let mut session = 0_u32;
+    // SAFETY: the call writes one id through the pointer, which is valid for that write.
+    let found = unsafe { ProcessIdToSessionId(std::process::id(), &raw mut session) };
+    found == 0 || session == 0
+}
+
+#[cfg(not(windows))]
+fn in_service_session() -> bool {
+    false
+}
+
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::sync::mpsc::{SyncSender, sync_channel};
 
     use super::*;
 
     const DOUBLE_CLICK_ERROR: Facts = Facts {
         error: true,
+        unread: false,
+        service: false,
         alone: true,
         input_terminal: true,
         output_terminal: true,
@@ -235,11 +284,20 @@ mod tests {
     };
 
     /// How long a test waits for what should happen.
-    const LIMIT: Duration = Duration::from_secs(10);
+    const PATIENCE: Duration = Duration::from_secs(10);
 
     #[test]
     fn an_error_in_a_window_of_its_own_waits() {
         assert!(waits(DOUBLE_CLICK_ERROR));
+    }
+
+    #[test]
+    fn a_text_that_must_be_read_waits_without_an_error() {
+        assert!(waits(Facts {
+            error: false,
+            unread: true,
+            ..DOUBLE_CLICK_ERROR
+        }));
     }
 
     #[test]
@@ -248,6 +306,22 @@ mod tests {
         for (case, facts) in [
             ("a normal stop", Facts { error: false, ..ok }),
             ("a shared console", Facts { alone: false, ..ok }),
+            (
+                "a service",
+                Facts {
+                    service: true,
+                    ..ok
+                },
+            ),
+            (
+                "a service with a text to read",
+                Facts {
+                    error: false,
+                    unread: true,
+                    service: true,
+                    ..ok
+                },
+            ),
             (
                 "redirected input",
                 Facts {
@@ -290,15 +364,23 @@ mod tests {
 
     /// Runs the wait of `closing` on a thread of its own. Returns what it shows and a
     /// channel that gets a message when it returns.
-    fn waiting(
+    pub fn waiting(
         closing: &Closing,
+        read_line: impl Fn() -> bool + Clone + Send + 'static,
+    ) -> (Receiver<String>, Receiver<()>) {
+        waiting_for(closing, LIMIT, read_line)
+    }
+
+    fn waiting_for(
+        closing: &Closing,
+        limit: Duration,
         read_line: impl Fn() -> bool + Clone + Send + 'static,
     ) -> (Receiver<String>, Receiver<()>) {
         let (shown_in, shown) = sync_channel(16);
         let (done_in, done) = channel();
         let closing = closing.clone();
         std::thread::spawn(move || {
-            closing.wait(&mut Shown(shown_in), read_line);
+            closing.wait(&mut Shown(shown_in), limit, read_line);
             let _ = done_in.send(());
         });
         (shown, done)
@@ -312,15 +394,28 @@ mod tests {
     }
 
     #[test]
+    fn a_window_nobody_answers_closes_after_the_limit() {
+        let closing = Closing::new();
+        let _reader = closing.reader();
+        let limit = QUIET * 2;
+        let (shown, done) = waiting_for(&closing, limit, || false);
+        let question = shown.recv_timeout(PATIENCE).expect("asked");
+        assert!(question.contains("in 5 minutes"), "{question}");
+        let asked = Instant::now();
+        done.recv_timeout(PATIENCE).expect("closes");
+        assert!(asked.elapsed() >= limit / 2, "closed at once");
+    }
+
+    #[test]
     fn a_line_typed_before_the_question_does_not_answer_it() {
         let (input, read_line) = typed();
         input.send(()).expect("typed ahead");
         let (shown, done) = waiting(&Closing::new(), read_line);
-        let question = shown.recv_timeout(LIMIT).expect("asked");
+        let question = shown.recv_timeout(PATIENCE).expect("asked");
         assert!(question.contains(PROMPT), "{question}");
         assert!(done.recv_timeout(QUIET * 2).is_err(), "answered already");
         input.send(()).expect("Enter");
-        done.recv_timeout(LIMIT).expect("closes");
+        done.recv_timeout(PATIENCE).expect("closes");
     }
 
     #[test]
@@ -329,9 +424,9 @@ mod tests {
         let reader = closing.reader();
         assert!(!closing.line(), "a command while the server runs");
         let (shown, done) = waiting(&closing, || panic!("a reader is there"));
-        shown.recv_timeout(LIMIT).expect("asked");
+        shown.recv_timeout(PATIENCE).expect("asked");
         assert!(closing.line());
-        done.recv_timeout(LIMIT).expect("closes");
+        done.recv_timeout(PATIENCE).expect("closes");
         drop(reader);
     }
 
@@ -341,10 +436,10 @@ mod tests {
         let reader = closing.reader();
         let (input, read_line) = typed();
         let (shown, done) = waiting(&closing, read_line);
-        shown.recv_timeout(LIMIT).expect("asked");
+        shown.recv_timeout(PATIENCE).expect("asked");
         drop(reader);
         input.send(()).expect("Enter");
-        done.recv_timeout(LIMIT).expect("closes");
+        done.recv_timeout(PATIENCE).expect("closes");
     }
 
     #[test]
@@ -352,11 +447,11 @@ mod tests {
         let closing = Closing::new();
         let _reader = closing.reader();
         let (shown, done) = waiting(&closing, || false);
-        shown.recv_timeout(LIMIT).expect("asked");
+        shown.recv_timeout(PATIENCE).expect("asked");
         closing.interrupted();
-        done.recv_timeout(LIMIT).expect("closes at a signal");
+        done.recv_timeout(PATIENCE).expect("closes at a signal");
 
         let (_shown, done) = waiting(&Closing::new(), || false);
-        done.recv_timeout(LIMIT).expect("closes without input");
+        done.recv_timeout(PATIENCE).expect("closes without input");
     }
 }

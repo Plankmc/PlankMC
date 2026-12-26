@@ -136,7 +136,7 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
     // path checks again for library callers.
     match agree_to_eula(&args.dir, args.eula, config.net.bind) {
         Ok(true) => {}
-        Ok(false) => return Ok(ExitCode::SUCCESS),
+        Ok(false) => return refused(window),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -187,7 +187,7 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
         }
         // The official server returns from `main` (a normal exit) when the EULA is not
         // accepted; the gate has already logged its message.
-        Err(e) if eula::not_accepted(&e) => return Ok(ExitCode::SUCCESS),
+        Err(e) if eula::not_accepted(&e) => return refused(window),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -239,6 +239,13 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     info!("Goodbye");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The end of a start whose EULA was not accepted: no error, as in the official server, but
+/// a window of its own stays open for the text.
+fn refused(window: &Closing) -> Result<ExitCode> {
+    window.keep_open();
     Ok(ExitCode::SUCCESS)
 }
 
@@ -818,6 +825,27 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         let queued = console.lock().expect("console").queued.clone();
         assert_eq!(queued, ["say \u{fffd}", long.as_str(), "say last"]);
+    }
+
+    #[test]
+    fn the_enter_of_a_waiting_window_closes_it_and_is_no_command() {
+        let window = Closing::new();
+        let _reader = window.reader();
+        let console = Mutex::new(ConsoleRelay {
+            window: Some(window.clone()),
+            ..ConsoleRelay::default()
+        });
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let (shown, done) = closing_window::tests::waiting(&window, || false);
+        let patience = Duration::from_secs(10);
+        shown.recv_timeout(patience).expect("asked");
+        for line in ["", "stop"] {
+            assert!(take_line(line, &stop, &cancel, &console).is_continue());
+        }
+        done.recv_timeout(patience).expect("closes");
+        assert!(stopped.try_recv().is_err());
+        assert!(console.lock().expect("console").queued.is_empty());
     }
 
     #[test]
