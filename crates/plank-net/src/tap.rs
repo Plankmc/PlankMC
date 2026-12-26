@@ -189,7 +189,11 @@ mod tests {
     /// A record holding one play packet of `packet` (state byte 2, big-endian length).
     fn record(packet: &[u8]) -> Vec<u8> {
         let mut bytes = vec![2];
-        bytes.extend_from_slice(&u32::try_from(packet.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(
+            &u32::try_from(packet.len())
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        );
         bytes.extend_from_slice(packet);
         bytes
     }
