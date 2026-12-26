@@ -915,7 +915,14 @@ fn report_ignored_settings(config: &LaunchConfig) {
         simulation_distance: u32::from(config.settings.simulation_distance),
         max_tick_time_ms: config.settings.max_tick_time_ms,
     };
-    let report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    let mut report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    // An unreadable `server-port` is warned about as 25565, which is not so when the command
+    // line names another port.
+    if config.net.bind.port() != 25565 {
+        report
+            .warnings
+            .retain(|line| !line.starts_with("server.properties: server-port:"));
+    }
     if !report.settings.is_empty() {
         warn!("{report}");
     }
@@ -3002,6 +3009,11 @@ mod tests {
 
     /// The log of the warnings about a server folder holding `files`, loaded as a start does.
     fn ignored_log(files: &[(&str, &str)]) -> String {
+        ignored_log_on(files, None)
+    }
+
+    /// [`ignored_log`] of a start that may name a port on the command line.
+    fn ignored_log_on(files: &[(&str, &str)], port: Option<u16>) -> String {
         #[derive(Clone, Default)]
         struct Text(Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Text {
@@ -3019,7 +3031,10 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let config = LaunchConfig::load(dir.path()).unwrap();
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        if let Some(port) = port {
+            config.net.bind.set_port(port);
+        }
         let log = Text::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -3042,6 +3057,71 @@ mod tests {
             ignored_log(&[("commands.yml", commands), ("help.yml", help)]),
             ""
         );
+        let index = "command-topics-in-master-index: true\n";
+        assert_eq!(ignored_log(&[("help.yml", index)]), "");
+    }
+
+    #[test]
+    fn a_help_index_without_the_command_topics_is_named() {
+        let text = "command-topics-in-master-index: false\n";
+        let log = ignored_log(&[("help.yml", text)]);
+        assert!(
+            log.contains("help.yml: command-topics-in-master-index: /help does not use it"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn an_empty_allow_nether_is_warned_about() {
+        let log = ignored_log(&[("server.properties", "allow-nether=\n")]);
+        assert!(
+            log.contains("allow-nether: \"\" is not true or false, so it counts as false"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_may_be_a_secret_is_not_quoted() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "rcon.port=25575\\\nrcon.password=hunter2\nmax-players=Token-hunter2\n\
+             view-distance=mySECRET-hunter2\n",
+        )]);
+        for key in ["rcon.port", "max-players", "view-distance"] {
+            let line = format!("{key}: the value is not a whole number");
+            assert!(log.contains(&line), "{line}: {log}");
+        }
+        assert!(!log.contains("hunter2"), "{log}");
+    }
+
+    #[test]
+    fn a_port_of_the_command_line_is_not_contradicted() {
+        let files = [("server.properties", "server-port=here\n")];
+        let log = ignored_log(&files);
+        assert!(log.contains("server-port: \"here\""), "{log}");
+        assert_eq!(ignored_log_on(&files, Some(25570)), "");
+    }
+
+    #[test]
+    fn a_number_past_64_bits_is_out_of_range() {
+        let text = "max-players=99999999999999999999\n";
+        let log = ignored_log(&[("server.properties", text)]);
+        assert!(
+            log.contains("\"99999999999999999999\" is out of range, so 20 is used"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn only_the_first_twenty_keys_of_a_file_are_named() {
+        let aliases = (0..23).map(|number| format!("  alias{number}:\n    - \"help\"\n"));
+        let text = format!("aliases:\n{}", aliases.collect::<String>());
+        let log = ignored_log(&[("commands.yml", &text)]);
+        assert!(
+            log.contains("aliases.alias19 and 3 more: the alias is an unknown command"),
+            "{log}"
+        );
+        assert!(!log.contains("alias20"), "{log}");
     }
 
     #[test]

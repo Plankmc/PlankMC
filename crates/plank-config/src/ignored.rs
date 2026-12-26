@@ -16,7 +16,10 @@ use plank_data::game_version::GameVersion;
 use plank_types::{Difficulty, GameMode, log_text};
 
 use crate::yaml::{self, Kind, Node};
-use crate::{DEFAULTS, NetherCeilingHeight, PlankConfig, Properties, ServerProperties, paper};
+use crate::{
+    ALLOW_NETHER_KEY, DEFAULTS, NetherCeilingHeight, PlankConfig, Properties, ServerProperties,
+    paper,
+};
 
 /// What the server does for settings it takes from its own files.
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +64,9 @@ pub struct IgnoredReport {
 /// The keys of one file, under what happens instead of each.
 type Groups<'a> = Vec<(&'static str, Vec<&'a str>)>;
 
+/// The most keys named for one file and one thing that happens instead. The rest are counted.
+const KEYS_SHOWN: usize = 20;
+
 impl fmt::Display for IgnoredReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Plank does not apply these settings of the files of this server:")?;
@@ -85,9 +91,12 @@ impl fmt::Display for IgnoredReport {
             write!(f, "\n  {}", log_text(file))?;
             for (index, (effect, keys)) in groups.into_iter().enumerate() {
                 f.write_str(if index == 0 { ": " } else { "; " })?;
-                for (index, key) in keys.into_iter().enumerate() {
+                for (index, key) in keys.iter().take(KEYS_SHOWN).enumerate() {
                     let comma = if index == 0 { "" } else { ", " };
                     write!(f, "{comma}{}", log_text(key))?;
+                }
+                if let Some(more @ 1..) = keys.len().checked_sub(KEYS_SHOWN) {
+                    write!(f, " and {more} more")?;
                 }
                 write!(f, ": {effect}")?;
             }
@@ -649,13 +658,11 @@ impl Scan<'_> {
         others.set("resource-pack", "");
         // A file the server cannot use has stopped the start already.
         if let Ok(typed) = ServerProperties::from_properties(&others) {
-            let keys = DEFAULTS.iter().map(|(key, _)| *key).chain(["allow-nether"]);
-            for key in keys {
-                if let Some(value) = props.get(key) {
-                    self.report
-                        .warnings
-                        .extend(taken_otherwise(&typed, key, value));
-                }
+            let keys = DEFAULTS.iter().map(|(key, _)| *key);
+            for key in keys.chain([ALLOW_NETHER_KEY]) {
+                self.report
+                    .warnings
+                    .extend(taken_otherwise(&props, &typed, key));
             }
         }
     }
@@ -687,16 +694,21 @@ impl Scan<'_> {
         let Some(root) = self.load(&self.server_dir.join(HELP_FILE)) else {
             return;
         };
+        let effect = "/help does not use it";
         for key in [
             "general-topics",
             "index-topics",
             "amended-topics",
             "ignore-plugins",
-            "command-topics-in-master-index",
         ] {
             if root.get(key).is_some_and(asks) {
-                self.add(HELP_FILE, key.to_owned(), "/help does not use it");
+                self.add(HELP_FILE, key.to_owned(), effect);
             }
+        }
+        // Paper's default is true, so only false asks for something.
+        let index = "command-topics-in-master-index";
+        if root.get(index).and_then(Node::truth) == Some(false) {
+            self.add(HELP_FILE, index.to_owned(), effect);
         }
     }
 
@@ -819,6 +831,10 @@ const SWITCHES: [&str; 18] = [
 
 /// The default of a key as the properties reader sees it.
 fn property_default(key: &str) -> &'static str {
+    // Read but never written, so not among the defaults: absent is on.
+    if key == ALLOW_NETHER_KEY {
+        return "true";
+    }
     DEFAULTS
         .iter()
         .find(|(name, _)| *name == key)
@@ -865,13 +881,30 @@ fn number_used(typed: &ServerProperties, key: &str, written: Option<i64>) -> Opt
     })
 }
 
+fn is_whole_number(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// The warning for a value that is not taken as written.
-fn taken_otherwise(typed: &ServerProperties, key: &str, value: &str) -> Option<String> {
-    let shown = log_text(value);
-    let line = |what: &str| Some(format!("{PROPERTIES_FILE}: {key}: \"{shown}\" {what}"));
+fn taken_otherwise(props: &Properties, typed: &ServerProperties, key: &str) -> Option<String> {
+    let value = props.get(key)?;
+    // Never quote what may be a secret: a line that ends in a backslash takes the next one,
+    // with whatever it holds, into its value.
+    let lower = value.to_ascii_lowercase();
+    let secret = props.is_joined(key)
+        || ["password", "secret", "token"]
+            .iter()
+            .any(|word| lower.contains(word));
+    let shown = if secret {
+        "the value".to_owned()
+    } else {
+        format!("\"{}\"", log_text(value))
+    };
+    let line = |what: &str| Some(format!("{PROPERTIES_FILE}: {key}: {shown} {what}"));
     if SWITCHES.contains(&key) {
         // `allow-nether` is on only for exactly `true`, the others in any case.
-        let (on, off) = if key == "allow-nether" {
+        let (on, off) = if key == ALLOW_NETHER_KEY {
             (value == "true", value == "false")
         } else {
             (
@@ -909,7 +942,11 @@ fn taken_otherwise(typed: &ServerProperties, key: &str, value: &str) -> Option<S
         _ => {
             let used = number_used(typed, key, number)?;
             match number {
-                None => line(&format!("is not a whole number, so {used} is used")),
+                // Digits alone that do not fit 64 bits are still a number.
+                None if !is_whole_number(value.trim()) => {
+                    line(&format!("is not a whole number, so {used} is used"))
+                }
+                None => line(&format!("is out of range, so {used} is used")),
                 Some(written) if written != used => {
                     line(&format!("is out of range, so {used} is used"))
                 }
