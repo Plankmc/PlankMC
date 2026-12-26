@@ -38,6 +38,11 @@
 //! * [`dragon_contact`]: Alpha first stands at a hovering dragon's head (the head hurt's
 //!   `mob_attack` damage and health packets), then under its wing (the push's motion packets).
 //! * [`dragon_contact_26_4`]: the same contact with a zombie victim on Paper 26.4.
+//! * [`explosives_hurt_dragon`], [`explosives_hurt_dragon_26_4`]: a bed, a respawn anchor,
+//!   a crystal Alpha hits, a primed TNT and two creepers (ignited by NBT and lit with flint
+//!   and steel), each beside a fresh hovering dragon: its exact health loss, the damage
+//!   source and the explosion.
+//! * [`player_crystal_hurts_dragon_26_4`]: the healing crystal hit by Alpha on Paper 26.4.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -1640,4 +1645,245 @@ async fn dragon_contact_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
         &dragon_contact_zombie_line,
     );
     Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn explosives_hurt_dragon() {
+    differential_with(&end_setup(), "bosses_explosives_hurt_dragon", |lab| {
+        Box::pin(explosives_dragon_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn explosives_hurt_dragon_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_explosives_hurt_dragon_26_4", |lab| {
+        Box::pin(explosives_dragon_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn player_crystal_hurts_dragon_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_player_crystal_hurts_dragon_26_4", |lab| {
+        Box::pin(player_crystal_body(lab))
+    });
+}
+
+/// Where the explosive of each [`explosives_dragon_body`] case stands, beside the dragon.
+const EXPLOSIVE_AT: [f64; 3] = [100.5, 78.0, 5.5];
+
+/// Each explosive against its own fresh hovering dragon (so neither the last hit's
+/// invulnerable time nor its push reaches the next case): a bed and a charged respawn anchor
+/// used in the end, a crystal Alpha hits before the dragon ticks again (so it cannot have
+/// linked it as its healing crystal), a primed TNT, a creeper ignited by NBT and one lit
+/// with flint and steel. Ticks run in bulk, which both versions' client sessions can follow.
+async fn explosives_dragon_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+    ])
+    .await?;
+    lab.s
+        .commands(&[
+            "execute in minecraft:the_end run forceload add 80 -16 127 31",
+            "execute in minecraft:the_end run tp Alpha 100.5 78 7.5 0 0",
+        ])
+        .await?;
+    lab.s
+        .settle_chunks(std::time::Duration::from_secs(1))
+        .await?;
+    lab.s.run_ticks("arrival", 80).await?;
+    let block = BlockPos::new(100, 78, 5);
+
+    let (before, from) = fresh_dragon(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run setblock 100 78 4 minecraft:red_bed[facing=south,part=foot]",
+        "execute in minecraft:the_end run setblock 100 78 5 minecraft:red_bed[facing=south,part=head]",
+    ])
+    .await?;
+    lab.s.use_on_step_handled("bed", ALPHA, block, 1).await?;
+    lab.s.run_ticks("bed after", 5).await?;
+    blast_result(lab, "bed", before, from, None).await?;
+
+    let (before, from) = fresh_dragon(lab).await?;
+    lab.cmd(
+        "execute in minecraft:the_end run setblock 100 78 5 minecraft:respawn_anchor[charges=1]",
+    )
+    .await?;
+    lab.s.use_on_step_handled("anchor", ALPHA, block, 1).await?;
+    lab.s.run_ticks("anchor after", 5).await?;
+    blast_result(lab, "respawn anchor", before, from, None).await?;
+
+    let (before, from) = fresh_dragon(lab).await?;
+    let crystal = summon_in(
+        lab,
+        "crystal",
+        "minecraft:the_end",
+        "end_crystal",
+        EXPLOSIVE_AT,
+        "{ShowBottom:0b}",
+    )
+    .await?;
+    lab.attack("hit", &crystal).await?;
+    lab.s.run_ticks("crystal after", 5).await?;
+    blast_result(lab, "crystal", before, from, Some(&crystal)).await?;
+
+    let (before, from) = fresh_dragon(lab).await?;
+    let tnt = summon_in(
+        lab,
+        "tnt",
+        "minecraft:the_end",
+        "tnt",
+        EXPLOSIVE_AT,
+        "{fuse:2s,Motion:[0.0d,0.0d,0.0d]}",
+    )
+    .await?;
+    lab.s.run_ticks("tnt after", 6).await?;
+    blast_result(lab, "tnt", before, from, Some(&tnt)).await?;
+
+    let (before, from) = fresh_dragon(lab).await?;
+    let creeper = summon_in(
+        lab,
+        "creeper",
+        "minecraft:the_end",
+        "creeper",
+        EXPLOSIVE_AT,
+        "{NoAI:1b,PersistenceRequired:1b,ignited:1b,Fuse:8s}",
+    )
+    .await?;
+    lab.s.run_ticks("creeper after", 12).await?;
+    blast_result(lab, "creeper ignited by NBT", before, from, Some(&creeper)).await?;
+
+    lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:flint_and_steel")
+        .await?;
+    let (before, from) = fresh_dragon(lab).await?;
+    let creeper = summon_in(
+        lab,
+        "lit creeper",
+        "minecraft:the_end",
+        "creeper",
+        EXPLOSIVE_AT,
+        "{NoAI:1b,PersistenceRequired:1b,Fuse:8s}",
+    )
+    .await?;
+    lab.interact("light", &creeper).await?;
+    lab.s.run_ticks("lit creeper after", 12).await?;
+    lab.require_lines(from, "the flint and steel was used", |l| {
+        l.starts_with("sound ") && l.contains("flintandsteel.use")
+    })?;
+    blast_result(
+        lab,
+        "creeper lit with flint and steel",
+        before,
+        from,
+        Some(&creeper),
+    )
+    .await
+}
+
+/// Restores the platform of [`explosives_dragon_body`], replaces the last case's dragon by a
+/// new hovering one (tag `d`) and lets its parts settle. Returns its health and the record
+/// the case starts at.
+async fn fresh_dragon(lab: &mut Lab<'_>) -> Result<(f32, usize)> {
+    lab.cmd("execute in minecraft:the_end run kill @e[tag=d]")
+        .await?;
+    let answer = lab
+        .cmd("execute in minecraft:the_end run fill 90 77 0 110 77 10 minecraft:stone replace")
+        .await?;
+    // The first fill places the platform; later ones may find nothing to repair.
+    ensure!(
+        answer.contains("filled") || answer.contains("No blocks"),
+        "the fill failed: {answer}"
+    );
+    lab.cmd("execute in minecraft:the_end run fill 90 78 0 110 81 10 minecraft:air")
+        .await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 103.5 78 5.5 \
+         {Tags:[\"d\"],PersistenceRequired:1b,DragonPhase:10}",
+    )
+    .await?;
+    lab.s.run_ticks("dragon settle", 5).await?;
+    let before = health(lab, "d").await?;
+    ensure!(
+        (before - 200.0).abs() < f32::EPSILON,
+        "not a fresh dragon: {before}"
+    );
+    Ok((before, lab.s.records().len()))
+}
+
+/// Writes what the explosion since record `from` did to the dragon: its exact health loss,
+/// the explosion's centre and radius, the hurt sound and the damage event (type, cause and
+/// direct entity, the explosive `source` named by that word). Each server must show all of
+/// them.
+async fn blast_result(
+    lab: &mut Lab<'_>,
+    case: &str,
+    before: f32,
+    from: usize,
+    source: Option<&str>,
+) -> Result<()> {
+    let after = health(lab, "d").await?;
+    lab.require_lines(from, "the explosive exploded", |l| {
+        l.starts_with("explode ")
+    })?;
+    lab.require_lines(from, "the dragon's hurt sound", |l| {
+        l.starts_with("sound ") && l.contains("ender_dragon.hurt")
+    })?;
+    lab.require_lines(from, "the explosion's damage event", |l| {
+        blast_damage_line(l, source).is_some()
+    })?;
+    ensure!(
+        after < before,
+        "{case}: the dragon took no damage: {before} -> {after}"
+    );
+    lab.out.push(format!("## {case}"));
+    lab.out.push(format!("  dragon lost {}", before - after));
+    lab.window(case, from, Style::QUIET, &|l| {
+        if l.starts_with("sound ") {
+            return l
+                .contains("ender_dragon.hurt")
+                .then(|| sound_shape(l))
+                .flatten();
+        }
+        explosion_shape(l).or_else(|| blast_damage_line(l, source))
+    });
+    Ok(())
+}
+
+/// An explosion's `damage_event` with its type, cause and direct entity; the victim label is
+/// left out and the explosive's own label (spawn order differs) reads `source`. Damage that
+/// is not an explosion's (the dragon's own contact hits) gives nothing.
+fn blast_damage_line(l: &str, source: Option<&str>) -> Option<String> {
+    let mut words = l.strip_prefix("damage_event ")?.split(' ');
+    let _victim = words.next()?;
+    let kind = words.next()?;
+    if !kind.contains("explosion") && !kind.contains("bad_respawn_point") {
+        return None;
+    }
+    let _cause = words.next()?;
+    let cause = words.next()?;
+    let _direct = words.next()?;
+    let direct = words.next()?;
+    let name = |label| {
+        if source == Some(label) {
+            "source"
+        } else {
+            label
+        }
+    };
+    Some(format!(
+        "damage_event <victim> {kind} cause {} direct {}",
+        name(cause),
+        name(direct)
+    ))
 }
