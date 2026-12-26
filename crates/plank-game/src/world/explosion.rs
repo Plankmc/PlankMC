@@ -16,7 +16,8 @@
 //! 2. **Entities** ([`hurt_entities`]): with a radius of at least 1e-5, every entity in the
 //!    box `centre ± (2r + 1)` (floored) in query order except the source, alive and not
 //!    spectating (Paper); items are skipped when the explosion does not affect block-like
-//!    entities. Within `2r` (feet distance): the direction from the centre to the eyes (a
+//!    entities, block-attached entities also when the direct source is in water, and boats
+//!    and minecarts when a mob is behind it while `mob_griefing` is off. Within `2r` (feet distance): the direction from the centre to the eyes (a
 //!    TNT: its position), the exposure ([`seen_percent`]), the damage
 //!    `((1 − d) e)² + (1 − d) e) / 2 × 7 × 2r + 1` ([`damage_amount`]) through the hurt rules
 //!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction.
@@ -202,6 +203,10 @@ pub const IMMUNE_RESISTANCE: f32 = 3_600_000.0;
 /// The damage calculator of an explosion (M10b B28: `ExplosionDamageCalculator` or
 /// `SimpleExplosionDamageCalculator`'s settings).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the calculators"
+)]
 pub struct ExplosionDamage {
     /// Entities are damaged (wind charges and Wind Burst: no).
     pub damages_entities: bool,
@@ -216,6 +221,9 @@ pub struct ExplosionDamage {
     /// A TNT that went through a portal (`PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`): the
     /// Nether portal block neither resists the blast nor breaks.
     pub used_portal: bool,
+    /// A primed TNT minecart (`MinecartTNT`): rails, and every block with a rail on it,
+    /// neither resist the blast (their fluid included) nor break.
+    pub spares_rails: bool,
     /// A position whose resistance is fixed whatever is there (the respawn anchor's own cell
     /// when water would flow into it: `Blocks.WATER.getExplosionResistance()`).
     pub resistance_override: Option<(BlockPos, f32)>,
@@ -229,6 +237,7 @@ impl ExplosionDamage {
         immune_blocks: None,
         spares_flying_players: false,
         used_portal: false,
+        spares_rails: false,
         resistance_override: None,
     };
 
@@ -240,6 +249,7 @@ impl ExplosionDamage {
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
         used_portal: false,
+        spares_rails: false,
         resistance_override: None,
     };
 
@@ -251,6 +261,7 @@ impl ExplosionDamage {
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
         used_portal: false,
+        spares_rails: false,
         resistance_override: None,
     };
 
@@ -258,6 +269,12 @@ impl ExplosionDamage {
     /// portal blocks are crossed without resistance and left standing.
     pub const USED_PORTAL: Self = Self {
         used_portal: true,
+        ..Self::DEFAULT
+    };
+
+    /// The calculator of a primed TNT minecart's own explosion.
+    pub const PRIMED_TNT_CART: Self = Self {
+        spares_rails: true,
         ..Self::DEFAULT
     };
 
@@ -643,10 +660,14 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         break;
                     }
                     let state = world.state(pos);
+                    let spared =
+                        params.damage.spares_rails && rail_at_or_above(world.as_dyn(), pos, state);
                     if let Some(resistance) = params.damage.resistance_at(pos, state) {
+                        let resistance = if spared { 0.0 } else { resistance };
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0
+                        && !spared
                         && params.damage.should_block_explode(state)
                         && judged.insert(pos)
                         && is_destroyable(state)
@@ -664,6 +685,14 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
         }
     }
     list
+}
+
+/// Whether `state`, at `pos`, or the block above it is a rail (`#minecraft:rails`), as the
+/// level holds it now.
+fn rail_at_or_above(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
+    let is_rail = |state| crate::blocks::families::state::in_tag(state, "minecraft:rails");
+    let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+    is_rail(state) || (world.in_bounds(above) && is_rail(world.state(above)))
 }
 
 /// Paper's headless-piston fix: a moving piston that is its piston's own part adds the
@@ -774,9 +803,11 @@ struct Victim {
 
 /// The victims of the explosion, in query order (step 2 of the module documentation).
 #[allow(clippy::too_many_lines, reason = "one arm per kind of victim")]
-fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
+fn victims(world: &dyn BlockWorld, params: &ExplosionParams, source_wet: bool) -> Vec<Victim> {
     let area = victim_area(params);
     let blocklike = affects_blocklike_entities(world.as_dyn(), params);
+    // `VehicleEntity.ignoreExplosion`: boats and minecarts, against a mob without griefing.
+    let vehicles_ignore = !world.context_ref().rules.mob_griefing && mob_behind(world, params);
     let entities = &world.context_ref().entities;
     let source = params.source.map(EntityRef::id);
     let mut out = Vec::new();
@@ -812,11 +843,12 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 let aim = match &entity.kind {
                     // `ignoreExplosion`: an end crystal is never ignored (it has no
                     // override); block-attached entities (leash knots too), and visible armor
-                    // stands, are hit when the explosion reaches block-like entities.
+                    // stands, are hit when the explosion reaches block-like entities, the
+                    // former only when the direct source is not in water.
                     EntityKind::Static(stored) => {
                         let hit = match stored.kind() {
                             Some(StaticKind::EndCrystal) => true,
-                            Some(kind) if kind.is_block_attached() => blocklike,
+                            Some(kind) if kind.is_block_attached() => blocklike && !source_wet,
                             Some(StaticKind::ArmorStand) => blocklike && !stored.is_invisible(),
                             _ => false,
                         };
@@ -826,6 +858,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                         eyes(entity)
                     }
                     EntityKind::Item(_) if !blocklike => continue,
+                    EntityKind::Vehicle(_) if vehicles_ignore => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => eyes(entity),
                 };
@@ -846,6 +879,50 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         }
     }
     out
+}
+
+/// Whether the explosion's indirect source is a mob (`getIndirectSourceEntity() instanceof
+/// Mob`): [`indirect_source`]'s answer, and for a projectile whose caller resolved no owner
+/// (a wind charge) the owner it names, if that is a mob.
+fn mob_behind(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
+    let entities = &world.context_ref().entities;
+    let is_mob = |id| {
+        entities
+            .get(id)
+            .is_some_and(|e| matches!(e.kind, EntityKind::Mob(_)))
+    };
+    if let Some(cause) = indirect_source(world, params) {
+        return matches!(cause, EntityRef::Stored(id) if is_mob(id));
+    }
+    let Some(EntityRef::Stored(id)) = params.source else {
+        return false;
+    };
+    let owner = match entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => projectile.common.owner,
+        _ => None,
+    };
+    owner.is_some_and(|uuid| {
+        entities.iter().any(|e| {
+            e.base.uuid == uuid && e.base.is_alive() && matches!(e.kind, EntityKind::Mob(_))
+        })
+    })
+}
+
+/// `getDirectSourceEntity().isInWater()`: what the source's last fluid update found. A player
+/// and a vehicle keep no such mark here, so their box is asked now.
+fn source_in_water(world: &mut dyn BlockWorld, params: &ExplosionParams) -> bool {
+    match params.source {
+        None => false,
+        Some(player @ EntityRef::Player(_)) => {
+            crate::entity::physics::fluid::update_fluid_state(world, player).in_water
+        }
+        Some(EntityRef::Stored(id)) => match world.context_ref().entities.get(id) {
+            Some(entity) if matches!(entity.kind, EntityKind::Vehicle(_)) => {
+                crate::entity::physics::fluid::touches_water(world.as_dyn(), id)
+            }
+            entity => entity.is_some_and(|entity| entity.base.physics.in_water),
+        },
+    }
 }
 
 /// The box victims are looked for in: `centre ± (2r + 1)`, floored.
@@ -1068,7 +1145,8 @@ pub fn hurt_entities(
     let diameter = f64::from(params.radius * 2.0);
     let center = params.center;
     let source = damage_source(world.as_dyn(), params);
-    for victim in victims(world.as_dyn(), params) {
+    let source_wet = source_in_water(world, params);
+    for victim in victims(world.as_dyn(), params, source_wet) {
         // Only the removal is asked again: health is asked when the list is made (as in
         // Paper), so a victim this blast kills is still pushed.
         if let EntityRef::Stored(id) = victim.entity {

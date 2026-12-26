@@ -8,6 +8,7 @@
 //! * [`boat_ride`]: a boat entered by Alpha, paddled with the forward key, coasting.
 //! * [`detector_rail`]: a minecart standing on a detector rail lights the lamp below it.
 //! * [`tnt_minecart`]: a primed TNT minecart's fuse and explosion.
+//! * [`tnt_minecart_track`]: what a primed and an unprimed TNT minecart do to rails.
 //! * [`chest_boat_menu`]: a sneaking use opens the chest boat's menu and its contents.
 //!
 //! ```text
@@ -1142,6 +1143,99 @@ fn tnt_minecart() {
             );
             Ok(())
         })
+    });
+}
+
+// =============================================================================================
+// TNT minecart on a track
+// =============================================================================================
+
+/// Requires `block` at `at` on this server, and adds the probe to what both must agree on.
+async fn expect_block(lab: &mut Lab<'_>, at: [i32; 3], block: &str) -> Result<()> {
+    let [x, y, z] = at;
+    let answer = lab
+        .cmd(&format!("execute if block {x} {y} {z} minecraft:{block}"))
+        .await?;
+    anyhow::ensure!(
+        answer.to_ascii_lowercase().contains("passed"),
+        "{x} {y} {z} is not {block}: {answer:?}"
+    );
+    lab.out.push(format!("  {x} {y} {z} {block}"));
+    Ok(())
+}
+
+/// Summons a TNT cart over `x` and waits `ticks`, requiring that it exploded.
+async fn explode_cart(lab: &mut Lab<'_>, x: f64, y: f64, nbt: &str, ticks: u32) -> Result<()> {
+    let from = lab.s.records().len();
+    lab.summon("cart", "tnt_minecart", [x, y, 0.5], nbt).await?;
+    lab.steps("until the blast", ticks).await?;
+    lab.require_lines(from, "the cart exploded", |l| l.starts_with("explode "))
+}
+
+/// A primed cart leaves the rails and what is under them, and breaks the rest; a cart that
+/// is not primed breaks a rail like any other block. Rays draw random powers, so only the
+/// blocks that every draw leaves or breaks are probed.
+async fn tnt_minecart_track_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 2 -62 -2 24 -61 2 minecraft:stone",
+        "fill 30 -62 -2 38 -61 2 minecraft:stone",
+        "setblock 6 -61 0 minecraft:redstone_block",
+        "fill 3 -60 0 5 -60 0 minecraft:rail[shape=east_west]",
+        "setblock 6 -60 0 minecraft:activator_rail[shape=east_west]",
+        "fill 7 -60 0 9 -60 0 minecraft:rail[shape=east_west]",
+        "setblock 6 -60 -1 minecraft:glass",
+        "setblock 6 -60 1 minecraft:glass",
+        "setblock 21 -60 0 minecraft:rail",
+        "setblock 35 -60 0 minecraft:rail",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+
+    lab.out.push("## primed by an activator rail".to_owned());
+    explode_cart(lab, 6.5, -60.0, "{Tags:[\"m\"]}", 90).await?;
+    for x in [3, 4, 5, 7, 8, 9] {
+        expect_block(lab, [x, -60, 0], "rail").await?;
+    }
+    expect_block(lab, [6, -60, 0], "activator_rail").await?;
+    expect_block(lab, [6, -61, 0], "redstone_block").await?;
+    for x in [5, 7] {
+        expect_block(lab, [x, -61, 0], "stone").await?;
+    }
+    for z in [-1, 1] {
+        expect_block(lab, [6, -60, z], "air").await?;
+    }
+
+    lab.out
+        .push("## not primed, exploding by its fall".to_owned());
+    explode_cart(lab, 20.5, -54.0, "{Tags:[\"m\"]}", 30).await?;
+    expect_block(lab, [21, -60, 0], "air").await?;
+
+    lab.out.push("## primed, exploding by its fall".to_owned());
+    explode_cart(lab, 34.5, -54.0, "{Tags:[\"m\"],fuse:200}", 30).await?;
+    expect_block(lab, [35, -60, 0], "rail").await?;
+    expect_block(lab, [35, -61, 0], "stone").await?;
+    expect_block(lab, [34, -61, 0], "air").await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn tnt_minecart_track() {
+    differential("vehicles_tnt_minecart_track", |lab| {
+        Box::pin(tnt_minecart_track_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn tnt_minecart_track_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "vehicles_tnt_minecart_track_26_4", |lab| {
+        Box::pin(tnt_minecart_track_body(lab))
     });
 }
 

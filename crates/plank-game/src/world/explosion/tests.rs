@@ -1917,3 +1917,212 @@ fn an_explosion_takes_the_whole_egg_clutch() {
     );
     assert_eq!(world.state(pos), 0);
 }
+
+// `ignoreExplosion` of block-attached entities and of vehicles.
+
+fn attached(world: &mut MemoryWorld, id: &str, at: BlockPos) -> i32 {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pos = [at.x, at.y, at.z].map(|v| plank_nbt::Tag::Double(f64::from(v) + 0.5));
+    let raw = plank_nbt::Compound::new()
+        .with("id", format!("minecraft:{id}").as_str())
+        .with("Pos", plank_nbt::Tag::List(pos.to_vec()))
+        .with(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![at.x, at.y, at.z]),
+        );
+    crate::entity::static_entity::place::spawn(world, raw).expect("a static entity")
+}
+
+fn exists(world: &MemoryWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.base.is_alive())
+}
+
+/// The kind of direct source and whether it is in water.
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Tnt { wet: bool },
+    Cart { wet: bool },
+    Player { wet: bool },
+}
+
+fn source(world: &mut MemoryWorld, kind: Source) -> EntityRef {
+    let cell = BlockPos::new(8, 64, 8);
+    match kind {
+        Source::Tnt { wet } => {
+            let id = tnt::prime(world, cell, None).unwrap();
+            // Primed TNT keeps what its last tick found.
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .physics
+                .in_water = wet;
+            EntityRef::Stored(id)
+        }
+        Source::Cart { wet } => {
+            if wet {
+                world.put(cell, s("water"));
+            }
+            let id = crate::entity::vehicle::minecart::spawn(
+                world,
+                crate::entity::vehicle::record::MinecartKind::Tnt,
+                C,
+                Vec3::ZERO,
+            )
+            .unwrap();
+            EntityRef::Stored(id)
+        }
+        Source::Player { wet } => {
+            if wet {
+                world.put(cell, s("water"));
+            }
+            world.add_player(PlayerFacts::standing(900, C));
+            EntityRef::Player(900)
+        }
+    }
+}
+
+#[test]
+fn a_wet_direct_source_is_ignored_by_block_attached_entities() {
+    both_versions(|_| {
+        for make in [
+            |wet| Source::Tnt { wet },
+            |wet| Source::Cart { wet },
+            |wet| Source::Player { wet },
+        ] {
+            for wet in [false, true] {
+                for name in ["item_frame", "glow_item_frame", "painting", "leash_knot"] {
+                    let mut world = seeded(3);
+                    let hung = attached(&mut world, name, BlockPos::new(10, 64, 8));
+                    let stand = attached(&mut world, "armor_stand", BlockPos::new(6, 64, 8));
+                    let kind = make(wet);
+                    let mut blast = params(C, 4.0, BlockInteraction::Keep);
+                    blast.source = Some(source(&mut world, kind));
+                    explode(&mut world, blast);
+                    // The rule is theirs alone: the stand breaks either way.
+                    assert!(!exists(&world, stand), "{kind:?}");
+                    assert_eq!(exists(&world, hung), wet, "{name} {kind:?}");
+                }
+            }
+        }
+    });
+}
+
+/// Who stands behind an explosion that reaches a boat and a minecart.
+#[derive(Debug, Clone, Copy)]
+enum Cause {
+    Creeper,
+    Player,
+    Nobody,
+    TntOfAMob,
+    ChargeOf(bool),
+    FireballOfAMob,
+}
+
+fn blast_of(world: &mut MemoryWorld, cause: Cause) -> ExplosionParams {
+    let mut blast = params(C, 3.0, BlockInteraction::Keep);
+    let behind = Vec3::new(C.x, C.y + 20.0, C.z);
+    let mob = |world: &mut MemoryWorld| durable_mob(world, "minecraft:breeze", behind);
+    blast.source = match cause {
+        Cause::Creeper => Some(EntityRef::Stored(durable_mob(
+            world,
+            "minecraft:creeper",
+            C,
+        ))),
+        Cause::Player => {
+            world.add_player(PlayerFacts::standing(900, behind));
+            Some(EntityRef::Player(900))
+        }
+        Cause::Nobody => None,
+        Cause::TntOfAMob => {
+            let owner = EntityRef::Stored(mob(world));
+            tnt::prime(world, BlockPos::new(8, 64, 8), Some(owner)).map(EntityRef::Stored)
+        }
+        Cause::ChargeOf(by_mob) => {
+            let owner = by_mob.then(|| {
+                let id = mob(world);
+                world.context_ref().entities.get(id).unwrap().base.uuid
+            });
+            Some(EntityRef::Stored(charge(world, owner)))
+        }
+        Cause::FireballOfAMob => {
+            // The caller resolved the owner, as a large fireball does.
+            blast.indirect_source = Some(EntityRef::Stored(mob(world)));
+            Some(EntityRef::Stored(charge(world, None)))
+        }
+    };
+    blast
+}
+
+fn charge(world: &mut MemoryWorld, owner: Option<u128>) -> i32 {
+    let mut projectile =
+        crate::entity::projectile::Projectile::for_type("minecraft:breeze_wind_charge")
+            .expect("a wind charge");
+    projectile.common.owner = owner;
+    let id = world.context().entity_ids.next();
+    let type_id = crate::entity::types::type_id("minecraft:breeze_wind_charge").unwrap();
+    let base = crate::entity::EntityBase::new(
+        id,
+        u128::from(id.cast_unsigned()) + 7_000,
+        type_id,
+        C,
+        0.3,
+        0.3,
+    );
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: EntityKind::Projectile(Box::new(projectile)),
+    });
+    id
+}
+
+#[test]
+fn vehicles_ignore_a_mobs_explosion_without_mob_griefing() {
+    use crate::entity::vehicle::{BoatWood, VehicleKind, record::MinecartKind};
+    let cases = [
+        (Cause::Creeper, true),
+        (Cause::TntOfAMob, true),
+        (Cause::ChargeOf(true), true),
+        (Cause::FireballOfAMob, true),
+        (Cause::Player, false),
+        (Cause::Nobody, false),
+        (Cause::ChargeOf(false), false),
+    ];
+    both_versions(|_| {
+        for (cause, from_a_mob) in cases {
+            for griefing in [true, false] {
+                let mut world = seeded(3);
+                world.context().rules.mob_griefing = griefing;
+                let boat = VehicleKind::Boat {
+                    wood: BoatWood::Oak,
+                    chest: false,
+                }
+                .spawn(&mut world, Vec3::new(C.x + 5.5, C.y, C.z), 0.0)
+                .unwrap();
+                let cart = crate::entity::vehicle::minecart::spawn(
+                    &mut world,
+                    MinecartKind::Rideable,
+                    Vec3::new(C.x - 5.5, C.y, C.z),
+                    Vec3::ZERO,
+                )
+                .unwrap();
+                let blast = blast_of(&mut world, cause);
+                explode(&mut world, blast);
+                let ignored = from_a_mob && !griefing;
+                for id in [boat, cart] {
+                    assert_eq!(
+                        stored_motion(&world, id) == Vec3::ZERO,
+                        ignored,
+                        "{cause:?}, mob griefing {griefing}, vehicle {id}"
+                    );
+                }
+            }
+        }
+    });
+}
