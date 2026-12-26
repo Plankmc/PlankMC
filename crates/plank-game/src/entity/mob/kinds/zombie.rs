@@ -616,11 +616,10 @@ pub fn valid_spawn_floor(state: u16, type_id: i32) -> bool {
             | "minecraft:firefly_bush"
             | "minecraft:glass"
             | "minecraft:tinted_glass"
+            | "minecraft:honey_block"
     ) || name.ends_with("_trapdoor")
         || name.ends_with("copper_grate")
-        || name.ends_with("stained_glass")
-        || (name == "minecraft:honey_block"
-            && plank_data::game_data::current() == plank_data::GameVersion::V26_4);
+        || name.ends_with("stained_glass");
     if never {
         return false;
     }
