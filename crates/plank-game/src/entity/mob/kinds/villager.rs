@@ -24,7 +24,7 @@
 //! child; the sounds and the never-despawn rule.
 //!
 //! The brain's packages and schedules are in [`crate::entity::ai::brain::villager`];
-//! [`refresh_brain`] installs the ones of the villager's age and profession.
+//! `refresh_brain` installs the ones of the villager's age and profession.
 
 pub mod data;
 
