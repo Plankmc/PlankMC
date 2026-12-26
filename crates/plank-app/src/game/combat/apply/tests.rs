@@ -1203,7 +1203,8 @@ fn the_mace_smash_sound_reads_the_mob_victim_on_ground() {
     let mut arena = Arena::new(Some(stack("mace")), false);
     let zombie = arena
         .state
-        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        // With NBT, though empty, it brings no chicken to ride.
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), Some(&plank_nbt::Compound::new()))
         .unwrap();
     arena.ticks(3);
     let entity = arena
