@@ -73,6 +73,8 @@ fn a_separate_server_process_serves_a_session_with_item_components() {
     );
 
     let child = Command::new(BIN)
+        // A developer's own variable must not decide the EULA for a test.
+        .env_remove("EULA")
         .arg("--dir")
         .arg(dir.path())
         .args(["--port", "0"])
