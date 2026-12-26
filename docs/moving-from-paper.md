@@ -6,9 +6,9 @@ the proxy settings and the world container; the rest is reported at start. Plank
 Paper's, Spigot's and Bukkit's own files, and never creates a `plank.toml`.
 
 The world must be one of 26.3, 26.4 or 26.4.1. Open an older one once with Paper of one of these
-versions first. Plank starts in 26.3 mode unless told otherwise: for a 26.4 or 26.4.1 server, start
-it with `--game-version 26.4.1` or set `game-version = "26.4.1"` in the `[world]` table of
-`plank.toml`.
+versions first. Without a chosen version Plank runs the version of your world: a 26.4 or 26.4.1
+world starts as 26.4.1, a 26.3 world or no world as 26.3. To choose it, use `--game-version` or
+`game-version` in the `[world]` table of `plank.toml`.
 
 The `plugins/` folder is not loaded: nothing in it runs, and its protections are gone from the
 first start (claims, permissions, login checks and anti-cheat plugins included). Jars left in it
