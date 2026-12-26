@@ -967,13 +967,16 @@ fn reset_profession(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
 mod go_to_potential_job_site {
     use super::{Memories, MemoryId, PositionTracker, set_walk_and_look};
     use crate::entity::ai::AiCx;
+    use crate::entity::ai::brain::activity::Activity;
     use crate::entity::mob::kinds::villager::{PoiClaim, release_poi};
 
     /// `checkExtraStartConditions`: the active non-core activity is idle, work or play (or
-    /// none). A behavior cannot read the brain's activity: the schedule is BA's and the check
-    /// is not available here, so it answers true (the source's `orElse(true)`).
-    pub fn check_extra(_cx: &mut AiCx<'_, '_>, _memories: &mut Memories) -> bool {
-        true
+    /// none).
+    pub fn check_extra(_cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
+        Activity::ALL
+            .iter()
+            .filter(|&&activity| activity != Activity::Core && memories.is_active(activity))
+            .all(|&activity| matches!(activity, Activity::Idle | Activity::Work | Activity::Play))
     }
 
     /// `canStillUse`: the potential job site is still there.
@@ -1254,6 +1257,36 @@ fn play_work_sound(cx: &mut AiCx<'_, '_>) {
     cx.mob.sound(sound, 1.0, pitch);
 }
 
+/// `WorkAtPoi.start`, shared with the farmer's composter work: the work time, the look
+/// target, the work sound, the profession's use of the workstation, then the restock when
+/// due.
+pub(super) fn start_work(
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+    use_workstation: impl FnOnce(&mut AiCx<'_, '_>, BlockPos),
+) {
+    // The memory is registered by no sensor or behaviour condition of the villager's
+    // brain, so `Brain.setMemory` ignores it and it is never kept or saved.
+    memories.set(MemoryId::LastWorkedAtPoi, MemoryValue::Long(time));
+    let site = global_pos(memories, MemoryId::JobSite).map(|(_, pos)| pos);
+    if let Some(pos) = site {
+        memories.set(
+            MemoryId::LookTarget,
+            MemoryValue::Look(PositionTracker::Block(pos)),
+        );
+    }
+    play_work_sound(cx);
+    if let Some(pos) = site {
+        use_workstation(cx, pos);
+    }
+    // No offer generation here: the source reads the offers only inside
+    // `shouldRestock` (the catch-up, or `needsToRestock` when allowed).
+    if should_restock(cx) {
+        restock(cx);
+    }
+}
+
 /// `WorkAtPoi()` (timed 60): every 300 ticks at most, with a one-in-two roll, if the job site
 /// is within 1.73 blocks, work there: record the time, look at the site, play the work sound,
 /// and restock the offers when due.
@@ -1292,24 +1325,9 @@ impl WorkAtPoi {
             && closer_to_center_than(pos, cx.mob.base().pos, WORK_DISTANCE)
     }
 
-    /// `start`: the work time, the look target, the work sound, the workstation (the
-    /// composter is BF's) and the restock.
+    /// `start` (`start_work`): a plain work site has nothing to use.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        // The memory is registered by no sensor or behaviour condition of the villager's
-        // brain, so `Brain.setMemory` ignores it and it is never kept or saved.
-        memories.set(MemoryId::LastWorkedAtPoi, MemoryValue::Long(time));
-        if let Some((_, pos)) = global_pos(memories, MemoryId::JobSite) {
-            memories.set(
-                MemoryId::LookTarget,
-                MemoryValue::Look(PositionTracker::Block(pos)),
-            );
-        }
-        play_work_sound(cx);
-        // No offer generation here: the source reads the offers only inside
-        // `shouldRestock` (the catch-up, or `needsToRestock` when allowed).
-        if should_restock(cx) {
-            restock(cx);
-        }
+        start_work(cx, memories, time, |_, _| {});
     }
 
     /// `canStillUse`: the job site in this dimension within 1.73 blocks.

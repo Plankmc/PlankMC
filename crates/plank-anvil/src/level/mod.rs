@@ -52,7 +52,7 @@ use crate::nbt_file;
 use saved_data::{
     CHUNK_TICKETS, CUSTOM_BOSS_EVENTS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES,
     LEVEL_OVERRIDES, MAPS, MAPS_INDEX, METADATA, RAIDS, RANDOM_SEQUENCES, SCOREBOARD, STOPWATCHES,
-    SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    SavedDoc, WANDERING_TRADER, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -98,6 +98,8 @@ pub(crate) struct LevelDocuments {
     border: BorderDocument,
     /// The overworld's `raids` document (M11e).
     raids: RaidsDocument,
+    /// The overworld's `wandering_trader` document.
+    wandering_trader: GlobalDocument,
     /// The root `scoreboard` document.
     scoreboard: GlobalDocument,
     /// The root `custom_boss_events` document (the custom boss bars).
@@ -239,7 +241,7 @@ struct RaidsDocument {
     saved: bool,
 }
 
-/// A server-wide saved-data document (`scoreboard.dat` at the world root): written once a
+/// A saved-data document the overworld's save carries (`scoreboard.dat`): written once a
 /// save carried its `data` compound (`None` inside: refused or unreadable, never written).
 #[derive(Debug, Clone, PartialEq)]
 struct GlobalDocument {
@@ -486,24 +488,25 @@ type StoredMaps = Vec<(i32, Compound)>;
 /// folder for its server storage), plus `maps/last_id.dat` there.
 ///
 /// Every document is kept whole so keys Plank does not own survive; only the documents a save
-/// carried are written. A refused or unreadable document is kept as `None` and never written
-/// (D9). The maps are read at open (vanilla reads them on demand), so a world with many maps
-/// pays for them at startup. Maps an older build wrote into a level's own folder are read as
-/// a fallback (the root copy wins) so those worlds keep their maps; new saves go to the root.
+/// carried are written, each until one write of it succeeds. A refused or unreadable document
+/// is kept as `None` and never written (D9). The maps are read at open (vanilla reads them on
+/// demand), so a world with many maps pays for them at startup. Maps an older build wrote into
+/// a level's own folder are read as a fallback (the root copy wins) so those worlds keep their
+/// maps; new saves go to the root.
 #[derive(Debug, Clone, PartialEq)]
 struct MapsDocument {
     /// The root folder holding the map documents (where saves are written).
     dir: PathBuf,
     /// Every map document by id (`None`: refused or unreadable, never written).
     documents: BTreeMap<i32, Option<Compound>>,
-    /// The ids a save carried this session.
-    saved: BTreeSet<i32>,
+    /// The ids a save carried that are not on disk yet.
+    unwritten: BTreeSet<i32>,
     /// The `maps/last_id` document (`None` for a refused or unreadable file).
     last_id: Option<Compound>,
     /// Where `maps/last_id` is written (the root counter file).
     last_id_path: PathBuf,
-    /// Whether a save carried the id counter this session.
-    last_id_saved: bool,
+    /// Whether the id counter changed and is not on disk yet.
+    last_id_unwritten: bool,
 }
 
 impl MapsDocument {
@@ -553,10 +556,10 @@ impl MapsDocument {
             Self {
                 dir,
                 documents,
-                saved: BTreeSet::new(),
+                unwritten: BTreeSet::new(),
                 last_id,
                 last_id_path,
-                last_id_saved: false,
+                last_id_unwritten: false,
             },
             stored,
             last_map_id,
@@ -617,7 +620,7 @@ impl MapsDocument {
             if let Some(document) = document {
                 document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data.clone());
-                self.saved.insert(*id);
+                self.unwritten.insert(*id);
             }
         }
         if let (Some(last), Some(document)) = (save.last_map_id, &mut self.last_id) {
@@ -628,38 +631,55 @@ impl MapsDocument {
                 data.insert("map", Tag::Int(last));
                 document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data);
-                self.last_id_saved = true;
+                self.last_id_unwritten = true;
             }
         }
     }
 
-    /// Writes the map documents a save carried, and the id counter when it changed.
-    fn write(&self) -> Result<(), NbtFileError> {
-        let mut first_error = None;
-        if (!self.saved.is_empty() || self.last_id_saved)
-            && let Err(error) = fs::create_dir_all(&self.dir)
-        {
-            return Err(NbtFileError::Io {
-                path: self.dir.clone(),
-                source: error,
-            });
+    /// Writes the map documents and the id counter that are not on disk yet. What fails stays
+    /// for the next call.
+    fn write(&mut self) -> Result<(), NbtFileError> {
+        if self.unwritten.is_empty() && !self.last_id_unwritten {
+            return Ok(());
         }
-        for id in &self.saved {
+        fs::create_dir_all(&self.dir).map_err(|source| NbtFileError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        // An I/O error wins over one that no retry mends: the caller retries only the former.
+        let mut worst = None;
+        self.unwritten.retain(|id| {
             let Some(Some(document)) = self.documents.get(id) else {
-                continue;
+                return false;
             };
             let path = self.dir.join(format!("{id}.dat"));
-            if let Err(error) = write_saved_data(&path, document) {
-                first_error.get_or_insert(error);
+            match write_saved_data(&path, document) {
+                Ok(()) => false,
+                Err(error) => {
+                    keep_worst(&mut worst, error);
+                    true
+                }
+            }
+        });
+        if self.last_id_unwritten
+            && let Some(document) = &self.last_id
+        {
+            match write_saved_data(&self.last_id_path, document) {
+                Ok(()) => self.last_id_unwritten = false,
+                Err(error) => {
+                    keep_worst(&mut worst, error);
+                }
             }
         }
-        if self.last_id_saved
-            && let Some(document) = &self.last_id
-            && let Err(error) = write_saved_data(&self.last_id_path, document)
-        {
-            first_error.get_or_insert(error);
-        }
-        first_error.map_or(Ok(()), Err)
+        worst.map_or(Ok(()), Err)
+    }
+}
+
+/// Keeps the first error, unless a later one is an I/O error and the kept one is not.
+fn keep_worst(kept: &mut Option<NbtFileError>, error: NbtFileError) {
+    let io = |e: &NbtFileError| matches!(e, NbtFileError::Io { .. });
+    if kept.as_ref().is_none_or(|old| io(&error) && !io(old)) {
+        *kept = Some(error);
     }
 }
 
@@ -849,6 +869,8 @@ impl LevelDocuments {
         self.chunk_tickets.apply_save(save);
         self.border.apply_save(save);
         self.raids.apply_save(save);
+        self.wandering_trader
+            .apply_save(save.wandering_trader.as_deref());
         self.scoreboard.apply_save(save.scoreboard.as_deref());
         self.apply_global_saves(save);
         if let Some(changes) = &save.command_storage {
@@ -980,8 +1002,8 @@ impl LevelDocuments {
         self.maps.apply_save(save);
     }
 
-    /// Writes the map documents a save carried.
-    pub(crate) fn write_maps(&self) -> Result<(), NbtFileError> {
+    /// Writes the map documents that are not on disk yet (not part of a level's files).
+    pub(crate) fn write_maps(&mut self) -> Result<(), NbtFileError> {
         self.maps.write()
     }
 
@@ -1012,12 +1034,12 @@ impl LevelDocuments {
         record(self.chunk_tickets.write());
         record(self.border.write());
         record(self.raids.write());
+        record(self.wandering_trader.write());
         record(self.scoreboard.write());
         record(self.custom_boss_events.write());
         record(self.stopwatches.write());
         record(self.random_sequences.write());
         record(self.command_storage.write());
-        record(self.maps.write());
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
     }
@@ -1340,6 +1362,14 @@ pub(crate) fn read_level(
     let (chunk_tickets, portal_tickets, forced_chunks) =
         TicketsDocument::read(paths, LevelId::OVERWORLD)?;
     let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
+    // A vanilla-layout root copy is read for its values, saved per dimension.
+    let (_, trader) = lookup(paths, WANDERING_TRADER, fallback)?;
+    let stored_trader = trader.data().cloned();
+    let wandering_trader = GlobalDocument {
+        document: writable(trader),
+        path: saved_data::overworld_file(paths, WANDERING_TRADER)?,
+        saved: false,
+    };
     let (scoreboard, stored_scoreboard) = GlobalDocument::read(paths, SCOREBOARD)?;
     let (custom_boss_events, stored_boss_events) = GlobalDocument::read(paths, CUSTOM_BOSS_EVENTS)?;
     let (stopwatches, stored_stopwatches) = GlobalDocument::read(paths, STOPWATCHES)?;
@@ -1392,6 +1422,7 @@ pub(crate) fn read_level(
         portal_tickets,
         forced_chunks,
         raids: stored_raids,
+        wandering_trader: stored_trader,
         scoreboard: stored_scoreboard,
         command_storage: command_storage.contents(),
         maps: stored_maps,
@@ -1420,6 +1451,7 @@ pub(crate) fn read_level(
         chunk_tickets,
         border,
         raids,
+        wandering_trader,
         scoreboard,
         custom_boss_events,
         stopwatches,
