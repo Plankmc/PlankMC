@@ -18,6 +18,8 @@
 #![cfg(feature = "docker")]
 // Test code: panicking on failure and printing progress are the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines)]
 
 use anyhow::{Context as _, Result};
 use plank_protocol::packets::play::{
@@ -88,9 +90,11 @@ const SPRINT_HIT: Case = Case {
     ..AWAY
 };
 
-/// The ticks followed after the swell starts (the fuse is 30). Later the creeper that lost
-/// its swell may be back: when it starts to chase follows the melee goal's twenty-tick check,
-/// whose phase is the tick the creeper was summoned in, not the tick it saw Alpha.
+/// The ticks followed after the swell starts (the fuse is 30). When a creeper that lost its
+/// swell starts to chase again is not a matter of the rows: the melee goal looks for a target
+/// at most every twenty ticks of game time, counted from zero, so that moment follows the
+/// world's age and the creeper's own summon, which differ between the servers. Alpha stays
+/// within the follow range (16), beyond which the creeper would forget him.
 const TICKS: u32 = 36;
 
 fn point(case: &Case, tick: u32) -> [f64; 2] {
@@ -294,7 +298,8 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
     }
     lab.out.push(format!("exploded: {exploded:?}"));
     lab.out.push(format!(
-        "{NOTE}creeper {attempt}, {waited} ticks to the target, exploded: {exploded:?}"
+        "{NOTE}creeper {attempt} summoned at game time {summoned}, {waited} ticks to the target, \
+         exploded: {exploded:?}"
     ));
     anyhow::ensure!(
         lab.s.kind() != Kind::Paper || exploded.is_some() == case.explodes,
