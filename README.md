@@ -106,11 +106,13 @@ the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `C
 
 The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
 protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
-tap on and decode every frame with the real client codecs.
+tap on and decode every frame with the real client codecs, each version from its own folder,
+one after the other:
 
 ```sh
 cargo nextest run -p plank-testkit --features plank-testkit/packet-tap
-cargo xtask packet-oracle --reencode
+cargo xtask packet-oracle --reencode --version 26.3
+cargo xtask packet-oracle --reencode --version 26.4
 ```
 
 ## Online mode and proxies

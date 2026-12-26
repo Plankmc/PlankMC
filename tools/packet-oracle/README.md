@@ -1,7 +1,7 @@
 # Packet codec oracle
 
-Proves that every clientbound packet Plank sends decodes exactly as the real 26.3 client
-decodes it, by running the official server jar's own protocol codecs over recorded frames.
+Proves that every clientbound packet Plank sends decodes exactly as the real client of its
+version decodes it, by running the official server jar's own protocol codecs over recorded frames.
 
 This is the one check that is not symmetric: Plank's round-trip tests encode and decode with
 the same code, so they cannot see a field that both sides get wrong. The oracle decodes
@@ -39,7 +39,7 @@ unpacks every section with that version's own `LevelChunkSection`: block states,
 (64 cells of 4x4x4 in 26.3, one per block, 4096, in 26.4). Every palette value is resolved, so
 an id the registry does not have fails, and so does any byte left over after the dimension's
 section count (read from the login or respawn packet; the section count of another connection's
-dimension is accepted because one tap file holds every connection). A `chunks_biomes` payload is
+dimension is accepted because one tap file holds every connection of the version). A `chunks_biomes` payload is
 read the same way, as biomes only. Before the frames, a self-test writes a section with the
 official writer, reads it back and requires that one extra byte, a truncation, an unknown block
 state and an unknown biome are rejected, so a reader that stopped checking fails the run. Before each version a control
@@ -63,7 +63,11 @@ cargo xtask packet-oracle --serverbound --version 26.3 --out target/packet-oracl
 cargo run -p plank-testkit --example packet-serverbound -- 26.3
 ```
 
-## Running the 26.3 oracle by hand
+## Running the oracle by hand
+
+For each version, one after the other. The tap keeps the families apart under
+`target/packet-tap/<version family>`, and the oracle without `--frames` reads the folder of
+its `--version`:
 
 ```sh
 # The generated corpus (nested types with variants and optionals).
@@ -72,26 +76,33 @@ cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.3
 # Optional: record what the end-to-end suites actually send.
 cargo nextest run -p plank-testkit --test inprocess --features plank-testkit/packet-tap
 
-# Decode everything the tap wrote with the vanilla codecs.
-cargo xtask packet-oracle --reencode
+# Decode everything the tap wrote for this version with the vanilla codecs.
+cargo xtask packet-oracle --reencode --version 26.3
+
+cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
+cargo xtask packet-oracle --reencode --version 26.4
 ```
 
-`cargo xtask packet-oracle` downloads the 26.3 server jar from Mojang's manifest (SHA-1
-verified), extracts the inner jar and the bundled libraries into the xtask cache, and runs
+`cargo xtask packet-oracle --version 26.3` downloads the 26.3 server jar from Mojang's manifest
+(SHA-1 verified), extracts the inner jar and the bundled libraries into the xtask cache, and runs
 [`PacketOracle.java`](PacketOracle.java) in an `eclipse-temurin:25-jdk` container. Frames are
-read from `target/packet-tap` (or `--frames <dir>`), the report is written to
-`target/packet-oracle/report.jsonl`, and the command prints a table per packet id plus the
-coverage of `data/26.3/packets.json`'s clientbound ids. `--strict` fails on a decode error.
+read from `target/packet-tap/26.3`, the folder of `--version` (or `--frames <dir>`), the report
+is written to `target/packet-oracle/report.jsonl`, and the command prints a table per packet id
+plus the coverage of `data/26.3/packets.json`'s clientbound ids. `--strict` fails on a decode
+error.
 
 Docker and network access to Mojang's manifest are needed. The oracle never runs on a
 developer PC in this repository's workflow: `PROFILE=standard-x86-docker
-run-remote.sh <worktree> run -p xtask -- packet-oracle --reencode` runs it on the remote
-sandbox.
+run-remote.sh <worktree> run -p xtask -- packet-oracle --reencode --version 26.3` runs it on the
+remote sandbox.
 
 ## Frames
 
 The tap (`plank-net`, feature `packet-tap`, `$PLANK_PACKET_TAP`, default `target/packet-tap`)
-writes one `tap-<pid>.frames` per process, before compression and encryption:
+writes one `tap-<pid>.frames` per process and version family, under `<family>/` (`26.3` or
+`26.4`; the `26.4` folder also holds 26.4.1 clients, whose clientbound bytes are written the
+same — only the serverbound `set_game_rule` form differs between protocols 778 and 779),
+before compression and encryption:
 
 * 4 bytes `PKTF`, one version byte (`1`);
 * per record: one state byte (`0` login, `1` configuration, `2` play), a big-endian `u32`

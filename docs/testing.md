@@ -239,15 +239,22 @@ official jar runs, and none of its code is copied into the repository.
 
 Frames come from the opt-in tap in `plank-net` (feature `packet-tap`, directory
 `$PLANK_PACKET_TAP`, default `target/packet-tap`), which records every clientbound packet
-before compression and encryption, and from the generated corpus
+before compression and encryption into `<directory>/<version family>/tap-<pid>.frames`
+(`26.3` or `26.4`; the `26.4` folder also holds 26.4.1 clients, whose clientbound bytes are
+written the same), and from the generated corpus
 (`crates/plank-testkit/examples/packet-corpus.rs`) that covers variants and optionals the
-suites rarely reach. See [`tools/packet-oracle/README.md`](../tools/packet-oracle/README.md)
-for the report format and its limits.
+suites rarely reach. The corpus writes into the folder of the version given to it, and
+`packet-oracle` without `--frames` reads the folder of its `--version`, so the two versions
+are decoded separately, one after the other. See
+[`tools/packet-oracle/README.md`](../tools/packet-oracle/README.md) for the report format and
+its limits.
 
 ```sh
-cargo run -p plank-testkit --example packet-corpus --features packet-tap
+cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.3
+cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
 cargo nextest run -p plank-testkit --test inprocess --features plank-testkit/packet-tap
-cargo xtask packet-oracle --reencode
+cargo xtask packet-oracle --reencode --version 26.3
+cargo xtask packet-oracle --reencode --version 26.4
 ```
 
 ### Coverage
@@ -1671,12 +1678,15 @@ Before tagging a release, on a machine with Docker:
    entity and survival-soak scenarios; see [World lab](#world-lab))
 7. The packet codec oracle, which no other step can replace (round-trip tests are
    symmetric): record the suites and the generated corpus with the tap on, then decode every
-   frame with the real client's codecs and require no decode error.
+   frame with the real client's codecs and require no decode error. The tap keeps each
+   version family's frames in its own folder, so decode 26.3 and 26.4 one after the other:
 
    ```sh
-   cargo run -p plank-testkit --example packet-corpus --features packet-tap
+   cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.3
+   cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
    cargo nextest run --workspace --features plank-testkit/packet-tap
-   cargo xtask packet-oracle --reencode --strict
+   cargo xtask packet-oracle --reencode --strict --version 26.3
+   cargo xtask packet-oracle --reencode --strict --version 26.4
    ```
 
    The command prints the per-id table and the coverage of the clientbound ids; every id
