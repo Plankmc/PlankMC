@@ -48,8 +48,6 @@
 //! * when a world is read ([`read_world`]), a FULL chunk whose `DataVersion` is missing or is
 //!   not one this build serves (26.3 or 26.4) is skipped with the reason: vanilla would run
 //!   the data fixers from version -1, and Paper refuses newer chunks.
-//!
-//! **Owner: WP-B.**
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

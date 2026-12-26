@@ -2,7 +2,7 @@
 //! [`scan_bed`] the bed search (whose per-sensor cache the brain keeps).
 //!
 //! Source (26.3): `ai/sensing/{VillagerHostilesSensor,VillagerBabiesSensor,
-//! SecondaryPoiSensor,GolemSensor,NearestBedSensor}.java`; see `dev-notes/m11e/notes/ba.md`.
+//! SecondaryPoiSensor,GolemSensor,NearestBedSensor}.java`.
 
 use plank_types::BlockPos;
 

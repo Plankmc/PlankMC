@@ -32,7 +32,7 @@
 //!
 //! Ties of (priority, sub-tick) between chunks — possible only for unpacked saved ticks,
 //! whose sub-ticks are −n … −1 per chunk — are broken by ascending packed
-//! [`ChunkPos`](ChunkPos::pack) (a lead decision; vanilla's order there comes from its priority
+//! [`ChunkPos`](ChunkPos::pack) (vanilla's order there comes from its priority
 //! queue and hash map: a known difference).
 
 use std::cmp::Reverse;

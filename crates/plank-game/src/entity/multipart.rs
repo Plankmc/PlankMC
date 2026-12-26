@@ -12,8 +12,6 @@
 //! a query finds a part id, the store resolves it to its parent, and the exact hit test uses
 //! the part's own box. The parent's tick calls [`PartList::update`] to place them, and the
 //! entity phase re-files them after it.
-//!
-//! The confirmed vanilla constants are in the research note `dev-notes/m11c2/notes/mp.md`.
 
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;

@@ -26,7 +26,7 @@
 //! slot when it is cooking fuel, else between the main inventory and the hotbar. A stack that
 //! moved is `taken` from its slot (`onTake`: the result's awards, a `setChanged`).
 //!
-//! # Awards (D26, lead)
+//! # Awards (D26)
 //!
 //! Taking from the result slot (a click, a swap, a throw, a double click or a quick move)
 //! awards the furnace's used recipes to the player's recipe book
@@ -88,7 +88,7 @@ const USE_ROW_SLOT_START: usize = 30;
 /// The end of the hotbar's menu slots.
 const USE_ROW_SLOT_END: usize = 39;
 
-/// What the result slot's awards need (D26, lead): the player's recipe book (window 0's
+/// What the result slot's awards need (D26): the player's recipe book (window 0's
 /// crafting context) and the furnace's `RecipesUsed` ids as the application last refreshed
 /// them ([`FurnaceAwards::set_used`], with the data slots before each operation).
 #[derive(Debug, Clone)]
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(data_packets(&h.broadcast()), [(1, -25_536)]);
     }
 
-    /// D26 (lead): taking from the result slot, in part too, awards every cooking recipe of
+    /// D26: taking from the result slot, in part too, awards every cooking recipe of
     /// `RecipesUsed` to the player's book and keeps the counts; taking the input awards
     /// nothing.
     #[test]

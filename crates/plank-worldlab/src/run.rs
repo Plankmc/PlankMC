@@ -27,8 +27,6 @@
 //! 6. `compare-net`.
 //!
 //! A stage that panics is reported like a failing one (the play container is still removed).
-//!
-//! **Owner: WP-A.**
 
 use std::any::Any;
 use std::fs;

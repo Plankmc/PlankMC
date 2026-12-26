@@ -22,8 +22,8 @@ use super::villager_job;
 use crate::entity::ai::AiCx;
 
 /// A reserved village behavior identity (one entry per source behavior class; the source
-/// names are the Java class names). The variants carrying per-instance state (the lead's
-/// W2 ruling) keep it in their payload.
+/// names are the Java class names). The variants carrying per-instance state
+/// keep it in their payload.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VillagerBehavior {
     /// `VillagerPanicTrigger` (timed).

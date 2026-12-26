@@ -46,7 +46,7 @@ use crate::session_lock::SessionLock;
 
 pub(crate) use chunk_worker::load_from_region;
 
-/// The stack of every storage worker thread (lead amendment 3).
+/// The stack of every storage worker thread.
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// How often `shutdown` checks whether the workers are done.

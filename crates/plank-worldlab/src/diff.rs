@@ -51,8 +51,6 @@
 //! `<missing>` values. Equal values short-circuit (palettes are compared as whole
 //! vectors first, then through a palette-to-palette map), so equal radius-32 worlds compare in
 //! a fraction of a second.
-//!
-//! **Owner: WP-B.** Types are shared (report, net, run): keep their fields.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

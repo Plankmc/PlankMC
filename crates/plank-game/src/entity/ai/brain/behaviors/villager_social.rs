@@ -2,7 +2,7 @@
 //! `VillagerGoalPackages` puts in the daily and work packages that this package owns:
 //! `SocializeAtBell`, `ShowTradesToPlayer`, `GiveGiftToHero` and `TradeWithVillager`.
 //!
-//! Each behavior follows the 26.3 source (see `dev-notes/m11e/notes/wg.md`): the same entry
+//! Each behavior follows the 26.3 source: the same entry
 //! conditions, the same draws from the same random source, and the same memory effects.
 //! Per-instance state lives in the behavior's struct (carried by its
 //! [`VillagerBehavior`] variant), never reconstructed from memories.

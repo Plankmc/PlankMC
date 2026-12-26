@@ -2629,8 +2629,8 @@ impl ServerState {
                 "ThreadedAnvilChunkStorage ({}): All chunks are saved",
                 self.world.level_name()
             );
-            // Neither vanilla nor Paper 26.3 prints "All dimensions are saved" (lead
-            // amendment 7); Plank reports the chunks this shutdown saved instead (the storage
+            // Neither vanilla nor Paper 26.3 prints "All dimensions are saved";
+            // Plank reports the chunks this shutdown saved instead (the storage
             // counter would also include autosaves and pregeneration).
             info!("Saved {saved} chunks");
         } else {
