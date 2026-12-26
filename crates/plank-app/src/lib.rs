@@ -20,6 +20,7 @@ pub mod game;
 mod inbox;
 pub mod pregen;
 mod settings;
+pub mod start_lines;
 
 pub use frontend::Frontend;
 pub use game::light::LightSettings;

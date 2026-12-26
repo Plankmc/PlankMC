@@ -169,8 +169,9 @@ pub(crate) struct EntitySlot {
     /// Loaded records of the entity store's kinds (M10 D9) not yet in the store, in disk
     /// order; their ids are given when the game loop adopts them.
     pub pending_records: Vec<Entity>,
-    /// The slot on disk (or in storage's queue) holds entities, so an empty list must be
-    /// saved once to clear it.
+    /// The slot on disk (or in storage's queue) holds entities, or a terrain save storage has
+    /// still to write may bring generated ones into it, so an empty list must be saved once to
+    /// clear it.
     pub stored_any: bool,
     /// The last save (or the load) included simulated entities (items or store records), so
     /// the next save must rewrite them even if none are left.
@@ -248,6 +249,9 @@ impl EntitySlot {
             }
         }
         self.generated_unsaved = true;
+        // Storage may still hold these entities with the chunk's terrain save: should all of
+        // them be gone before the first save, it must still hear that the slot is empty.
+        self.stored_any = true;
     }
 }
 

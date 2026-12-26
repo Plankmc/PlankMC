@@ -920,6 +920,35 @@ fn generated_entities_join_the_slot_and_are_saved_once() {
     );
 }
 
+/// Storage may still hold the generated entities with the chunk's terrain save, so it hears
+/// that they are gone even when the slot was never saved with them.
+#[test]
+fn generated_entities_gone_before_the_first_save_clear_the_slot_once() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    h.generator.villagers = true;
+    let origin = ChunkPos::new(0, 0);
+    h.chunks.add_player(1, origin, h.now);
+    h.settle();
+    // The entity phase takes the record, and nothing brings it back to the chunk.
+    assert_eq!(h.chunks.items.take_arrivals().len(), 1);
+    let entity_saves = |h: &Harness| -> Vec<(ChunkPos, usize)> {
+        h.storage
+            .requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::SaveEntities(key, count) => Some((key.pos, count)),
+                _ => None,
+            })
+            .collect()
+    };
+    h.storage.clear_requests();
+    h.save_all();
+    assert_eq!(entity_saves(&h), [(origin, 0)]);
+    h.storage.clear_requests();
+    h.save_all();
+    assert_eq!(entity_saves(&h), []);
+}
+
 #[test]
 fn save_all_saves_each_dirty_persistent_chunk_once() {
     let mut h = Harness::new(2, StorageTuning::default());

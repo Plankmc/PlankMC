@@ -2390,6 +2390,18 @@ impl ServerState {
                 combat,
                 attackers,
             } => self.tell_pet_owner(*id, *owner, *credit, combat, attackers),
+            EntityEvent::MobDied {
+                line,
+                victim,
+                credit,
+                combat,
+                attackers,
+            } => self.log_mob_death(*line, victim, *credit, combat, attackers),
+            EntityEvent::VillagerStruck {
+                victim,
+                bolt,
+                bolt_pos,
+            } => self.log_struck_villager(victim, *bolt, *bolt_pos),
             EntityEvent::ReleasePoi { dimension, claim } => {
                 if let Some(world) =
                     LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))

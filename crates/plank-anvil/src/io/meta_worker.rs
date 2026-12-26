@@ -73,10 +73,7 @@ impl MetaWorker {
         };
         if exit == Exit::Died {
             // Failed writes kept for the shutdown retry are lost with the worker (G11).
-            let held = worker.failed_players.len()
-                + worker.failed_levels.len()
-                + usize::from(worker.maps_failed);
-            worker.env.die(held);
+            worker.env.die(worker.held());
             let sink = Arc::clone(&worker.env.sink);
             drain_dead(rx, |job| match job {
                 MetaJob::LoadPlayer(request) => sink.complete(IoCompletion::PlayerLoaded {
@@ -108,9 +105,19 @@ impl MetaWorker {
                 MetaJob::SaveMaps(save) => self.save_maps(&save),
                 // Jobs run in order and each write is synced as it completes, so everything
                 // submitted before the flush is already on disk.
-                MetaJob::Flush(barrier) => barrier.arrive(),
+                MetaJob::Flush(barrier) => {
+                    // One more try for what failed before; what still fails stays held.
+                    self.retry_held();
+                    self.env.me().held.store(self.held(), Ordering::SeqCst);
+                    barrier.arrive();
+                }
                 MetaJob::Shutdown => {
-                    self.retry_failed();
+                    let given_up = self.retry_held();
+                    let held = u64::try_from(self.held()).unwrap_or(u64::MAX);
+                    self.env
+                        .counters
+                        .failures
+                        .fetch_add(given_up.saturating_add(held), Ordering::SeqCst);
                     return Exit::Shutdown;
                 }
                 MetaJob::Die => return Exit::Died,
@@ -199,6 +206,7 @@ impl MetaWorker {
                 )
             }
         };
+        self.env.count_failure(error.kind);
         self.env
             .sink
             .complete(IoCompletion::PlayerSaveFailed { uuid, error });
@@ -236,6 +244,7 @@ impl MetaWorker {
                     .level_writes
                     .fetch_add(1, Ordering::SeqCst);
                 self.failed_levels.remove(&save.level);
+                self.env.check_disk_space(self.paths.root());
                 return;
             }
             Ok(Err(error)) => {
@@ -252,6 +261,8 @@ impl MetaWorker {
                 )
             }
         };
+        self.env.count_failure(error.kind);
+        self.env.check_disk_space(self.paths.root());
         self.env
             .sink
             .complete(IoCompletion::LevelSaveFailed { error });
@@ -274,6 +285,14 @@ impl MetaWorker {
         })
     }
 
+    /// The fault hook's say on a write of `what`.
+    fn injected(&self, what: &str) -> Result<(), StorageError> {
+        fault::check(self.env.fault(), FaultPoint::Meta).map_err(|e| {
+            error!("Failed to save {what}: {e}");
+            StorageError::new(StorageErrorKind::Io, format!("failed to save {what}: {e}"))
+        })
+    }
+
     /// Writes changed map documents (and the id counter).
     fn save_maps(&mut self, save: &MapsSave) {
         let outcome = catch_unwind(AssertUnwindSafe(|| self.write_maps(save)));
@@ -282,14 +301,19 @@ impl MetaWorker {
             Ok(Ok(())) => self.maps_failed = false,
             Ok(Err(error)) => {
                 error!("Failed to save map data: {error}");
+                self.env.count_failure(error.kind);
                 self.maps_failed = error.kind == StorageErrorKind::Io;
             }
-            Err(payload) => self.env.log_panic("saving map data", payload.as_ref()),
+            Err(payload) => {
+                self.env.log_panic("saving map data", payload.as_ref());
+                self.env.count_failure(StorageErrorKind::Encode);
+            }
         }
     }
 
     fn write_maps(&mut self, save: &MapsSave) -> Result<(), StorageError> {
         self.documents.apply_maps_save(save);
+        self.injected("map data")?;
         self.documents.write_maps().map_err(|e| {
             error!("Failed to save map data: {e}");
             file_error(&e, "map data")
@@ -298,6 +322,7 @@ impl MetaWorker {
 
     /// Writes the documents of one level at shutdown (no new values are merged).
     fn write_level_documents(&self, level: LevelId) -> Result<(), StorageError> {
+        self.injected("level data")?;
         self.documents.write_level(level).map_err(|e| {
             error!("Failed to save level data to {}: {e}", e.path().display());
             file_error(&e, "level data")
@@ -306,37 +331,74 @@ impl MetaWorker {
 
     /// Writes the server-wide map documents at shutdown.
     fn write_map_documents(&mut self) -> Result<(), StorageError> {
+        self.injected("map data")?;
         self.documents.write_maps().map_err(|e| {
             error!("Failed to save map data to {}: {e}", e.path().display());
             file_error(&e, "map data")
         })
     }
 
-    /// Shutdown: retries each failed write once (G6). A level file is retried only
-    /// when its own last write failed, whatever the other levels did since; the
-    /// server-wide map documents retry when their last write failed.
-    fn retry_failed(&mut self) {
+    /// How many failed writes are kept for another try.
+    fn held(&self) -> usize {
+        self.failed_players.len() + self.failed_levels.len() + usize::from(self.maps_failed)
+    }
+
+    /// Tries each held write once more (at a flush and at shutdown, G6). One that fails with
+    /// an I/O error again stays held; the number of those given up for good is returned. A
+    /// level file is retried only when its own last write failed, whatever the other levels
+    /// did since; the server-wide map documents retry when their last write failed.
+    fn retry_held(&mut self) -> u64 {
         let counters = Arc::clone(&self.env.counters);
+        let mut given_up = Vec::new();
         let failed: Vec<(Uuid, PlayerSave)> = self.failed_players.drain().collect();
         for (uuid, save) in failed {
             match catch_unwind(AssertUnwindSafe(|| self.write_player(uuid, &save))) {
-                Ok(Ok(())) => counters.players_written.fetch_add(1, Ordering::SeqCst),
-                _ => counters.failures.fetch_add(1, Ordering::SeqCst),
-            };
+                Ok(Ok(())) => {
+                    counters.players_written.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                    self.failed_players.insert(uuid, save);
+                }
+                Ok(Err(error)) => given_up.push(error.kind),
+                Err(payload) => {
+                    let job = format!("saving player data of {uuid}");
+                    self.env.log_panic(&job, payload.as_ref());
+                    given_up.push(StorageErrorKind::Encode);
+                }
+            }
         }
-        let failed_levels = std::mem::take(&mut self.failed_levels);
-        for level in failed_levels {
+        for level in std::mem::take(&mut self.failed_levels) {
             match catch_unwind(AssertUnwindSafe(|| self.write_level_documents(level))) {
-                Ok(Ok(())) => counters.level_writes.fetch_add(1, Ordering::SeqCst),
-                _ => counters.failures.fetch_add(1, Ordering::SeqCst),
-            };
+                Ok(Ok(())) => {
+                    counters.level_writes.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                    self.failed_levels.insert(level);
+                }
+                Ok(Err(error)) => given_up.push(error.kind),
+                Err(payload) => {
+                    self.env.log_panic("saving the level", payload.as_ref());
+                    given_up.push(StorageErrorKind::Encode);
+                }
+            }
         }
         if std::mem::take(&mut self.maps_failed) {
             match catch_unwind(AssertUnwindSafe(|| self.write_map_documents())) {
-                Ok(Ok(())) => counters.level_writes.fetch_add(1, Ordering::SeqCst),
-                _ => counters.failures.fetch_add(1, Ordering::SeqCst),
-            };
+                Ok(Ok(())) => {
+                    counters.level_writes.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Err(error)) if error.kind == StorageErrorKind::Io => self.maps_failed = true,
+                Ok(Err(error)) => given_up.push(error.kind),
+                Err(payload) => {
+                    self.env.log_panic("saving map data", payload.as_ref());
+                    given_up.push(StorageErrorKind::Encode);
+                }
+            }
         }
+        for kind in &given_up {
+            self.env.count_failure(*kind);
+        }
+        u64::try_from(given_up.len()).unwrap_or(u64::MAX)
     }
 
     fn player_file(&self, uuid: Uuid) -> std::path::PathBuf {

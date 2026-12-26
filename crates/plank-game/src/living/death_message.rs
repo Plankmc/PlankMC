@@ -47,6 +47,17 @@ pub fn death_message(tracker: &CombatTracker, victim: TextComponent) -> TextComp
     localized_message(killing, message_id, victim)
 }
 
+/// `DamageSource.getLocalizedDeathMessage` of the blow that killed `victim`: no fall
+/// variants. The message a villager's console line carries.
+pub fn source_death_message(tracker: &CombatTracker, victim: TextComponent) -> TextComponent {
+    let Some(killing) = tracker.entries.last() else {
+        return TextComponent::translatable("death.attack.generic", vec![victim]);
+    };
+    let message_id =
+        damage_type(&killing.source.kind).map_or("generic", |kind| kind.message_id.as_str());
+    localized_message(killing, message_id, victim)
+}
+
 /// `DamageSource.getLocalizedDeathMessage`: `death.attack.<message id>` with the source's
 /// entity (`.item` when the causing entity holds a named item), or `.player` with the kill
 /// credit when the source has no entity.
