@@ -19,6 +19,7 @@ use plank_nbt::Compound;
 use plank_ports::{
     ConnectionId, LevelId, PlayerLoadResult, SideFiles, SpawnPoint, StoredAbilities, StoredPlayer,
 };
+use plank_types::log_text;
 use plank_types::{GameMode, Vec3};
 use rustc_hash::FxHashMap;
 use tracing::warn;
@@ -289,7 +290,8 @@ fn load_items(stored: &StoredPlayer, selected_slot: u8, name: &str) -> LoadedIte
     items.inventory.set_selected(selected_slot);
     if items.locked > 0 {
         warn!(
-            "Player {name}: kept {} item stack(s) that could not be read; they stay in their slots and cannot be moved",
+            "Player {}: kept {} item stack(s) that could not be read; they stay in their slots and cannot be moved",
+            log_text(&name),
             items.locked
         );
     }
@@ -313,7 +315,7 @@ fn select_level(stored: &StoredPlayer, ctx: &SpawnContext) -> LevelId {
         if overworld_known {
             warn!(
                 "Player {} was saved in another world ({saved_in}); placing them in the overworld at their saved position",
-                ctx.name
+                log_text(&ctx.name)
             );
         }
         return LevelId::OVERWORLD;
@@ -326,7 +328,10 @@ fn select_level(stored: &StoredPlayer, ctx: &SpawnContext) -> LevelId {
     {
         return level;
     }
-    warn!("Unknown respawn dimension {name}, defaulting to overworld");
+    warn!(
+        "Unknown respawn dimension {}, defaulting to overworld",
+        log_text(&name)
+    );
     LevelId::OVERWORLD
 }
 

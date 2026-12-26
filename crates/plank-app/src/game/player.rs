@@ -20,6 +20,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::log_line;
 use plank_types::{
     BlockPos, ChunkPos, GameMode, GameProfile, Identifier, TextComponent, Vec3, log_text,
 };
@@ -1253,7 +1254,7 @@ impl Player {
                 warn!(
                     "failed to encode {} for {}: {e}",
                     P::NAME,
-                    self.profile.name
+                    log_text(&self.profile.name)
                 );
                 // The official `Connection.exceptionCaught`: a first outbound encode
                 // fault sends the play disconnect with `disconnect.genericReason`
@@ -1275,7 +1276,8 @@ impl Player {
         if self.sink.send(Outbound::Packet(packet.clone())).is_err() {
             debug!(
                 "{} (connection {}): connection closed or too slow, removing",
-                self.profile.name, self.connection
+                log_text(&self.profile.name),
+                self.connection
             );
             self.disconnected = true;
         }
@@ -1293,7 +1295,7 @@ impl Player {
         debug!(
             "kicking {}: {}",
             log_text(&self.profile.name),
-            log_text(&english)
+            log_line(&english)
         );
         // The first reason stands: a connection already closed is not kicked again.
         if !self.disconnected {
@@ -1573,14 +1575,14 @@ impl Player {
             | S::CommandSuggestion(_) => {
                 trace!(
                     "{}: chat or command packet handled by the game loop",
-                    self.profile.name
+                    log_text(&self.profile.name)
                 );
             }
             ignored @ (S::PlayerCommand(_)
             | S::PlayerInput(_)
             | S::MoveVehicle(_)
             | S::Punch(_)) => {
-                trace!("{}: ignoring {ignored:?}", self.profile.name);
+                trace!("{}: ignoring {ignored:?}", log_text(&self.profile.name));
             }
             // Combat and respawn packets are dispatched by the game loop (M10).
             S::Attack(_)
@@ -1596,7 +1598,7 @@ impl Player {
             | S::TeleportToEntity(_) => {
                 trace!(
                     "{}: combat packet handled by the game loop",
-                    self.profile.name
+                    log_text(&self.profile.name)
                 );
             }
             // Inventory packets are dispatched by the game loop (`game::inventory`), which
@@ -1610,7 +1612,7 @@ impl Player {
             | S::SetCreativeModeSlot(_) => {
                 trace!(
                     "{}: inventory packet handled by the game loop",
-                    self.profile.name
+                    log_text(&self.profile.name)
                 );
             }
             // Digging, block use, sign text and the recipe book are dispatched by the game loop
@@ -1631,7 +1633,10 @@ impl Player {
             | S::JigsawGenerate(_)
             | S::SetJigsawBlock(_)
             | S::SetStructureBlock(_) => {
-                trace!("{}: packet handled by the game loop", self.profile.name);
+                trace!(
+                    "{}: packet handled by the game loop",
+                    log_text(&self.profile.name)
+                );
             }
             // Menu buttons (the lectern's, M9b D35), the crafter's slot toggles (M9 R8) and
             // the merchant screen's selection (M11e ME, handled by the game state) are
@@ -1642,7 +1647,7 @@ impl Player {
             | S::SelectTrade(_)
             | S::RenameItem(_)
             | S::SetBeacon(_)) => {
-                trace!("{}: ignoring {ignored:?}", self.profile.name);
+                trace!("{}: ignoring {ignored:?}", log_text(&self.profile.name));
             }
             S::CustomClickAction(action) => {
                 debug!(
@@ -1656,10 +1661,14 @@ impl Player {
             S::ResourcePack(_) => {
                 trace!(
                     "{}: resource pack answer handled by the game loop",
-                    self.profile.name
+                    log_text(&self.profile.name)
                 );
             }
-            S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
+            S::Unknown(p) => trace!(
+                "{}: ignoring play packet {:#04x}",
+                log_text(&self.profile.name),
+                p.id
+            ),
         }
     }
 

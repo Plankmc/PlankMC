@@ -270,6 +270,7 @@ pub(crate) fn spawn_log_line(
     pos: Vec3,
     log_ips: bool,
 ) -> String {
+    let name = log_text(name);
     let address = address.map_or_else(
         || "local".to_owned(),
         |address| {
@@ -522,7 +523,7 @@ fn kick_chat_validation(players: &mut FxHashMap<ConnectionId, Player>, connectio
     if let Some(player) = players.get_mut(&connection) {
         error!(
             "Failed to validate message acknowledgements from {}",
-            player.name()
+            log_text(player.name())
         );
         player.kick(TextComponent::translatable(
             "multiplayer.disconnect.chat_validation_failed",
@@ -594,7 +595,7 @@ pub(crate) fn handle_chat(
     // Paper's `broadcastChatMessage`: empty messages and "commands only" senders are refused
     // with a notice instead of being broadcast. Both still count below.
     if message.is_empty() {
-        warn!("{} tried to send an empty message", player.name());
+        warn!("{} tried to send an empty message", log_text(player.name()));
     } else if player.chat().visibility() == ChatVisibility::System {
         player.send(&SystemChat {
             content: red("chat.cannotSend"),
@@ -628,17 +629,18 @@ pub(crate) fn handle_chat(
                 } => {
                     if older_than_five_minutes {
                         warn!(
-                            "Received expired chat: '{message}'. Is the client/server system time \
-                             unsynchronized?"
+                            "Received expired chat: '{}'. Is the client/server system time \
+                             unsynchronized?",
+                            log_line(message)
                         );
                     }
                     (Some(signature), link.index, packet.timestamp, packet.salt)
                 }
             };
             if signature.is_some() {
-                info!("<{name}> {shown}");
+                info!("<{}> {}", log_text(&name), log_line(shown));
             } else {
-                info!("[Not Secure] <{name}> {shown}");
+                info!("[Not Secure] <{}> {}", log_text(&name), log_line(shown));
             }
 
             let mut chat = PlayerChat {
@@ -755,7 +757,7 @@ pub(crate) fn handle_session_update(
         Ok(SessionUpdate::IgnoredKeys) => {
             warn!(
                 "Ignoring chat session from {} due to missing Services public key",
-                player.name()
+                log_text(player.name())
             );
         }
         Ok(SessionUpdate::Accepted) => broadcast_chat_session(players, sender),
@@ -764,7 +766,10 @@ pub(crate) fn handle_session_update(
             vec![],
         )),
         Err(SessionFailure::InvalidSignature) => {
-            warn!("Failed to validate profile key for {}", player.name());
+            warn!(
+                "Failed to validate profile key for {}",
+                log_text(player.name())
+            );
             player.kick(TextComponent::translatable(
                 "multiplayer.disconnect.invalid_public_key_signature",
                 vec![],

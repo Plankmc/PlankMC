@@ -28,6 +28,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::EditBook;
 use plank_types::TextComponent;
+use plank_types::log_text;
 use tracing::warn;
 
 use super::super::ServerState;
@@ -65,7 +66,7 @@ impl ServerState {
         if total > allowed {
             warn!(
                 "{} tried to send a book too large. Book size: {total} - Allowed: {allowed} - Pages: {}",
-                player.name(),
+                log_text(player.name()),
                 packet.pages.len()
             );
             player.kick(TextComponent::text(BOOK_TOO_LARGE_KICK));

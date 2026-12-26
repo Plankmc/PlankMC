@@ -28,6 +28,7 @@ use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
     DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
+use plank_types::log_line;
 use plank_types::text::{NamedColor, TextColor};
 use plank_types::{GameProfile, Identifier, TextComponent, log_text};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -664,7 +665,7 @@ async fn login_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<T
         info!(
             "Disconnecting {name} ({}): {}",
             conn.address,
-            log_text(&login_flow::english(&reason))
+            log_line(&login_flow::english(&reason))
         );
     }
     conn.send(&login::LoginDisconnect {
@@ -683,12 +684,12 @@ fn log_unnamed_refusal(shared: &Shared, peer: SocketAddr, reason: &str) {
     };
     let address = shared.settings.loggable_address(peer);
     if held == 0 {
-        info!("Disconnecting {address}: {}", log_text(reason));
+        info!("Disconnecting {address}: {}", log_line(reason));
     } else {
         info!(
             "Disconnecting {address}: {} ({held} more refused from this address since its last \
              line)",
-            log_text(reason)
+            log_line(reason)
         );
     }
 }
@@ -712,7 +713,7 @@ fn lost_reason(error: &ConnectionError) -> Option<String> {
         {
             "Disconnected".to_owned()
         }
-        other => log_text(&format!("Internal Exception: {other}")).into_owned(),
+        other => log_line(&format!("Internal Exception: {other}")).into_owned(),
     })
 }
 
@@ -1398,7 +1399,7 @@ async fn configuration_phase(
             "{} ({}) lost connection: {}",
             log_text(&spawn.profile.name),
             spawn.profile.id,
-            log_text(&reason)
+            log_line(&reason)
         );
         if asked {
             shared.ports.game.leave(spawn.connection);
@@ -1834,7 +1835,7 @@ async fn play_phase(
     }
     .await;
 
-    debug!("{name} ({id}) reader finished: {result:?}");
+    debug!("{} ({id}) reader finished: {result:?}", log_text(&name));
     // The forwarder ends when the queue's sender is gone; it has handed every queued
     // packet to the game (or discarded them after a stop) before the leave below, so the
     // game sees this connection's packets in order and its leave last.

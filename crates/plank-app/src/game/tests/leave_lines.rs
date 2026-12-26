@@ -3,6 +3,8 @@
 
 use std::io::Write;
 
+use plank_protocol::packets::play::{Chat, ChatCommand, LastSeenUpdate};
+use plank_protocol::types::BoundedString;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::*;
@@ -125,4 +127,63 @@ fn a_server_stop_names_every_player() {
             "Bravo lost connection: Server closed",
         ]
     );
+}
+
+/// A name the network does not check (offline mode without a proxy), chat and a command with
+/// characters that pass the chat checks: none of them reaches any log line, at any level.
+#[test]
+fn no_line_of_the_log_holds_a_raw_character_from_a_player() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let (mut state, storage, rx) = state(2);
+        let name = "Ev\nil\u{1b}[31m";
+        // Three short visits, so that the join loop warning names the player too.
+        for _ in 0..3 {
+            join(&mut state, &storage, &rx, 1, name);
+            let chat = play::Serverbound::Chat(Chat {
+                message: BoundedString("one\u{2028}two\u{202e}three".to_owned()),
+                timestamp: 1,
+                salt: 7,
+                signature: None,
+                last_seen: LastSeenUpdate::default(),
+            });
+            let command = play::Serverbound::ChatCommand(ChatCommand {
+                command: BoundedString("me four\u{85}five\u{200f}".to_owned()),
+            });
+            for packet in [chat, command] {
+                state.handle(
+                    Inbound::Packet {
+                        connection: 1,
+                        packet,
+                    },
+                    Instant::now(),
+                );
+            }
+            leave(&mut state, 1);
+        }
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    for expected in [
+        "logged in with entity id",
+        "issued server command: /me four five",
+        "<Ev il [31m> one two three",
+        "lost connection: Disconnected",
+        "join loop",
+    ] {
+        assert!(text.contains(expected), "no {expected:?} in\n{text:?}");
+    }
+    let raw: Vec<&str> = text
+        .split('\n')
+        .filter(|line| {
+            line.contains(['\u{1b}', '\u{85}', '\u{200f}', '\u{2028}', '\u{202e}'])
+                || line.ends_with("Ev")
+        })
+        .collect();
+    assert!(raw.is_empty(), "{raw:?}");
 }

@@ -4,6 +4,7 @@
 
 use plank_brigadier::ParseResults;
 use plank_protocol::packets::play::{ChatCommandSigned, MessageSignature};
+use plank_types::log_line;
 use tracing::{error, warn};
 use uuid::Uuid;
 
@@ -103,7 +104,7 @@ pub(crate) fn verify(
     let mismatch = || {
         error!(
             "Signed command mismatch between server and client ('{}')",
-            packet.command.0
+            log_line(&packet.command.0)
         );
         DecodeFailure::InvalidCommandSignature
     };

@@ -86,6 +86,7 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::entity::{hand as entity_hand, swing_type};
 use plank_protocol::packets::play::{self, SwingAnimation};
 use plank_protocol::types::VarInt;
+use plank_types::log_text;
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
@@ -346,7 +347,10 @@ impl ServerState {
             return;
         }
         if target.kind == TargetKind::Invalid {
-            tracing::warn!("{} tried to attack an invalid entity", player.name());
+            tracing::warn!(
+                "{} tried to attack an invalid entity",
+                log_text(player.name())
+            );
             self.kick(
                 connection,
                 TextComponent::translatable(INVALID_ENTITY_ATTACKED, vec![]),
