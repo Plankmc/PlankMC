@@ -21,12 +21,12 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use plank_protocol::packets::play::{Interact, InteractionHand, UseItem};
 use plank_protocol::types::{LpVec3, VarInt};
-use plank_testkit::client::Session;
+use plank_testkit::client::{JoinTrace, Session};
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{EntityLabels, Kind, TickScript, TickServer, TickSetup};
 use plank_types::{BlockPos, Vec3};
@@ -301,10 +301,41 @@ fn differential_two(test: &str, setup: &TickSetup, script: TwoScript) {
     );
 }
 
-/// How long a drain reads before it counts as quiet.
+/// No packet but the heartbeats for this long means an action's packets are complete.
 const QUIET: std::time::Duration = std::time::Duration::from_millis(900);
 /// The longest one drain reads (a dimension change streams a whole view of chunks).
 const DRAIN_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The chunks of the view around chunk (0, 0), where every drained player of this file
+/// stands: vanilla's tracking view at the view distance of [`TickSetup::default`], 4.
+fn view_chunks() -> impl Iterator<Item = (i32, i32)> {
+    (-5..=5i32)
+        .flat_map(|x| (-5..=5i32).map(move |z| (x, z)))
+        .filter(|(x, z)| {
+            let beyond = |d: i32| (d.abs() - 2).max(0);
+            beyond(*x).pow(2) + beyond(*z).pow(2) < 16
+        })
+}
+
+/// How many chunks of the view the client still lacks in the level it is in now.
+fn view_missing(trace: &JoinTrace) -> usize {
+    let mut held = BTreeSet::new();
+    for packet in &trace.packets {
+        match packet.name() {
+            "minecraft:respawn" => held.clear(),
+            "minecraft:level_chunk_with_light" => {
+                if let (Some(x), Some(z)) = (packet.body.get(0..4), packet.body.get(4..8)) {
+                    held.insert((
+                        i32::from_be_bytes(x.try_into().unwrap()),
+                        i32::from_be_bytes(z.try_into().unwrap()),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    view_chunks().filter(|chunk| !held.contains(chunk)).count()
+}
 
 /// The sorted, deduplicated rendered lines of `trace[from..]` that `keep` accepts.
 fn trace_lines(
@@ -340,8 +371,31 @@ fn noisy(session: &Session, mark: usize) -> String {
     format!("{counts:?}")
 }
 
-/// Reads both players until quiet for [`QUIET`]; fails, naming the calling line, when either
-/// is not within [`DRAIN_MAX`].
+/// Reads until the client holds its whole view and then, for [`QUIET`], nothing but the
+/// heartbeats arrived; `false` when that does not happen within [`DRAIN_MAX`].
+///
+/// `set_time` and `keep_alive` cannot end a drain: Paper sends each about once a second, so
+/// whether 900 ms ever lie between two of them depends on how their phases happen to fall.
+/// No scene compares either.
+async fn settle(session: &mut Session) -> Result<bool> {
+    let deadline = std::time::Instant::now() + DRAIN_MAX;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let quiet = session
+            .pump_until_signal_quiet(QUIET, left, &mut |p| {
+                !matches!(p.name(), "minecraft:set_time" | "minecraft:keep_alive")
+            })
+            .await?;
+        if quiet && view_missing(session.trace()) == 0 {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+    }
+}
+
+/// [`settle`]s both players; fails, naming the calling line, when either does not.
 #[track_caller]
 fn drain<'a>(
     alpha: &'a mut Session,
@@ -350,16 +404,14 @@ fn drain<'a>(
     let step = std::panic::Location::caller();
     async move {
         let marks = (alpha.mark(), bravo.mark());
-        let (a, b) = tokio::join!(
-            alpha.pump_until_quiet(QUIET, DRAIN_MAX),
-            bravo.pump_until_quiet(QUIET, DRAIN_MAX)
-        );
+        let (a, b) = tokio::join!(settle(alpha), settle(bravo));
         for (name, quiet, session, mark) in
             [(ALPHA, a?, alpha, marks.0), (BRAVO, b?, bravo, marks.1)]
         {
             assert!(
                 quiet,
-                "{step}: {name} not quiet within {DRAIN_MAX:?}: {}",
+                "{step}: {name} not settled within {DRAIN_MAX:?}, {} view chunks missing: {}",
+                view_missing(session.trace()),
                 noisy(session, mark)
             );
         }
@@ -368,7 +420,7 @@ fn drain<'a>(
 }
 
 /// Both players joined on a running (unfrozen) server, the setup commands sent, and both
-/// traces drained until quiet.
+/// traces drained ([`drain`]).
 async fn joined_pair(
     server: &TickServer,
     setup_commands: &[&str],
@@ -400,14 +452,20 @@ fn pair_labels(alpha: &Session, bravo: &Session) -> EntityLabels {
 /// A map made (and painted) in the overworld is shown to Bravo holding a copy in the nether:
 /// Bravo's first map data carries the full painted image even though the map's dimension is
 /// the overworld (the store is server-wide; the nether terrain is not painted onto it).
+///
+/// Both stand at y 4: in this level type the overworld is solid up to y 3, and a player
+/// lower down suffocates.
 async fn overworld_map_in_nether(server: &TickServer) -> Result<Vec<String>> {
     let (mut alpha, mut bravo, mut rcon) = joined_pair(
         server,
         &[
             "gamemode survival Alpha",
             "gamemode creative Bravo",
-            "tp Alpha 0.5 -60 0.5 0 0",
-            "execute in minecraft:the_nether run tp Bravo 0.5 -60 0.5 0 0",
+            "tp Alpha 0.5 4 0.5 0 0",
+            // Paper keeps one set of rules per level: left on, magma cubes spawn around Bravo
+            // and their moves never stop.
+            "execute in minecraft:the_nether run gamerule spawn_mobs false",
+            "execute in minecraft:the_nether run tp Bravo 0.5 4 0.5 0 0",
             "time set 6000",
             "difficulty peaceful",
             "gamerule spawn_mobs false",
