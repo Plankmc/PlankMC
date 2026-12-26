@@ -217,7 +217,6 @@ fn named_in_bukkit(dir: &Path) -> Result<WorldContainer, String> {
     let path = dir.join(BUKKIT_FILE);
     let root = match yaml::read(&path) {
         Ok(Some(root)) => root,
-        Ok(None) => return Ok(WorldContainer::Unset),
         Err(yaml::FileError::Io(kind)) => {
             return Ok(WorldContainer::Unknown {
                 file: BUKKIT_FILE,
@@ -226,7 +225,7 @@ fn named_in_bukkit(dir: &Path) -> Result<WorldContainer, String> {
         }
         Err(error) if mentions_world_container(&path) => return Err(error.to_string()),
         // A broken file without the key: the report of ignored settings names it.
-        Err(_) => return Ok(WorldContainer::Unset),
+        Ok(None) | Err(_) => return Ok(WorldContainer::Unset),
     };
     match bukkit_value(&root, &["settings", "world-container"]) {
         Some(Node::Map(_) | Node::Seq(_)) => Err(format!("`{BUKKIT_KEY}` needs a folder name")),
