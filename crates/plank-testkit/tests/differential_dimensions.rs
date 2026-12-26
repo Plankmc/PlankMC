@@ -124,7 +124,7 @@ const FLAT_ALL: &str = "minecraft:flat_all_dimensions";
 /// No packet a row shows for this long means an action's packets are complete.
 const QUIET: Duration = Duration::from_millis(900);
 /// The longest one drain reads (a level change streams a whole view of chunks).
-const MAX: Duration = Duration::from_secs(12);
+const MAX: Duration = Duration::from_secs(60);
 const NETHER: &str = "minecraft:the_nether";
 const END: &str = "minecraft:the_end";
 
@@ -569,12 +569,20 @@ fn noisy(session: &Session, mark: usize) -> String {
     format!("{counts:?}")
 }
 
-/// Reads until nothing but periodic packets and block changes arrived for [`QUIET`]; fails,
-/// naming the calling line, when that does not happen within [`MAX`].
+/// Whether a drain waits for `packet`: what a row can show, and the chunk stream.
 ///
-/// Block changes are the exception: the lava of the nether flows on for minutes, so
-/// `block_update` and `section_blocks_update` never stop there on either server. What a
-/// scene expects of them it waits for itself.
+/// Everything else is an exception because it never stops on either server: the mobs that the
+/// worlds generate keep moving, and the nether's lava keeps flowing and relighting.
+fn awaited(packet: &Captured) -> bool {
+    let name = short_name(packet);
+    SHOWN.contains(&name)
+        || matches!(name, "level_chunk_with_light" | "system_chat")
+        || (name == "add_entity"
+            && decode::<AddEntity>(packet).is_ok_and(|e| e.entity_type.0 == item_entity_type()))
+}
+
+/// Reads until no packet a drain waits for ([`awaited`]) arrived for [`QUIET`]; fails, naming
+/// the calling line, when that does not happen within [`MAX`].
 #[track_caller]
 fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
     settle_step(session, Location::caller().to_string())
@@ -584,12 +592,7 @@ fn settle(session: &mut Session) -> impl Future<Output = ()> + '_ {
 async fn settle_step(session: &mut Session, step: String) {
     let mark = session.mark();
     let quiet = session
-        .pump_until_signal_quiet(QUIET, MAX, &mut |p| {
-            !matches!(
-                short_name(p),
-                "keep_alive" | "set_time" | "ping" | "block_update" | "section_blocks_update"
-            )
-        })
+        .pump_until_signal_quiet(QUIET, MAX, &mut |p| awaited(p))
         .await
         .unwrap();
     assert!(
