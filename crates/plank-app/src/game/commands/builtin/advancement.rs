@@ -188,6 +188,9 @@ fn run_criterion(
             Some(player) => set_criterion(player, advancement, criterion, action.grant(), announce),
             None => false,
         };
+        // The announcement goes out with the award, before the command's answer.
+        exec.state()
+            .send_pending_advancement_messages(target.connection);
         if changed {
             changed_targets.push(target);
         }
@@ -290,6 +293,9 @@ fn run(
             }
             None => 0,
         };
+        // The announcements go out with the awards, before the command's answer.
+        exec.state()
+            .send_pending_advancement_messages(target.connection);
         if changed != 0 {
             changed_targets.push(target);
         }
