@@ -1207,6 +1207,7 @@ dependencies = [
  "bytes",
  "flume",
  "plank-data",
+ "plank-mojang",
  "plank-ports",
  "plank-protocol",
  "plank-types",
@@ -1215,6 +1216,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

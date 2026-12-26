@@ -34,10 +34,8 @@
 //! the 1200-tick dig cooldown; a TRIGGERED spawn also emerges (pose, 134 ticks, agitated
 //! sound). It never despawns by distance.
 //!
-//! Known differences: the team/alliance test of `canTargetEntity` has no teams in Plank;
-//! explosions do not ignore the digging warden; the shield disable time (5 s) is the
-//! weapon's in Plank; the step distance (`moveDist + 0.55`) is the shared one; the client
-//! animations, the heartbeat and the particles are not modelled.
+//! Known differences: the warden may target its team mates; the client effects
+//! (animations, heartbeat and particles) are not modelled.
 
 use plank_types::{BlockPos, Vec3};
 

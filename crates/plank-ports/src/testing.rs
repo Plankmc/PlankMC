@@ -226,6 +226,8 @@ struct State {
     report: ShutdownReport,
     shut_down: bool,
     next_save_request: u64,
+    write_failures: u64,
+    held_writes: u64,
 }
 
 #[allow(
@@ -296,6 +298,11 @@ impl MemoryStorage {
     /// Makes every write executed from now on fail with `kind` (`None` restores success).
     pub fn fail_saves(&self, kind: Option<StorageErrorKind>) {
         self.state().fail_saves = kind;
+    }
+
+    /// Makes [`WorldStorage::held_writes`] answer `held`.
+    pub fn set_held_writes(&self, held: u64) {
+        self.state().held_writes = held;
     }
 
     /// Makes [`WorldStorage::backlog`] return `backlog` instead of the queued counts.
@@ -407,6 +414,25 @@ impl State {
 
     /// Executes one request and returns its completion, if any.
     fn run(&mut self, job: Job) -> Option<IoCompletion> {
+        let completion = self.execute(job);
+        if let Some(
+            IoCompletion::ChunkSaveFailed { error, .. }
+            | IoCompletion::EntitySaveFailed { error, .. }
+            | IoCompletion::PoiSaveFailed { error, .. }
+            | IoCompletion::PlayerSaveFailed { error, .. }
+            | IoCompletion::LevelSaveFailed { error },
+        ) = &completion
+            && matches!(
+                error.kind,
+                StorageErrorKind::Encode | StorageErrorKind::TooLarge
+            )
+        {
+            self.write_failures += 1;
+        }
+        completion
+    }
+
+    fn execute(&mut self, job: Job) -> Option<IoCompletion> {
         match job {
             Job::LoadChunk(key) => Some(IoCompletion::ChunkLoaded {
                 key,
@@ -891,6 +917,14 @@ impl WorldStorage for MemoryStorage {
     fn backlog(&self) -> StorageBacklog {
         let state = self.state();
         state.backlog.unwrap_or_else(|| state.computed_backlog())
+    }
+
+    fn write_failures(&self) -> u64 {
+        self.state().write_failures
+    }
+
+    fn held_writes(&self) -> u64 {
+        self.state().held_writes
     }
 
     fn shutdown(&self) -> ShutdownReport {

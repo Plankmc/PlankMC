@@ -18,7 +18,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{ClickEvent, Content, HoverEvent, NamedColor, TextColor, TranslationArg};
-use plank_types::{Identifier, TextComponent, Vec3};
+use plank_types::{Identifier, TextComponent, Vec3, log_line, log_text};
 use rustc_hash::FxHashMap;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -270,6 +270,7 @@ pub(crate) fn spawn_log_line(
     pos: Vec3,
     log_ips: bool,
 ) -> String {
+    let name = log_text(name);
     let address = address.map_or_else(
         || "local".to_owned(),
         |address| {
@@ -312,7 +313,7 @@ pub(crate) fn broadcast_advancement(state: &mut ServerState, message: TextCompon
 /// event (`/random roll`), the message as it is, to every player of every level who accepts
 /// system messages.
 pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextComponent) {
-    info!("System chat: {}", render_english(&message));
+    info!("System chat: {}", log_line(&render_english(&message)));
     state.send_to_everyone_if(
         &SystemChat {
             content: message,
@@ -325,7 +326,7 @@ pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextCompo
 /// `PlayerList.broadcastSystemMessage(message, false)`: logs `System chat: <text>` and sends
 /// the message to every player that accepts system messages.
 fn broadcast_system(players: &mut FxHashMap<ConnectionId, Player>, message: TextComponent) {
-    info!("System chat: {}", render_english(&message));
+    info!("System chat: {}", log_line(&render_english(&message)));
     let Some(packet) = encode(&SystemChat {
         content: message,
         overlay: false,
@@ -522,7 +523,7 @@ fn kick_chat_validation(players: &mut FxHashMap<ConnectionId, Player>, connectio
     if let Some(player) = players.get_mut(&connection) {
         error!(
             "Failed to validate message acknowledgements from {}",
-            player.name()
+            log_text(player.name())
         );
         player.kick(TextComponent::translatable(
             "multiplayer.disconnect.chat_validation_failed",
@@ -581,7 +582,7 @@ pub(crate) fn handle_chat(
         Err(failure) => {
             warn!(
                 "Failed to update secure chat state for {}: '{}'",
-                player.name(),
+                log_text(player.name()),
                 render_english(&TextComponent::translatable(failure.component(), vec![]))
             );
             player.send(&SystemChat {
@@ -594,7 +595,7 @@ pub(crate) fn handle_chat(
     // Paper's `broadcastChatMessage`: empty messages and "commands only" senders are refused
     // with a notice instead of being broadcast. Both still count below.
     if message.is_empty() {
-        warn!("{} tried to send an empty message", player.name());
+        warn!("{} tried to send an empty message", log_text(player.name()));
     } else if player.chat().visibility() == ChatVisibility::System {
         player.send(&SystemChat {
             content: red("chat.cannotSend"),
@@ -628,17 +629,18 @@ pub(crate) fn handle_chat(
                 } => {
                     if older_than_five_minutes {
                         warn!(
-                            "Received expired chat: '{message}'. Is the client/server system time \
-                             unsynchronized?"
+                            "Received expired chat: '{}'. Is the client/server system time \
+                             unsynchronized?",
+                            log_line(message)
                         );
                     }
                     (Some(signature), link.index, packet.timestamp, packet.salt)
                 }
             };
             if signature.is_some() {
-                info!("<{name}> {shown}");
+                info!("<{}> {}", log_text(&name), log_line(shown));
             } else {
-                info!("[Not Secure] <{name}> {shown}");
+                info!("[Not Secure] <{}> {}", log_text(&name), log_line(shown));
             }
 
             let mut chat = PlayerChat {
@@ -755,7 +757,7 @@ pub(crate) fn handle_session_update(
         Ok(SessionUpdate::IgnoredKeys) => {
             warn!(
                 "Ignoring chat session from {} due to missing Services public key",
-                player.name()
+                log_text(player.name())
             );
         }
         Ok(SessionUpdate::Accepted) => broadcast_chat_session(players, sender),
@@ -764,7 +766,10 @@ pub(crate) fn handle_session_update(
             vec![],
         )),
         Err(SessionFailure::InvalidSignature) => {
-            warn!("Failed to validate profile key for {}", player.name());
+            warn!(
+                "Failed to validate profile key for {}",
+                log_text(player.name())
+            );
             player.kick(TextComponent::translatable(
                 "multiplayer.disconnect.invalid_public_key_signature",
                 vec![],
@@ -908,7 +913,7 @@ pub(crate) fn broadcast_command_chat(
 ) {
     let decorated =
         TextComponent::translatable(chat_key, vec![chat_type.name.clone(), message.decorated()]);
-    let line = render_english(&decorated);
+    let line = log_line(&render_english(&decorated)).into_owned();
     if message.is_trusted() {
         info!("{line}");
     } else {

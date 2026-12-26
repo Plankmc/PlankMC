@@ -45,6 +45,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::{EncodedStack, VarInt};
 use plank_types::GameMode;
+use plank_types::log_text;
 use tracing::warn;
 
 use super::ServerState;
@@ -95,7 +96,10 @@ impl InventoryState {
             }),
             Err(e) => {
                 // Keeping the stored keys is safer than writing a partial inventory.
-                warn!("Failed to encode the items of {name}, keeping the stored ones: {e}");
+                warn!(
+                    "Failed to encode the items of {}, keeping the stored ones: {e}",
+                    log_text(name)
+                );
                 None
             }
         }

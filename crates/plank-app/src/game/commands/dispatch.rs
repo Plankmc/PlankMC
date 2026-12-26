@@ -22,8 +22,9 @@ use std::sync::Arc;
 use plank_brigadier::{CommandSyntaxError, ContextChain, ParseResults, Stage, built_in, java};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{MessageSignature, SystemChat};
-use plank_types::TextComponent;
+use plank_types::log_line;
 use plank_types::text::{ClickEvent, NamedColor, TextColor, TranslationArg};
+use plank_types::{TextComponent, log_text};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -581,7 +582,11 @@ impl ServerState {
             entity_id: player.entity_id(),
             uuid: uuid.as_u128(),
         };
-        info!("{} issued server command: /{command}", player.name());
+        info!(
+            "{} issued server command: /{}",
+            log_text(player.name()),
+            log_line(command)
+        );
         // ADR 0022: `player.command`, where Paper fires `PlayerCommandPreprocessEvent`.
         let scope = self.hook_scope();
         let hooks = Arc::clone(&self.ports.hooks);
@@ -674,7 +679,7 @@ impl ServerState {
                 let message = TextComponent::translatable(failure.component(), vec![]);
                 warn!(
                     "Failed to update secure chat state for {}: '{}'",
-                    player.name(),
+                    log_text(player.name()),
                     crate::game::commands::render_english(&message)
                 );
                 player.send(&SystemChat {
@@ -717,8 +722,9 @@ impl ServerState {
         if let Some(player) = self.players.get_mut(&connection) {
             error!(
                 "Received unsigned command packet from {}, but the command requires signable \
-                 arguments: {command}",
-                player.name()
+                 arguments: {}",
+                log_text(player.name()),
+                log_line(command)
             );
             player.send(&SystemChat {
                 content: TextComponent::translatable(

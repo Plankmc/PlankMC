@@ -10,6 +10,7 @@
 
 mod game_mode;
 mod identifier;
+mod log_text;
 mod pos;
 mod profile;
 pub mod text;
@@ -17,6 +18,7 @@ mod vec;
 
 pub use game_mode::{Difficulty, GameMode};
 pub use identifier::{Identifier, IdentifierError};
+pub use log_text::{log_line, log_text};
 pub use pos::{BlockPos, ChunkPos, SectionPos};
 pub use profile::{
     GameProfile, ProfileBody, ProfileProperty, ResolvableProfile, SkinPatch, offline_uuid,

@@ -24,6 +24,7 @@ use plank_ports::{ChannelHandler, ChannelMessage, ConnectionId, PluginHost};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{CustomPayload, ServerboundCustomPayload};
 use plank_protocol::types::RawBytes;
+use plank_types::log_text;
 use plank_types::{Identifier, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::{debug, warn};
@@ -221,7 +222,10 @@ impl ServerState {
             if registration.invalid
                 && let Some(player) = self.players.get_mut(&connection)
             {
-                debug!("{}: refused a plugin channel registration", player.name());
+                debug!(
+                    "{}: refused a plugin channel registration",
+                    log_text(player.name())
+                );
                 player.kick(TextComponent::text(INVALID_PAYLOAD));
             }
             return;

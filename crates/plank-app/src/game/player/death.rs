@@ -54,7 +54,7 @@ use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{PlayerCombatEnd, PlayerCombatKill, SystemChat};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, GameMode, TextComponent};
+use plank_types::{BlockPos, GameMode, TextComponent, log_line};
 use tracing::info;
 
 use super::super::ServerState;
@@ -280,7 +280,7 @@ impl ServerState {
             if rules.death_message_visible(&victim_name, &victim_name) {
                 info!(
                     "System chat: {}",
-                    crate::game::commands::render_english(&message)
+                    log_line(&crate::game::commands::render_english(&message))
                 );
             }
             self.send_to_everyone_if(

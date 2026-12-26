@@ -300,6 +300,10 @@ impl GameGateway for Frontend {
     fn leave(&self, connection: ConnectionId) {
         let _ = self.inbox.send(Inbound::Leave { connection });
     }
+
+    fn lost(&self, connection: ConnectionId, reason: String) {
+        let _ = self.inbox.send(Inbound::Lost { connection, reason });
+    }
 }
 
 impl RconGateway for Frontend {
