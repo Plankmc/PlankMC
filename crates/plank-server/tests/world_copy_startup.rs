@@ -825,3 +825,130 @@ fn an_unreadable_bukkit_yml_beside_a_world_is_warned_about_once() {
         .count();
     assert_eq!(warnings, 1, "{text}");
 }
+
+/// The old world in the server folder, while `bukkit.yml` names a folder that is not there.
+fn missing_container() -> tempfile::TempDir {
+    let dir = server_dir();
+    create_world(dir.path());
+    name_container(dir.path(), "worlds");
+    dir
+}
+
+/// Runs the binary with `typed` waiting on a piped stdin, which is no console.
+fn run_piped(dir: &Path, args: &[&str], typed: &str) -> Output {
+    let mut child = Command::new(BIN)
+        .env_remove("EULA")
+        .arg("--dir")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The server may have stopped already.
+    let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_piped_input_is_never_asked_about_a_world_or_a_list() {
+    let dir = missing_container();
+    let output = run_piped(dir.path(), &["--port", "0"], "create\n");
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(!text.contains("Answer: "), "{text}");
+    assert!(!dir.path().join("worlds").exists(), "{text}");
+
+    let dir = server_dir();
+    let list = dir.path().join("banned-players.json");
+    fs::create_dir(&list).unwrap();
+    let output = run_piped(dir.path(), &["--port", "0"], "continue\n");
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(!text.contains("Answer: "), "{text}");
+    assert!(!dir.path().join("world").exists(), "{text}");
+}
+
+#[test]
+fn the_missing_world_option_creates_or_stops() {
+    let dir = missing_container();
+    let old = snapshot(&dir.path().join("world"));
+    for args in [
+        &["--missing-world", "stop", "--port", "0"][..],
+        &["-missing-world=stop", "--port", "0"][..],
+    ] {
+        let output = run(dir.path(), args, true);
+        let text = text_of(&output);
+        assert!(!output.status.success(), "{text}");
+        assert!(text.contains("--missing-world create"), "{text}");
+        assert!(!dir.path().join("worlds").exists(), "{text}");
+    }
+
+    let output = run(
+        dir.path(),
+        &["--missing-world", "create", "--port", "0"],
+        true,
+    );
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        dir.path().join("worlds/world/level.dat").is_file(),
+        "{text}"
+    );
+    assert!(text.contains("the next start"), "{text}");
+    assert_eq!(snapshot(&dir.path().join("world")), old);
+
+    // The folder holds a world now: an ordinary start.
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("missing-world"), "{text}");
+    assert_eq!(snapshot(&dir.path().join("world")), old);
+}
+
+/// An existing container without a world beside a world in the server folder, and the other
+/// way round: the server folder is chosen and the world is elsewhere.
+#[test]
+fn create_makes_the_world_in_the_chosen_folder_only() {
+    let dir = missing_container();
+    fs::create_dir(dir.path().join("worlds")).unwrap();
+    let old = snapshot(&dir.path().join("world"));
+    let output = run(dir.path(), &["--missing-world=create", "--port", "0"], true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert!(dir.path().join("worlds/world/level.dat").is_file());
+    assert_eq!(snapshot(&dir.path().join("world")), old);
+
+    // A converted Paper 26.4 folder started as 26.3: the server folder is chosen.
+    let dir = server_dir();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::write(
+        dir.path().join("config/paper-global.yml"),
+        "_version: 32\nmisc:\n  world-container: merged\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.path().join("merged/world")).unwrap();
+    fs::write(dir.path().join("merged/world/level.dat"), b"the old world").unwrap();
+    let old = snapshot(&dir.path().join("merged"));
+    let output = run(dir.path(), &["--missing-world=create", "--port", "0"], true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert!(dir.path().join("world/level.dat").is_file());
+    assert_eq!(snapshot(&dir.path().join("merged")), old);
+}
+
+/// The option answers only about a world that is missing.
+#[test]
+fn the_missing_world_option_leaves_other_stops_alone() {
+    let dir = server_dir();
+    name_container(dir.path(), "a-file");
+    fs::write(dir.path().join("a-file"), b"").unwrap();
+    let output = run(dir.path(), &["--missing-world=create", "--port", "0"], true);
+    assert!(!output.status.success(), "{}", text_of(&output));
+    assert!(!dir.path().join("world").exists());
+
+    let dir = missing_container();
+    fs::create_dir(dir.path().join("banned-players.json")).unwrap();
+    let output = run(dir.path(), &["--missing-world=create", "--port", "0"], true);
+    assert!(!output.status.success(), "{}", text_of(&output));
+    assert!(!dir.path().join("worlds").exists(), "lists come first");
+}

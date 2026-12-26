@@ -887,6 +887,48 @@ fn a_list_that_could_not_be_read_is_not_changed_by_commands() {
     assert!(store.saves().is_empty());
 }
 
+/// A start that went on without the ban lists: nothing writes them, and the answers about them
+/// say that they were not read.
+#[test]
+fn a_ban_list_that_could_not_be_read_is_not_changed_by_commands() {
+    let (mut state, _storage, _rx) = state(2);
+    let store = Arc::new(MemoryAdminLists::new(
+        AdminLists::default(),
+        Arc::new(NoSink),
+    ));
+    store.make_unreadable(AdminListKind::BannedPlayers);
+    store.make_unreadable(AdminListKind::BannedIps);
+    store.make_unreadable(AdminListKind::Whitelist);
+    state.admin = AdminState::new(
+        &ServerSettings::default(),
+        Arc::clone(&state.shared),
+        AdminSetup {
+            store: Arc::clone(&store) as Arc<dyn AdminListStore>,
+            ..AdminSetup::default()
+        },
+    );
+    let players = "banned-players.json could not be read, so nothing was changed. Correct the \
+                   file and restart the server";
+    assert_eq!(rcon(&mut state, "ban Alex"), players);
+    assert_eq!(rcon(&mut state, "pardon Alex"), players);
+    let ips = "banned-ips.json could not be read, so nothing was changed. Correct the file and \
+               restart the server";
+    assert_eq!(rcon(&mut state, "ban-ip 192.0.2.1"), ips);
+    assert_eq!(rcon(&mut state, "pardon-ip 192.0.2.1"), ips);
+    for (command, unread) in [
+        ("banlist", &["banned-players.json", "banned-ips.json"][..]),
+        ("banlist players", &["banned-players.json"][..]),
+        ("banlist ips", &["banned-ips.json"][..]),
+        ("whitelist list", &["whitelist.json"][..]),
+    ] {
+        let answer = rcon(&mut state, command);
+        for file in unread {
+            let note = format!("{file} could not be read");
+            assert!(answer.contains(&note), "{command}: {answer}");
+        }
+    }
+}
+
 #[test]
 fn whitelist_switch_persists_and_kicks_with_paper_text() {
     let (mut state, storage, rx) = state(2);
