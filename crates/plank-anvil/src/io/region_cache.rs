@@ -39,6 +39,9 @@ pub(crate) struct RegionCache {
     open: Vec<Open>,
     clock: u64,
     missing: HashSet<PathBuf>,
+    /// Regions that failed to close when they left the cache, since the last
+    /// [`Self::sync_written`].
+    close_failures: usize,
 }
 
 impl RegionCache {
@@ -49,6 +52,7 @@ impl RegionCache {
             open: Vec::new(),
             clock: 0,
             missing: HashSet::new(),
+            close_failures: 0,
         }
     }
 
@@ -114,18 +118,27 @@ impl RegionCache {
         }
     }
 
-    /// Syncs every region that was written (flush barriers, R5).
-    pub(crate) fn sync_written(&mut self) {
+    /// Syncs every region that was written (flush barriers, R5); `inject` can fail a sync in
+    /// tests. The number of regions whose data may not be on disk: those that could not be
+    /// synced now, or closed since the last call.
+    pub(crate) fn sync_written(&mut self, inject: impl Fn() -> io::Result<()>) -> usize {
+        let mut failed = std::mem::take(&mut self.close_failures);
         for open in &mut self.open {
-            if let Err(e) = open.region.sync() {
+            let synced = inject()
+                .map_err(RegionError::Io)
+                .and_then(|()| open.region.sync());
+            if let Err(e) = synced {
                 error!("Failed to sync region file {}: {e}", open.path.display());
+                failed += 1;
             }
         }
+        failed
     }
 
     /// Closes every region (shutdown, R5): written ones are padded and synced.
     pub(crate) fn close_all(&mut self) {
         for open in self.open.drain(..) {
+            // Nothing asks after a shutdown: the log line is the report.
             close(open);
         }
     }
@@ -149,8 +162,9 @@ impl RegionCache {
                 .enumerate()
                 .min_by_key(|(_, open)| open.used)
                 .map(|(index, _)| index)
+            && !close(self.open.swap_remove(oldest))
         {
-            close(self.open.swap_remove(oldest));
+            self.close_failures += 1;
         }
         self.clock += 1;
         self.open.push(Open {
@@ -171,10 +185,12 @@ impl Drop for RegionCache {
 }
 
 /// Closes one region, logging a failure (its data may not be on disk yet).
-fn close(open: Open) {
-    if let Err(e) = open.region.close() {
+fn close(open: Open) -> bool {
+    let closed = open.region.close();
+    if let Err(e) = &closed {
         error!("Failed to close region file {}: {e}", open.path.display());
     }
+    closed.is_ok()
 }
 
 #[cfg(test)]

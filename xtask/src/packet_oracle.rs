@@ -2,8 +2,9 @@
 //! own protocol codecs (`tools/packet-oracle/PacketOracle.java`, Plank's own program, run in a
 //! JDK container against the official server jar) and reports what the real client would reject.
 //!
-//! The tap (`plank-net`, feature `packet-tap`) writes the frames; this command downloads and
-//! verifies the server jar of the chosen version from Mojang's manifest when it is not cached, extracts the inner
+//! The tap (`plank-net`, feature `packet-tap`) writes the frames per version family; this command
+//! downloads and verifies the server jar of the chosen version from Mojang's manifest when it is
+//! not cached, extracts the inner
 //! server jar and the bundled libraries, runs the oracle over the frames and prints the per
 //! packet id table plus the coverage of the clientbound packet ids in `data/<version>/packets.json`.
 //!
@@ -41,10 +42,22 @@ pub enum Mode {
     Check,
 }
 
-/// Runs the oracle over the frames in `frames` and prints the report.
+/// The folder the oracle reads for `family`: the given one as it is, or the tap's folder
+/// of that version (`target/packet-tap/<family>`) when none was given.
+fn frames_dir(root: &Path, frames: Option<&Path>, family: &str) -> PathBuf {
+    match frames {
+        Some(frames) if frames.is_absolute() => frames.to_path_buf(),
+        Some(frames) => root.join(frames),
+        None => root.join("target/packet-tap").join(family),
+    }
+}
+
+/// Runs the oracle over the frames of `version`'s family and prints the report. Without
+/// an explicit `frames` folder it reads `target/packet-tap/<family>`, the folder the tap
+/// writes that family's frames into.
 pub fn run(
     version: &str,
-    frames: &Path,
+    frames: Option<&Path>,
     out: Option<&Path>,
     reencode: bool,
     strict: bool,
@@ -53,18 +66,14 @@ pub fn run(
     let version = util::family_of(version);
     let serverbound = mode == Mode::Serverbound;
     let root = util::workspace_root();
-    let frames = if frames.is_absolute() {
-        frames.to_path_buf()
-    } else {
-        root.join(frames)
-    };
+    let frames = frames_dir(&root, frames, version);
     if serverbound {
         // This mode reads no frames; the folder is still mounted.
         fs::create_dir_all(&frames)?;
     }
     ensure!(
         frames.is_dir(),
-        "{} does not exist: run the suites with PLANK_PACKET_TAP pointing at it first",
+        "{} does not exist: run the suites with PLANK_PACKET_TAP pointing at its parent first",
         frames.display()
     );
     let out = match out {
@@ -276,7 +285,11 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
     let version = util::family_of(version);
     let root = util::workspace_root();
     drop_control(&root)?;
-    let frames = root.join(frames).join(version);
+    // The tap folder is the parent: the corpus and the server append this version's
+    // family folder themselves, so this version's frames and side files land in
+    // `<frames>/<version>` without nesting the family twice.
+    let base = root.join(frames);
+    let frames = base.join(version);
     if frames.exists() {
         fs::remove_dir_all(&frames)?;
     }
@@ -288,7 +301,7 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
             .current_dir(&root)
             .args(["run", "-p", "plank-testkit", "--example", "packet-corpus"])
             .args(["--features", "packet-tap", "--", version])
-            .env("PLANK_PACKET_TAP", &frames),
+            .env("PLANK_PACKET_TAP", &base),
     )?;
     util::run(Command::new("cargo").current_dir(&root).args([
         "build",
@@ -307,7 +320,7 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
             .args(["--", version])
             .arg(target.join("debug").join("plank"))
             .arg(&log)
-            .env("PLANK_PACKET_TAP", &frames),
+            .env("PLANK_PACKET_TAP", &base),
     );
     if let Err(error) = session {
         problems.push(format!("the session did not get through: {error:#}"));
@@ -324,7 +337,14 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
     }
 
     let report = frames.join("report").join(REPORT);
-    if let Err(error) = run(version, &frames, Some(&report), true, true, Mode::Check) {
+    if let Err(error) = run(
+        version,
+        Some(&frames),
+        Some(&report),
+        true,
+        true,
+        Mode::Check,
+    ) {
         problems.push(format!("{error:#}"));
     }
     problems.extend(missing_session_stacks(&report));
@@ -696,6 +716,34 @@ fn summarize(report: &Path, version: &str, strict: bool, mode: Mode) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn without_frames_the_oracle_reads_the_folder_of_its_version() {
+        let root = std::path::Path::new("workspace");
+        // No --frames: the tap folder of the version's family, with 26.4.1 in the 26.4 one.
+        assert_eq!(
+            super::frames_dir(root, None, super::util::family_of("26.3")),
+            root.join("target/packet-tap/26.3")
+        );
+        assert_eq!(
+            super::frames_dir(root, None, super::util::family_of("26.4.1")),
+            root.join("target/packet-tap/26.4")
+        );
+        // An explicit folder is read as it is, relative to the workspace root.
+        let given = Some(std::path::Path::new("target/packet-check/26.3"));
+        assert_eq!(
+            super::frames_dir(root, given, super::util::family_of("26.3")),
+            root.join("target/packet-check/26.3")
+        );
+        let absolute = std::env::current_dir()
+            .unwrap()
+            .join("elsewhere")
+            .join("frames");
+        assert_eq!(
+            super::frames_dir(root, Some(&absolute), super::util::family_of("26.4")),
+            absolute
+        );
+    }
+
     /// The 26.3 check runs the 26.4 program with its `26.4 only` parts left out, so the section
     /// check must not be marked as one: a mark would silently disable it for 26.3.
     #[test]

@@ -29,13 +29,17 @@ use plank_data::GameVersion;
 use plank_protocol::Decode;
 use plank_protocol::packets::play::{
     Attack, AwardStats, ClientCommand, ClientCommandAction, Interact, InteractionHand,
+    TakeItemEntity,
 };
 use plank_protocol::types::VarInt;
+use plank_testkit::client::decode;
 use plank_testkit::harness::TempWorld;
 use plank_testkit::inventory_cases::{
     Options, Report, STONE_FLOOR, Script, Server, assert_rows, rows, side_by_side,
 };
 use plank_types::BlockPos;
+
+use crate::differential_advancements::read_until;
 
 /// The statistics that count ticks of wall time: each run lasts a different number of
 /// ticks, so their values cannot match.
@@ -60,6 +64,11 @@ fn log_to_stdout() {
         .with_max_level(tracing::Level::INFO)
         .with_test_writer()
         .try_init();
+}
+
+/// Reads Alpha until a packet named `name` arrived since `from`.
+async fn arrived(s: &mut Script<'_>, from: usize, name: &'static str) -> Result<()> {
+    read_until(s, name, |t| t.play_since_name(from, name).next().is_some()).await
 }
 
 /// The entity id of the first entity spawned since `from`.
@@ -102,6 +111,7 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     ] {
         s.quietly(&format!("setblock {x} -60 2 minecraft:{block}"))
             .await?;
+        let from = s.session("Alpha")?.mark();
         s.session("Alpha")?
             .use_item_on(
                 InteractionHand::MainHand,
@@ -110,7 +120,7 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
                 [0.5, 0.5, 0.5],
             )
             .await?;
-        s.wait(Duration::from_millis(300)).await?;
+        arrived(s, from, "minecraft:open_screen").await?;
         let id = s.open_menu("Alpha")?;
         s.session("Alpha")?.close(id).await?;
     }
@@ -212,7 +222,7 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     let from = s.session("Alpha")?.mark();
     s.quietly("summon minecraft:villager 8 -60 1 {NoAI:1b}")
         .await?;
-    s.wait(Duration::from_millis(300)).await?;
+    arrived(s, from, "minecraft:add_entity").await?;
     let villager = spawned_id(s, from)?;
     s.session("Alpha")?
         .send(&Interact {
@@ -260,14 +270,16 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     let from = s.session("Alpha")?.mark();
     s.quietly("summon minecraft:zombie 7 -60 1 {NoAI:1b,Silent:1b}")
         .await?;
-    s.wait(Duration::from_millis(300)).await?;
+    arrived(s, from, "minecraft:add_entity").await?;
     let zombie = spawned_id(s, from)?;
     s.quietly("clear Alpha").await?;
     s.quietly("give Alpha minecraft:iron_sword").await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     // A fully charged attack (the strength scale is tick-based, the crit tests are false on
-    // the ground): a fixed 6 damage.
-    s.wait(Duration::from_millis(1100)).await?;
+    // the ground): a fixed 6 damage. The sword is charged 13 ticks after the server took it
+    // in hand.
+    s.handled("Alpha").await?;
+    s.wait_server_ticks(20).await?;
     // Nothing hurt the zombie before the hit.
     let health = s
         .quietly("data get entity @e[type=minecraft:zombie,limit=1] Health")
@@ -278,7 +290,9 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
             entity_id: VarInt(zombie),
         })
         .await?;
-    s.wait(Duration::from_millis(500)).await?;
+    // Past the hurt window of the attack (10 ticks).
+    s.handled("Alpha").await?;
+    s.wait_server_ticks(12).await?;
     s.quietly("damage @e[type=minecraft:zombie,limit=1] 1000 minecraft:player_attack by Alpha")
         .await?;
     s.wait(Duration::from_millis(500)).await?;
@@ -287,10 +301,19 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
     s.quietly("clear Alpha").await?;
     s.quietly("give Alpha minecraft:dirt 5").await?;
     s.session("Alpha")?.set_carried_item(0).await?;
+    let from = s.session("Alpha")?.mark();
     s.session("Alpha")?.drop_item(false).await?;
-    s.wait(Duration::from_millis(2500)).await?;
+    arrived(s, from, "minecraft:add_entity").await?;
+    let dirt = spawned_id(s, from)?;
+    // Past the dropped item's pickup delay (40 ticks).
+    s.wait_server_ticks(45).await?;
     s.quietly("tp @e[type=minecraft:item] 7.5 -60 0.5").await?;
-    s.wait(Duration::from_millis(700)).await?;
+    read_until(s, "the dropped dirt picked up", |t| {
+        t.play_since_name(from, "minecraft:take_item_entity")
+            .filter_map(|p| decode::<TakeItemEntity>(p).ok())
+            .any(|p| p.item_id.0 == dirt)
+    })
+    .await?;
     Ok(())
 }
 

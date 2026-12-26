@@ -9,10 +9,9 @@
 //! Plank-only keys use the `plank-` prefix and are read but never written, so a
 //! `server.properties` Plank creates or completes stays exactly what vanilla would write.
 //!
-//! One exception to vanilla defaults (M6 design D15): `white-list` defaults to `true` only in a
-//! file Plank creates. When an existing file lacks the key it is completed with
-//! `white-list=false`, the behaviour that server had before Plank read the key, and a notice is
-//! logged.
+//! One exception to vanilla defaults: `white-list` defaults to `false`, in a new file and in an
+//! existing file that lacks the key (the official server and Paper write `true`). A value written
+//! in the file is kept.
 //!
 //! Runtime changes (`/whitelist on|off` rewrites `white-list`) go through [`set_property`],
 //! run off the game thread by [`PropertiesWriter`] (the `ServerPropertiesStore` port).
@@ -41,6 +40,7 @@ use plank_types::{Difficulty, GameMode};
 use tracing::{info, warn};
 
 pub use ignored::{EffectiveSettings, IgnoredReport, IgnoredSetting, ignored_settings};
+pub use paper::{NamedContainer, WorldContainer, WorldContainers, world_containers};
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
     DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,
@@ -72,7 +72,7 @@ pub enum ConfigError {
     ///
     /// Only the path, a safe location and a category are kept. The raw
     /// [`toml::de::Error`] renders the offending source line, which may contain a secret.
-    #[error("{path}: {location}: {kind}")]
+    #[error("{path}: {location}: {kind}{detail}")]
     Toml {
         /// The file.
         path: String,
@@ -80,6 +80,9 @@ pub enum ConfigError {
         location: String,
         /// The safe error category.
         kind: TomlErrorKind,
+        /// The key and what it may hold, ready to follow the category; empty when the file
+        /// is not valid TOML. It holds no value of the file but a wrong release name.
+        detail: String,
     },
     /// A file of a Paper server that decides who may connect cannot be read or understood.
     ///
@@ -89,6 +92,17 @@ pub enum ConfigError {
          the file or move it away"
     )]
     PaperFile {
+        /// The file.
+        path: String,
+        /// What is wrong with it.
+        problem: String,
+    },
+    /// A file that names the folder of the worlds cannot be understood.
+    #[error(
+        "{path}: {problem}. Plank does not start without knowing where the worlds are: \
+         correct the file or move it away"
+    )]
+    WorldContainer {
         /// The file.
         path: String,
         /// What is wrong with it.
@@ -319,8 +333,10 @@ pub const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 1024;
 /// from the origin (vanilla clamps positions to ±3.0E7 blocks), so a larger radius is a typo.
 pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
-/// The whitelist key. Its default is vanilla's (`true`) in a new file but `false` when an
-/// existing file lacks it (D15, see the crate docs).
+/// UTF-8's byte order mark.
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
+/// The whitelist key. Its default is `false`, unlike vanilla's (see the crate docs).
 pub const WHITE_LIST_KEY: &str = "white-list";
 
 /// Vanilla defaults (`DedicatedServerProperties`), as written to a new `server.properties`.
@@ -396,7 +412,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("text-filtering-version", "0"),
     ("use-native-transport", "true"),
     ("view-distance", "10"),
-    ("white-list", "true"),
+    ("white-list", "false"),
 ];
 
 /// The management server secret: 40 alphanumeric characters from the OS random source,
@@ -550,22 +566,34 @@ impl ServerProperties {
             path: path.display().to_string(),
             source,
         };
-        let (mut props, existed) = match fs::read_to_string(path) {
-            Ok(text) => (Properties::parse(&text), true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Properties::default(), false),
+        // As the official server reads it: UTF-8, and a file that is not UTF-8 as
+        // ISO-8859-1 (every byte is the character of its value). A byte order mark at the
+        // start (old Windows editors) is skipped: it would become part of the first key.
+        let mut rewrite = None;
+        let mut props = match fs::read(path) {
+            Ok(mut bytes) => {
+                let marked = bytes.starts_with(BYTE_ORDER_MARK);
+                if marked {
+                    bytes.drain(..BYTE_ORDER_MARK.len());
+                }
+                let (text, latin1) = match String::from_utf8(bytes) {
+                    Ok(text) => (text, false),
+                    Err(e) => {
+                        info!(
+                            "Failed to load properties as UTF-8 from file {}, trying ISO_8859_1",
+                            path.display()
+                        );
+                        (e.as_bytes().iter().map(|&b| char::from(b)).collect(), true)
+                    }
+                };
+                let props = Properties::parse(&text);
+                rewrite = (marked || latin1).then_some(text);
+                props
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
             Err(e) => return Err(io_err(e)),
         };
         let mut changed = false;
-        if existed && props.get(WHITE_LIST_KEY).is_none() {
-            // D15: keep the behaviour an existing server had (no whitelist).
-            props.set(WHITE_LIST_KEY, "false");
-            changed = true;
-            info!(
-                "{} has no {WHITE_LIST_KEY} key; added {WHITE_LIST_KEY}=false to keep the \
-                 server open (new files default to true, like vanilla)",
-                path.display()
-            );
-        }
         if props.get("management-server-secret").is_none() {
             props.set("management-server-secret", &management_secret());
             changed = true;
@@ -582,8 +610,21 @@ impl ServerProperties {
                 changed = true;
             }
         }
+        // A read-only file is never replaced (a rename would go around its protection).
+        let read_only = fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
         if changed {
-            fs::write(path, props.to_file_string()).map_err(io_err)?;
+            if read_only {
+                return Err(io_err(std::io::ErrorKind::PermissionDenied.into()));
+            }
+            writer::replace_file(path, &props.to_file_string()).map_err(io_err)?;
+        } else if let Some(text) = rewrite {
+            // Later single-key updates expect plain UTF-8 (the official server rewrites the
+            // file in it at every start). The text itself stays, comments included.
+            if read_only {
+                warn!("Can not write to file {}, skipping", path.display());
+            } else if let Err(e) = writer::replace_file(path, &text) {
+                warn!("Can not write to file {}, skipping: {e}", path.display());
+            }
         }
         Self::from_properties(&props)
     }
@@ -790,6 +831,75 @@ mod tests {
         assert_eq!(props.max_connections, 9);
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("plank-max-connections=").count(), 1, "{text}");
+    }
+
+    /// A file that is not UTF-8 is read as ISO-8859-1, and what is written back is the
+    /// same text in UTF-8, with or without keys to add.
+    #[test]
+    fn a_latin1_file_is_read_and_keeps_its_text() {
+        let dir = TempDir::new("latin1");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let complete = fs::read_to_string(&path).unwrap();
+        for complete_file in [true, false] {
+            let mut bytes = b"# caf\xe9\nmotd=\xa7aOl\xe9\n".to_vec();
+            if complete_file {
+                let rest = complete.lines().filter(|l| !l.starts_with("motd="));
+                for line in rest {
+                    bytes.extend_from_slice(line.as_bytes());
+                    bytes.push(b'\n');
+                }
+            }
+            fs::write(&path, &bytes).unwrap();
+            let props = ServerProperties::load_or_create(&path).unwrap();
+            assert_eq!(props.motd, "\u{a7}aOl\u{e9}");
+            let text = fs::read_to_string(&path).expect("written back in UTF-8");
+            assert!(text.contains("motd=\u{a7}aOl\u{e9}\n"), "{text}");
+            assert_eq!(text.contains("# caf\u{e9}\n"), complete_file, "{text}");
+        }
+    }
+
+    /// A byte order mark is not part of the first key: a whitelist turned on by the first
+    /// line stays on, and another first key is read.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_key() {
+        let dir = TempDir::new("mark");
+        let path = dir.0.join("server.properties");
+        for text in ["white-list=true\n", "motd=Marked\nwhite-list=true\n"] {
+            fs::write(&path, format!("\u{feff}{text}")).unwrap();
+            let props = ServerProperties::load_or_create(&path).unwrap();
+            assert!(props.white_list, "{text}");
+            assert_eq!(props.motd == "Marked", text.starts_with("motd"), "{text}");
+            // The same again for the completed file, and for one that only loses the mark.
+            let complete = fs::read_to_string(&path).unwrap();
+            assert!(!complete.contains('\u{feff}'), "{complete}");
+            fs::write(&path, format!("\u{feff}{complete}")).unwrap();
+            assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+            assert_eq!(fs::read_to_string(&path).unwrap(), complete);
+        }
+    }
+
+    /// The file is replaced, never written in place: when the new text cannot be written, the
+    /// old one is still whole.
+    #[test]
+    fn a_failed_write_leaves_the_file_as_it_was() {
+        let dir = TempDir::new("replace");
+        let path = dir.0.join("server.properties");
+        // A folder where the temporary file goes.
+        fs::create_dir(dir.0.join("server.properties.tmp")).unwrap();
+        // Keys to add: the start fails. Not UTF-8 with nothing to add: it goes on.
+        fs::write(&path, "white-list=true\n").unwrap();
+        assert!(ServerProperties::load_or_create(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"white-list=true\n");
+
+        fs::remove_dir(dir.0.join("server.properties.tmp")).unwrap();
+        ServerProperties::load_or_create(&path).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"# caf\xe9\n");
+        fs::write(&path, &bytes).unwrap();
+        fs::create_dir(dir.0.join("server.properties.tmp")).unwrap();
+        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]
@@ -1180,7 +1290,8 @@ region-file-compression=lz4
     #[test]
     fn admin_and_rcon_keys_have_vanilla_defaults() {
         let props = ServerProperties::from_properties(&Properties::default()).unwrap();
-        assert!(props.white_list);
+        // Vanilla's default is true; see the crate docs.
+        assert!(!props.white_list);
         assert!(!props.enforce_whitelist);
         assert_eq!(props.op_permission_level, 4);
         assert_eq!(props.function_permission_level, 2);
@@ -1240,12 +1351,12 @@ region-file-compression=lz4
     }
 
     #[test]
-    fn white_list_is_true_only_in_new_files() {
+    fn white_list_is_off_unless_the_file_turns_it_on() {
         let dir = TempDir::new("whitelist");
         let path = dir.0.join("server.properties");
-        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        assert!(!ServerProperties::load_or_create(&path).unwrap().white_list);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.lines().any(|l| l == "white-list=true"), "{text}");
+        assert!(text.lines().any(|l| l == "white-list=false"), "{text}");
         assert!(text.lines().any(|l| l == "rcon.port=25575"), "{text}");
         assert!(text.lines().any(|l| l == "op-permission-level=4"), "{text}");
 
@@ -1255,12 +1366,18 @@ region-file-compression=lz4
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.lines().any(|l| l == "white-list=false"), "{text}");
         assert!(text.contains("motd=Old server"), "{text}");
-        // ... and stays as written afterwards.
-        assert!(!ServerProperties::load_or_create(&path).unwrap().white_list);
 
-        // An existing value is never touched.
-        fs::write(&path, "white-list=true\n").unwrap();
-        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        // An existing value is kept.
+        for (value, on) in [("true", true), ("false", false)] {
+            fs::write(&path, format!("white-list={value}\n")).unwrap();
+            let props = ServerProperties::load_or_create(&path).unwrap();
+            assert_eq!(props.white_list, on);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                text.lines().any(|l| l == format!("white-list={value}")),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -1469,7 +1586,7 @@ region-file-compression=lz4
             "text-filtering-version=0",
             "use-native-transport=true",
             "view-distance=10",
-            "white-list=true",
+            "white-list=false",
         ] {
             assert!(lines.contains(&line), "fresh file has `{line}`:\n{text}");
         }

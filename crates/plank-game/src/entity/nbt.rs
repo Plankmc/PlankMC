@@ -1191,6 +1191,15 @@ fn vec3(stored: &Compound, key: &str) -> Option<Vec3> {
     }
 }
 
+/// A stored block position, read like `BlockPos.CODEC`: an int array, or any other numeric
+/// collection of three elements (a command writes `[x,y,z]` as a list).
+pub(crate) fn block_pos(tag: &Tag) -> Option<BlockPos> {
+    let [x, y, z] = super::leash::int_stream(tag)?[..] else {
+        return None;
+    };
+    Some(BlockPos::new(x, y, z))
+}
+
 fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
     match stored.int_array(key)? {
         parts @ [_, _, _, _] => Some(parts.iter().fold(0u128, |acc, part| {

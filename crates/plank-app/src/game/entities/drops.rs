@@ -35,6 +35,7 @@ use plank_game::world::events::WorldEvent;
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_types::TextComponent;
+use plank_types::log_text;
 use tracing::warn;
 
 use super::super::ServerState;
@@ -212,7 +213,10 @@ impl ServerState {
                 .or_default()
                 .allow(tick)
         {
-            warn!("{} dropped their items too quickly!", player.name());
+            warn!(
+                "{} dropped their items too quickly!",
+                log_text(player.name())
+            );
             player.kick(TextComponent::text(DROP_SPAM_KICK));
             return;
         }
@@ -351,7 +355,7 @@ impl ServerState {
             if let Some(player) = self.players.get(&connection) {
                 warn!(
                     "Player {} was dropping items too fast in creative mode, ignoring.",
-                    player.name()
+                    log_text(player.name())
                 );
             }
             return false;

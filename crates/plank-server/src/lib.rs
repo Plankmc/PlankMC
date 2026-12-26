@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod console;
 pub mod eula;
 pub mod logging;
 mod ring_file;
@@ -59,7 +60,8 @@ use plank_auth::{
     UserCacheFile, VelocitySettings,
 };
 use plank_config::{
-    EffectiveSettings, PlankConfig, PropertiesWriter, ServerProperties, ignored_settings,
+    EffectiveSettings, NamedContainer, PlankConfig, PropertiesWriter, ServerProperties,
+    WorldContainer, WorldContainers, ignored_settings, world_containers,
 };
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{
@@ -71,7 +73,7 @@ use plank_ports::{
     ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore, SpawnPoint,
     StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
-use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, log_line, log_text};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
@@ -352,13 +354,138 @@ impl LaunchConfig {
             .world_container
             .clone()
             .unwrap_or_else(|| self.server_dir.clone());
-        self.world.dir = base.join(&self.world.level_name);
+        self.set_world_dir(base.join(&self.world.level_name));
+    }
+
+    /// The world folder, and the status icon that may come from it.
+    fn set_world_dir(&mut self, dir: PathBuf) {
+        self.world.dir = dir;
         self.settings.favicon = load_status_icon(&self.server_dir, &self.world.dir).map(|png| {
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(png)
             )
         });
+    }
+
+    /// Follows the world container the Paper files name (`settings.world-container` of
+    /// `bukkit.yml`; from 26.4 `misc.world-container` of `paper-global.yml`), as Paper does
+    /// when the command line names none: `level-name` is then relative to it, while
+    /// `usercache.json` and the other server files stay in the server folder.
+    ///
+    /// Call it after [`LaunchConfig::set_world_location`]; [`launch`] calls it too. A world
+    /// folder that was already placed elsewhere is left alone.
+    ///
+    /// Fails, without creating anything, when the named folder is not there, or when it holds
+    /// no world of the level name while another folder this server folder names does (the
+    /// server folder itself, or what the file that does not count says): a new world would
+    /// look like a lost one.
+    pub fn follow_world_container(&mut self) -> Result<()> {
+        let in_server_dir = self.server_dir.join(&self.world.level_name);
+        if self.world_container.is_some() || self.world.dir != in_server_dir {
+            return Ok(());
+        }
+        let version = self.plank.world.game_version;
+        let found = world_containers(&self.server_dir, version)?;
+        let (container, why) = match &found.counting {
+            WorldContainer::Unset => (
+                self.server_dir.clone(),
+                format!(
+                    "the server folder, as {} in {} names no other",
+                    found.key, found.file
+                ),
+            ),
+            WorldContainer::Unknown { file, problem } => {
+                anyhow::ensure!(
+                    holds_world(&in_server_dir),
+                    "stopping the server: {} cannot be read ({problem}), and there is no world \
+                     \"{}\" in {}. The file may name the folder of the worlds: give the server \
+                     read access to it. No world was created",
+                    shown(&self.server_dir.join(file)),
+                    log_text(&self.world.level_name),
+                    shown(&self.server_dir)
+                );
+                return Ok(());
+            }
+            WorldContainer::Named(named) => {
+                let container = self.server_dir.join(&named.value);
+                check_container(&container, named)?;
+                let why = format!("{} in {} names it", named.key, named.file);
+                (container, why)
+            }
+        };
+        let dir = container.join(&self.world.level_name);
+        if !holds_world(&dir) {
+            self.refuse_a_world_elsewhere(&found, &container, &why)?;
+        }
+        // The server folder, perhaps under another spelling.
+        if std::fs::canonicalize(&container).is_ok_and(|real| {
+            std::fs::canonicalize(&self.server_dir).is_ok_and(|server| server == real)
+        }) {
+            return Ok(());
+        }
+        if let WorldContainer::Named(named) = &found.counting {
+            info!(
+                "The world \"{}\" is in {}: {} in {}",
+                log_text(&self.world.level_name),
+                shown(&container),
+                named.key,
+                named.file
+            );
+            self.set_world_dir(dir);
+        }
+        Ok(())
+    }
+
+    /// Stops a start whose chosen `container` holds no world of the level name while another
+    /// folder of this server does.
+    fn refuse_a_world_elsewhere(
+        &self,
+        found: &WorldContainers,
+        container: &Path,
+        why: &str,
+    ) -> Result<()> {
+        let name = &self.world.level_name;
+        let server = (
+            self.server_dir.clone(),
+            "the server folder".to_owned(),
+            false,
+        );
+        let other = found.other.as_ref().map(|other| {
+            (
+                self.server_dir.join(&other.value),
+                format!("{} in {}, which does not count here", other.key, other.file),
+                other.file == "config/paper-global.yml",
+            )
+        });
+        let chosen = container.join(name);
+        for (folder, says, of_26_4) in std::iter::once(server).chain(other) {
+            let world = folder.join(name);
+            // Only a world that is really there: an error of the system at a place this
+            // start does not use must not stop it.
+            if world == chosen || !sees_world(&world) {
+                continue;
+            }
+            let version =
+                if of_26_4 && self.plank.world.game_version != plank_data::GameVersion::V26_4 {
+                    ", or start with --game-version 26.4 if Paper 26.4 converted this folder"
+                } else {
+                    ""
+                };
+            anyhow::bail!(
+                "stopping the server: there is no world \"{}\" in {first} ({why}), but there is \
+                 one at {} ({says}). Give {} with --world-dir, or set {} in {} to it{version}; or \
+                 move the world to the first folder. To start a new world in {first}, give that \
+                 folder with --world-dir. No world was created",
+                log_text(name),
+                shown(&world),
+                shown(&folder),
+                found.key,
+                found.file,
+                first = shown(container)
+            );
+        }
+        Ok(())
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png`, `plank.toml`
@@ -724,6 +851,53 @@ impl Drop for RunningServer {
     }
 }
 
+/// Whether `dir` is a world. A folder that cannot be looked into counts as one: opening it
+/// says why.
+fn holds_world(dir: &Path) -> bool {
+    ["level.dat", "level.dat_old"]
+        .iter()
+        .any(|file| !matches!(dir.join(file).try_exists(), Ok(false)))
+}
+
+/// Whether `dir` is seen to hold a world.
+fn sees_world(dir: &Path) -> bool {
+    ["level.dat", "level.dat_old"]
+        .iter()
+        .any(|file| dir.join(file).is_file())
+}
+
+/// A path as the messages about the world's folder print it: absolute, so that it means the
+/// same when it is given to `--world-dir` (which is relative to the server folder) or
+/// written into a file, and not cut, so that it can be copied.
+fn shown(path: &Path) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    log_line(&path.display().to_string()).into_owned()
+}
+
+/// Refuses a named world container that is not a folder. Paper creates a missing one.
+fn check_container(container: &Path, named: &NamedContainer) -> Result<()> {
+    let says = format!(
+        "{} in {} names \"{}\" ({})",
+        named.key,
+        named.file,
+        log_line(&named.value),
+        shown(container)
+    );
+    match std::fs::metadata(container) {
+        Ok(found) => anyhow::ensure!(
+            found.is_dir(),
+            "stopping the server: {says}, which is not a folder. Correct the value or remove \
+             the key, or give the folder with --world-dir. No world was created"
+        ),
+        Err(error) => anyhow::bail!(
+            "stopping the server: {says}, which cannot be opened ({error}). Create the folder, \
+             correct the value or remove the key, or give the folder with --world-dir. No world \
+             was created"
+        ),
+    }
+    Ok(())
+}
+
 /// The server folder holding `server.properties`, `eula.txt` and `usercache.json`. It is
 /// fixed when the configuration is loaded: a `level-name` with a folder prefix moves only
 /// the world folder, never these files (the official server and Paper anchor them at the
@@ -905,21 +1079,43 @@ fn connection_throttle(plank: &PlankConfig) -> Duration {
     Duration::from_millis(u64::try_from(plank.network.connection_throttle).unwrap_or(0))
 }
 
-/// Warns, once, about the settings of the server's Paper, Spigot and Bukkit files that are not
-/// applied.
+/// Warns, once, about what the files of the server ask for that is not done.
 fn report_ignored_settings(config: &LaunchConfig) {
     let ours = EffectiveSettings {
         allow_nether: config.world.allow_nether,
         allow_end: config.world.allow_end,
         view_distance: u32::from(config.settings.view_distance),
         simulation_distance: u32::from(config.settings.simulation_distance),
+        max_tick_time_ms: config.settings.max_tick_time_ms,
     };
-    let report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    let mut report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    // An unreadable `server-port` is warned about as 25565, which is not so when the command
+    // line names another port.
+    if config.net.bind.port() != 25565 {
+        report
+            .warnings
+            .retain(|line| !line.starts_with("server.properties: server-port:"));
+    }
     if !report.settings.is_empty() {
         warn!("{report}");
     }
+    for warning in &report.warnings {
+        warn!("{warning}");
+    }
     for unread in &report.unread {
         warn!("Could not check {unread}");
+    }
+    // The start went on because the server folder holds a world.
+    if config.world_container.is_none()
+        && let Ok(found) = world_containers(&config.server_dir, config.plank.world.game_version)
+        && let WorldContainer::Unknown { file, problem } = found.counting
+    {
+        warn!(
+            "{} cannot be read ({problem}): the world in {} is opened, although the file may \
+             name another folder for the worlds",
+            shown(&config.server_dir.join(file)),
+            shown(&config.world.dir)
+        );
     }
 }
 
@@ -1028,8 +1224,21 @@ fn app_ports(
     }
 }
 
+/// Refuses an address the network cannot bind, so that a busy port is found before the long
+/// work of a first start. The listener is closed at once: nobody connects to a server that
+/// cannot answer yet, and the world is guarded by its `session.lock` as before.
+pub fn check_port(bind: SocketAddr) -> Result<()> {
+    drop(std::net::TcpListener::bind(bind).with_context(|| {
+        format!("starting the network on {bind} (is a server already running on that port?)")
+    })?);
+    Ok(())
+}
+
 /// Starts a server like [`launch`], but stops early when `cancel` is set (Ctrl-C or `stop`
 /// while starting).
+///
+/// An address the network cannot bind (a port in use) is refused at once, and the start
+/// binds it for good only when it is ready for players.
 ///
 /// Returns `Ok(None)` when `cancel` was set before the network bound (during the download of
 /// the server jar, which then keeps no file and opens no world, or normally during
@@ -1050,7 +1259,8 @@ pub fn launch_cancellable(
     if !eula::check(server_dir(&config)) {
         return Err(anyhow::Error::new(eula::EulaNotAccepted));
     }
-    let config = apply_plank_settings(config);
+    let mut config = apply_plank_settings(config);
+    config.follow_world_container()?;
     let version = config.settings.game_version;
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
@@ -1094,7 +1304,11 @@ pub fn launch_cancellable(
         warn!("Using HAProxy, please ensure the server port is adequately firewalled.");
     }
 
+    check_port(config.net.bind)?;
+
     let inbox = GameInbox::new();
+    // Before a world is opened or made: a list that cannot be read may stop the start.
+    let (admin_store, lists) = load_admin_lists(&config, inbox.io_sink())?;
     let assets = match load_jar_and_registries(&config, true, &cancel) {
         Err(e) if plank_mojang::cache::cancelled(&e) => return Ok(None),
         loaded => loaded?,
@@ -1109,13 +1323,6 @@ pub fn launch_cancellable(
     load_templates(&assets)?;
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel, early_rings)? else {
         return Ok(None);
-    };
-    let (admin_store, lists) = match load_admin_lists(&config, inbox.io_sink()) {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            stop_storage(world.storage.as_ref());
-            return Err(e);
-        }
     };
     // The M5 driven adapters: Mojang session checks, the services key set and the name cache.
     // The admin name resolution needs the cache and the profile client, so both come first.
@@ -1252,6 +1459,17 @@ fn warn_velocity_with_online_mode(config: &LaunchConfig) {
     }
 }
 
+/// Fails, changing nothing, when an admin list the server must not start without cannot be
+/// read. A launcher calls it before it copies or upgrades a world; [`launch`] loads the
+/// lists before it opens one.
+pub fn check_admin_lists(config: &LaunchConfig) -> Result<()> {
+    if let Some(dir) = &config.admin_dir {
+        plank_userfiles::check_lists(dir, config.settings.white_list)
+            .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
+    }
+    Ok(())
+}
+
 /// Loads the admin lists from the server folder (step 5); without a folder they are empty
 /// and never written.
 fn load_admin_lists(
@@ -1261,7 +1479,7 @@ fn load_admin_lists(
     let Some(dir) = &config.admin_dir else {
         return Ok((Arc::new(NullAdminListStore::new()), AdminLists::default()));
     };
-    let store = Arc::new(UserFiles::open(dir.clone(), sink));
+    let store = Arc::new(UserFiles::open(dir.clone(), sink).white_list(config.settings.white_list));
     let lists = store
         .load_all()
         .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
@@ -2048,6 +2266,19 @@ mod tests {
         );
     }
 
+    /// A port in use is reported before the server jar is loaded and before the world opens.
+    #[test]
+    fn a_busy_port_is_refused_before_the_world_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut config = accepted_config(dir.path());
+        config.net.bind = held.local_addr().unwrap();
+        let error = launch(config.clone()).err().expect("the port is in use");
+        let message = format!("{error:#}");
+        assert!(message.contains("starting the network on"), "{message}");
+        assert!(!config.world.dir.exists(), "the world was opened");
+    }
+
     /// [`config`] with the EULA accepted in its server folder, for tests that start a server.
     fn accepted_config(dir: &Path) -> LaunchConfig {
         std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
@@ -2067,6 +2298,21 @@ mod tests {
         let reply_id = i32::from_le_bytes(rest[0..4].try_into().unwrap());
         let text = String::from_utf8(rest[8..rest.len() - 2].to_vec()).unwrap();
         (reply_id, text)
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_stops_the_start_before_a_world_is_made() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("banned-ips.json")).unwrap();
+        let Err(error) = launch(accepted_config(dir.path())) else {
+            panic!("started without its bans");
+        };
+        assert!(
+            format!("{error:#}").contains("banned-ips.json"),
+            "{error:#}"
+        );
+        assert!(!dir.path().join("world").exists());
     }
 
     #[test]
@@ -2966,6 +3212,276 @@ mod tests {
             .expect("the server must not start");
         assert!(eula::not_accepted(&error), "{error:#}");
         assert!(!dir.path().join("world").exists(), "the world was opened");
+    }
+
+    /// The log of the warnings about a server folder holding `files`, loaded as a start does.
+    fn ignored_log(files: &[(&str, &str)]) -> String {
+        ignored_log_on(files, None)
+    }
+
+    /// [`ignored_log`] of a start that may name a port on the command line.
+    fn ignored_log_on(files: &[(&str, &str)], port: Option<u16>) -> String {
+        #[derive(Clone, Default)]
+        struct Text(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Text {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        if let Some(port) = port {
+            config.net.bind.set_port(port);
+        }
+        let log = Text::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || report_ignored_settings(&config));
+        let bytes = log.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// New files, and the two that Paper writes and Plank does not, say nothing.
+    #[test]
+    fn a_default_server_folder_warns_about_nothing() {
+        let commands = "command-block-overrides: []\nignore-vanilla-permissions: false\n\
+                        aliases:\n  icanhasbukkit:\n    - \"version $1-\"\n";
+        let help = "# command-topics-in-master-index: true\n# general-topics:\n";
+        assert_eq!(ignored_log(&[]), "");
+        assert_eq!(
+            ignored_log(&[("commands.yml", commands), ("help.yml", help)]),
+            ""
+        );
+        let index = "command-topics-in-master-index: true\n";
+        assert_eq!(ignored_log(&[("help.yml", index)]), "");
+    }
+
+    #[test]
+    fn a_help_index_without_the_command_topics_is_named() {
+        let text = "command-topics-in-master-index: false\n";
+        let log = ignored_log(&[("help.yml", text)]);
+        assert!(
+            log.contains("help.yml: command-topics-in-master-index: /help does not use it"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn an_empty_allow_nether_is_warned_about() {
+        let log = ignored_log(&[("server.properties", "allow-nether=\n")]);
+        assert!(
+            log.contains("allow-nether: \"\" is not true or false, so it counts as false"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_may_be_a_secret_is_not_quoted() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "rcon.port=25575\\\nrcon.password=hunter2\nmax-players=Token-hunter2\n\
+             view-distance=mySECRET-hunter2\n",
+        )]);
+        for key in ["rcon.port", "max-players", "view-distance"] {
+            let line = format!("{key}: the value is not a whole number");
+            assert!(log.contains(&line), "{line}: {log}");
+        }
+        assert!(!log.contains("hunter2"), "{log}");
+    }
+
+    #[test]
+    fn a_port_of_the_command_line_is_not_contradicted() {
+        let files = [("server.properties", "server-port=here\n")];
+        let log = ignored_log(&files);
+        assert!(log.contains("server-port: \"here\""), "{log}");
+        assert_eq!(ignored_log_on(&files, Some(25570)), "");
+    }
+
+    #[test]
+    fn a_number_past_64_bits_is_out_of_range() {
+        let text = "max-players=99999999999999999999\n";
+        let log = ignored_log(&[("server.properties", text)]);
+        assert!(
+            log.contains("\"99999999999999999999\" is out of range, so 20 is used"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn only_the_first_twenty_keys_of_a_file_are_named() {
+        let aliases = (0..23).map(|number| format!("  alias{number}:\n    - \"help\"\n"));
+        let text = format!("aliases:\n{}", aliases.collect::<String>());
+        let log = ignored_log(&[("commands.yml", &text)]);
+        assert!(
+            log.contains("aliases.alias19 and 3 more: the alias is an unknown command"),
+            "{log}"
+        );
+        assert!(!log.contains("alias20"), "{log}");
+    }
+
+    #[test]
+    fn keys_of_server_properties_without_effect_are_named_without_values() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "enable-query=true\nquery.port=25570\nrate-limit=300\n\
+             enable-code-of-conduct=true\ntext-filtering-config=hunter2-config\n\
+             text-filtering-version=1\nmanagement-server-enabled=true\n\
+             management-server-port=8080\nmanagement-server-secret=hunter2-secret\n\
+             management-server-tls-keystore-password=hunter2-password\n\
+             status-heartbeat-interval=5\nenable-jmx-monitoring=true\n\
+             initial-disabled-packs=hunter2-packs\ndebug=true\n\
+             announce-player-achievements=false\n",
+        )]);
+        for key in [
+            "enable-query",
+            "query.port",
+            "rate-limit",
+            "enable-code-of-conduct",
+            "text-filtering-config",
+            "text-filtering-version",
+            "management-server-enabled",
+            "management-server-port",
+            "management-server-tls-keystore-password",
+            "status-heartbeat-interval",
+            "enable-jmx-monitoring",
+            "initial-disabled-packs",
+            "debug",
+            "announce-player-achievements",
+        ] {
+            assert!(log.contains(key), "{key}: {log}");
+        }
+        assert!(log.contains("PLANK_LOG"), "{log}");
+        assert!(!log.contains("hunter2"), "a value was printed: {log}");
+        // One line for the file, after the heading.
+        assert_eq!(log.matches("server.properties").count(), 1, "{log}");
+    }
+
+    /// A key that only matters with another one says nothing while that one is off.
+    #[test]
+    fn keys_of_a_function_that_is_off_say_nothing() {
+        let text = "query.port=25570\nmanagement-server-port=8080\ntext-filtering-version=1\n\
+                    use-native-transport=false\nsync-chunk-writes=false\n\
+                    function-permission-level=4\nenable-legacy-status=false\n";
+        assert_eq!(ignored_log(&[("server.properties", text)]), "");
+    }
+
+    #[test]
+    fn values_of_server_properties_that_are_not_taken_as_written_are_warned_about() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "white-list=yes\nmax-players=5O\nview-distance=64\nsimulation-distance=1\n\
+             op-permission-level=9\ngamemode=creativ\ndifficulty=7\n\
+             motd=unchanged\nallow-nether=TRUE\nspawn-protection=\\u001b[31m\n",
+        )]);
+        for line in [
+            "white-list: \"yes\" is not true or false, so it counts as false",
+            "max-players: \"5O\" is not a whole number, so 20 is used",
+            "view-distance: \"64\" is out of range, so 32 is used",
+            "simulation-distance: \"1\" is out of range, so 2 is used",
+            "op-permission-level: \"9\" is out of range, so 4 is used",
+            "gamemode: \"creativ\" is not a game mode, so survival is used",
+            "difficulty: \"7\" is not a difficulty, so",
+            "allow-nether: \"TRUE\" is not true or false",
+            "spawn-protection: \" [31m\" is not a whole number, so 16 is used",
+        ] {
+            assert!(log.contains(line), "{line}: {log}");
+        }
+        assert!(!log.contains('\u{1b}'), "{log:?}");
+        assert_eq!(log.lines().count(), 9, "{log}");
+    }
+
+    #[test]
+    fn the_other_files_that_are_not_read_are_named() {
+        let log = ignored_log(&[
+            (
+                "commands.yml",
+                "command-block-overrides: [\"*\"]\nignore-vanilla-permissions: true\n\
+                 aliases:\n  spawn:\n    - \"tp $1-\"\n  icanhasbukkit:\n    - \"version $1-\"\n",
+            ),
+            (
+                "help.yml",
+                "general-topics:\n  Rules:\n    shortText: Rules\n",
+            ),
+            (
+                "paper.yml",
+                "config-version: 20\nsettings:\n  unsupported-settings:\n    \
+                 allow-headless-pistons: true\n",
+            ),
+            (
+                "bukkit.yml",
+                "settings:\n  compatibility:\n    enum-compatibility-mode: true\n",
+            ),
+            ("plugins/a.jar", ""),
+            ("plugins/b.jar", ""),
+            ("plugins/readme.txt", ""),
+        ]);
+        for part in [
+            "commands.yml: aliases.spawn: the alias is an unknown command; \
+             command-block-overrides, ignore-vanilla-permissions: not applied",
+            "help.yml: general-topics",
+            "paper.yml: every setting but the proxy settings: not applied",
+            "bukkit.yml: settings.compatibility.enum-compatibility-mode",
+            "Plank runs no plugins yet: 2 jar file(s)",
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+        assert!(!log.contains("icanhasbukkit"), "{log}");
+    }
+
+    /// A hang check switched off, and Paper's key for it.
+    #[test]
+    fn the_hang_check_says_which_key_counts() {
+        let off = ignored_log(&[("server.properties", "max-tick-time=-1\n")]);
+        assert!(off.contains("max-tick-time is 0 or less"), "{off}");
+        let spigot = "settings:\n  timeout-time: 120\n";
+        let changed = ignored_log(&[("spigot.yml", spigot)]);
+        assert!(
+            changed.contains("settings.timeout-time: set max-tick-time in server.properties"),
+            "{changed}"
+        );
+        let followed = ignored_log(&[
+            ("spigot.yml", spigot),
+            ("server.properties", "max-tick-time=120000\n"),
+        ]);
+        assert_eq!(followed, "");
+    }
+
+    /// A server moved from Paper with a tuned `spigot.yml` gets one line for the file.
+    #[test]
+    fn a_tuned_spigot_file_is_one_line() {
+        let log = ignored_log(&[(
+            "spigot.yml",
+            "settings:\n  timeout-time: 120\n  restart-on-crash: false\n  \
+             netty-threads: 8\nworld-settings:\n  default:\n    mob-spawn-range: 6\n    \
+             view-distance: 6\n    merge-radius:\n      item: 4.0\n      exp: 6.0\n    \
+             entity-activation-range:\n      animals: 16\n      monsters: 24\n    \
+             hopper-amount: 3\n",
+        )]);
+        assert_eq!(log.lines().count(), 2, "{log}");
+        let line = "  spigot.yml: \
+                    settings.timeout-time: set max-tick-time in server.properties, the key that \
+                    counts; settings.restart-on-crash, settings.netty-threads, \
+                    world-settings.default.mob-spawn-range, \
+                    world-settings.default.merge-radius.item, \
+                    world-settings.default.merge-radius.exp, \
+                    world-settings.default.entity-activation-range.animals, \
+                    world-settings.default.entity-activation-range.monsters, \
+                    world-settings.default.hopper-amount: not applied; \
+                    world-settings.default.view-distance: every world uses view-distance of \
+                    server.properties";
+        assert_eq!(log.lines().nth(1), Some(line), "{log}");
     }
 
     #[test]
@@ -3953,6 +4469,271 @@ permissions-level = 1
             Path::new("srv"),
             "eula.txt and usercache.json stay in the server directory"
         );
+    }
+
+    /// A server folder with `level-name=world` and the given files.
+    fn server_folder(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    fn bukkit(value: &str) -> String {
+        format!("settings:\n  world-container: {value}\n")
+    }
+
+    /// What follows the container: the configuration after it, or the refusal.
+    fn followed(dir: &Path, version: Option<plank_data::GameVersion>) -> Result<LaunchConfig> {
+        let mut config = LaunchConfig::load_for(dir, version)?;
+        config.follow_world_container()?;
+        // `launch` calls it again.
+        let once = config.world.clone();
+        config.follow_world_container()?;
+        assert_eq!(config.world, once);
+        Ok(config)
+    }
+
+    fn holds_world(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("level.dat"), b"").unwrap();
+    }
+
+    #[test]
+    fn no_container_leaves_the_world_where_it_was() {
+        let same = [".", "''", "~", "./", "'.'"].map(bukkit);
+        let mut files = vec![None, Some("settings:\n  allow-end: true\n".to_owned())];
+        files.extend(same.map(Some));
+        for text in files {
+            let dir = server_folder(&[]);
+            if let Some(text) = &text {
+                std::fs::write(dir.path().join("bukkit.yml"), text).unwrap();
+            }
+            holds_world(&dir.path().join("world"));
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(
+                config.world.dir.as_os_str(),
+                dir.path().join("world").as_os_str(),
+                "{text:?}"
+            );
+            assert_eq!(config.world_container, None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_container_of_bukkit_yml_holds_the_world() {
+        let absolute = tempfile::tempdir().unwrap();
+        for value in ["worlds", &absolute.path().display().to_string()] {
+            let dir = server_folder(&[("bukkit.yml", &bukkit(value))]);
+            std::fs::create_dir_all(dir.path().join(value)).unwrap();
+            // Neither folder holds a world: a new one is made in the container.
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(config.world.dir, dir.path().join(value).join("world"));
+            // As on Paper, the user cache stays in the server folder.
+            assert_eq!(user_cache_dir(&config), dir.path());
+        }
+    }
+
+    #[test]
+    fn a_level_name_with_folders_and_an_absolute_one_work_with_a_container() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let absolute = elsewhere.path().join("w");
+        for name in ["a/b", &absolute.display().to_string()] {
+            let dir = server_folder(&[
+                ("bukkit.yml", &bukkit("worlds")),
+                ("server.properties", &format!("level-name={name}\n")),
+            ]);
+            std::fs::create_dir(dir.path().join("worlds")).unwrap();
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(config.world.dir, dir.path().join("worlds").join(name));
+        }
+    }
+
+    /// Paper takes the text of a number or a boolean as the folder name.
+    #[test]
+    fn a_container_that_is_a_number_or_a_boolean_names_that_folder() {
+        for (written, folder) in [("5", "5"), ("yes", "true")] {
+            let dir = server_folder(&[("bukkit.yml", &bukkit(written))]);
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(config.world.dir, dir.path().join(folder).join("world"));
+        }
+    }
+
+    const MERGED: &str = "_version: 32\nmisc:\n  world-container: merged\n";
+
+    fn refusal(dir: &Path, version: plank_data::GameVersion) -> String {
+        followed(dir, Some(version)).unwrap_err().to_string()
+    }
+
+    /// A folder Paper 26.4 converted has no bukkit.yml: a 26.3 start must not make a new
+    /// world beside the one `paper-global.yml` names.
+    #[test]
+    fn a_converted_folder_started_as_26_3_stops() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED)]);
+        holds_world(&dir.path().join("merged/world"));
+        let error = refusal(dir.path(), plank_data::GameVersion::V26_3);
+        for part in [
+            "settings.world-container in bukkit.yml",
+            "misc.world-container in config/paper-global.yml",
+            "--world-dir",
+            "--game-version 26.4",
+            &dir.path().join("merged").display().to_string(),
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert!(!dir.path().join("world").exists());
+    }
+
+    #[test]
+    fn a_left_over_bukkit_yml_with_the_world_stops_a_26_4_start() {
+        let global = "_version: 32\nmisc:\n  world-container: .\n";
+        let dir = server_folder(&[
+            ("bukkit.yml", &bukkit("worlds")),
+            ("config/paper-global.yml", global),
+        ]);
+        holds_world(&dir.path().join("worlds/world"));
+        let error = refusal(dir.path(), plank_data::GameVersion::V26_4);
+        assert!(
+            error.contains("settings.world-container in bukkit.yml, which does not count here")
+                && !error.contains("--game-version"),
+            "{error}"
+        );
+        assert!(!dir.path().join("world").exists());
+    }
+
+    /// The server folder is one of the places looked at, in both releases.
+    #[test]
+    fn a_world_in_the_server_folder_stops_a_26_4_start_with_an_empty_container() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED)]);
+        std::fs::create_dir(dir.path().join("merged")).unwrap();
+        holds_world(&dir.path().join("world"));
+        let error = refusal(dir.path(), plank_data::GameVersion::V26_4);
+        assert!(error.contains("(the server folder)"), "{error}");
+        assert!(!dir.path().join("merged/world").exists());
+    }
+
+    #[test]
+    fn a_world_in_the_chosen_container_is_opened_whatever_the_other_file_says() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED)]);
+        holds_world(&dir.path().join("world"));
+        holds_world(&dir.path().join("merged/world"));
+        let config = followed(dir.path(), Some(plank_data::GameVersion::V26_3)).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("world"));
+    }
+
+    #[test]
+    fn an_empty_quoted_or_null_value_is_read_as_paper_reads_it() {
+        for (written, folder) in [("\"\"", ""), ("~", ""), ("\"~\"", "~")] {
+            let dir = server_folder(&[(
+                "config/paper-global.yml",
+                &format!("_version: 32\nmisc:\n  world-container: {written}\n"),
+            )]);
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            let config = followed(dir.path(), Some(plank_data::GameVersion::V26_4)).unwrap();
+            assert_eq!(
+                config.world.dir,
+                dir.path().join(folder).join("world"),
+                "{written}"
+            );
+            assert_eq!(config.world_container, None);
+        }
+    }
+
+    /// A place this start does not use must not stop it because it cannot be looked into.
+    #[test]
+    fn another_place_that_is_no_folder_does_not_stop_a_first_start() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED), ("merged", "")]);
+        let config = followed(dir.path(), Some(plank_data::GameVersion::V26_3)).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("world"));
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_container_of_the_files() {
+        let dir = server_folder(&[("bukkit.yml", &bukkit("nowhere"))]);
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        config.set_world_location(Some(dir.path().join("maps")), None);
+        config.follow_world_container().unwrap();
+        assert_eq!(config.world.dir, dir.path().join("maps").join("world"));
+    }
+
+    #[test]
+    fn a_container_that_is_no_folder_stops_the_start_and_creates_nothing() {
+        for (value, expected) in [("nowhere", "cannot be opened"), ("a-file", "not a folder")] {
+            let dir = server_folder(&[("bukkit.yml", &bukkit(value)), ("a-file", "")]);
+            let error = followed(dir.path(), None).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(
+                error.contains("settings.world-container in bukkit.yml"),
+                "{error}"
+            );
+            assert!(!dir.path().join("nowhere").exists());
+            assert!(!dir.path().join("world").exists());
+        }
+    }
+
+    #[test]
+    fn an_empty_container_beside_a_world_stops_the_start() {
+        let dir = server_folder(&[("bukkit.yml", &bukkit("worlds"))]);
+        std::fs::create_dir(dir.path().join("worlds")).unwrap();
+        holds_world(&dir.path().join("world"));
+        let error = followed(dir.path(), None).unwrap_err().to_string();
+        assert!(
+            error.contains(&dir.path().join("worlds").display().to_string())
+                && error.contains(&dir.path().join("world").display().to_string()),
+            "{error}"
+        );
+        assert!(!dir.path().join("worlds/world").exists());
+        // With a world in both, the container's is opened, as on Paper.
+        holds_world(&dir.path().join("worlds/world"));
+        let config = followed(dir.path(), None).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("worlds/world"));
+    }
+
+    #[test]
+    fn a_broken_bukkit_yml_stops_the_start_only_when_it_names_a_container() {
+        let broken = server_folder(&[("bukkit.yml", "settings:\n\tworld-container: worlds\n")]);
+        let error = followed(broken.path(), None).unwrap_err().to_string();
+        assert!(error.contains("where the worlds are"), "{error}");
+        let other = server_folder(&[("bukkit.yml", "settings:\n\tallow-end: true\n")]);
+        let config = followed(other.path(), None).unwrap();
+        assert_eq!(config.world.dir, other.path().join("world"));
+    }
+
+    /// A link to nothing is a file the system refuses, for any user.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_bukkit_yml_stops_a_start_that_would_create_a_world() {
+        let dir = server_folder(&[]);
+        std::os::unix::fs::symlink("gone", dir.path().join("bukkit.yml")).unwrap();
+        let error = followed(dir.path(), None).unwrap_err().to_string();
+        assert!(error.contains("bukkit.yml cannot be read"), "{error}");
+        holds_world(&dir.path().join("world"));
+        let config = followed(dir.path(), None).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("world"));
+    }
+
+    #[test]
+    fn from_26_4_the_merged_paper_global_names_the_container() {
+        let global = "_version: 32\nmisc:\n  world-container: merged\n";
+        let dir = server_folder(&[
+            ("bukkit.yml", &bukkit("worlds")),
+            ("config/paper-global.yml", global),
+        ]);
+        std::fs::create_dir(dir.path().join("merged")).unwrap();
+        std::fs::create_dir(dir.path().join("worlds")).unwrap();
+        let new = followed(dir.path(), Some(plank_data::GameVersion::V26_4)).unwrap();
+        assert_eq!(new.world.dir, dir.path().join("merged").join("world"));
+        let old = followed(dir.path(), Some(plank_data::GameVersion::V26_3)).unwrap();
+        assert_eq!(old.world.dir, dir.path().join("worlds").join("world"));
+
+        // Not merged yet: bukkit.yml still holds it.
+        std::fs::write(dir.path().join("config/paper-global.yml"), "_version: 31\n").unwrap();
+        let unmerged = followed(dir.path(), Some(plank_data::GameVersion::V26_4)).unwrap();
+        assert_eq!(unmerged.world.dir, dir.path().join("worlds").join("world"));
     }
 
     /// Paper's launcher world options select the world folder; an explicit world container

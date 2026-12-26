@@ -16,7 +16,10 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use plank_data::game_version::GameVersion;
+use plank_types::log_text;
 use serde::Deserialize;
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 use tracing::{info, warn};
 
 use crate::paper::{self, PaperProxies, Stated};
@@ -32,17 +35,20 @@ const VELOCITY_SECRET_ENV: &str = "PAPER_VELOCITY_SECRET";
 fn toml_error_location(text: &str, source: &toml::de::Error) -> String {
     source.span().map_or_else(
         || "unknown location".to_owned(),
-        |span| {
-            let offset = span.start.min(text.len());
-            let prefix = text.get(..offset).unwrap_or_default();
-            let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
-            let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
-            let column = text
-                .get(line_start..offset)
-                .map_or(1, |line_text| line_text.chars().count() + 1);
-            format!("line {line}, column {column}")
-        },
+        |span| line_and_column(text, span.start),
     )
+}
+
+/// `line N, column M` of byte `at`.
+fn line_and_column(text: &str, at: usize) -> String {
+    let offset = at.min(text.len());
+    let prefix = text.get(..offset).unwrap_or_default();
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+    let column = text
+        .get(line_start..offset)
+        .map_or(1, |line_text| line_text.chars().count() + 1);
+    format!("line {line}, column {column}")
 }
 
 impl TomlErrorKind {
@@ -53,13 +59,119 @@ impl TomlErrorKind {
             Self::UnknownKey
         } else if message.contains("missing field") {
             Self::MissingKey
-        } else if message.contains("invalid type") || message.contains("invalid value") {
+        } else if message.contains("invalid type")
+            || message.contains("invalid value")
+            || message.contains("unknown variant")
+            || message.contains("did not match any variant")
+        {
             Self::InvalidValue
         } else if message.contains("duplicate key") || message.contains("duplicate field") {
             Self::DuplicateKey
         } else {
             Self::Syntax
         }
+    }
+}
+
+/// The dotted name and the value of the innermost key whose name or value holds byte `at`.
+fn key_at<'a, 'i>(table: &'a DeTable<'i>, at: usize) -> Option<(String, &'a Spanned<DeValue<'i>>)> {
+    for (key, value) in table {
+        let name = key.get_ref().as_ref();
+        if key.span().contains(&at) {
+            return Some((name.to_owned(), value));
+        }
+        // The keys of a `[table]` lie outside the span of its header.
+        if let DeValue::Table(inner) = value.get_ref()
+            && let Some((below, value)) = key_at(inner, at)
+        {
+            return Some((format!("{name}.{below}"), value));
+        }
+        if value.span().contains(&at) {
+            return Some((name.to_owned(), value));
+        }
+    }
+    None
+}
+
+/// What the schema asks for, in our words, from the end of a parser message. That end names
+/// types and our own keys and choices, never what the file holds.
+fn allowed(key: &str, kind: TomlErrorKind, message: &str) -> Option<String> {
+    // An unknown key has no value to hide: its message lists the keys there are.
+    if key.contains("secret") && kind != TomlErrorKind::UnknownKey {
+        return Some("a quoted text".to_owned());
+    }
+    if message.contains("is not a supported nether ceiling height")
+        || message.contains("did not match any variant")
+    {
+        return Some("a height or \"disabled\"".to_owned());
+    }
+    if kind == TomlErrorKind::UnknownKey && message.contains("there are no fields") {
+        return None;
+    }
+    let (_, expected) = message.rsplit_once(", expected ")?;
+    let expected = expected.lines().next().unwrap_or_default();
+    Some(match expected {
+        "a boolean" => "true or false".to_owned(),
+        "a string" => "a quoted text".to_owned(),
+        "u8" | "u16" | "u32" | "u64" => "a whole number, 0 or more".to_owned(),
+        "i8" | "i16" | "i32" | "i64" => "a whole number".to_owned(),
+        "a nonzero u32" => "a whole number above 0".to_owned(),
+        "a map" => "a table".to_owned(),
+        table if table.starts_with("struct ") => "a table".to_owned(),
+        other => other.to_owned(),
+    })
+}
+
+/// The error for a `plank.toml` the parser refused: the line, the key, and what it may hold.
+/// Nothing of a value is kept, except of the release name, which is no secret.
+fn refused(path: &Path, text: &str, source: &toml::de::Error) -> ConfigError {
+    let message = source.message();
+    let kind = TomlErrorKind::classify(message);
+    let mut location = toml_error_location(text, source);
+    let mut detail = String::new();
+    let document = DeTable::parse(text).ok();
+    let found = document
+        .as_ref()
+        .zip(source.span())
+        .and_then(|(document, span)| key_at(document.get_ref(), span.start));
+    if message.contains("is not a supported game version") {
+        let version = document
+            .as_ref()
+            .and_then(|document| document.get_ref().get("world"))
+            .and_then(|world| world.get_ref().get("game-version"));
+        if let Some(version) = version {
+            location = line_and_column(text, version.span().start);
+            let written = version.get_ref().as_str().unwrap_or_default();
+            detail = format!(
+                ": `world.game-version` is \"{}\", which is not a supported game version; \
+                 supported: {}",
+                log_text(written),
+                plank_data::game_version::ALL_NAMES.join(", ")
+            );
+        }
+    } else if let Some((key, _)) = found {
+        detail = format!(": `{}`", log_text(&key));
+        if let Some(allowed) = allowed(&key, kind, message) {
+            let lead = if kind == TomlErrorKind::UnknownKey {
+                "the keys there are"
+            } else {
+                "allowed is"
+            };
+            detail = format!("{detail}; {lead} {allowed}");
+        }
+    } else if kind == TomlErrorKind::DuplicateKey
+        && let Some(key) = source.span().and_then(|span| text.get(span))
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        detail = format!(": `{}`", log_text(key));
+    }
+    ConfigError::Toml {
+        path: path.display().to_string(),
+        location,
+        kind,
+        detail,
     }
 }
 
@@ -467,11 +579,7 @@ impl PlankConfig {
                 });
             }
         };
-        let refused = |source: toml::de::Error| ConfigError::Toml {
-            path: path.display().to_string(),
-            location: toml_error_location(&text, &source),
-            kind: TomlErrorKind::classify(source.message()),
-        };
+        let refused = |source: toml::de::Error| refused(&path, &text, &source);
         let mut config: Self = toml::from_str(&text).map_err(refused)?;
         let table: toml::Table = toml::from_str(&text).map_err(refused)?;
         // An empty value means production discovery, exactly like an absent key.
@@ -771,6 +879,119 @@ mod tests {
         result
     }
 
+    /// The names of the `pub` fields of the `struct <name>` block in `source`.
+    fn struct_fields(source: &str, name: &str) -> Vec<String> {
+        let needle = format!("struct {name} {{");
+        let after = source
+            .split(&needle)
+            .nth(1)
+            .unwrap_or_else(|| panic!("no struct {name} in plank_toml.rs"));
+        let block = after.split("\n}").next().unwrap_or_default();
+        let mut fields = Vec::new();
+        for line in block.lines() {
+            let Some(rest) = line.trim().strip_prefix("pub ") else {
+                continue;
+            };
+            let Some((field, _)) = rest.split_once(':') else {
+                continue;
+            };
+            let field = field.trim();
+            if !field.is_empty() && field.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                fields.push(field.to_owned());
+            }
+        }
+        fields
+    }
+
+    /// `packaging/plank.example.toml` lists every key of this file, commented out at its
+    /// default: uncommenting all of its key lines parses to the defaults, and the keys it
+    /// lists are exactly the fields of the structs above (the tables they skipped are not
+    /// keys), so a key this file gains makes the test fail until the example lists it too.
+    #[test]
+    fn the_example_file_lists_every_key_at_its_default() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let example =
+            std::fs::read_to_string(manifest.join("../../packaging/plank.example.toml")).unwrap();
+        let source = std::fs::read_to_string(manifest.join("src/plank_toml.rs")).unwrap();
+
+        // Each struct with the table its keys live in, and its fields that are tables.
+        let shape: &[(&str, &str, &[&str])] = &[
+            (
+                "PlankConfig",
+                "",
+                &[
+                    "proxies",
+                    "auth",
+                    "light",
+                    "ticks",
+                    "command_blocks",
+                    "levels",
+                    "network",
+                    "portals",
+                    "world",
+                ],
+            ),
+            ("ProxiesConfig", "proxies", &["velocity", "bungee_cord"]),
+            ("VelocityConfig", "proxies.velocity", &[]),
+            ("BungeeConfig", "proxies.bungee-cord", &[]),
+            ("AuthConfig", "auth", &[]),
+            ("LightConfig", "light", &[]),
+            ("TicksConfig", "ticks", &[]),
+            ("CommandBlocksConfig", "command-blocks", &[]),
+            ("LevelsConfig", "levels", &[]),
+            ("NetworkConfig", "network", &[]),
+            ("PortalsConfig", "portals", &[]),
+            ("WorldSettings", "world", &[]),
+        ];
+        let mut expected = std::collections::BTreeSet::new();
+        for &(name, prefix, skip) in shape {
+            for field in struct_fields(&source, name) {
+                if skip.contains(&field.as_str()) {
+                    continue;
+                }
+                let key = field.replace('_', "-");
+                expected.insert(if prefix.is_empty() {
+                    key
+                } else {
+                    format!("{prefix}.{key}")
+                });
+            }
+        }
+
+        let mut listed = std::collections::BTreeSet::new();
+        let mut table = String::new();
+        let mut uncommented = String::new();
+        for line in example.lines() {
+            let trimmed = line.trim();
+            let mut shown = line;
+            if let Some(header) = trimmed
+                .strip_prefix('[')
+                .and_then(|header| header.strip_suffix(']'))
+            {
+                table = header.to_owned();
+            } else if let Some(rest) = trimmed.strip_prefix('#') {
+                let rest = rest.trim_start();
+                let key = rest.split_once('=').map_or("", |(key, _)| key.trim());
+                if !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                    listed.insert(if table.is_empty() {
+                        key.to_owned()
+                    } else {
+                        format!("{table}.{key}")
+                    });
+                    shown = rest;
+                }
+            }
+            uncommented.push_str(shown);
+            uncommented.push('\n');
+        }
+
+        assert_eq!(
+            listed, expected,
+            "packaging/plank.example.toml does not list exactly the keys of plank_toml.rs"
+        );
+        assert_eq!(load_text(&uncommented).unwrap(), PlankConfig::default());
+    }
+
     #[test]
     fn light_table_is_read_with_defaults() {
         let config = load_text("[light]\nchunks-per-tick = 8\nwrite-trusted = false\n").unwrap();
@@ -1060,5 +1281,79 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn message(text: &str) -> String {
+        load_text(text).unwrap_err().to_string()
+    }
+
+    /// The message names the line, the key and what the key may hold, and never a value.
+    #[test]
+    fn an_error_names_the_key_and_what_is_allowed() {
+        for (text, expected) in [
+            (
+                "world-copy-on-incompatible = \"always\"\n",
+                "line 1, column 30: invalid configuration value: `world-copy-on-incompatible`; \
+                 allowed is one of `ask`, `yes`, `no`",
+            ),
+            (
+                "[levels]\nallow-end = \"no\"\n",
+                "line 2, column 13: invalid configuration value: `levels.allow-end`; allowed is \
+                 true or false",
+            ),
+            (
+                "[levels]\nallow-nether = false\n",
+                "line 2, column 1: unknown configuration key: `levels.allow-nether`; the keys \
+                 there are `allow-end`",
+            ),
+            (
+                "[proxies.velocity]\nenabled = true\nsecret = 987654321\n",
+                "line 3, column 10: invalid configuration value: `proxies.velocity.secret`; \
+                 allowed is a quoted text",
+            ),
+            (
+                "[proxies]\nsecret = \"987654321\"\n",
+                "line 2, column 1: unknown configuration key: `proxies.secret`; the keys there \
+                 are one of `proxy-protocol`, `velocity`, `bungee-cord`",
+            ),
+            (
+                "[proxies]\nvelocity = \"987654321\"\n",
+                "line 2, column 12: invalid configuration value: `proxies.velocity`; allowed is \
+                 a table",
+            ),
+            (
+                "[portals]\nnether-ceiling-void-damage-height = true\n",
+                "line 2, column 37: invalid configuration value: \
+                 `portals.nether-ceiling-void-damage-height`; allowed is a height or \"disabled\"",
+            ),
+            (
+                "[levels]\nallow-end = true\nallow-end = true\n",
+                "line 3, column 1: duplicate configuration key: `allow-end`",
+            ),
+        ] {
+            let message = message(text);
+            assert!(message.ends_with(expected), "{text}: {message}");
+            assert!(!message.contains("987654321"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_game_version_says_which_are_supported() {
+        let message = message("[world]\ngame-version = \"26.2\\u001b\"\n");
+        assert!(
+            message.ends_with(
+                "line 2, column 16: invalid configuration value: `world.game-version` is \
+                 \"26.2 \", which is not a supported game version; supported: 26.3, 26.4, 26.4.1"
+            ),
+            "{message}"
+        );
+    }
+
+    /// A broken line may be part of a secret: nothing of it is shown.
+    #[test]
+    fn a_syntax_error_shows_no_key() {
+        let message = message("[proxies.velocity]\nsecret = 987654321abc\n");
+        assert!(message.ends_with("invalid TOML syntax"), "{message}");
+        assert!(!message.contains("987654321"), "{message}");
     }
 }

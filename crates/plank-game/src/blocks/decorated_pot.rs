@@ -459,6 +459,29 @@ mod tests {
         );
     }
 
+    /// The click that only unpacks calls no `setChanged`: the chunk stays saved, so a save
+    /// keeps the stored loot table, while the pot in memory holds the rolled item.
+    #[test]
+    fn a_click_that_only_unpacks_leaves_the_chunk_saved() {
+        let mut world = world_with_pot(None);
+        let entity = world.block_entity_mut(POS).unwrap();
+        entity.nbt.insert(
+            "LootTable",
+            Tag::String("minecraft:archaeology/desert_pyramid".to_owned()),
+        );
+        entity.nbt.insert("LootTableSeed", Tag::Long(42));
+        world.mark_saved(POS.chunk());
+        let mut held = stack("minecraft:stick", 1);
+        let _ = use_main(&mut world, &mut held);
+        assert_eq!(held.count(), 1, "nothing went in");
+        assert!(pot_item(&world).stack().is_some(), "the loot is there");
+        assert!(!world.chunk(POS.chunk()).unwrap().is_unsaved());
+        // An insert does mark it.
+        let mut same = pot_item(&world).stack().unwrap().copy_with_count(1);
+        let _ = use_main(&mut world, &mut same);
+        assert!(world.chunk(POS.chunk()).unwrap().is_unsaved());
+    }
+
     /// The refusals: another item, a full pot and an empty hand all take the
     /// empty-hand path — the fail sound, the negative wobble, nothing moves.
     #[test]

@@ -28,8 +28,8 @@ Goals:
 
 - Running Bukkit/Spigot/Paper plugins *today*. A plugin API (WASM first, then a JVM bridge for
   the public Paper API) is planned after v1.0. Data packs are planned for v1.1.
-- Fabric/Forge mods, several protocol versions at once in one running server (use a ViaVersion
-  proxy), Bedrock (use Geyser).
+- Fabric/Forge mods, several protocol versions at once in one running server (only 26.4 and
+  26.4.1 share one; otherwise use a ViaVersion proxy), Bedrock (use Geyser).
 
 ## Repository layout
 
@@ -48,8 +48,8 @@ Goals:
 Requirements:
 
 - Rust, the version pinned in `rust-toolchain.toml` (rustup installs it on first use).
-- A C toolchain for a few native dependencies: `gcc` (or `clang`) and `pkg-config` on Linux;
-  the MSVC toolchain and the Visual Studio Build Tools on Windows.
+- A C compiler (`gcc` or `clang`) on Linux; the MSVC toolchain and the Visual Studio Build
+  Tools on Windows.
 - Docker for the tooling that needs Java and for the differential tests: Docker Engine on Linux
   (add your user to the `docker` group), Docker Desktop with the WSL2 backend on Windows.
 - [`cargo-nextest`](https://nexte.st) 0.9.115 or newer to run the tests.
@@ -62,41 +62,89 @@ cargo run --release -p plank-server
 ```
 
 The first start writes `eula.txt` in the server directory (the folder with
-`server.properties`: `.` unless `--dir` says otherwise), logs that the EULA must be agreed to,
-and stops. Set `eula=true` in that file (this accepts the
-[Minecraft EULA](https://www.minecraft.net/eula)) and run the command again. Then add
+`server.properties`: `.` unless `--dir` says otherwise) and logs that the
+[Minecraft EULA](https://www.minecraft.net/eula) must be agreed to. At a console it then shows
+the link and asks `EULA=`: type `true` to accept, which writes `eula=true` to the file and
+starts the server; anything else stops it (a terminal nobody can type into waits at the
+question; `--eula` or `EULA` avoids it). On Windows a line typed before the question appears
+counts as the answer; elsewhere it is dropped. Without a console (a service, a container, a
+script) there is no question and the server stops: set `eula=true` in that file, pass
+`--eula true`, or set the environment variable `EULA=true` (each accepts the EULA). The
+option counts, without it the variable; `false` refuses the start. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
 (26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
 
+At a terminal the console has an input line (`> `) that stays below the log, with the usual
+editing keys and the commands typed earlier in this run on the up and down keys.
+
+Logging follows the `PLANK_LOG` environment variable, a tracing filter: a level (`error`, `warn`,
+`info`, `debug` or `trace`), or directives such as `plank_server=debug` (several may be separated by
+commas); unset or unreadable it falls back to `info`, so a debug log is `PLANK_LOG=debug ./plank`
+(in PowerShell, `$env:PLANK_LOG = "debug"` first).
+
+Start options (Paper's start-script spellings are accepted where they are named):
+
+| Option | What it does | Default |
+|---|---|---|
+| `--dir <DIR>` | Server directory (holds `server.properties`, `logs/` and worlds) | `.` |
+| `--world-dir <DIR>`, `--universe <DIR>`, `--world-container <DIR>`, `-W <DIR>` | World container: the folder `level-name` is relative to; a relative path is resolved against the server directory | the server directory |
+| `--world <NAME>`, `--level-name <NAME>`, `-w <NAME>` | World name, overriding `level-name` | `level-name` in `server.properties` |
+| `--port <port>`, `--server-port <port>`, `-p <port>` | Override `server-port` | `server-port` in `server.properties` |
+| `--game-version <26.3, 26.4 or 26.4.1>` | Override `[world] game-version` from `plank.toml` | `game-version` in `plank.toml` (26.3 when it is not set) |
+| `--world-copy <yes or no>` | What to do when the world needs a copy before it can run: `yes` copies it and starts on the copy, `no` stops | `world-copy-on-incompatible` in `plank.toml` (`ask` by default); a non-interactive start acts as `no` |
+| `--eula <true or false>` | Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is written to `eula.txt` | none (the `EULA` variable, then an agreed `eula.txt`; an interactive console is asked) |
+| `--nojline` | No input line at a terminal: the console reads plain lines, as it does without a terminal | off |
+| `--nogui`, `-nogui`, `nogui` | Accepted for compatibility with Paper start scripts; Plank never opens a GUI | off |
+| `-h`, `--help` | Print help and exit | — |
+| `-V`, `--version` | Print the Plank version and exit | — |
+
+Paper's single-dash long spellings (`-dir`, `-world-dir`, `-universe`, `-world-container`,
+`-world`, `-level-name`, `-port`, `-server-port`, `-game-version`, `-world-copy`, `-eula`,
+`-nojline`) are
+accepted too and read as the `--` forms above.
+
 ## First start
 
-Once `eula.txt` says `eula=true`, the first start downloads Minecraft's official server jar
-(about 60 MB) from Mojang into `cache/mojang_<version>.jar` next to the server, verifies its
-SHA-1 against the checksum pinned for the release, and reads the two things Plank may not
-redistribute from it: the English translations and the structure templates. The jar is
-Mojang's content and is not part of Plank; using it is subject to the
+Once the EULA is accepted, the first start downloads Minecraft's official server jar from
+Mojang into `cache/mojang_<version>.jar` next to the server and verifies its SHA-1 against
+the checksum pinned for the release. In 26.3 mode it downloads two, 26.3 and 26.4.1 (about
+60 MB each), because Plank's engine works with the 26.4.1 data; in 26.4 mode only 26.4.1.
+Plank reads from them what it may not redistribute: the English translations, structure
+templates, recipes, tags, loot tables, advancements, trades, registries and world generation
+data. The jars are Mojang's content and are not part of Plank; using them is subject to the
 [Minecraft EULA](https://www.minecraft.net/eula). A start whose EULA is not accepted stops
-before this download.
+before these downloads.
 
 The server reads the jar nested inside that download, extracted to
 `cache/mojang_<version>.server.jar`, and checks its SHA-1 at every start. When it is right, the
 downloaded jar is not needed any more; when it is missing or wrong, it is extracted again.
 
-To run offline (or air-gapped), copy a verified server jar to
-`cache/mojang_<version>.jar` before starting; Plank checks its SHA-1 and needs no network. If
-neither a right extracted jar nor a verified server jar is there and it cannot be downloaded,
-startup stops before the world opens with a message naming the expected checksums and the paths.
-`server.jar` downloads are logged once, with their URL.
+To run offline (or air-gapped), copy the verified server jars to `cache/` before starting:
+`mojang_26.3.jar` and `mojang_26.4.1.jar` for 26.3, only `mojang_26.4.1.jar` for 26.4; Plank
+checks their SHA-1 and needs no network. If neither a right extracted jar nor a verified
+server jar is there and it cannot be downloaded, startup stops before the world opens with
+a message naming the expected checksums and the paths. `server.jar` downloads are logged
+once, with their URL.
 
 ## Releasing
 
+`cargo xtask dist` builds `plank` for the system it runs on (Linux or Windows) and writes the
+release archive and `SHA256SUMS.txt` into `target/dist`. The archive holds the program, the
+licences and a first-start `README.txt` (from `packaging/`). The command fails when the program
+names a directory of the build machine or a linked crate has no licence text.
+`cargo xtask dist-check <archive>` unpacks the archive and starts the program in it (it accepts
+the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `Cargo.toml` makes
+`.github/workflows/release.yml` build both archives and a draft release.
+
 The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
 protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
-tap on and decode every frame with the real client codecs.
+tap on and decode every frame with the real client codecs, each version from its own folder,
+one after the other:
 
 ```sh
 cargo nextest run -p plank-testkit --features plank-testkit/packet-tap
-cargo xtask packet-oracle --reencode
+cargo xtask packet-oracle --reencode --version 26.3
+cargo xtask packet-oracle --reencode --version 26.4
 ```
 
 ## Online mode and proxies
@@ -107,7 +155,9 @@ signed chat with `enforce-secure-profile`). Proxy forwarding and the services ho
 no `plank.toml` for this: the proxy keys it leaves out are read from `config/paper-global.yml`,
 `spigot.yml` and `paper.yml`, and the start stops if one of them cannot be understood. See
 [moving a Paper server to Plank](docs/moving-from-paper.md), which also covers the settings of
-those files that are not applied.
+those files that are not applied. Every key of `plank.toml` stands commented out at its default in
+`plank.example.toml` (in `packaging/` in this repository, and in the release archive): copy it to
+`plank.toml` in the server folder and uncomment what you change.
 
 ```toml
 [proxies]
@@ -187,8 +237,8 @@ the world opens:
   final heightmaps are ignored and recomputed) and saving writes 5141. If anything is still
   stored by 26.3, Plank says how much and offers the same numbered copy and upgrade, or stops.
 * **26.4 or 26.4.1 world on a 26.3 server**: refused, with a message saying so; Plank never
-  downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a 26.4
-  server.
+  downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a
+  server of the original 26.4 release; vanilla and Paper 26.4.1 can open it.
 * **Any other version**: refused too (newer than 26.4.1 included). The upgrade is only for
   26.3 and 26.4; open a world from an older release once in vanilla or Paper of the target
   version first.
@@ -243,8 +293,8 @@ console and RCON. Operators, the whitelist and bans use vanilla's files next to
 which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rcon`, `rcon.port`
 and `rcon.password`, plus Paper's `rcon.ip` (the address RCON listens on; `server-ip` when the
 key is absent, all interfaces when it is empty). A new `server.properties` has
-`white-list=true`, as in vanilla; add
-yourself with `whitelist add <name>` from the console.
+`white-list=false` (the official server and Paper write `true`); to turn the whitelist on, add
+yourself with `whitelist add <name>` from the console, then run `whitelist on`.
 
 `/plank tps` (also `/plank:plank tps`; operators of level 2, the console and RCON) shows the TPS
 over the last 1, 5 and 15 minutes and the tick times (average, least and greatest, in
@@ -389,7 +439,7 @@ docker compose -f docker/paper/compose.yml up -d --wait
 cargo nextest run --workspace --features plank-testkit/docker --profile docker --run-ignored all
 ```
 
-Tooling that needs Java runs in Docker:
+Developer tooling (`extract-data` and `decompile` run Java in Docker):
 
 ```sh
 cargo xtask extract-data      # run the vanilla data generator and the data probe, refresh data/<version>/
@@ -412,5 +462,5 @@ own notices; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 PlankMC is not an official Minecraft product and is not approved by or associated with Mojang
 or Microsoft. It contains no Minecraft game code or assets. It does include a Rust port of
 Brigadier, Mojang's command library, which Mojang publishes under the MIT license. The official
-Minecraft server jar is downloaded from Mojang at first start (see "First start") and is not
-redistributed. You need your own copy of Minecraft to play.
+Minecraft server jars are downloaded from Mojang at first start (see "First start") and are
+not redistributed. You need your own copy of Minecraft to play.

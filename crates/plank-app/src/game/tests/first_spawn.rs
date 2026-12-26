@@ -653,7 +653,10 @@ fn column_tops_answer_like_the_blocks_or_not_at_all() {
         match (x, y) {
             (1, -64) | (2 | 3, -61) | (4, 10) if z == 0 => block("stone"),
             (2, -60) if z == 0 => block("water"),
-            (3, -60) if z == 0 => block("oak_leaves"),
+            // Persistent: decaying leaves would set the water beside them flowing.
+            (3, -60) if z == 0 => plank_data::blocks::block("minecraft:oak_leaves")
+                .and_then(|leaves| leaves.state_with(&[("persistent", "true")]))
+                .unwrap(),
             _ => 0,
         }
     }

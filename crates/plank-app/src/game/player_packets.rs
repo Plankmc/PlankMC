@@ -7,6 +7,7 @@ use plank_protocol::packets::play::{
     ChangeGameMode, LockDifficulty, PingRequest, PongResponse, ServerboundChangeDifficulty,
     TeleportToEntity,
 };
+use plank_types::log_text;
 use plank_types::{GameMode, TextComponent};
 use tracing::warn;
 
@@ -91,7 +92,8 @@ impl ServerState {
             .unwrap_or(GameMode::Survival);
         if self.op_level(uuid) < GAMEMASTER_LEVEL {
             warn!(
-                "Player {name} tried to change game mode to {} without required permissions",
+                "Player {} tried to change game mode to {} without required permissions",
+                log_text(&name),
                 mode.name()
             );
             return;
@@ -145,7 +147,7 @@ impl ServerState {
         };
         warn!(
             "Player {} tried to change difficulty to {difficulty} without required permissions",
-            player.name()
+            log_text(player.name())
         );
     }
 

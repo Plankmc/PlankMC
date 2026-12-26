@@ -2,7 +2,13 @@
 //!
 //! Enabled at compile time with the `packet-tap` feature: every packet is written,
 //! before framing/compression/encryption, into `$PLANK_PACKET_TAP` (default
-//! `target/packet-tap`) as `tap-<pid>.frames`, one file per process:
+//! `target/packet-tap`) under the version family of the session the packet was written
+//! for (`26.3` or `26.4`), as `<family>/tap-<pid>.frames`, one file per process and
+//! family, so one process can record several versions side by side:
+//!
+//! * The `26.4` family covers the 26.4 (protocol 778) and 26.4.1 (779) clients: Plank
+//!   writes both with the same clientbound bytes, because the one wire change between
+//!   the protocols is the serverbound `set_game_rule` form, which the tap never records.
 //!
 //! * 4 bytes `PKTF` (magic) and 1 byte version (`1`);
 //! * per record: 1 byte state (`0` login, `1` configuration, `2` play), 4 bytes
@@ -12,6 +18,7 @@
 //! vanilla client's own protocol codecs. Without the feature [`record`] is an
 //! empty function, so the tap costs nothing.
 
+use plank_data::GameVersion;
 use plank_protocol::State;
 
 /// File magic and format version of a `.frames` file.
@@ -94,53 +101,135 @@ impl FrameWriter {
 
 #[cfg(feature = "packet-tap")]
 mod enabled {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
 
+    use plank_data::GameVersion;
     use plank_protocol::State;
 
     use super::FrameWriter;
 
-    /// The output file, opened once per process (`None` when it could not be opened).
-    static SINK: OnceLock<Option<Mutex<FrameWriter>>> = OnceLock::new();
-
-    #[allow(
-        clippy::print_stderr,
-        reason = "the tap tells the operator where its frames go"
-    )]
-    fn sink() -> Option<&'static Mutex<FrameWriter>> {
-        SINK.get_or_init(|| {
-            let dir = super::directory();
-            let path = dir.join(format!("tap-{}.frames", std::process::id()));
-            match FrameWriter::create(&path) {
-                Ok(writer) => {
-                    eprintln!("packet tap: writing {}", path.display());
-                    Some(Mutex::new(writer))
-                }
-                Err(error) => {
-                    eprintln!("packet tap: cannot open {}: {error}", path.display());
-                    None
-                }
-            }
-        })
-        .as_ref()
+    /// The output files of one process, one per version family, opened on first use
+    /// (`None` for a family whose file could not be opened).
+    pub(super) struct Sinks {
+        dir: PathBuf,
+        writers: Mutex<HashMap<&'static str, Option<FrameWriter>>>,
     }
 
-    pub(super) fn write(state: State, packet: &[u8]) {
-        let Some(sink) = sink() else { return };
-        let mut writer = match sink.lock() {
-            Ok(writer) => writer,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let _ = writer.write(state, packet);
+    impl Sinks {
+        pub(super) fn new(dir: PathBuf) -> Self {
+            Self {
+                dir,
+                writers: Mutex::new(HashMap::new()),
+            }
+        }
+
+        #[allow(
+            clippy::print_stderr,
+            reason = "the tap tells the operator where its frames go"
+        )]
+        pub(super) fn write(&self, version: GameVersion, state: State, packet: &[u8]) {
+            let family = version.family();
+            let mut writers = match self.writers.lock() {
+                Ok(writers) => writers,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let writer = writers.entry(family).or_insert_with(|| {
+                let path = self
+                    .dir
+                    .join(family)
+                    .join(format!("tap-{}.frames", std::process::id()));
+                match FrameWriter::create(&path) {
+                    Ok(writer) => {
+                        eprintln!("packet tap: writing {}", path.display());
+                        Some(writer)
+                    }
+                    Err(error) => {
+                        eprintln!("packet tap: cannot open {}: {error}", path.display());
+                        None
+                    }
+                }
+            });
+            if let Some(writer) = writer {
+                let _ = writer.write(state, packet);
+            }
+        }
+    }
+
+    /// The process's sinks, over the configured tap directory.
+    static SINKS: OnceLock<Sinks> = OnceLock::new();
+
+    pub(super) fn write(version: GameVersion, state: State, packet: &[u8]) {
+        SINKS
+            .get_or_init(|| Sinks::new(super::directory()))
+            .write(version, state, packet);
     }
 }
 
-/// Records one clientbound packet (`VarInt` id + body) in `state`.
-pub fn record(state: State, packet: &[u8]) {
+/// Records one clientbound packet (`VarInt` id + body) in `state`, into the file of
+/// `version`'s family: the bytes are the session's, so they belong with that family's
+/// frames even in a process that serves several versions.
+pub fn record(version: GameVersion, state: State, packet: &[u8]) {
     #[cfg(feature = "packet-tap")]
-    enabled::write(state, packet);
+    enabled::write(version, state, packet);
     #[cfg(not(feature = "packet-tap"))]
     {
-        let _ = (state, packet);
+        let _ = (version, state, packet);
+    }
+}
+
+#[cfg(all(test, feature = "packet-tap"))]
+mod tests {
+    use super::enabled::Sinks;
+    use super::{MAGIC, VERSION};
+    use plank_data::GameVersion;
+    use plank_protocol::State;
+
+    /// A record holding one play packet of `packet` (state byte 2, big-endian length).
+    fn record(packet: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![2];
+        bytes.extend_from_slice(
+            &u32::try_from(packet.len())
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        );
+        bytes.extend_from_slice(packet);
+        bytes
+    }
+
+    #[test]
+    fn two_sessions_in_one_process_write_into_two_folders() {
+        let dir = std::env::temp_dir().join(format!(
+            "plank-packet-tap-test-{}-two-sessions",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sinks = Sinks::new(dir.clone());
+        // Two sessions of two versions in one process, and a second packet of the newer one.
+        sinks.write(GameVersion::V26_3, State::Play, &[1, 2]);
+        sinks.write(GameVersion::V26_4, State::Play, &[3, 4, 5]);
+        sinks.write(GameVersion::V26_4, State::Play, &[6]);
+        drop(sinks);
+
+        let file = |family: &str| {
+            dir.join(family)
+                .join(format!("tap-{}.frames", std::process::id()))
+        };
+        let mut header = MAGIC.to_vec();
+        header.push(VERSION);
+        let mut expected_26_3 = header.clone();
+        expected_26_3.extend_from_slice(&record(&[1, 2]));
+        assert_eq!(std::fs::read(file("26.3")).unwrap(), expected_26_3);
+        let mut expected_26_4 = header;
+        expected_26_4.extend_from_slice(&record(&[3, 4, 5]));
+        expected_26_4.extend_from_slice(&record(&[6]));
+        assert_eq!(std::fs::read(file("26.4")).unwrap(), expected_26_4);
+        // Nothing is written beside the family folders.
+        assert!(
+            !dir.join(format!("tap-{}.frames", std::process::id()))
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

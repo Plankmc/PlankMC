@@ -319,6 +319,14 @@ pub enum Act {
     Wait(Duration),
     /// Reads every client until the server's game time advanced by this many ticks.
     WaitTicks(u32),
+    /// Reads every client until the players' tick counter has moved past what the action's
+    /// last [`Act::NextTick`] saw (the first one: past what it reads itself): a server tick has
+    /// just ended, so what is sent next reaches the server before the next one. A tick that
+    /// ran since the last one counts, so a step between two is sent once a tick.
+    NextTick,
+    /// Runs `tick rate` with this many ticks a second. Unlike [`Act::Command`], the answer is
+    /// no row of the record.
+    TickRate(u32),
     /// Reads every client until `data get entity` gives the player's position as `pos`: the
     /// server has handled the moves sent so far, however late they reach it. A wait for ticks
     /// after it counts from there.
@@ -364,6 +372,15 @@ pub enum Act {
         limit: Duration,
     },
 }
+
+/// How long [`Act::NextTick`] waits for the tick counter to move.
+const NEXT_TICK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long every client is read between two looks of [`Act::NextTick`] at the counter.
+const NEXT_TICK_POLL: Duration = Duration::from_millis(2);
+
+/// How long every client is read before an action begins (see [`CombatScript::act`]).
+const LEAD_IN: Duration = Duration::from_millis(15);
 
 /// How long [`Act::UntilLowered`] waits.
 const LOWERED_TIMEOUT: Duration = Duration::from_secs(10);
@@ -614,6 +631,8 @@ impl Act {
             Self::Command(command) => format!("rcon {command}"),
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
             Self::WaitTicks(ticks) => format!("wait {ticks} ticks"),
+            Self::NextTick => "wait for the next tick".to_owned(),
+            Self::TickRate(rate) => format!("tick rate {rate}"),
             Self::UntilAt { who, pos } => {
                 format!(
                     "wait until {who} is at ({}, {}, {})",
@@ -834,6 +853,8 @@ pub struct CombatScript<'a> {
     endless: bool,
     queries: i32,
     extra: Vec<i32>,
+    /// The tick count the last [`Act::NextTick`] of the running action returned at.
+    pacer: Option<TickClock>,
     records: Vec<CombatRecord>,
 }
 
@@ -856,6 +877,7 @@ impl<'a> CombatScript<'a> {
             quiet: COMBAT_QUIET_TICKS,
             endless: false,
             queries: 0,
+            pacer: None,
             extra: Vec::new(),
             records: Vec::new(),
         };
@@ -956,10 +978,18 @@ impl<'a> CombatScript<'a> {
     /// Runs `steps` in order, then reads every client until the server has handled what they
     /// sent and no combat packet arrived for the quiet ticks, and records it all as `label`.
     /// An `attack` and a `punch` of one player that follow each other leave in one write. That
-    /// makes a server tick between them rare, but does not exclude it: the official server's
-    /// network thread queues each packet on its own for the server thread, which takes what is
-    /// queued at the start of a tick.
+    /// makes a server tick between them rare, but does not exclude it: the server's network
+    /// thread queues each packet on its own for the server thread, which handles what is queued
+    /// at the start of a tick and, on Paper, also one by one while it waits for the next tick
+    /// (an arrival wakes it). A tick falls between the two when the queue runs empty at a
+    /// tick's start between their arrivals.
+    ///
+    /// Before anything is sent every client is read for 15 ms. The action before ended on
+    /// an answer that a server with long ticks gives as it empties its queue at a tick's start;
+    /// this moves the first packets away from that moment.
     pub async fn act(&mut self, label: &str, steps: &[Act]) -> Result<CombatRecord> {
+        // A player whose connection ends here is read as ended below.
+        let mut kicks = self.read_all(LEAD_IN).await;
         let marks: Vec<Option<usize>> = self
             .fighters
             .iter()
@@ -967,7 +997,7 @@ impl<'a> CombatScript<'a> {
             .collect();
         let start = Instant::now();
         let mut texts = Vec::new();
-        let mut kicks: BTreeMap<String, String> = BTreeMap::new();
+        self.pacer = None;
         let mut sent_with_the_last = false;
         for (index, step) in steps.iter().enumerate() {
             let at = millis(start, Instant::now());
@@ -980,6 +1010,19 @@ impl<'a> CombatScript<'a> {
                 }
                 Act::WaitTicks(ticks) => {
                     kicks.extend(self.wait_server_ticks(*ticks).await?);
+                }
+                Act::NextTick => {
+                    let waited = self.wait_next_tick().await;
+                    let (ticks, ended) =
+                        waited.with_context(|| format!("in the action {label:?}"))?;
+                    let _ = write!(text, " -> {ticks}");
+                    kicks.extend(ended);
+                }
+                Act::TickRate(rate) => {
+                    let answer = self.rcon.command(&format!("tick rate {rate}"))?;
+                    if !answer.contains("tick rate") {
+                        bail!("in the action {label:?}: `tick rate {rate}` answered {answer:?}");
+                    }
                 }
                 Act::UntilAt { who, pos } => {
                     kicks.extend(self.wait_position(who, *pos).await?);
@@ -1024,7 +1067,10 @@ impl<'a> CombatScript<'a> {
             texts.push((at, text));
         }
         self.quiet_end(label, &mut kicks).await?;
-        let record = self.collect(label, start, &marks, texts, &kicks);
+        let mut record = self.collect(label, start, &marks, texts, &kicks);
+        if steps.iter().any(|step| matches!(step, Act::TickRate(_))) {
+            without_rate_notice(&mut record);
+        }
         for name in kicks.keys() {
             if let Ok(fighter) = self.fighter_mut(name) {
                 fighter.session = None;
@@ -1166,6 +1212,37 @@ impl<'a> CombatScript<'a> {
         }
     }
 
+    /// [`Act::NextTick`]: returns the ticks passed since the action's first one.
+    async fn wait_next_tick(&mut self) -> Result<(i64, BTreeMap<String, String>)> {
+        let deadline = Instant::now() + NEXT_TICK_TIMEOUT;
+        let mut clock = if let Some(mut clock) = self.pacer.take() {
+            clock.moved = Instant::now();
+            clock
+        } else {
+            let mut clock = TickClock {
+                first: BTreeMap::new(),
+                game_time: self.game_time()?,
+                ticks: 0,
+                moved: Instant::now(),
+            };
+            self.server_ticks(&mut clock)?;
+            clock
+        };
+        let from = clock.ticks;
+        while self.server_ticks(&mut clock)? <= from {
+            let kicks = self.read_all(NEXT_TICK_POLL).await;
+            if !kicks.is_empty() {
+                return Ok((clock.ticks, kicks));
+            }
+            if Instant::now() >= deadline {
+                bail!("no server tick ended within {NEXT_TICK_TIMEOUT:?}");
+            }
+        }
+        let ticks = clock.ticks;
+        self.pacer = Some(clock);
+        Ok((ticks, BTreeMap::new()))
+    }
+
     /// [`Act::UntilAt`].
     async fn wait_position(
         &mut self,
@@ -1218,7 +1295,7 @@ impl<'a> CombatScript<'a> {
             if Instant::now() >= deadline {
                 bail!("{who} saw {seen} of {count} lines {prefix:?} within {SEEN_TIMEOUT:?}");
             }
-            let kicks = self.read_all(Duration::from_millis(50)).await;
+            let kicks = self.read_all(END_POLL).await;
             if !kicks.is_empty() {
                 return Ok(kicks);
             }
@@ -1386,6 +1463,8 @@ impl<'a> CombatScript<'a> {
             Act::Command(_)
             | Act::Wait(_)
             | Act::WaitTicks(_)
+            | Act::NextTick
+            | Act::TickRate(_)
             | Act::StepTicks(_)
             | Act::UntilSeen { .. }
             | Act::UntilAt { .. }
@@ -1622,6 +1701,14 @@ impl<'a> CombatScript<'a> {
             steps,
             players,
         }
+    }
+}
+
+/// Drops the notice the operators get of each `tick rate` an action runs to pace itself.
+fn without_rate_notice(record: &mut CombatRecord) {
+    for log in &mut record.players {
+        log.lines
+            .retain(|(_, line)| !line.contains("commands.tick.rate.success"));
     }
 }
 

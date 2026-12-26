@@ -1012,7 +1012,7 @@ pub fn tick(
     if distance > elastic - f64::from(view.width) - f64::from(width)
         && check_elastic(world, id, &view, &mut data)
     {
-        check_fall_distance_accumulation(world, id);
+        on_elastic_pull(world, players, id, ai.as_deref_mut());
     } else {
         close_range(world, players, id, &view, ai);
     }
@@ -1057,13 +1057,27 @@ fn leashee_alive(world: &dyn BlockWorld, id: i32) -> bool {
     }
 }
 
-/// `whenLeashedTo` (PathfinderMob): the home becomes the holder's block with radius 5.
+/// Whether the species is a `PathfinderMob`: only those set a home and walk after the
+/// holder of their lead.
+fn is_pathfinder_mob(species: &entity::mob::species::Species) -> bool {
+    use entity::mob::species::Species;
+    !matches!(
+        species,
+        Species::Ghast(_) | Species::Phantom(_) | Species::Bat(_) | Species::EnderDragon(_)
+    )
+}
+
+/// `whenLeashedTo` (PathfinderMob): the home becomes the holder's block, its radius one
+/// less than the whole blocks of the elastic distance (5, and 9 for a happy ghast).
 fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
     let block = holder.block;
     if let Some(entity) = world.context().entities.get_mut(id)
         && let EntityKind::Mob(mob) = &mut entity.kind
+        && is_pathfinder_mob(&mob.species)
     {
-        mob.mob.home = Some((block, 5));
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's int cast")]
+        let radius = elastic_distance(mob) as i32 - 1;
+        mob.mob.home = Some((block, radius));
     }
     // M11d HG: `notifyLeashHolder` of the happy ghast, which asks the leashed entity: one with
     // four attachment points sets its leash-holder flag for five ticks.
@@ -1078,7 +1092,7 @@ fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
 }
 
 /// `closeRangeLeashBehaviour` of a `PathfinderMob`: MOVE enabled, navigation to within 2
-/// blocks of the holder at speed 1.
+/// blocks of the holder at speed 1 (llamas at 2). Allays and happy ghasts do not follow.
 fn close_range(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -1093,15 +1107,19 @@ fn close_range(
     if crate::entity::ai::goal::animal::is_panicking(ai) {
         return;
     }
-    // M11d HG: a happy ghast does not navigate to its leash holder.
-    if entity_mob(world.as_dyn(), id).is_some_and(|mob| {
-        matches!(
-            mob.species,
-            crate::entity::mob::species::Species::HappyGhast(_)
-        )
-    }) {
+    if entity_mob(world.as_dyn(), id).is_some_and(|mob| !is_pathfinder_mob(&mob.species)) {
         return;
     }
+    // `shouldStayCloseToLeashHolder` and `followLeashSpeed` of the species.
+    let speed = match entity_mob(world.as_dyn(), id).map(|mob| &mob.species) {
+        Some(
+            entity::mob::species::Species::Allay(_) | entity::mob::species::Species::HappyGhast(_),
+        ) => return,
+        Some(
+            entity::mob::species::Species::Llama(_) | entity::mob::species::Species::TraderLlama(_),
+        ) => 2.0,
+        _ => 1.0,
+    };
     ai.goals.enable_flag(MOVE);
     let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
         return;
@@ -1114,7 +1132,7 @@ fn close_range(
     let destination = add(pos, delta);
     let mut cx = crate::entity::mob::MobCtx { world, players, id };
     ai.navigation
-        .move_to_pos(&mut cx, destination.x, destination.y, destination.z, 1.0);
+        .move_to_pos(&mut cx, destination.x, destination.y, destination.z, speed);
 }
 
 /// `checkElasticInteractions`: the spring's force and torque applied to the mob. Returns
@@ -1228,7 +1246,40 @@ fn dampened_spring(
     }
 }
 
-/// `onElasticLeashPull`: `checkFallDistanceAccumulation`.
+/// `isLeashed`: the lead has a holder that was found at least once. A saved holder still to
+/// be restored does not count.
+pub fn is_leashed(mob: &entity::mob::Mob) -> bool {
+    mob.mob
+        .leash
+        .as_ref()
+        .is_some_and(|data| data.is_resolved() && data.holder().is_some())
+}
+
+/// `onElasticLeashPull`: the fall distance is limited for every leashed entity, then the
+/// species react: the horse family (camels and llamas with it) stops eating, a sitting
+/// camel stands up when it is not between poses and has room, and a happy ghast gives up
+/// its flight target.
+fn on_elastic_pull(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    ai: Option<&mut MobAi>,
+) {
+    check_fall_distance_accumulation(world, id);
+    let Some(mob) = entity_mob(world.as_dyn(), id) else {
+        return;
+    };
+    if matches!(mob.species, entity::mob::species::Species::HappyGhast(_))
+        && let Some(ai) = ai
+    {
+        ai.moves.set_wait();
+    }
+    let mut cx = crate::entity::mob::MobCtx { world, players, id };
+    entity::mob::kinds::abstract_horse::stop_eating(&mut cx);
+    entity::mob::kinds::camel::on_elastic_pull(&mut cx);
+}
+
+/// `checkFallDistanceAccumulation`.
 fn check_fall_distance_accumulation(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
@@ -1273,7 +1324,7 @@ fn angular_friction(world: &dyn BlockWorld, id: i32) -> f64 {
 }
 
 /// Whether the mob stands in lava.
-fn in_lava(world: &dyn BlockWorld, id: i32) -> bool {
+pub(crate) fn in_lava(world: &dyn BlockWorld, id: i32) -> bool {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return false;
     };
@@ -1868,6 +1919,114 @@ mod tests {
                 _ => false,
             })
             .count()
+    }
+
+    /// A still mob of type `name` on a lead held by a still chicken `distance` blocks away.
+    fn still_on_a_lead(name: &str, distance: f64) -> (MemoryWorld, i32) {
+        let mut world = flat();
+        let mob = holder_at(&mut world, name, Vec3::new(0.5, 64.0, 0.5));
+        world
+            .context()
+            .entities
+            .get_mut(mob)
+            .unwrap()
+            .base
+            .on_ground = true;
+        let holder = holder_at(
+            &mut world,
+            "minecraft:chicken",
+            Vec3::new(0.5 + distance, 64.0, 0.5),
+        );
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+        (world, mob)
+    }
+
+    #[test]
+    fn the_elastic_pull_stops_the_horse_family_eating() {
+        use entity::mob::kinds::abstract_horse::{HorseData, with_horse, with_horse_mut};
+        for name in [
+            "minecraft:horse",
+            "minecraft:donkey",
+            "minecraft:mule",
+            "minecraft:skeleton_horse",
+            "minecraft:zombie_horse",
+            "minecraft:llama",
+            "minecraft:trader_llama",
+        ] {
+            let (mut world, id) = still_on_a_lead(name, 9.0);
+            with_mob(&mut world, id, |mob| {
+                with_horse_mut(mob, |horse| horse.set_eating(true));
+            });
+            world.step(1);
+            let eating = with_horse(entity_mob(&world, id).unwrap(), HorseData::is_eating);
+            assert_eq!(eating, Some(false), "{name}");
+        }
+        for name in ["minecraft:camel", "minecraft:camel_husk"] {
+            let (mut world, id) = still_on_a_lead(name, 9.0);
+            with_mob(&mut world, id, |mob| {
+                if let entity::mob::species::Species::Camel(data) = &mut mob.species {
+                    data.camel.eating = true;
+                }
+                if let entity::mob::species::Species::CamelHusk(data) = &mut mob.species {
+                    data.camel.eating = true;
+                }
+            });
+            world.step(1);
+            let mob = entity_mob(&world, id).unwrap();
+            let state = entity::mob::kinds::camel::state(mob).unwrap();
+            assert!(!state.eating, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_elastic_pull_drops_a_happy_ghasts_flight_target() {
+        let (mut world, id) = still_on_a_lead("minecraft:happy_ghast", 12.0);
+        with_mob(&mut world, id, |mob| {
+            let ai = mob.ai.as_mut().unwrap();
+            ai.moves.set_wanted_position(-20.0, 70.0, 0.5, 1.0);
+        });
+        world.step(1);
+        let ai = entity_mob(&world, id).unwrap().ai.as_ref().unwrap();
+        assert!(!ai.moves.has_wanted());
+    }
+
+    #[test]
+    fn the_home_radius_follows_the_elastic_distance() {
+        for (name, radius) in [("minecraft:cow", 5), ("minecraft:happy_ghast", 9)] {
+            let (mut world, id) = still_on_a_lead(name, 3.0);
+            world.step(1);
+            let home = entity_mob(&world, id).unwrap().mob.home.unwrap();
+            assert_eq!(home.1, radius, "{name}");
+        }
+    }
+
+    #[test]
+    fn following_the_holder_depends_on_the_species() {
+        use crate::entity::ai::Navigator;
+        for (name, speed) in [
+            ("minecraft:cow", Some(1.0)),
+            ("minecraft:llama", Some(2.0)),
+            ("minecraft:trader_llama", Some(2.0)),
+            ("minecraft:allay", None),
+        ] {
+            let (mut world, id) = still_on_a_lead(name, 4.0);
+            world.step(1);
+            let ai = entity_mob(&world, id).unwrap().ai.as_ref().unwrap();
+            let moving = (!ai.navigation.is_done()).then(|| ai.navigation.speed_modifier());
+            assert_eq!(moving, speed, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_pathfinder_mobs_set_a_home_and_follow() {
+        use crate::entity::ai::Navigator;
+        for name in ["minecraft:ghast", "minecraft:phantom", "minecraft:bat"] {
+            let (mut world, id) = still_on_a_lead(name, 4.0);
+            world.step(1);
+            let mob = entity_mob(&world, id).unwrap();
+            assert!(mob.mob.home.is_none(), "{name}");
+            assert!(mob.ai.as_ref().unwrap().navigation.is_done(), "{name}");
+        }
     }
 
     /// A leash holder on a vehicle it does not steer moves as the vehicle does.

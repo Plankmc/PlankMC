@@ -6,9 +6,9 @@
 //! `set_block` creates every new block entity with them ([`new_with_defaults`], from
 //! `world::ensure_block_entity`), whatever placed the block (an item, `/setblock`, `/fill`).
 //! [`default_fields`] lists them for the types a builder places; types not listed save no
-//! custom field when fresh (beds, bells, banners and skulls without data, ...) or are
-//! game-master/ticking blocks whose fields are not modelled yet (spawners, vaults, sculk
-//! sensors). A crafter also takes the block's `triggered`, and a command block its `auto`
+//! custom field when fresh (beds, bells, banners and skulls without data, ...), and
+//! spawners and vaults likewise until their ticker first runs, when their fields are
+//! written. A crafter also takes the block's `triggered`, and a command block its `auto`
 //! ([`new_for_block`]).
 //! Furnaces, smokers, blast furnaces, brewing stands, campfires and hoppers save what Paper
 //! saves (M9b design D23, spikes S1–S4): Int timers and counts, Float speed multipliers and

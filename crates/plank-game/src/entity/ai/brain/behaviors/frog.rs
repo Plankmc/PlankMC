@@ -439,8 +439,9 @@ impl LongJumpMidJump {
         true
     }
 
-    /// `start`: the long jumping pose (discard friction is not modelled).
+    /// `start`: no air drag and the long jumping pose.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {
+        cx.mob.mob_mut().living.discard_friction = true;
         set_pose(cx, POSE_LONG_JUMPING);
     }
 
@@ -453,7 +454,7 @@ impl LongJumpMidJump {
     pub fn tick(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
 
     /// `stop`: on the ground, the landing sound and a tenth of the horizontal motion; pose
-    /// standing; the mid jump erased and the cooldown drawn from `L`.
+    /// standing and the air drag back; the mid jump erased and the cooldown drawn from `L`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
         if cx.mob.base().on_ground {
             let motion = cx.mob.base().motion;
@@ -462,6 +463,7 @@ impl LongJumpMidJump {
                 cx.mob.sound(sound, 2.0, 1.0);
             }
         }
+        cx.mob.mob_mut().living.discard_friction = false;
         set_pose(cx, POSE_STANDING);
         memories.erase(MemoryId::LongJumpMidJump);
         let (min, max) = self.time_between_long_jumps;
@@ -661,6 +663,8 @@ impl LongJumpToPreferredBlock {
     fn launch_chosen(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, chosen: Vec3) {
         let heading = cx.mob.mob().mob.body.body_yaw;
         cx.mob.base_mut().yaw = heading;
+        // The vector was solved for a flight without air drag.
+        cx.mob.mob_mut().living.discard_friction = true;
         let shot_length = length(chosen);
         let boosted_length = shot_length + f64::from(jump_boost_power(cx));
         cx.mob.base_mut().motion = scale(chosen, boosted_length / shot_length);
@@ -1495,6 +1499,76 @@ mod tests {
         jumper.chosen_jump = None;
         h.run(|cx| jumper.tick(cx, &mut memories, 1041));
         assert_eq!(jumper.find_jump_tries, 4, "one try spent looking");
+    }
+
+    /// The launched jump flies without air drag, so it lands on the target it was computed
+    /// for; the drag is back once the jump ends.
+    #[test]
+    fn a_long_jump_reaches_the_target_it_was_computed_for() {
+        use crate::entity::physics::fluid::FluidHeights;
+        use crate::living::travel::{Drive, TravelInput, travel_stored};
+        use crate::world::BlockWorld;
+
+        let mut h = Harness::new("minecraft:frog", AT);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in 0..=20 {
+            for z in 4..=12 {
+                h.world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        let target = Vec3::new(AT.x + 4.0, AT.y, AT.z);
+        let chosen = h
+            .run(|cx| calculate_optimal_jump_vector(cx, target))
+            .expect("a jump to four blocks away");
+        let mut memories = Memories::default();
+        for memory in [
+            MemoryId::LongJumpMidJump,
+            MemoryId::LongJumpCooldownTicks,
+            MemoryId::LookTarget,
+        ] {
+            memories.register(memory);
+        }
+        let BehaviorNode::Leaf(leaf) = LongJumpToPreferredBlock::frog_node() else {
+            panic!("a timed leaf");
+        };
+        let BehaviorKind::LongJumpToPreferredBlock(mut jumper) = leaf.behavior else {
+            panic!("a long jump");
+        };
+        jumper.chosen_jump = Some(chosen);
+        jumper.prepare_jump_start = 0;
+        h.mob(|cx| cx.base_mut().on_ground = true);
+        h.run(|cx| jumper.tick(cx, &mut memories, PREPARE_JUMP_DURATION));
+        assert!(
+            h.mob(|cx| cx.mob().living.discard_friction),
+            "set by the launch"
+        );
+        let mut mid_jump = LongJumpMidJump::default();
+        h.mob(|cx| cx.mob_mut().living.discard_friction = false);
+        h.run(|cx| mid_jump.start(cx, &mut memories, 0));
+        assert!(
+            h.mob(|cx| cx.mob().living.discard_friction),
+            "set by the mid jump's start"
+        );
+        let id = h.id;
+        for tick in 0..100 {
+            let entity = h.world.context_ref().entities.get(id).unwrap();
+            let input = TravelInput::for_mob(entity, FluidHeights::default(), Drive::default());
+            travel_stored(&mut h.world, id, &input).unwrap();
+            if tick > 0 && h.mob(|cx| cx.base().on_ground) {
+                break;
+            }
+        }
+        let landed = h.mob(|cx| cx.base().pos);
+        assert!(
+            h.mob(|cx| cx.base().on_ground),
+            "still in the air: {landed:?}"
+        );
+        assert!(
+            (landed.x - target.x).abs() < 0.75,
+            "landed at {landed:?}, aimed at {target:?}"
+        );
+        h.run(|cx| mid_jump.stop(cx, &mut memories, 0));
+        assert!(!h.mob(|cx| cx.mob().living.discard_friction));
     }
 
     /// The tongue tick away from eating range: the path counter runs down, then a

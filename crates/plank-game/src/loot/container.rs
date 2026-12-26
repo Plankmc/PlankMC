@@ -260,9 +260,10 @@ pub fn unpack_nbt(
 }
 
 /// Unpacks the table of the block entity at `pos`, if it has one (see the module
-/// documentation). The block entity's NBT changes through the mutator that drops its live
-/// entry, so the next [`crate::block_entity::ensure`] decodes the filled contents. Returns
-/// whether a table was unpacked.
+/// documentation). A container's NBT changes through the mutator that drops its live
+/// entry, so the next [`crate::block_entity::ensure`] decodes the filled contents; a
+/// decorated pot, which has no live entry, changes without its chunk becoming unsaved.
+/// Returns whether a table was unpacked.
 pub fn unpack_block_entity(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -283,7 +284,15 @@ pub fn unpack_block_entity(
     if !unpack_nbt(world, pos, name, &mut nbt, looter) {
         return false;
     }
-    if let Some(entity) = world.block_entity_mut(pos) {
+    // A decorated pot's unpack calls no `setChanged` (`ContainerSingleItem.setItem` only sets
+    // the item, where a chest's `setItem` marks it): the chunk stays as saved until something
+    // else changes it.
+    let entity = if name == "minecraft:decorated_pot" {
+        world.block_entity_quiet_mut(pos)
+    } else {
+        world.block_entity_mut(pos)
+    };
+    if let Some(entity) = entity {
         entity.nbt = nbt;
     }
     true

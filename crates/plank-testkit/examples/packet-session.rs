@@ -2,8 +2,9 @@
 //!
 //! The server is the real binary in a process of its own, so it has only what the product sets
 //! up: the test kit installs hooks of its own in this process. Built with the packet tap it writes
-//! `tap-<pid>.frames` with the bytes of each connection. Three clients join it: an operator who
-//! echoes the known packs and runs a command for most packets a server sends, a visitor without
+//! `<version family>/tap-<pid>.frames` (in `$PLANK_PACKET_TAP`) with each connection's bytes.
+//! Three clients join it: an operator who echoes the known packs and runs a command for most
+//! packets a server sends, a visitor without
 //! the known pack (so every registry entry travels with its data), and a status ping.
 //!
 //! ```text

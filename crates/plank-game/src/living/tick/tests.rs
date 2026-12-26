@@ -1366,3 +1366,55 @@ fn landing_dust_moves_to_the_border_of_a_neighbour_block() {
     assert_eq!(dust(Vec3::new(0.5, 64.0, 0.5), 100.0).unwrap().count, 375);
     assert_eq!(dust(Vec3::new(0.5, 64.0, 0.5), 3.5), None);
 }
+
+/// The combat tracker counts the player's own ticks: under `/tick freeze` (the game time
+/// stands still, players still tick) a fight ends more than 300 player ticks after the
+/// last hit, with the length counted in those ticks.
+#[test]
+fn a_fight_ends_after_300_player_ticks_in_a_frozen_game() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.world.set_game_time(1000);
+    rig.tick();
+    rig.state.combat.record(
+        crate::living::combat_tracker::CombatEntry::new(
+            DamageSource::of("minecraft:player_attack"),
+            1.0,
+            0.0,
+        ),
+        1000,
+    );
+    assert!(rig.state.combat.enter_combat(true, true, 1000));
+    let mut ends = Vec::new();
+    for tick in 1..=330 {
+        let (_, events) = rig.tick();
+        for event in events {
+            if let LivingEvent::CombatEnd { duration } = event {
+                ends.push((tick, duration));
+            }
+        }
+    }
+    let &[(tick, duration)] = ends.as_slice() else {
+        panic!("one end of combat, got {ends:?}");
+    };
+    assert!((301..=320).contains(&tick), "ended after {tick} ticks");
+    assert_eq!(duration, tick);
+}
+
+/// While the game runs, the tracker's stamps stay the game time's.
+#[test]
+fn a_running_game_leaves_the_fight_stamps_alone() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.state.combat.record(
+        crate::living::combat_tracker::CombatEntry::new(
+            DamageSource::of("minecraft:generic"),
+            1.0,
+            0.0,
+        ),
+        0,
+    );
+    for game_time in 1..=50 {
+        rig.world.set_game_time(game_time);
+        rig.tick();
+    }
+    assert_eq!(rig.state.combat.last_damage_time, 0);
+}

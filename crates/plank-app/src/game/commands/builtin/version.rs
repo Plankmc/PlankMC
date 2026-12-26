@@ -1,7 +1,8 @@
 //! `/version` (level 2 on a dedicated server; vanilla `VersionCommand`, not Bukkit's
 //! `version`, M6 D4).
 //!
-//! Sends `commands.version.header` and then one line per version fact as system messages to
+//! Sends a line that names Plank ([`crate::start_lines::product`], Plank's own; the official
+//! server has none), then `commands.version.header` and then one line per version fact as system messages to
 //! the source (`sendSystemMessage`: they ignore `send_command_feedback`): id, name, data
 //! version, series, protocol (decimal and `0x` hex), build time (Java's `Date.toString` in the
 //! server's zone), resource and data pack formats (`major.minor`), and whether the version is
@@ -23,6 +24,12 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .requires(Requirement::Level(LEVEL))
         .runs(registry, |_, exec| {
             let zone = exec.state().admin.snapshot().zone().clone();
+            let release = plank_data::game_data::current().facts().name;
+            let product = format!(
+                "This server is running {}",
+                crate::start_lines::product(release)
+            );
+            send_system(exec, TextComponent::text(product));
             send_system(
                 exec,
                 TextComponent::translatable("commands.version.header", vec![]),

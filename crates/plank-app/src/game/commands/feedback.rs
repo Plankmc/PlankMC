@@ -22,8 +22,10 @@ use bytes::Bytes;
 use plank_ports::ConnectionId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::SystemChat;
-use plank_types::TextComponent;
-use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
+use plank_types::text::{
+    Content, NamedColor, ObjectContent, ObjectInfo, TextColor, TranslationArg,
+};
+use plank_types::{Identifier, ProfileBody, TextComponent, log_line};
 use tracing::{info, warn};
 
 use super::{CommandBlockTarget, CommandSource, Feedback, Sender};
@@ -195,32 +197,18 @@ pub fn plan_raw_failure(source: &CommandSource, message: TextComponent) -> Optio
 /// Renders a component as plain English text, like vanilla's `Component.getString()` with the
 /// server's `en_us` table: literal text as is, translatable text from [`plank_data::lang`]
 /// (the fallback, then the key itself when unknown) with its arguments rendered recursively,
-/// then the children. Styles are dropped.
+/// then the children. Styles are dropped. Paper's bound on what each translated component
+/// adds applies ([`TRANSLATION_PIECES`]), and the work spent inside translations is bounded
+/// too ([`TRANSLATION_WORK`]).
 pub fn render_english(component: &TextComponent) -> String {
-    let mut out = String::new();
-    write_english(component, &mut out);
-    out
-}
-
-fn write_english(component: &TextComponent, out: &mut String) {
-    match &component.content {
-        Content::Text(text) => out.push_str(text),
-        Content::Translatable {
-            key,
-            args,
-            fallback,
-        } => {
-            let template = plank_data::lang::get(key)
-                .or(fallback.as_deref())
-                .unwrap_or(key);
-            let args: Vec<String> = args.iter().map(render_arg).collect();
-            out.push_str(&plank_data::lang::format(template, &args));
-        }
-        other => other.write_plain(out),
-    }
-    for child in &component.extra {
-        write_english(child, out);
-    }
+    let mut plain = Bounded {
+        out: String::new(),
+        pieces: Vec::new(),
+        work: TRANSLATION_WORK,
+    };
+    // Only a translation bounds the text, and it takes its own overflow.
+    let _ = plain.component(component);
+    plain.out
 }
 
 /// Renders a translation argument as plain English text: a component like
@@ -241,25 +229,29 @@ pub fn render_arg(arg: &TranslationArg) -> String {
 /// rest of it reads `...` (`TranslatableContents.visit`, the same in both versions).
 const TRANSLATION_PIECES: u32 = 33;
 
-/// The plain text of an RCON answer: [`render_english`] with Paper's bound on what each
-/// translated component adds.
-fn render_rcon(component: &TextComponent) -> String {
-    let mut plain = Bounded {
-        out: String::new(),
-        pieces: Vec::new(),
-    };
-    // Only a translation bounds the text, and it takes its own overflow.
-    let _ = plain.component(component);
-    plain.out
+/// The work one rendering spends inside translations, in components visited and template
+/// bytes taken apart, before what is left of them reads `...`. Arguments without text add no
+/// piece, so the pieces alone do not bound it.
+const TRANSLATION_WORK: usize = 1 << 22;
+
+/// An identifier as a sprite's text names it (`AtlasSprite.toShortName`).
+fn short_name(id: &Identifier) -> String {
+    if id.namespace() == "minecraft" {
+        id.path().to_owned()
+    } else {
+        id.to_string()
+    }
 }
 
-/// A translation has passed on as many pieces as it may.
+/// A translation has passed on as many pieces, or cost as much work, as it may.
 struct Full;
 
 /// Plain text in the making, with the pieces counted by each translation being written.
 struct Bounded {
     out: String,
     pieces: Vec<u32>,
+    /// What is left of [`TRANSLATION_WORK`].
+    work: usize,
 }
 
 impl Bounded {
@@ -275,11 +267,60 @@ impl Bounded {
         Ok(())
     }
 
-    /// The content, then the children. Empty content is no piece.
+    /// Takes `cost` from the work left, inside a translation only: the rest of a component
+    /// is walked once.
+    fn spend(&mut self, cost: usize) -> Result<(), Full> {
+        if self.pieces.is_empty() {
+            return Ok(());
+        }
+        self.work = self.work.checked_sub(cost).ok_or(Full)?;
+        Ok(())
+    }
+
+    /// One piece of text, if it has any.
+    fn text(&mut self, text: &str) -> Result<(), Full> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.piece(text)
+    }
+
+    /// `ObjectContents.visit`: the fallback like any component, else the object's own text.
+    fn object(&mut self, object: &ObjectContent) -> Result<(), Full> {
+        if let Some(fallback) = &object.fallback {
+            return self.component(fallback);
+        }
+        // The text is built from the object's strings, so their length is work.
+        match &object.info {
+            ObjectInfo::Atlas { atlas, sprite } => {
+                self.spend(atlas.path().len() + sprite.path().len())?;
+                let sprite = short_name(sprite);
+                if *atlas == ObjectInfo::default_atlas() {
+                    self.piece(&format!("[{sprite}]"))
+                } else {
+                    self.piece(&format!("[{sprite}@{}]", short_name(atlas)))
+                }
+            }
+            ObjectInfo::Player { player, .. } => {
+                let name = match &player.body {
+                    ProfileBody::Complete(profile) => Some(&profile.name),
+                    ProfileBody::Partial { name, .. } => name.as_ref(),
+                };
+                let Some(name) = name else {
+                    return self.piece("[unknown player head]");
+                };
+                self.spend(name.len())?;
+                self.piece(&format!("[{name} head]"))
+            }
+        }
+    }
+
+    /// The content, then the children. Empty content is no piece. Every kind of content
+    /// costs constant work beyond what it spends and the pieces it passes on.
     fn component(&mut self, component: &TextComponent) -> Result<(), Full> {
+        self.spend(1)?;
         match &component.content {
-            Content::Text(text) if text.is_empty() => {}
-            Content::Text(text) => self.piece(text)?,
+            Content::Text(text) => self.text(text)?,
             Content::Translatable {
                 key,
                 args,
@@ -289,19 +330,19 @@ impl Bounded {
                     .or(fallback.as_deref())
                     .unwrap_or(key);
                 self.pieces.push(0);
-                let whole = self.translation(template, args);
+                let whole = self
+                    .spend(template.len())
+                    .and_then(|()| self.translation(template, args));
                 self.pieces.pop();
                 if whole.is_err() {
                     self.piece("...")?;
                 }
             }
-            other => {
-                let mut text = String::new();
-                other.write_plain(&mut text);
-                if !text.is_empty() {
-                    self.piece(&text)?;
-                }
-            }
+            Content::Keybind(key) => self.text(key)?,
+            Content::Selector { pattern, .. } => self.text(pattern)?,
+            // Written once resolved, which leaves literal text.
+            Content::Score { .. } | Content::Nbt(_) => {}
+            Content::Object(object) => self.object(object)?,
         }
         component
             .extra
@@ -401,8 +442,10 @@ impl ServerState {
                     Err(e) => warn!("failed to encode command feedback: {e}"),
                 }
             }
-            Delivery::Console(message) => info!("System chat: {}", render_english(&message)),
-            Delivery::Rcon(message) => rcon.push_str(&render_rcon(&message)),
+            Delivery::Console(message) => {
+                info!("System chat: {}", log_line(&render_english(&message)));
+            }
+            Delivery::Rcon(message) => rcon.push_str(&render_english(&message)),
             Delivery::CommandBlockOutput { target, message } => {
                 self.capture_command_block_output(target, message);
             }
@@ -704,5 +747,67 @@ mod tests {
         );
         let unknown = TextComponent::translatable("no.such.key", vec![]);
         assert_eq!(render_english(&unknown), "no.such.key");
+    }
+
+    /// `levels` translations, each of which names its one argument ten times, around `leaf`.
+    /// The keys are unknown, so each is its own template.
+    fn nested(levels: usize, leaf: &str) -> TextComponent {
+        (0..levels).fold(TextComponent::text(leaf.to_owned()), |inner, _| {
+            TextComponent::translatable("%1$s".repeat(10), vec![inner])
+        })
+    }
+
+    #[test]
+    fn repeated_translation_arguments_are_cut_short() {
+        // Without a limit: 300 000 characters.
+        let text = render_english(&nested(5, "abc"));
+        assert!(text.len() < 500, "{} characters", text.len());
+        assert!(text.ends_with("..."), "{text}");
+    }
+
+    /// Arguments without any text add no piece, yet the work stays bounded.
+    #[test]
+    fn repeated_empty_arguments_take_bounded_work() {
+        let started = std::time::Instant::now();
+        let text = render_english(&nested(12, ""));
+        assert!(text.ends_with("..."), "{text}");
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    }
+
+    /// An inline sprite of `minecraft:item/stick` with `fallback`.
+    fn sprite(fallback: Option<TextComponent>) -> TextComponent {
+        let mut component = TextComponent::text("");
+        component.content = Content::Object(Box::new(ObjectContent {
+            info: ObjectInfo::Atlas {
+                atlas: ObjectInfo::default_atlas(),
+                sprite: plank_types::Identifier::minecraft("item/stick").unwrap(),
+            },
+            fallback: fallback.map(Box::new),
+        }));
+        component
+    }
+
+    /// A sprite's fallback costs work like any component, however little of it shows.
+    #[test]
+    fn a_large_fallback_without_text_takes_bounded_work() {
+        let mut fallback = TextComponent::text("");
+        fallback.extra = vec![TextComponent::text(""); 5000];
+        let leaf = sprite(Some(fallback));
+        let repeated = (0..8).fold(leaf, |inner, _| {
+            TextComponent::translatable("%1$s".repeat(10), vec![inner])
+        });
+        let started = std::time::Instant::now();
+        let text = render_english(&repeated);
+        assert!(text.ends_with("..."), "{text}");
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    /// `ObjectContents.visit`: the fallback like any component, else the sprite's own text.
+    #[test]
+    fn a_sprite_reads_as_its_fallback_or_its_name() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let pig = TextComponent::translatable("entity.minecraft.pig", vec![]);
+        assert_eq!(render_english(&sprite(Some(pig))), "Pig");
+        assert_eq!(render_english(&sprite(None)), "[item/stick]");
     }
 }

@@ -63,8 +63,7 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, ClickType, ClientCommand, ClientCommandAction, ContainerButtonClick, Interact,
-    InteractionHand, MountScreenOpen,
+    AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, MountScreenOpen,
 };
 use plank_protocol::types::{LpVec3, VarInt, direction};
 use plank_protocol::{State, decode_exact};
@@ -111,10 +110,12 @@ macro_rules! step {
     };
     ($s:ident, $label:expr, $who:expr, $wait:expr, |$p:ident| $body:expr) => {{
         let marks = $s.begin();
+        let before = $s.sequence($who)?;
         {
             let $p = $s.session($who)?;
             $body.await?;
         }
+        $s.handled_since($who, before).await?;
         if $wait > Duration::ZERO {
             $s.wait($wait).await?;
         }
@@ -658,6 +659,9 @@ async fn mount_screens(s: &mut Script<'_>) -> Result<()> {
             .close(window));
         s.quietly(&format!("kill @e[type=minecraft:{kind}]"))
             .await?;
+        // Its 20 ticks of dying end before the next step.
+        s.wait_server_ticks(25).await?;
+        s.settle().await?;
     }
     Ok(())
 }
@@ -865,6 +869,7 @@ async fn close(s: &mut Script<'_>, label: &str, who: &str) -> Result<()> {
 async fn close_quietly(s: &mut Script<'_>, who: &str) -> Result<()> {
     if let Some(window) = s.view(who)?.open {
         s.session(who)?.close(window).await?;
+        s.handled(who).await?;
     }
     s.settle().await
 }
@@ -886,6 +891,69 @@ async fn click(
         .await?;
     s.handled(who).await?;
     s.end(label, &marks).await
+}
+
+/// The count of `item` in menu slots `slots` of the menu `who` has open, as `who` sees it.
+/// Per-server on purpose: a step that changes nothing on this server fails here instead of
+/// comparing two empty rows.
+fn menu_item_count(s: &mut Script<'_>, who: &str, slots: &[usize], item: &str) -> Result<i32> {
+    let view = s.view(who)?;
+    let window = view
+        .open
+        .with_context(|| format!("{who} has no menu open"))?;
+    Ok(slots
+        .iter()
+        .map(|&slot| {
+            let stack = view.slot(window, slot);
+            if stack.item().name() == item {
+                stack.count()
+            } else {
+                0
+            }
+        })
+        .sum())
+}
+
+/// The count of `item` on `who`'s cursor, as `who` sees it.
+fn carried_item_count(s: &mut Script<'_>, who: &str, item: &str) -> Result<i32> {
+    let view = s.view(who)?;
+    Ok(if view.carried.item().name() == item {
+        view.carried.count()
+    } else {
+        0
+    })
+}
+
+/// The number a `data get ... .count` answer carries: after `has the following ... data:` a
+/// plain, suffixed or bracketed count. No match at all counts as 0; several matches are an
+/// error here, because summing them needs the slots one by one.
+fn counted(answer: &str) -> Result<i32> {
+    anyhow::ensure!(
+        !answer.to_ascii_lowercase().contains("multiple"),
+        "a data get matched several stacks: {answer:?}"
+    );
+    if !answer.contains("has the following") {
+        return Ok(0);
+    }
+    let tail = answer.rsplit(": ").next().unwrap_or_default().trim();
+    let inner = tail.trim().trim_start_matches('[').trim_end_matches(']');
+    let mut total = 0;
+    for part in inner.split(',') {
+        let part = part
+            .trim()
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        if part.is_empty() {
+            continue;
+        }
+        total += part.parse::<i32>()?;
+    }
+    Ok(total)
+}
+
+/// [`counted`] of a console command's answer.
+fn command_count(s: &mut Script<'_>, command: &str) -> Result<i32> {
+    let answer = s.command(command)?;
+    counted(&answer).with_context(|| format!("`{command}` answered {answer:?}"))
 }
 
 async fn containers(s: &mut Script<'_>) -> Result<()> {
@@ -1024,6 +1092,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     // The chest's 5-tick viewer recheck closes it at a different point of the tick on each
     // server: compared as sets.
     let marks = s.begin();
+    let before = s.sequence("Alpha")?;
     s.session("Alpha")?
         .use_item_on(
             InteractionHand::MainHand,
@@ -1032,6 +1101,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
+    s.handled_since("Alpha", before).await?;
     s.end_unordered("open barrel over the chest (any order)", &marks)
         .await?;
     click(
@@ -1077,16 +1147,20 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
 
     // ---- Shulker box: no shulker boxes inside --------------------------------------------
     open(s, "open shulker box", "Alpha", SHULKER).await?;
-    // Player hotbar 2 (the shulker box item) is menu slot 29 in a 3-row menu.
+    // Player hotbar 2 (the shulker box item) is menu slot 56 in a 3-row menu.
     click(
         s,
         "shulker: take the shulker box item",
         "Alpha",
-        29,
+        56,
         0,
         ClickType::Pickup,
     )
     .await?;
+    anyhow::ensure!(
+        !s.view("Alpha")?.carried.is_empty(),
+        "shulker: the shulker box item is not on the cursor"
+    );
     click(
         s,
         "shulker: try to put it in 1",
@@ -1096,12 +1170,16 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
-    click(s, "shulker: put it back", "Alpha", 29, 0, ClickType::Pickup).await?;
+    anyhow::ensure!(
+        !s.view("Alpha")?.carried.is_empty(),
+        "shulker: the box left the cursor, so it went into the shulker box"
+    );
+    click(s, "shulker: put it back", "Alpha", 56, 0, ClickType::Pickup).await?;
     click(
         s,
         "shulker: quick move the shulker box item",
         "Alpha",
-        29,
+        56,
         0,
         ClickType::QuickMove,
     )
@@ -1118,6 +1196,12 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     close(s, "close shulker box", "Alpha").await?;
 
     // ---- 3x3 and hopper ------------------------------------------------------------------
+    // Menu slot 9 of the dispenser (container slots 0-8, then the main inventory, then the
+    // hotbar) is the first main-inventory slot: slot source `inventory.0` (inventory index
+    // 9). Put a known stack there before opening, or "quick move 9 back" shift-clicks an
+    // empty slot and proves nothing.
+    s.quietly("item replace entity Alpha inventory.0 with minecraft:snowball 7")
+        .await?;
     open(s, "open dispenser", "Alpha", DISPENSER).await?;
     click(
         s,
@@ -1137,9 +1221,26 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    let in_dispenser = menu_item_count(
+        s,
+        "Alpha",
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+        "minecraft:snowball",
+    )?;
+    let back_slot_empty = s.view("Alpha")?.slot(s.open_menu("Alpha")?, 9).is_empty();
+    anyhow::ensure!(
+        in_dispenser == 7 && back_slot_empty,
+        "dispenser: quick move 9 back moved nothing (snowballs in the dispenser: \
+         {in_dispenser}, menu slot 9 empty: {back_slot_empty})"
+    );
     close(s, "close dispenser", "Alpha").await?;
     open(s, "open dropper", "Alpha", DROPPER).await?;
     close(s, "close dropper", "Alpha").await?;
+    // Menu slot 5 of the hopper (container slots 0-4, then the main inventory) is the same
+    // first main-inventory slot (`inventory.0`): give it a known stack before opening, for
+    // the same reason.
+    s.quietly("item replace entity Alpha inventory.0 with minecraft:gravel 4")
+        .await?;
     open(s, "open hopper", "Alpha", HOPPER).await?;
     click(s, "hopper: take 2", "Alpha", 2, 0, ClickType::Pickup).await?;
     click(s, "hopper: put into 0", "Alpha", 0, 0, ClickType::Pickup).await?;
@@ -1152,6 +1253,13 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    let in_hopper = menu_item_count(s, "Alpha", &[0, 1, 2, 3, 4], "minecraft:gravel")?;
+    let player_slot_empty = s.view("Alpha")?.slot(s.open_menu("Alpha")?, 5).is_empty();
+    anyhow::ensure!(
+        in_hopper == 4 && player_slot_empty,
+        "hopper: quick move 5 (player) moved nothing (gravel in the hopper: {in_hopper}, \
+         menu slot 5 empty: {player_slot_empty})"
+    );
     close(s, "close hopper", "Alpha").await?;
     open(s, "open trapped chest", "Alpha", TRAPPED).await?;
     close(s, "close trapped chest", "Alpha").await?;
@@ -1174,8 +1282,41 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("tp Bravo 3.5 -60 0.5 90 0").await?;
 
     // ---- Two viewers -----------------------------------------------------------------------
+    // Slot 0 held nothing at this phase, so Bravo's two clicks showed nothing on either
+    // server. Give the chest a known stack first (emerald occurs nowhere else in this
+    // script, so the count below is over this stack alone), then let both viewers take from
+    // the same slot while the other still looks: Alpha right-clicks half of it, Bravo then
+    // clicks the same slot and takes the other half into slot 1. What both players see
+    // after each click is the row compared.
+    let emerald = "minecraft:emerald";
+    s.quietly(&format!(
+        "item replace block {} {} {} container.0 with minecraft:emerald 12",
+        CHEST.x, CHEST.y, CHEST.z
+    ))
+    .await?;
+    s.handled("Alpha").await?;
+    s.settle().await?;
     open(s, "two viewers: Alpha opens", "Alpha", CHEST).await?;
     open(s, "two viewers: Bravo opens", "Bravo", CHEST).await?;
+    click(
+        s,
+        "two viewers: Alpha takes half of 0",
+        "Alpha",
+        0,
+        1,
+        ClickType::Pickup,
+    )
+    .await?;
+    let alpha_carried = carried_item_count(s, "Alpha", emerald)?;
+    let bravo_carried = carried_item_count(s, "Bravo", emerald)?;
+    let alpha_slot0 = menu_item_count(s, "Alpha", &[0], emerald)?;
+    let bravo_slot0 = menu_item_count(s, "Bravo", &[0], emerald)?;
+    anyhow::ensure!(
+        alpha_carried == 6 && bravo_carried == 0 && alpha_slot0 == 6 && bravo_slot0 == 6,
+        "two viewers: Alpha taking half of 0 left Alpha's cursor {alpha_carried}, Bravo's \
+         {bravo_carried}, and slot 0 at {alpha_slot0} for Alpha and {bravo_slot0} for Bravo \
+         (expected 6, 0, 6, 6)"
+    );
     click(
         s,
         "two viewers: Bravo takes 0",
@@ -1185,6 +1326,58 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
+    let alpha_carried = carried_item_count(s, "Alpha", emerald)?;
+    let bravo_carried = carried_item_count(s, "Bravo", emerald)?;
+    let alpha_slot0 = menu_item_count(s, "Alpha", &[0], emerald)?;
+    let bravo_slot0 = menu_item_count(s, "Bravo", &[0], emerald)?;
+    anyhow::ensure!(
+        alpha_carried == 6 && bravo_carried == 6 && alpha_slot0 == 0 && bravo_slot0 == 0,
+        "two viewers: Bravo taking 0 left Alpha's cursor {alpha_carried}, Bravo's \
+         {bravo_carried}, and slot 0 at {alpha_slot0} for Alpha and {bravo_slot0} for Bravo \
+         (expected 6, 6, 0, 0)"
+    );
+    // Count the emeralds the chest, both cursors and both inventories hold now, by console
+    // commands for the chest (the two slots it can be in) and the inventories, and require
+    // the total to be the 12 given: nothing doubled between the viewers, nothing lost. The
+    // cursors are counted as each player sees them: a carried stack is in no entity NBT for
+    // a command to read. Counted now, with both halves on the two cursors.
+    let chest_emerald = command_count(
+        s,
+        &format!(
+            "data get block {} {} {} Items[{{Slot:0b}}].count",
+            CHEST.x, CHEST.y, CHEST.z
+        ),
+    )? + command_count(
+        s,
+        &format!(
+            "data get block {} {} {} Items[{{Slot:1b}}].count",
+            CHEST.x, CHEST.y, CHEST.z
+        ),
+    )?;
+    let alpha_inventory = command_count(
+        s,
+        "data get entity Alpha Inventory[{id:\"minecraft:emerald\"}].count",
+    )?;
+    let bravo_inventory = command_count(
+        s,
+        "data get entity Bravo Inventory[{id:\"minecraft:emerald\"}].count",
+    )?;
+    let counted_total =
+        chest_emerald + alpha_carried + bravo_carried + alpha_inventory + bravo_inventory;
+    s.put(
+        "two viewers: emeralds counted",
+        format!(
+            "chest {chest_emerald} + Alpha cursor {alpha_carried} + Bravo cursor \
+             {bravo_carried} + Alpha inventory {alpha_inventory} + Bravo inventory \
+             {bravo_inventory} = {counted_total}"
+        ),
+    );
+    anyhow::ensure!(
+        counted_total == 12,
+        "two viewers: counted {counted_total} emeralds (chest {chest_emerald}, Alpha cursor \
+         {alpha_carried}, Bravo cursor {bravo_carried}, Alpha inventory {alpha_inventory}, \
+         Bravo inventory {bravo_inventory}), expected the 12 given"
+    );
     click(
         s,
         "two viewers: Bravo puts it in 1",
@@ -1194,6 +1387,16 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
+    // Bravo's cursor is empty now, which his click itself predicts, so no cursor packet
+    // follows for it to be read from; the slot counts both viewers see are the check.
+    let alpha_carried = carried_item_count(s, "Alpha", emerald)?;
+    let alpha_slot1 = menu_item_count(s, "Alpha", &[1], emerald)?;
+    let bravo_slot1 = menu_item_count(s, "Bravo", &[1], emerald)?;
+    anyhow::ensure!(
+        alpha_carried == 6 && alpha_slot1 == 6 && bravo_slot1 == 6,
+        "two viewers: Bravo putting it in 1 left Alpha's cursor {alpha_carried} and slot 1 \
+         at {alpha_slot1} for Alpha and {bravo_slot1} for Bravo (expected 6, 6, 6)"
+    );
     close(s, "two viewers: Bravo closes", "Bravo").await?;
     close(s, "two viewers: Alpha closes", "Alpha").await?;
 
@@ -1263,7 +1466,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         let name = if slot < 9 {
             format!("hotbar.{slot}")
         } else {
-            format!("inventory.{slot}")
+            format!("inventory.{}", slot - 9)
         };
         s.quietly(&format!(
             "item replace entity Alpha {name} with minecraft:dirt 64"
@@ -1285,6 +1488,9 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    // The input left hotbar 0 empty: fill it again, or the second slab goes there.
+    s.quietly("item replace entity Alpha hotbar.0 with minecraft:dirt 64")
+        .await?;
     let window = s.view("Alpha")?.open.expect("the stonecutter is open");
     step!(s, "stonecutter: select cobblestone slab", "Alpha", |p| p
         .send(&ContainerButtonClick {
@@ -1300,7 +1506,15 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    anyhow::ensure!(
+        s.report
+            .get("stonecutter: shift the result (one drops) @Bravo")
+            .is_some_and(|row| row.contains("add_entity")),
+        "stonecutter: nothing dropped"
+    );
     close_quietly(s, "Alpha").await?;
+    // What was dropped lies where Alpha respawns below.
+    s.quietly("kill @e[type=minecraft:item]").await?;
 
     // ---- Death with a crafting table open ---------------------------------------------------
     // A log in the grid and seven diamonds on the cursor: dying drops both at the death
@@ -1344,17 +1558,21 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
-    // Alpha waits on the death screen and clicks respawn once the drops lie on the floor:
-    // the kill's settle outlasts their fall of a few ticks and ends before the 20 ticks
-    // after which the dead player leaves the level. When the drops are sent again is each
+    // Alpha waits on the death screen and clicks respawn once both drops lie on the floor, a
+    // few ticks after the kill and before the 20 ticks after which the dead player leaves the
+    // level. When the drops are sent again is each
     // server's chunk sender's (known-differences: `Chunk sending`).
     s.session("Alpha")?.stay_dead();
     let marks = s.begin();
-    s.quietly("kill Alpha").await?;
+    s.command("kill Alpha")?;
+    s.command_until(
+        "execute if entity @e[type=minecraft:item,x=20.5,y=-60,z=20.5,distance=..8,\
+         nbt={OnGround:1b}]",
+        |answer| answer.contains("Count: 2"),
+    )
+    .await?;
     s.session("Alpha")?
-        .send(&ClientCommand {
-            action: ClientCommandAction::PerformRespawn,
-        })
+        .press_respawn(Duration::from_secs(10))
         .await?;
     s.end_unordered("die with a crafting table open", &marks)
         .await?;
@@ -1956,6 +2174,27 @@ fn raw_slots_are_picked_from_a_row() {
         raw_slots("content w2 s1 n63 [1=2 stone]"),
         "<no unreadable slot>"
     );
+}
+
+#[test]
+fn counted_reads_a_data_get_count() {
+    assert_eq!(
+        counted("Alpha has the following entity data: 6").unwrap(),
+        6
+    );
+    assert_eq!(
+        counted("Block at [2, -60, 3] has the following block entity data: 6b").unwrap(),
+        6
+    );
+    assert_eq!(
+        counted("Alpha has the following entity data: [1, 2]").unwrap(),
+        3
+    );
+    assert_eq!(
+        counted("Alpha does not have the specified data").unwrap(),
+        0
+    );
+    assert!(counted("Found multiple elements matching the path").is_err());
 }
 
 #[test]

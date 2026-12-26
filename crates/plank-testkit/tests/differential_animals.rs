@@ -98,6 +98,11 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
     anyhow::ensure!(hatched, "the turtle eggs did not hatch in 100 ticks");
     lab.cmd("gamerule random_tick_speed 0").await?;
     lab.cmd("kill @e[type=minecraft:turtle]").await?;
+    // The window below is a set of lines: the number of turtles is counted before it.
+    let turtles = (from..lab.s.records().len())
+        .flat_map(|record| lab.record_lines(record, Style::QUIET))
+        .filter(|line| line.starts_with("add_entity ") && line.split(' ').nth(2) == Some("turtle"))
+        .count();
     lab.window("turtle eggs hatch at night", from, Style::QUIET, &|l| {
         if l.starts_with("block_update") || l.starts_with("section_update") {
             return l.contains("turtle").then(|| l.to_owned());
@@ -109,6 +114,8 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
             .filter(|s| s.contains("turtle"))
             .or_else(|| spawn_shape(l))
     });
+
+    lab.out.push(format!("## turtles hatched: {turtles}"));
 
     // The scheduled hatchers: a sniffer egg on dirt, frogspawn on water and a waterlogged
     // dried ghast at full hydration. Their delays are drawn from the level random, so the
@@ -605,6 +612,9 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
             "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
         )
         .await?;
+    // The shears are still in hand, and in creative the stew would not take the bowl's place.
+    lab.cmds(&["gamemode survival Alpha", "clear Alpha"])
+        .await?;
     lab.cmd("give Alpha minecraft:bowl 1").await?;
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
@@ -617,6 +627,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    holding(lab, "stew", Some("mushroom_stew")).await?;
     Ok(())
 }
 

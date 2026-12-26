@@ -54,7 +54,8 @@ use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{PlayerCombatEnd, PlayerCombatKill, SystemChat};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, GameMode, TextComponent};
+use plank_types::{BlockPos, GameMode, TextComponent, log_line};
+use tracing::info;
 
 use super::super::ServerState;
 use super::{Player, QueuedLevelWork};
@@ -273,6 +274,15 @@ impl ServerState {
             // M12: to every player of every level, as vanilla's player list does, minus those
             // a team's death-message visibility hides it from.
             let rules = plank_game::scoreboard::TeamRules::from_scoreboard(&self.scoreboard.board);
+            // `broadcastSystemMessage` logs the line. A team that limits the message sends
+            // it to the players directly, past the console: exactly the cases in which the
+            // victim gets no chat copy.
+            if rules.death_message_visible(&victim_name, &victim_name) {
+                info!(
+                    "System chat: {}",
+                    log_line(&crate::game::commands::render_english(&message))
+                );
+            }
             self.send_to_everyone_if(
                 &SystemChat {
                     content: message,

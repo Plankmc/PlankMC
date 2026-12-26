@@ -108,10 +108,9 @@ impl PhantomData {
     /// `readAdditionalSaveData`'s species part but the size ([`after_load`] sets it): the
     /// anchor and Paper's keys.
     pub fn load(&mut self, nbt: &Compound) {
-        self.anchor = match nbt.int_array("anchor_pos") {
-            Some(&[x, y, z]) => Some(BlockPos::new(x, y, z)),
-            _ => None,
-        };
+        self.anchor = nbt
+            .get("anchor_pos")
+            .and_then(crate::entity::nbt::block_pos);
         self.spawning_entity = match nbt.int_array("Paper.SpawningEntity") {
             Some(parts @ [_, _, _, _]) => Some(parts.iter().fold(0u128, |acc, part| {
                 (acc << 32) | u128::from(part.cast_unsigned())

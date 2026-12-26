@@ -31,7 +31,7 @@ use plank_data::registry::static_registry;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
-    LevelId, LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    LevelId, LevelSave, MapsSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
     PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, SideFiles, StorageBacklog, StorageError,
     StorageErrorKind, StoredAbilities, WorldStorage,
 };
@@ -187,6 +187,7 @@ struct Hook {
     once: Mutex<HashMap<FaultPoint, VecDeque<FaultAction>>>,
     always: Mutex<HashMap<FaultPoint, FaultAction>>,
     save_delay: Mutex<Option<Duration>>,
+    free_space: Mutex<Option<u64>>,
     park: Mutex<Park>,
     park_changed: Condvar,
 }
@@ -225,6 +226,10 @@ impl FaultHook for Hook {
             .copied()
             .unwrap_or(FaultAction::Proceed)
     }
+
+    fn free_space(&self) -> Option<u64> {
+        *self.free_space.lock().unwrap()
+    }
 }
 
 impl Hook {
@@ -239,6 +244,10 @@ impl Hook {
 
     fn always(&self, point: FaultPoint, action: FaultAction) {
         self.always.lock().unwrap().insert(point, action);
+    }
+
+    fn clear_always(&self) {
+        self.always.lock().unwrap().clear();
     }
 
     fn saw(&self, point: FaultPoint) -> bool {
@@ -1319,6 +1328,25 @@ fn a_failed_overworld_save_is_retried_at_shutdown_after_a_nether_save() {
 }
 
 #[test]
+fn a_failed_map_save_is_retried_at_shutdown() {
+    let engine = Engine::new(1);
+    let map = WorldPaths::new(&engine.dir)
+        .saved_data(plank_anvil::DataScope::Root, "minecraft:maps/0")
+        .unwrap();
+    // A folder in the file's place fails the write.
+    fs::create_dir_all(map.join("in the way")).unwrap();
+    engine.storage.save_maps(MapsSave {
+        maps: vec![(0, Compound::new().with("scale", 1_i8))],
+        last_map_id: Some(0),
+    });
+    engine.flush(1);
+    fs::remove_dir_all(&map).unwrap();
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0);
+    assert!(map.is_file(), "shutdown did not write the map");
+}
+
+#[test]
 fn a_flush_completes_under_continuous_saves() {
     let engine = Engine::new(2);
     let stop = AtomicBool::new(false);
@@ -2144,4 +2172,258 @@ fn gates_a_26_4_section_with_two_biomes_is_written_with_one_entry_per_block() {
         64,
         "longs of one bit for each of the 4096 blocks"
     );
+}
+
+/// How many lines of `log` say the disk is nearly full.
+fn low_space_lines(log: &Mutex<Vec<u8>>) -> usize {
+    String::from_utf8(log.lock().unwrap().clone())
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            line.contains("Low disk space! Might not be able to save the world. (63 MiB free in ")
+        })
+        .count()
+}
+
+/// A write that fails once is tried again at the flush and is then no failure; the nearly
+/// full disk is logged once, not at every failure.
+#[test]
+fn a_write_that_succeeds_at_the_flush_is_no_failure_and_a_full_disk_is_logged_once() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    *engine.hook.free_space.lock().unwrap() = Some((64 << 20) - 1);
+    engine
+        .hook
+        .once(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 9, SaveIntent::Update));
+    engine.flush(1);
+    assert_eq!(engine.storage.write_failures(), 0);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(marker(&engine.load(a)), 9);
+    engine.hook.once(FaultPoint::Meta, FaultAction::IoError);
+    engine
+        .storage
+        .save_level(LevelSave::new(100, Vec::new(), GameMode::Creative));
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(low_space_lines(&log), 1);
+}
+
+/// Saves one of each kind of write: a chunk, its entities and points, a player, the level
+/// and a map.
+fn save_one_of_each(engine: &Engine, a: ChunkKey) {
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities: vec![Compound::new().with("id", "minecraft:item")],
+            raw: None,
+        },
+    );
+    engine.storage.save_poi(
+        a,
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: -4,
+                valid: true,
+                records: Vec::new(),
+            }],
+        },
+    );
+    engine.storage.save_player(
+        Uuid::from_u128(0x77),
+        PlayerSave {
+            raw: None,
+            fields: PlayerFields {
+                dimension: LevelId::OVERWORLD,
+                pos: [1.0, 2.0, 3.0],
+                rotation: [0.0, 0.0],
+                motion: [0.0; 3],
+                fall_distance: 0.0,
+                on_ground: false,
+                game_type: 0,
+                previous_game_type: None,
+                abilities: StoredAbilities::default(),
+                selected_slot: 0,
+                health_reset: false,
+                items: None,
+                recipe_book: None,
+                stats_json: None,
+                advancements_json: None,
+            },
+            name: "Gone".to_owned(),
+            world_uuid: None,
+            login_ms: 1,
+        },
+    );
+    engine
+        .storage
+        .save_level(LevelSave::new(100, Vec::new(), GameMode::Creative));
+    engine.storage.save_maps(MapsSave {
+        maps: vec![(0, Compound::new().with("scale", 1_i8))],
+        last_map_id: Some(0),
+    });
+}
+
+/// Writes nobody submits again stay held, and every flush counts them, until one gets them on
+/// disk: chunk, entities, points, player, level and map alike.
+#[test]
+fn every_held_write_is_counted_at_each_flush_until_it_is_on_disk() {
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    for point in [
+        FaultPoint::ChunkSave(a),
+        FaultPoint::EntitySave(a),
+        FaultPoint::PoiSave(a),
+        FaultPoint::Meta,
+    ] {
+        engine.hook.always(point, FaultAction::IoError);
+    }
+    save_one_of_each(&engine, a);
+    for token in 1..=2 {
+        engine.flush(token);
+        assert_eq!(engine.storage.held_writes(), 6, "flush {token}");
+        assert_eq!(engine.storage.write_failures(), 0);
+    }
+    engine.hook.clear_always();
+    engine.flush(3);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(engine.storage.write_failures(), 0);
+    assert_eq!(marker(&engine.load(a)), 1);
+    assert_eq!(engine.storage.shutdown().failures, 0);
+}
+
+/// The entities a new chunk carries are held like a failed entity save.
+#[test]
+fn failed_generated_entities_are_held() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .always(FaultPoint::EntitySave(a), FaultAction::IoError);
+    let mut save = save(a, 1, SaveIntent::CreateIfAbsent);
+    save.chunk
+        .set_generated_entities(vec![Compound::new().with("id", "minecraft:villager")]);
+    engine.storage.save_chunk(a, save);
+    engine.flush(1);
+    assert_eq!(engine.storage.held_writes(), 1);
+    engine.hook.clear_always();
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+}
+
+/// A new chunk's terrain save that carries an animal.
+fn save_with_animal(key: ChunkKey) -> ChunkSave {
+    let mut save = save(key, 1, SaveIntent::CreateIfAbsent);
+    save.chunk
+        .set_generated_entities(vec![Compound::new().with("id", "minecraft:villager")]);
+    save
+}
+
+/// The stored entity record of the chunk at `key`.
+fn entity_record(engine: &Engine, key: ChunkKey) -> Option<Compound> {
+    let folder = engine.region_dir().parent().unwrap().join("entities");
+    inspect::read_chunk_nbt(&folder, key.pos).unwrap()
+}
+
+/// The animals of a held terrain save are gone once the game has saved the chunk's entities:
+/// writing the terrain later does not bring them back.
+#[test]
+fn a_held_terrain_save_does_not_bring_back_the_entities_saved_since() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save_with_animal(a));
+    engine.flush(1);
+    assert_eq!(engine.storage.held_writes(), 1);
+    assert_eq!(marker(&engine.load(a)), 1);
+    engine.storage.save_entities(a, EntitySave::clear());
+    engine.hook.clear_always();
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(marker(&engine.load(a)), 1);
+    assert_eq!(entity_record(&engine, a), None);
+}
+
+/// The slot then holds the entity save and nothing of what the chunk was generated with.
+#[test]
+fn a_held_terrain_save_leaves_a_newer_entity_save_as_it_is() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    let mut generated = save_with_animal(a);
+    generated.chunk.set_generated_entities(vec![
+        Compound::new().with("id", "minecraft:villager"),
+        Compound::new().with("id", "minecraft:cow"),
+    ]);
+    engine.storage.save_chunk(a, generated);
+    engine.flush(1);
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities: vec![Compound::new().with("id", "minecraft:cow")],
+            raw: None,
+        },
+    );
+    engine.hook.clear_always();
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+    let record = entity_record(&engine, a).expect("the entity save");
+    let ids: Vec<&Tag> = record.list("Entities").unwrap().iter().collect();
+    let cow = Tag::Compound(Compound::new().with("id", "minecraft:cow"));
+    assert_eq!(ids, [&cow]);
+}
+
+/// The same when the entity save arrives while the terrain save still waits.
+#[test]
+fn a_waiting_terrain_save_loses_its_entities_to_a_newer_entity_save() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .once(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.park();
+    engine.storage.save_chunk(a, save_with_animal(a));
+    engine.storage.save_entities(a, EntitySave::clear());
+    engine.unpark();
+    engine.flush(1);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(marker(&engine.load(a)), 1);
+    assert_eq!(entity_record(&engine, a), None);
+}
+
+/// A region that cannot be synced counts: its data may not be on disk.
+#[test]
+fn a_failed_region_sync_is_a_failed_write() {
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    engine
+        .hook
+        .always(FaultPoint::RegionSync, FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+    assert!(engine.storage.write_failures() >= 1);
+    assert_eq!(engine.storage.held_writes(), 0);
+}
+
+/// A level save asks for the free space; 64 MiB are enough and say nothing.
+#[test]
+fn a_level_save_reports_less_than_64_mib_and_nothing_at_64() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let level = || LevelSave::new(100, Vec::new(), GameMode::Creative);
+    *engine.hook.free_space.lock().unwrap() = Some(64 << 20);
+    engine.storage.save_level(level());
+    engine.flush(1);
+    assert!(!String::from_utf8_lossy(&log.lock().unwrap()).contains("Low disk space"));
+    *engine.hook.free_space.lock().unwrap() = Some((64 << 20) - 1);
+    engine.storage.save_level(level());
+    engine.flush(2);
+    assert_eq!(low_space_lines(&log), 1);
+    assert_eq!(engine.storage.write_failures(), 0);
 }

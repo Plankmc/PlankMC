@@ -23,11 +23,8 @@
 //! threshold; the lightning conversion to a witch and the zombie infection; the biome-weighted
 //! child; the sounds and the never-despawn rule.
 //!
-//! Known differences (the other M11e packages own them): the merchant screen, offer
-//! generation, special prices and the restock events (ME, TR), the gossip storage, decay and
-//! reputation events (GP), and the POI ticket release on death (PO) are not in this base. The
-//! brain spec is BA's: the schedule API does not exist yet, so no brain is installed here (SK:
-//! the neutral spec must not run as live AI).
+//! The brain's packages and schedules are in [`crate::entity::ai::brain::villager`];
+//! `refresh_brain` installs the ones of the villager's age and profession.
 
 pub mod data;
 
@@ -664,8 +661,13 @@ pub(crate) fn decay_gossip_and_sync(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `AbstractVillager.playCelebrateSound` and the villager's sounds: sleeping is silent (not
-/// modelled: no sleeping state yet), a trading villager sounds its trade.
+/// A sleeping villager's `getAmbientSound` is silent.
+pub fn mutes_ambient(mob: &Mob) -> bool {
+    state(mob).is_some() && mob.mob.sleeping_pos.is_some()
+}
+
+/// `AbstractVillager.playCelebrateSound` and the villager's sounds: a trading villager sounds
+/// its trade (a sleeping one is muted by [`mutes_ambient`]).
 pub fn sounds(mob: &Mob, type_id: i32) -> super::super::sounds::MobSoundSet {
     use super::super::sounds::{MobSoundSet, sound_id};
     let _ = type_id;
@@ -743,6 +745,22 @@ fn start_trading(cx: &mut MobCtx<'_>, player: i32) {
     }
 }
 
+/// The console's line about a villager that lightning turns into a witch.
+fn log_struck(cx: &mut MobCtx<'_>, bolt: i32) {
+    let context = cx.world.context();
+    let (Some(victim), Some(at)) = (
+        context.entities.get(cx.id).cloned(),
+        context.entities.get(bolt).map(|bolt| bolt.base.pos),
+    ) else {
+        return;
+    };
+    context.events.entities.push(EntityEvent::VillagerStruck {
+        victim: Box::new(victim),
+        bolt,
+        bolt_pos: at,
+    });
+}
+
 /// `Villager.thunderHit`: outside peaceful, a villager struck by lightning becomes a witch
 /// (Paper's `EntityZapEvent` may cancel, then the base hit), with the witch finalized as a
 /// conversion, persistent, and the villager's POIs released.
@@ -784,6 +802,7 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
                 Decision::Cancel
             );
             if !cancelled {
+                log_struck(cx, bolt);
                 release_all_pois(&mut *cx.world, cx.id);
             }
             !cancelled

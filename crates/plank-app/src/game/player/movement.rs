@@ -39,8 +39,9 @@ use plank_game::world::{BlockWorld, PlayerFacts};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
 use plank_protocol::types::VarInt;
+use plank_types::log_text;
 use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, Vec3};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
 use super::super::ServerState;
@@ -498,10 +499,6 @@ impl Player {
             return;
         }
         self.movement.last_supported_blocks_send = self.movement.tick_count;
-        info!(
-            "Player {} standing on air - force-sending blocks below",
-            self.profile.name
-        );
         let bbox = self.pose_box(at);
         let below = bbox[1] - 1.0e-5;
         let corner = |x: f64, z: f64| {
@@ -608,7 +605,10 @@ impl Player {
                     meters_per_tick,
                 )
             {
-                warn!("{}", too_quickly_message(&self.profile.name, dx, dy, dz));
+                warn!(
+                    "{}",
+                    too_quickly_message(&log_text(&self.profile.name), dx, dy, dz)
+                );
                 self.teleport_to(self.pos, self.yaw, self.pitch);
                 return;
             }
@@ -694,7 +694,7 @@ impl Player {
             && self.game_mode != GameMode::Spectator
             && self.living.impulse.grace <= 0;
         if moved_wrongly {
-            warn!("{} moved wrongly!", self.profile.name);
+            warn!("{} moved wrongly!", log_text(&self.profile.name));
         }
         // Paper's `hasNewCollision` after placing the player at the target: a spectator
         // (`noPhysics`) or a sleeping player is never refused, and a wrong move is
@@ -949,7 +949,10 @@ impl Player {
         {
             self.movement.above_ground_ticks += 1;
             if self.movement.above_ground_ticks > self.max_flying_ticks() {
-                warn!("{} was kicked for floating too long!", self.profile.name);
+                warn!(
+                    "{} was kicked for floating too long!",
+                    log_text(&self.profile.name)
+                );
                 self.kick(TextComponent::translatable(FLYING, vec![]));
                 return true;
             }
@@ -970,7 +973,7 @@ impl Player {
                 {
                     warn!(
                         "{} was kicked for floating a vehicle too long!",
-                        self.profile.name
+                        log_text(&self.profile.name)
                     );
                     self.kick(TextComponent::translatable(FLYING, vec![]));
                     return true;
@@ -1843,7 +1846,7 @@ impl Player {
     }
 
     /// `resetPosition`.
-    fn reset_position(&mut self) {
+    pub(super) fn reset_position(&mut self) {
         self.movement.first_good = self.pos;
         self.movement.last_good = self.pos;
     }
@@ -2014,7 +2017,7 @@ impl Player {
             ) {
                 warn!(
                     "{} (vehicle {root}) moved too quickly! {},{},{}",
-                    self.profile.name,
+                    log_text(&self.profile.name),
                     target.x - first_good.x,
                     target.y - first_good.y,
                     target.z - first_good.z
@@ -2089,7 +2092,7 @@ impl Player {
             if teleport_back {
                 warn!(
                     "{} (vehicle {root}) moved wrongly! {}",
-                    self.profile.name,
+                    log_text(&self.profile.name),
                     residual.distance_squared(Vec3::ZERO).sqrt()
                 );
                 snap_vehicle(world, root, old, target_yaw, target_pitch);
@@ -2133,7 +2136,7 @@ impl Player {
         {
             warn!(
                 "{} was expected to be controlling vehicle {root} but was not. Resetting vehicle position.",
-                self.profile.name
+                log_text(&self.profile.name)
             );
             self.send_vehicle_correction(root, world);
             self.movement.vehicle.reset_at = tick;

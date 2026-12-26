@@ -23,12 +23,13 @@ use uuid::Uuid;
 
 use crate::storage::now_ms;
 use crate::{
-    AdminListEntries, AdminListStore, AdminLists, AuthOutcome, Authenticator, ChunkKey,
-    ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer, ForwardingError,
-    IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
-    PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, PoiSectionSave, ProfileKeyAuthority,
-    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, SideFiles, StorageBacklog,
-    StorageError, StorageErrorKind, StoredEntities, StoredPlayer, UserCache, WorldStorage,
+    AdminListEntries, AdminListKind, AdminListStore, AdminLists, AuthOutcome, Authenticator,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer,
+    ForwardingError, IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest,
+    PlayerLoadResult, PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, PoiSectionSave,
+    ProfileKeyAuthority, ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, SideFiles,
+    StorageBacklog, StorageError, StorageErrorKind, StoredEntities, StoredPlayer, UserCache,
+    WorldStorage,
 };
 
 /// An authenticator that never confirms an account (offline-mode tests).
@@ -226,6 +227,8 @@ struct State {
     report: ShutdownReport,
     shut_down: bool,
     next_save_request: u64,
+    write_failures: u64,
+    held_writes: u64,
 }
 
 #[allow(
@@ -296,6 +299,11 @@ impl MemoryStorage {
     /// Makes every write executed from now on fail with `kind` (`None` restores success).
     pub fn fail_saves(&self, kind: Option<StorageErrorKind>) {
         self.state().fail_saves = kind;
+    }
+
+    /// Makes [`WorldStorage::held_writes`] answer `held`.
+    pub fn set_held_writes(&self, held: u64) {
+        self.state().held_writes = held;
     }
 
     /// Makes [`WorldStorage::backlog`] return `backlog` instead of the queued counts.
@@ -407,6 +415,25 @@ impl State {
 
     /// Executes one request and returns its completion, if any.
     fn run(&mut self, job: Job) -> Option<IoCompletion> {
+        let completion = self.execute(job);
+        if let Some(
+            IoCompletion::ChunkSaveFailed { error, .. }
+            | IoCompletion::EntitySaveFailed { error, .. }
+            | IoCompletion::PoiSaveFailed { error, .. }
+            | IoCompletion::PlayerSaveFailed { error, .. }
+            | IoCompletion::LevelSaveFailed { error },
+        ) = &completion
+            && matches!(
+                error.kind,
+                StorageErrorKind::Encode | StorageErrorKind::TooLarge
+            )
+        {
+            self.write_failures += 1;
+        }
+        completion
+    }
+
+    fn execute(&mut self, job: Job) -> Option<IoCompletion> {
         match job {
             Job::LoadChunk(key) => Some(IoCompletion::ChunkLoaded {
                 key,
@@ -893,6 +920,14 @@ impl WorldStorage for MemoryStorage {
         state.backlog.unwrap_or_else(|| state.computed_backlog())
     }
 
+    fn write_failures(&self) -> u64 {
+        self.state().write_failures
+    }
+
+    fn held_writes(&self) -> u64 {
+        self.state().held_writes
+    }
+
     fn shutdown(&self) -> ShutdownReport {
         let mut completions = Vec::new();
         let report = {
@@ -948,6 +983,7 @@ struct AdminState {
     lists: AdminLists,
     saves: Vec<AdminListEntries>,
     fail: bool,
+    unreadable: Vec<AdminListKind>,
     shut_down: bool,
 }
 
@@ -976,6 +1012,11 @@ impl MemoryAdminLists {
     /// Makes later saves fail (`true`) or succeed again (`false`).
     pub fn fail_saves(&self, fail: bool) {
         lock(&self.state).fail = fail;
+    }
+
+    /// Makes the file of `kind` unreadable.
+    pub fn make_unreadable(&self, kind: AdminListKind) {
+        lock(&self.state).unreadable.push(kind);
     }
 
     /// Whether [`AdminListStore::shutdown`] was called.
@@ -1021,6 +1062,23 @@ impl AdminListStore for MemoryAdminLists {
                 error: injected(StorageErrorKind::Io),
             });
         }
+    }
+
+    fn load(&self, kind: AdminListKind) -> Result<AdminListEntries, StorageError> {
+        if self.unreadable(kind) {
+            return Err(injected(StorageErrorKind::Io));
+        }
+        let lists = self.lists();
+        Ok(match kind {
+            AdminListKind::Ops => AdminListEntries::Ops(lists.ops),
+            AdminListKind::Whitelist => AdminListEntries::Whitelist(lists.whitelist),
+            AdminListKind::BannedPlayers => AdminListEntries::BannedPlayers(lists.banned_players),
+            AdminListKind::BannedIps => AdminListEntries::BannedIps(lists.banned_ips),
+        })
+    }
+
+    fn unreadable(&self, kind: AdminListKind) -> bool {
+        lock(&self.state).unreadable.contains(&kind)
     }
 
     fn shutdown(&self) {

@@ -52,6 +52,8 @@ use uuid::Uuid;
 const VIEW_DISTANCE: u8 = 4;
 /// How long without a new chunk counts as "the view is complete".
 const CHUNKS_QUIET: Duration = Duration::from_millis(700);
+/// The longest [`settle_chunks`] waits for the chunks to stop arriving.
+const CHUNKS_MAX: Duration = Duration::from_secs(60);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -265,11 +267,18 @@ async fn join_settled(addr: SocketAddr, name: &str) -> Result<Session> {
 }
 
 async fn settle_chunks(session: &mut Session) -> Result<()> {
+    let deadline = std::time::Instant::now() + CHUNKS_MAX;
     loop {
         let seen = session.trace().chunks;
         session.pump_for(CHUNKS_QUIET).await?;
         if seen > 0 && session.trace().chunks == seen {
             return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "settle_chunks: {} chunks, still arriving after {CHUNKS_MAX:?}",
+                session.trace().chunks
+            );
         }
     }
 }

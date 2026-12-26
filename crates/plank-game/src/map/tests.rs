@@ -251,6 +251,21 @@ fn saved_data_defaults_follow_vanilla() {
 }
 
 #[test]
+fn a_white_banner_is_saved_without_a_color() {
+    let mut map = flat_map();
+    let banner = Banner {
+        pos: BlockPos::new(1, 2, 3),
+        color: DyeColor::White,
+        name: None,
+    };
+    map.banners.insert(banner.id(), banner);
+    let tag = map.to_nbt();
+    let saved = tag.list("banners").unwrap()[0].as_compound().unwrap();
+    assert!(saved.get("color").is_none());
+    assert_eq!(MapData::from_nbt(&tag).unwrap().banners, map.banners);
+}
+
+#[test]
 fn saved_data_writes_only_non_default_fields() {
     let tag = flat_map().to_nbt();
     for key in [

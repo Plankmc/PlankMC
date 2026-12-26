@@ -3,8 +3,10 @@
 //! The structural scenarios use the lab of `differential_mobs` (both servers run the same
 //! script, what Alpha received is normalised, the texts must be equal):
 //!
-//! * [`new_kinds_summons`]: `/summon` with NBT (values compared) and bare (shapes) of the fifteen
-//!   new kinds: pairing metadata, attributes as sets, equipment.
+//! * [`new_kinds_summons`]: `/summon` with NBT (values compared) and with an empty tag
+//!   (shapes) of the fifteen new kinds: pairing metadata, attributes as sets, equipment.
+//!   Neither form runs `finalizeSpawn`: the drawn set-ups (variants, babies, jockeys,
+//!   equipment, attribute modifiers) are not covered.
 //! * [`creeper_explosion`]: an ignited creeper's wire sequence (no block damage).
 //! * [`slime_split`]: a killed slime's children.
 //! * [`sheep_shear_and_dye`]: shearing, dyeing and the entity data they change.
@@ -1099,6 +1101,8 @@ fn samples(lines: &[String]) -> BTreeMap<(u32, String, String), u32> {
 }
 
 async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
+    // Only saved entities are read, and a full night of walking mobs never falls quiet.
+    lab.s.set_movement_quiet(true);
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
@@ -1117,7 +1121,7 @@ async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
     // Entities of the freshly generated chunks (animals) and the flat world's leftovers.
     lab.cmd("kill @e[type=!minecraft:player]").await?;
     let mut tick = 0;
-    for _ in 0..3 {
+    for _ in 0..3 + EXTRA_LOOKS {
         lab.s.run_ticks("spawning", 200).await?;
         tick += 200;
         census(lab, tick, "Alpha", (0, 0)).await?;
@@ -1127,6 +1131,10 @@ async fn natural_body(lab: &mut Lab<'_>, two: bool) -> Result<()> {
     }
     Ok(())
 }
+
+/// How many censuses follow the one at 600 ticks, 200 ticks apart. Both servers always take
+/// all of them.
+const EXTRA_LOOKS: u32 = 3;
 
 fn check_natural(paper: &[String], plank: &[String], players: &[&str]) {
     let (p, k) = (samples(paper), samples(plank));
@@ -1153,17 +1161,18 @@ fn check_natural(paper: &[String], plank: &[String], players: &[&str]) {
             kn * 2 >= pn && kn <= pn * 2,
             "{player} at 600 ticks: Plank {kn} monsters against Paper {pn}"
         );
-        // A kind that makes up a tenth of one server's monsters shows on the other too.
+        // A kind that makes up a tenth of one server's monsters at 600 ticks shows on the other
+        // too, there or at one of the extra looks: a kind that comes in packs can be a tenth on
+        // one server while the other has not rolled it yet, but not never.
         for (own, other, name) in [(&p, &k, "Paper"), (&k, &p, "Plank")] {
             let total = own[&key];
             for ((tick, who, kind), n) in own {
                 if *tick == 600 && who == player && kind != "total" && *n * 10 >= total {
-                    let there = other
-                        .get(&(600, who.clone(), kind.clone()))
-                        .copied()
-                        .unwrap_or(0);
+                    let there = (0..=EXTRA_LOOKS).any(|look| {
+                        other.contains_key(&(600 + 200 * look, who.clone(), kind.clone()))
+                    });
                     assert!(
-                        there > 0,
+                        there,
                         "{player}: {name} has {n} {kind} and the other server none"
                     );
                 }

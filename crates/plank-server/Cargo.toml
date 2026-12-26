@@ -28,6 +28,7 @@ plank-mojang.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 anyhow.workspace = true
 clap.workspace = true
+rustyline.workspace = true
 flate2.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -36,12 +37,24 @@ base64.workspace = true
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+# The terminal's settings: put back after line editing, and typed-ahead input dropped before
+# the EULA question. "process": the number of the continue signal.
+rustix = { workspace = true, features = ["termios", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 plank-testkit.workspace = true
 plank-protocol.workspace = true
 # The stored player of the failed-join tests.
 plank-nbt.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# The pseudo terminal of the console tests.
+rustix = { workspace = true, features = ["termios", "pty", "process"] }
 
 [lints]
 workspace = true

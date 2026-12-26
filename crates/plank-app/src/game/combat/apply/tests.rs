@@ -738,8 +738,8 @@ fn looting_applies_to_projectile_and_thorns_kills() {
     }
 }
 
-/// D34/D37: a mob victim's Thorns armour wears when it strikes back: the same 2 from
-/// `change_item_damage` on top of the hurt's own wear, written back to its equipment.
+/// D34/D37: a mob victim's Thorns armour wears by the same 2 from `change_item_damage` when it
+/// strikes back, written back to its equipment.
 #[test]
 fn thorns_wears_a_mobs_armour() {
     use plank_game::entity::EntityKind;
@@ -783,7 +783,8 @@ fn thorns_wears_a_mobs_armour() {
         panic!("a zombie is a mob");
     };
     let chest = record.mob.equipment.get(EquipmentSlot::Chest);
-    assert_eq!(chest.damage(), 3, "the hurt's wear and Thorns' 2");
+    // The hit itself wears nothing off a mob.
+    assert_eq!(chest.damage(), 2, "Thorns' 2");
 }
 
 /// `Enchantment.doPostAttack`: the chance of a Thorns piece and the Unbreaking of its wear
@@ -1202,7 +1203,12 @@ fn the_mace_smash_sound_reads_the_mob_victim_on_ground() {
     let mut arena = Arena::new(Some(stack("mace")), false);
     let zombie = arena
         .state
-        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .summon_entity(
+            "minecraft:zombie",
+            Vec3::new(2.5, -60.0, 0.5),
+            // With NBT, though empty, it brings no chicken to ride.
+            Some(&plank_nbt::Compound::new()),
+        )
         .unwrap();
     arena.ticks(3);
     let entity = arena

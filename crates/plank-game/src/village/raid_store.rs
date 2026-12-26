@@ -61,18 +61,22 @@ impl RaidsStore {
         }
     }
 
-    /// The stored compound: the raids list, the next id and the tick, then the unknown keys.
+    /// The stored compound: the raids list if there is a raid, the next id and the tick, then the
+    /// unknown keys.
     pub fn to_nbt(&self) -> Compound {
         let mut out = self.extra.clone();
-        out.insert(
-            "raids",
-            plank_nbt::Tag::List(
-                self.raids
-                    .iter()
-                    .map(|raid| plank_nbt::Tag::Compound(raid.to_nbt()))
-                    .collect(),
-            ),
-        );
+        // `Raids.CODEC` omits an empty list (`optionalFieldOf` with a default).
+        if !self.raids.is_empty() {
+            out.insert(
+                "raids",
+                plank_nbt::Tag::List(
+                    self.raids
+                        .iter()
+                        .map(|raid| plank_nbt::Tag::Compound(raid.to_nbt()))
+                        .collect(),
+                ),
+            );
+        }
         out.insert("next_id", self.next_id);
         out.insert("tick", self.tick);
         out
@@ -199,3 +203,22 @@ pub trait RaidLevel {
 pub struct NoRaids;
 
 impl RaidLevel for NoRaids {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_raids_key_is_written_only_when_there_is_a_raid() {
+        // A stored file without the key reads as no raids.
+        let stored = Compound::new().with("next_id", 3).with("tick", 200);
+        let store = RaidsStore::from_nbt(&stored);
+        assert!(store.raids().is_empty());
+        assert_eq!(store.to_nbt(), stored);
+
+        let raid = plank_nbt::Tag::Compound(Compound::new().with("id", 1));
+        let stored = stored.with("raids", plank_nbt::Tag::List(vec![raid]));
+        let written = RaidsStore::from_nbt(&stored).to_nbt();
+        assert_eq!(written.list("raids").map(<[_]>::len), Some(1));
+    }
+}

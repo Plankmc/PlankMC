@@ -11,6 +11,7 @@ use plank_game::blocks::sign::{
 };
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{SignSide, SignUpdate};
+use plank_types::log_text;
 use tracing::warn;
 
 use plank_game::interaction::rules::within_block_interaction_range;
@@ -61,7 +62,10 @@ impl ServerState {
         if result != Err(SignUpdateRefusal::NotEditable) {
             return;
         }
-        warn!("Player {name} just tried to change non-editable sign");
+        warn!(
+            "Player {} just tried to change non-editable sign",
+            log_text(&name)
+        );
         let (dx, dy, dz) = (
             feet.x - f64::from(pos.x),
             feet.y - f64::from(pos.y),

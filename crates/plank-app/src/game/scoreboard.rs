@@ -550,40 +550,44 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
     }
 
     let mut data = Compound::new();
-    data.insert(
+    // The four collections are optional in the codec: an empty one is omitted.
+    let mut insert_list = |key: &str, list: Vec<Tag>| {
+        if !list.is_empty() {
+            data.insert(key, Tag::List(list));
+        }
+    };
+    insert_list(
         "Objectives",
-        Tag::List(
-            board
-                .objective_names()
-                .filter_map(|name| board.objective(name))
-                .map(|objective| {
-                    // The codec's optional fields are omitted at their defaults.
-                    Tag::Compound(
-                        Compound::new()
-                            .with("Name", objective.name.clone())
-                            .with_optional(
-                                "CriteriaName",
-                                (objective.criteria != "dummy")
-                                    .then(|| Tag::String(objective.criteria.clone())),
-                            )
-                            .with("DisplayName", to_nbt(&objective.display_name))
-                            .with_optional(
-                                "RenderType",
-                                (objective.render_type != RenderType::Integer)
-                                    .then(|| Tag::String(objective.render_type.name().to_owned())),
-                            )
-                            .with_optional(
-                                "display_auto_update",
-                                objective.display_auto_update.then_some(Tag::Byte(1)),
-                            )
-                            .with_optional(
-                                "format",
-                                objective.number_format.as_ref().map(write_format),
-                            ),
-                    )
-                })
-                .collect(),
-        ),
+        board
+            .objective_names()
+            .filter_map(|name| board.objective(name))
+            .map(|objective| {
+                // The codec's optional fields are omitted at their defaults.
+                Tag::Compound(
+                    Compound::new()
+                        .with("Name", objective.name.clone())
+                        .with_optional(
+                            "CriteriaName",
+                            (objective.criteria != "dummy")
+                                .then(|| Tag::String(objective.criteria.clone())),
+                        )
+                        .with("DisplayName", to_nbt(&objective.display_name))
+                        .with_optional(
+                            "RenderType",
+                            (objective.render_type != RenderType::Integer)
+                                .then(|| Tag::String(objective.render_type.name().to_owned())),
+                        )
+                        .with_optional(
+                            "display_auto_update",
+                            objective.display_auto_update.then_some(Tag::Byte(1)),
+                        )
+                        .with_optional(
+                            "format",
+                            objective.number_format.as_ref().map(write_format),
+                        ),
+                )
+            })
+            .collect(),
     );
     let mut scores = Vec::new();
     for objective in board.objective_names() {
@@ -602,24 +606,24 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
             ));
         }
     }
-    data.insert("PlayerScores", Tag::List(scores));
+    insert_list("PlayerScores", scores);
     let mut slots = Compound::new();
     for slot in DisplaySlot::all() {
         if let Some(objective) = board.display(slot) {
             slots.insert(slot.name(), objective.to_owned());
         }
     }
-    data.insert("DisplaySlots", slots);
-    data.insert(
+    insert_list(
         "Teams",
-        Tag::List(
-            board
-                .team_names()
-                .filter_map(|name| board.team(name))
-                .map(write_team)
-                .collect(),
-        ),
+        board
+            .team_names()
+            .filter_map(|name| board.team(name))
+            .map(write_team)
+            .collect(),
     );
+    if !slots.is_empty() {
+        data.insert("DisplaySlots", slots);
+    }
     data
 }
 
@@ -1211,6 +1215,11 @@ mod tests {
         let data = write_board(&board);
         assert_eq!(read_board(&data), board);
         assert_eq!(read_board(&plank_nbt::Compound::new()), Scoreboard::new());
+    }
+
+    #[test]
+    fn an_empty_board_writes_no_collection() {
+        assert_eq!(write_board(&Scoreboard::new()), plank_nbt::Compound::new());
     }
 
     /// A scoreboard.dat document in the shape the official server writes.

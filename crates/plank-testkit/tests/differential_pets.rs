@@ -4,12 +4,15 @@
 //! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
 //! received, normalised), and the texts must be equal. Anything a random decides is masked.
 //!
-//! * [`summons`]: `/summon` of every pet kind, with NBT (no AI, values compared) and bare
-//!   (`finalizeSpawn`: shapes only).
+//! * [`summons`]: `/summon` of every pet kind, with NBT (no AI, values compared) and with an
+//!   empty tag (shapes only). Neither runs `finalizeSpawn` (only a `/summon` without a tag
+//!   does): the drawn set-ups of these kinds (variants, babies, held items, attributes)
+//!   are not covered.
 //! * [`pet_states`]: the tame/owner states: a sitting wolf stands and sits by an empty hand,
 //!   its collar is dyed, food heals it, wolf armour equips; a cat sits; a parrot sits by an
 //!   item; a tamed horse takes its armour.
 //! * [`leash_fence`]: a lead on a wolf, then on a fence (the knot and the re-link).
+//! * [`leash_sitting_camel`]: a lead pulls a sitting camel with AI.
 //! * [`leash_holder_quit`]: a player leaves the server holding a cow on a leash.
 //! * [`leash_four_points`]: a camel and a llama leashed to a happy ghast each: the camel is held
 //!   at four points and the llama at one (26.3 and 26.4).
@@ -30,7 +33,7 @@
     clippy::cast_precision_loss
 )]
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
@@ -38,7 +41,7 @@ use crate::differential_mobs::{
     differential_with, mask, no_graze_floor, norm_labels, setup, shape_only, uuid_ints,
     without_pickup,
 };
-use plank_testkit::comparison_rules::sound_shape;
+use plank_testkit::comparison_rules::{data_entries, data_line, sound_shape};
 
 /// The pet kinds of the summon grid. The axolotl stands in a pool (it dries out on land).
 const KINDS: [&str; 13] = [
@@ -239,9 +242,8 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("give Alpha minecraft:wolf_armor 1").await?;
     lab.interact("armor", &wolf).await?;
     lab.steps("armor tick", 2).await?;
-    // Paper sends no entity data for the pet toggles of a pet tamed in-script while Plank
-    // does (see the research note, a finding for FX): only the horse equip is compared here.
-    let _ = from;
+    // Without AI no sit goal runs, so a toggle changes the order and not the shown pose.
+    lab.section("wolf states", from, Style::QUIET, &pet_line);
 
     clear_victims(lab).await?;
     lab.steps("clear", 22).await?;
@@ -261,7 +263,7 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.interact("cat toggle", &cat).await?;
     lab.steps("cat tick", 2).await?;
-    let _ = from;
+    lab.section("cat states", from, Style::QUIET, &pet_line);
 
     clear_victims(lab).await?;
     lab.steps("clear", 22).await?;
@@ -282,7 +284,7 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.interact("parrot sit", &parrot).await?;
     lab.steps("parrot tick", 2).await?;
-    let _ = from;
+    lab.section("parrot states", from, Style::QUIET, &pet_line);
 
     clear_victims(lab).await?;
     lab.steps("clear", 22).await?;
@@ -304,7 +306,59 @@ async fn states_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.interact("horse armor", &horse).await?;
     lab.steps("horse tick", 2).await?;
     lab.section("horse states", from, Style::QUIET, &pet_line);
+
+    clear_victims(lab).await?;
+    lab.steps("clear", 22).await?;
+
+    // A wolf with AI on the ground: there the sit goal shows the pose after the order. Only
+    // the flags byte is compared, its wandering is drawn.
+    let wolf = lab
+        .summon(
+            "walking wolf",
+            "wolf",
+            [1.5, -60.0, 0.5],
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,Owner:{}}}",
+                owner()
+            ),
+        )
+        .await?;
+    lab.cmd("clear Alpha").await?;
+    lab.steps("settle", 2).await?;
+    // A goal starts or stops only on a full goal tick, which the entity id decides, and the
+    // ids differ between the servers: the step a line arrives in is not compared, only
+    // whether it came with the click or in the stepped ticks, within three of them.
+    for action in ["sit", "stand"] {
+        let click = lab.s.records().len();
+        lab.interact(action, &wolf).await?;
+        lab.steps(action, 3).await?;
+        lab.require_lines(click, "the walking wolf's flags after the order", |l| {
+            entry_of(l, &wolf, "18").is_some()
+        })?;
+        let flags = |lab: &Lab<'_>, from: usize, to: usize| -> Vec<String> {
+            (from..to)
+                .flat_map(|index| lab.record_lines(index, Style::QUIET))
+                .filter_map(|l| entry_of(&l, &wolf, "18"))
+                .map(|l| format!("  {}", crate::differential_mobs::norm_labels(&l, "<none>")))
+                .collect()
+        };
+        let at_click = flags(lab, click, click + 1);
+        let stepped = flags(lab, click + 1, lab.s.records().len());
+        lab.out
+            .push(format!("## walking wolf {action}, with the click"));
+        lab.out.extend(at_click);
+        lab.out
+            .push(format!("## walking wolf {action}, in the ticks"));
+        lab.out.extend(stepped);
+    }
     Ok(())
+}
+
+/// `l` cut to the synched value `index` of `label`, `None` for any other line.
+fn entry_of(l: &str, label: &str, index: &str) -> Option<String> {
+    let (of, entries) = data_entries(l)?;
+    let entry = entries.into_iter().find(|(i, _)| *i == index)?;
+    (of == label).then(|| data_line(of, &[entry]))
 }
 
 // =============================================================================================
@@ -528,6 +582,65 @@ async fn four_points_body(lab: &mut Lab<'_>) -> Result<()> {
                 .then(|| l.to_owned())
         },
     );
+    Ok(())
+}
+
+// =============================================================================================
+// A sitting camel on a lead
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn leash_sitting_camel() {
+    differential("pets_leash_sitting_camel", |lab| {
+        Box::pin(sitting_camel_body(lab))
+    });
+}
+
+/// A sitting camel with AI, 8 blocks from the player holding its lead: the elastic pull stands
+/// it up. Compared are its pose, whether it still sits and where it is while it rises.
+async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    // `LastPoseTick:-1` sat down at the world's first tick: wait out the 40-tick sit-down.
+    lab.s.run_ticks("past the sit-down", 60).await?;
+    let from = lab.s.records().len();
+    let camel = lab
+        .summon(
+            "camel",
+            "camel",
+            [8.5, -60.0, 0.5],
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-1L,leash:{{UUID:{}}}}}",
+                owner()
+            ),
+        )
+        .await?;
+    lab.steps("pull", 5).await?;
+    lab.require_lines(from, "a lead on the camel", |l| {
+        l.starts_with("leash ") && !l.ends_with(" -> none")
+    })?;
+    let pose_tick = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] LastPoseTick")
+        .await?;
+    let pose_tick: i64 = pose_tick
+        .split_once("data: ")
+        .and_then(|(_, value)| value.trim_end_matches('L').parse().ok())
+        .with_context(|| format!("the camel's pose time: {pose_tick:?}"))?;
+    lab.out.push(format!("camel sitting: {}", pose_tick < 0));
+    let pos = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] Pos")
+        .await?;
+    lab.out.push(pos);
+    lab.section("the camel's pose", from, Style::QUIET, &|l| {
+        entry_of(l, &camel, "6")
+    });
     Ok(())
 }
 

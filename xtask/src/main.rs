@@ -10,6 +10,8 @@
 mod affected;
 mod arch;
 mod codegen;
+mod dist;
+mod dist_check;
 mod export;
 mod extract;
 mod extract_game;
@@ -107,9 +109,10 @@ enum Command {
     /// the per packet report and coverage. Downloads and verifies the server jar when needed;
     /// runs in a JDK container (Docker).
     PacketOracle {
-        /// Directory with the tap's `.frames` files (relative to the workspace root).
-        #[arg(long, default_value = "target/packet-tap")]
-        frames: std::path::PathBuf,
+        /// Directory with the tap's `.frames` files of `--version` (relative to the
+        /// workspace root); without it, `target/packet-tap/<version family>`.
+        #[arg(long)]
+        frames: Option<std::path::PathBuf>,
         /// Report file (default `target/packet-oracle/report.jsonl`).
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -133,14 +136,14 @@ enum Command {
         /// Only this Minecraft version.
         #[arg(long)]
         version: Option<String>,
-        /// Directory for the recorded frames.
+        /// Directory for the recorded frames; each version's go to its `<version>` folder in it.
         #[arg(long, default_value = "target/packet-check")]
         frames: std::path::PathBuf,
     },
-    /// Runs a cargo command with the clientbound packet tap on (frames in `--frames`), keeping
-    /// the frames even when the command fails.
+    /// Runs a cargo command with the clientbound packet tap on (frames in
+    /// `--frames/<version family>`), keeping the frames even when the command fails.
     PacketAudit {
-        /// Directory the tap writes to.
+        /// Directory the tap writes to; each family's frames go to its folder in it.
         #[arg(long, default_value = "target/packet-tap")]
         frames: std::path::PathBuf,
         /// The cargo command and its arguments, after `--`.
@@ -164,6 +167,22 @@ enum Command {
         /// Minecraft version to decompile.
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
+    },
+    /// Build `plank` for this system and pack it, with the licence texts, into a release
+    /// archive with `SHA256SUMS.txt`.
+    Dist {
+        /// Where the archive goes (default `dist` in the target directory).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Fail unless this release tag is `v` and the version in `Cargo.toml`.
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Unpack a release archive and start the program in it: once without the EULA, then
+    /// twice with it, stopped from the console. Accepts the Minecraft EULA for that folder.
+    DistCheck {
+        /// The `.tar.gz` or `.zip` that `dist` wrote for this system.
+        archive: std::path::PathBuf,
     },
     /// Enforce the hexagonal dependency rules between workspace crates.
     CheckArch,
@@ -249,7 +268,7 @@ fn main() -> anyhow::Result<()> {
             version,
         } => packet_oracle::run(
             &version,
-            &frames,
+            frames.as_deref(),
             out.as_deref(),
             reencode,
             strict,
@@ -277,6 +296,8 @@ fn main() -> anyhow::Result<()> {
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
+        Command::Dist { out, tag } => dist::run(out.as_deref(), tag.as_deref()),
+        Command::DistCheck { archive } => dist_check::run(&archive),
         Command::CheckArch => arch::run(),
         Command::Export { paths } => export::run(&paths),
         Command::Affected { base, print } => affected::run(&base, print),

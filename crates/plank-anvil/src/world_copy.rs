@@ -553,24 +553,13 @@ fn strip_level_dat_packs(world: &Path) -> Result<(), WorldCopyError> {
     })
 }
 
-/// Renames with a short retry, like the file writers.
+/// Renames with the file writers' retries: on Windows a folder cannot be renamed while a
+/// scanner holds one of the files just copied into it.
 fn rename(from: &Path, to: &Path) -> Result<(), WorldCopyError> {
-    let mut attempt = 1;
-    loop {
-        match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(error) if attempt >= 10 => {
-                return Err(WorldCopyError::Io {
-                    path: from.to_path_buf(),
-                    source: error,
-                });
-            }
-            Err(_) => {
-                attempt += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-    }
+    nbt_file::with_retries(|| fs::rename(from, to)).map_err(|source| WorldCopyError::Io {
+        path: from.to_path_buf(),
+        source,
+    })
 }
 
 /// Syncs every folder of the temporary copies (files are already synced).
@@ -607,7 +596,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     not(unix),
     expect(clippy::unnecessary_wraps, reason = "only the Unix part can fail")
 )]
-fn available_space(path: &Path) -> io::Result<Option<u64>> {
+pub(crate) fn available_space(path: &Path) -> io::Result<Option<u64>> {
     #[cfg(unix)]
     {
         let stats = rustix::fs::statvfs(path).map_err(io::Error::from)?;
@@ -719,6 +708,24 @@ mod tests {
         nbt_file::read_gzip_nbt(&dir.join("level.dat"))
             .unwrap()
             .unwrap()
+    }
+
+    /// A rename that is refused for half a second still succeeds (a scanner on Windows holds
+    /// new files that long; here the target's parent appears late).
+    #[test]
+    fn the_copy_rename_outlasts_a_short_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("copying");
+        touch(&from.join("level.dat"));
+        let parent = dir.path().join("late");
+        let to = parent.join("world");
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            fs::create_dir(parent).unwrap();
+        });
+        rename(&from, &to).unwrap();
+        later.join().unwrap();
+        assert!(to.join("level.dat").is_file());
     }
 
     fn packs(enabled: &[&str], disabled: &[&str]) -> Vec<String> {

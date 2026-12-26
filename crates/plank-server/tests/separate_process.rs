@@ -27,8 +27,15 @@ fn copy_cache(source: &Path, dest: &Path) {
         let target = dest.join(entry.file_name());
         if path.is_dir() {
             copy_cache(&path, &target);
-        } else {
-            fs::copy(&path, &target).unwrap();
+        } else if let Err(e) = fs::copy(&path, &target) {
+            // The tests run at once and share the cache: a temporary file in it can be
+            // renamed away between its listing and its copy.
+            assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::NotFound,
+                "{}: {e}",
+                path.display()
+            );
         }
     }
 }
@@ -73,6 +80,8 @@ fn a_separate_server_process_serves_a_session_with_item_components() {
     );
 
     let child = Command::new(BIN)
+        // A developer's own variable must not decide the EULA for a test.
+        .env_remove("EULA")
         .arg("--dir")
         .arg(dir.path())
         .args(["--port", "0"])

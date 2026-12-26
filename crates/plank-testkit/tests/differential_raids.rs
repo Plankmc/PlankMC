@@ -17,6 +17,8 @@
 //!   the deaths.
 //! * [`raid_survives_a_restart`]: a raid saved and loaded again, Paper's world also opened by
 //!   Plank and back.
+//! * [`ridden_ravager_attacks`] and its 26.4 run: a ravager with a pillager on its back walks
+//!   to an iron golem in a pen and hits it.
 //! * [`zombie_breaks_a_door`]: the crack stages and the break of a zombie with
 //!   `CanBreakDoors`.
 //!
@@ -338,24 +340,55 @@ async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
         "summon minecraft:vindicator 42.5 -60 0.5 {Tags:[\"m\",\"probe\"],PersistenceRequired:1b,CanJoinRaid:1b}",
     ])
     .await?;
-    let record = lab.s.run_ticks("towards the door", 400).await?.clone();
+    // In stretches until it is through, not one fixed length: it walks on to the bed, so a
+    // late look finds it gone again.
     let door = BlockPos::new(40, -60, 0);
-    let openings = lab
+    let mut openings = 0;
+    let mut through = false;
+    for stretch in 0..30 {
+        let record = lab
+            .s
+            .run_ticks(&format!("towards the door {stretch}"), 20)
+            .await?
+            .clone();
+        openings += lab
+            .s
+            .changes(&record, ALPHA)
+            .iter()
+            .filter(|(pos, state)| *pos == door && state.contains("open=true"))
+            .count();
+        let x = entity_data(lab, "probe", "Pos[0]").await?;
+        let x: f64 = x
+            .trim_end_matches('d')
+            .parse()
+            .with_context(|| format!("the vindicator's x: {x:?}"))?;
+        // West of the door block, with its whole width.
+        if x < 39.0 {
+            through = true;
+            break;
+        }
+    }
+    lab.out.push(format!("{NOTE}door openings: {openings}"));
+    // The raider's open-door goal shuts the door at its next full goal pass, two ticks at
+    // most, and may open it again while the mob is still in reach: look well after that.
+    let record = lab.s.run_ticks("past the door", 40).await?.clone();
+    openings += lab
         .s
         .changes(&record, ALPHA)
         .iter()
         .filter(|(pos, state)| *pos == door && state.contains("open=true"))
         .count();
-    lab.out.push(format!("{NOTE}door openings: {openings}"));
     let raid = entity_data(lab, "probe", "RaidId").await?;
     anyhow::ensure!(raid != "none", "the vindicator never joined the raid");
     anyhow::ensure!(openings > 0, "the vindicator never opened the door");
+    anyhow::ensure!(
+        through,
+        "towards the door: the vindicator was not beyond the door within 600 ticks"
+    );
     lab.out.push(format!("vindicator's raid: {raid}"));
+    lab.out
+        .push(format!("vindicator beyond the door: {through}"));
     for (what, command) in [
-        (
-            "vindicator beyond the door",
-            "execute if entity @e[tag=probe,x=30,y=-61,z=-4,dx=8,dy=5,dz=8]",
-        ),
         (
             "door open after the run",
             "execute if block 40 -60 0 minecraft:oak_door[open=true]",
@@ -711,6 +744,78 @@ async fn zombie_door_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.out.push(format!("broken at +{after}"));
     let air = passed(lab, "execute if block 40 -60 0 minecraft:air").await?;
     lab.out.push(format!("door gone: {air}"));
+    show(lab);
+    Ok(())
+}
+
+// =============================================================================================
+// A ridden ravager
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ridden_ravager_attacks() {
+    differential("raids_ridden_ravager", |lab| {
+        Box::pin(ridden_ravager_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn ridden_ravager_attacks_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "raids_ridden_ravager_26_4", |lab| {
+        Box::pin(ridden_ravager_body(lab))
+    });
+}
+
+/// A ravager with its goals carries a pillager (without AI: it steers nothing) in a walled pen
+/// whose only other mob is an iron golem without AI, ten blocks away. The ravager has to walk
+/// there and hit it. Where and when differ: its paths are random.
+async fn ridden_ravager_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 2 -60 -4 18 -57 -4 minecraft:stone",
+        "fill 2 -60 4 18 -57 4 minecraft:stone",
+        "fill 2 -60 -4 2 -57 4 minecraft:stone",
+        "fill 18 -60 -4 18 -57 4 minecraft:stone",
+        "summon minecraft:iron_golem 15.5 -60 0.5 {Tags:[\"target\"],NoAI:1b,Silent:1b}",
+        "summon minecraft:ravager 5.5 -60 0.5 {Tags:[\"probe\"],PersistenceRequired:1b,Silent:1b,\
+         Passengers:[{id:\"minecraft:pillager\",Tags:[\"rider\"],PersistenceRequired:1b,NoAI:1b,\
+         Silent:1b}]}",
+    ])
+    .await?;
+    let rider = "execute as @e[tag=probe] on passengers if entity @s[tag=rider]";
+    anyhow::ensure!(
+        passed(lab, rider).await?,
+        "the pillager is not on the ravager"
+    );
+    let mut hit = false;
+    for stretch in 0..60 {
+        lab.s.run_ticks(&format!("hunt {stretch}"), 10).await?;
+        if !passed(lab, "execute if entity @e[tag=target,nbt={Health:100.0f}]").await? {
+            hit = true;
+            break;
+        }
+    }
+    anyhow::ensure!(hit, "the ravager never hit the golem in 600 ticks");
+    anyhow::ensure!(
+        passed(lab, "execute if entity @e[tag=target]").await?,
+        "the golem is gone, so its health says nothing of a hit"
+    );
+    for (what, command) in [
+        ("rider still on", rider),
+        (
+            "ravager left its end of the pen",
+            "execute if entity @e[tag=probe,x=10,y=-61,z=-4,dx=8,dy=5,dz=8]",
+        ),
+    ] {
+        let state = passed(lab, command).await?;
+        lab.out.push(format!("{what}: {state}"));
+    }
     show(lab);
     Ok(())
 }
