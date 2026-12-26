@@ -226,6 +226,7 @@ struct State {
     report: ShutdownReport,
     shut_down: bool,
     next_save_request: u64,
+    write_failures: u64,
 }
 
 #[allow(
@@ -407,6 +408,22 @@ impl State {
 
     /// Executes one request and returns its completion, if any.
     fn run(&mut self, job: Job) -> Option<IoCompletion> {
+        let completion = self.execute(job);
+        if let Some(
+            IoCompletion::ChunkSaveFailed { error, .. }
+            | IoCompletion::EntitySaveFailed { error, .. }
+            | IoCompletion::PoiSaveFailed { error, .. }
+            | IoCompletion::PlayerSaveFailed { error, .. }
+            | IoCompletion::LevelSaveFailed { error },
+        ) = &completion
+            && error.kind != StorageErrorKind::Refused
+        {
+            self.write_failures += 1;
+        }
+        completion
+    }
+
+    fn execute(&mut self, job: Job) -> Option<IoCompletion> {
         match job {
             Job::LoadChunk(key) => Some(IoCompletion::ChunkLoaded {
                 key,
@@ -891,6 +908,10 @@ impl WorldStorage for MemoryStorage {
     fn backlog(&self) -> StorageBacklog {
         let state = self.state();
         state.backlog.unwrap_or_else(|| state.computed_backlog())
+    }
+
+    fn write_failures(&self) -> u64 {
+        self.state().write_failures
     }
 
     fn shutdown(&self) -> ShutdownReport {

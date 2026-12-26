@@ -115,12 +115,16 @@ impl RegionCache {
     }
 
     /// Syncs every region that was written (flush barriers, R5).
-    pub(crate) fn sync_written(&mut self) {
+    /// The number of regions that could not be synced.
+    pub(crate) fn sync_written(&mut self) -> usize {
+        let mut failed = 0;
         for open in &mut self.open {
             if let Err(e) = open.region.sync() {
                 error!("Failed to sync region file {}: {e}", open.path.display());
+                failed += 1;
             }
         }
+        failed
     }
 
     /// Closes every region (shutdown, R5): written ones are padded and synced.

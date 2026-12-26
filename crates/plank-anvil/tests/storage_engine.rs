@@ -187,6 +187,7 @@ struct Hook {
     once: Mutex<HashMap<FaultPoint, VecDeque<FaultAction>>>,
     always: Mutex<HashMap<FaultPoint, FaultAction>>,
     save_delay: Mutex<Option<Duration>>,
+    free_space: Mutex<Option<u64>>,
     park: Mutex<Park>,
     park_changed: Condvar,
 }
@@ -224,6 +225,10 @@ impl FaultHook for Hook {
             .get(&point)
             .copied()
             .unwrap_or(FaultAction::Proceed)
+    }
+
+    fn free_space(&self) -> Option<u64> {
+        *self.free_space.lock().unwrap()
     }
 }
 
@@ -2163,4 +2168,58 @@ fn gates_a_26_4_section_with_two_biomes_is_written_with_one_entry_per_block() {
         64,
         "longs of one bit for each of the 4096 blocks"
     );
+}
+
+/// How many lines of `log` say the disk is nearly full.
+fn low_space_lines(log: &Mutex<Vec<u8>>) -> usize {
+    String::from_utf8(log.lock().unwrap().clone())
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            line.contains("Low disk space! Might not be able to save the world. (63 MiB free in ")
+        })
+        .count()
+}
+
+/// A failed chunk write and a failed level save are counted, a later success takes nothing
+/// back, and a nearly full disk is logged once, not at every failure.
+#[test]
+fn failed_writes_are_counted_and_a_full_disk_is_logged_once() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    *engine.hook.free_space.lock().unwrap() = Some((64 << 20) - 1);
+    engine
+        .hook
+        .once(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+    assert_eq!(engine.storage.write_failures(), 1);
+    assert_eq!(low_space_lines(&log), 1);
+
+    engine.hook.once(FaultPoint::Meta, FaultAction::IoError);
+    engine
+        .storage
+        .save_level(LevelSave::new(100, Vec::new(), GameMode::Creative));
+    engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
+    engine.flush(2);
+    assert_eq!(engine.storage.write_failures(), 2);
+    assert_eq!(low_space_lines(&log), 1);
+}
+
+/// A level save asks for the free space; 64 MiB are enough and say nothing.
+#[test]
+fn a_level_save_reports_less_than_64_mib_and_nothing_at_64() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let level = || LevelSave::new(100, Vec::new(), GameMode::Creative);
+    *engine.hook.free_space.lock().unwrap() = Some(64 << 20);
+    engine.storage.save_level(level());
+    engine.flush(1);
+    assert!(!String::from_utf8_lossy(&log.lock().unwrap()).contains("Low disk space"));
+    *engine.hook.free_space.lock().unwrap() = Some((64 << 20) - 1);
+    engine.storage.save_level(level());
+    engine.flush(2);
+    assert_eq!(low_space_lines(&log), 1);
+    assert_eq!(engine.storage.write_failures(), 0);
 }

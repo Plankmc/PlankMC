@@ -5,7 +5,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use plank_ports::{IoCompletionSink, NameAndId, ProfileResolver, ServerPropertiesStore};
+use plank_ports::{
+    IoCompletionSink, NameAndId, ProfileResolver, ServerPropertiesStore, StorageErrorKind,
+};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::command::{
     ChatCommand, CommandNodeKind, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
@@ -958,6 +960,25 @@ fn save_all_saves_everything_and_flush_waits_for_storage() {
         "Saving the game (this may take a moment!)Saved the game"
     );
     assert!(state.pending_commands.is_empty());
+
+    // A write that failed since the command: an error with their number, not "saved".
+    storage.fail_saves(Some(StorageErrorKind::Io));
+    let answer = rcon_pending(&mut state, "save-all flush");
+    pump(&mut state, &storage, &rx);
+    let answer = answer.try_recv().unwrap();
+    assert!(
+        answer.starts_with("Saving the game (this may take a moment!)The game was not saved: ")
+            && answer.ends_with(" write(s) failed, see the server log"),
+        "{answer}"
+    );
+    // The retry succeeds, and the failure before the command does not count.
+    storage.fail_saves(None);
+    let answer = rcon_pending(&mut state, "save-all flush");
+    pump(&mut state, &storage, &rx);
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        "Saving the game (this may take a moment!)Saved the game"
+    );
 }
 
 #[test]

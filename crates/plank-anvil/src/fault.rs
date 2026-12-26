@@ -14,6 +14,11 @@ use plank_ports::ChunkKey;
 pub trait FaultHook: Send + Sync + std::fmt::Debug {
     /// Called on a storage worker thread right before the job at `point`.
     fn before(&self, point: FaultPoint) -> FaultAction;
+
+    /// The free bytes a low disk space check is to see, in place of the disk's own.
+    fn free_space(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A place where a fault can be injected.

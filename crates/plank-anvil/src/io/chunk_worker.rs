@@ -460,7 +460,9 @@ impl ChunkWorker {
         if !self.barriers.iter().any(|&(seq, _)| ready(seq)) {
             return;
         }
-        self.cache.sync_written();
+        for _ in 0..self.cache.sync_written() {
+            self.env.count_failure(StorageErrorKind::Io);
+        }
         let (done, waiting): (Vec<_>, Vec<_>) =
             self.barriers.drain(..).partition(|&(seq, _)| ready(seq));
         self.barriers = waiting;
@@ -830,6 +832,8 @@ impl ChunkWorker {
             }
             Err(payload) => self.slot_write_panicked("entities", key, &path, payload.as_ref()),
         };
+        self.env.count_failure(error.kind);
+        self.env.check_disk_space(self.paths.root());
         self.env.sink.complete(IoCompletion::EntitySaveFailed {
             key,
             request,
@@ -859,6 +863,8 @@ impl ChunkWorker {
             }
             Err(payload) => self.slot_write_panicked("POI", key, &path, payload.as_ref()),
         };
+        self.env.count_failure(error.kind);
+        self.env.check_disk_space(self.paths.root());
         self.env.sink.complete(IoCompletion::PoiSaveFailed {
             key,
             request,
@@ -1142,6 +1148,8 @@ impl ChunkWorker {
             }
             Err(payload) => self.write_panicked(key, &path, payload.as_ref()),
         };
+        self.env.count_failure(error.kind);
+        self.env.check_disk_space(self.paths.root());
         self.env.sink.complete(IoCompletion::ChunkSaveFailed {
             key,
             request,

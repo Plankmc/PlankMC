@@ -552,6 +552,11 @@ impl WorldStorage for AnvilStorage {
         self.counters.backlog()
     }
 
+    fn write_failures(&self) -> u64 {
+        self.counters.write_failures.load(Ordering::SeqCst)
+            + self.counters.lost_writes.load(Ordering::SeqCst)
+    }
+
     fn shutdown(&self) -> ShutdownReport {
         let Some(running) = self.running().take() else {
             return ShutdownReport::default();
@@ -674,6 +679,12 @@ impl FlushBarrier {
     }
 }
 
+/// Below this many free bytes the disk is nearly full (`checkForLowDiskSpace`).
+const LOW_SPACE_BYTES: u64 = 64 << 20;
+
+/// How long a low disk space line holds back the next one.
+const LOW_SPACE_REPEAT: Duration = Duration::from_mins(5);
+
 /// What every worker shares with the storage front end.
 #[derive(Clone)]
 pub(crate) struct WorkerEnv {
@@ -690,6 +701,41 @@ impl WorkerEnv {
 
     pub(crate) fn fault(&self) -> Option<&dyn FaultHook> {
         self.fault.as_deref()
+    }
+
+    /// Counts a failed write for [`WorldStorage::write_failures`]. A refusal to overwrite
+    /// protected data is not one: it repeats at every save and says so itself.
+    pub(crate) fn count_failure(&self, kind: StorageErrorKind) {
+        if kind != StorageErrorKind::Refused {
+            self.counters.write_failures.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Logs that the disk of `world` is nearly full (the official limit), at most once in
+    /// [`LOW_SPACE_REPEAT`]. Called where the writes happen: asking a network disk for its
+    /// free space can block.
+    pub(crate) fn check_disk_space(&self, world: &std::path::Path) {
+        let free = self
+            .fault()
+            .and_then(FaultHook::free_space)
+            .or_else(|| crate::world_copy::available_space(world).ok().flatten());
+        let Some(free) = free.filter(|free| *free < LOW_SPACE_BYTES) else {
+            return;
+        };
+        let mut logged = self
+            .counters
+            .low_space_logged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if logged.is_some_and(|at| at.elapsed() < LOW_SPACE_REPEAT) {
+            return;
+        }
+        *logged = Some(Instant::now());
+        error!(
+            "Low disk space! Might not be able to save the world. ({} MiB free in {})",
+            free >> 20,
+            world.display()
+        );
     }
 
     /// Marks this worker dead after its loop ended other than through `Shutdown`: its pending
@@ -744,6 +790,10 @@ pub(crate) struct Counters {
     pub(crate) players_written: AtomicU64,
     pub(crate) level_writes: AtomicU64,
     pub(crate) failures: AtomicU64,
+    /// Writes that failed while running, whether or not a later one made good.
+    write_failures: AtomicU64,
+    /// When low disk space was last logged.
+    low_space_logged: Mutex<Option<Instant>>,
 }
 
 impl Counters {
@@ -763,6 +813,8 @@ impl Counters {
             players_written: AtomicU64::new(0),
             level_writes: AtomicU64::new(0),
             failures: AtomicU64::new(0),
+            write_failures: AtomicU64::new(0),
+            low_space_logged: Mutex::new(None),
         }
     }
 

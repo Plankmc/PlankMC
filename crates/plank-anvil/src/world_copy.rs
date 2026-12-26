@@ -596,7 +596,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     not(unix),
     expect(clippy::unnecessary_wraps, reason = "only the Unix part can fail")
 )]
-fn available_space(path: &Path) -> io::Result<Option<u64>> {
+pub(crate) fn available_space(path: &Path) -> io::Result<Option<u64>> {
     #[cfg(unix)]
     {
         let stats = rustix::fs::statvfs(path).map_err(io::Error::from)?;

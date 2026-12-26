@@ -199,6 +199,7 @@ impl MetaWorker {
                 )
             }
         };
+        self.env.count_failure(error.kind);
         self.env
             .sink
             .complete(IoCompletion::PlayerSaveFailed { uuid, error });
@@ -236,6 +237,7 @@ impl MetaWorker {
                     .level_writes
                     .fetch_add(1, Ordering::SeqCst);
                 self.failed_levels.remove(&save.level);
+                self.env.check_disk_space(self.paths.root());
                 return;
             }
             Ok(Err(error)) => {
@@ -252,6 +254,8 @@ impl MetaWorker {
                 )
             }
         };
+        self.env.count_failure(error.kind);
+        self.env.check_disk_space(self.paths.root());
         self.env
             .sink
             .complete(IoCompletion::LevelSaveFailed { error });
@@ -282,9 +286,13 @@ impl MetaWorker {
             Ok(Ok(())) => self.maps_failed = false,
             Ok(Err(error)) => {
                 error!("Failed to save map data: {error}");
+                self.env.count_failure(error.kind);
                 self.maps_failed = error.kind == StorageErrorKind::Io;
             }
-            Err(payload) => self.env.log_panic("saving map data", payload.as_ref()),
+            Err(payload) => {
+                self.env.log_panic("saving map data", payload.as_ref());
+                self.env.count_failure(StorageErrorKind::Encode);
+            }
         }
     }
 
