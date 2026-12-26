@@ -2629,6 +2629,40 @@ fn a_saved_raids_compound_is_written_per_level_and_read_back() {
     assert_eq!(end.raids, None);
 }
 
+#[test]
+fn the_wandering_trader_document_is_read_and_written_in_the_overworld() {
+    let world = World::copy_of("flat");
+    let path = level_file(&world, LevelId::OVERWORLD, saved_data::WANDERING_TRADER);
+    let stored = Compound::new()
+        .with("spawn_delay", 12000i32)
+        .with("spawn_chance", 50i32);
+    put(
+        &path,
+        &Compound::new()
+            .with("DataVersion", DATA_VERSION)
+            .with("data", stored.clone()),
+    );
+    let (mut documents, info) = world.read();
+    assert_eq!(info.wandering_trader, Some(stored.clone()));
+    // A save that does not carry the data leaves the file alone.
+    documents.apply_save(&save(10), 5);
+    documents.write().unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&stored));
+
+    let next = Compound::new().with("spawn_delay", 22800i32);
+    documents.apply_save(
+        &LevelSave {
+            wandering_trader: Some(Box::new(next.clone())),
+            ..save(20)
+        },
+        5,
+    );
+    documents.write().unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&next));
+    let (_, info) = world.read();
+    assert_eq!(info.wandering_trader, Some(next));
+}
+
 // --- maps -----------------------------------------------------------------------------------
 
 fn map_data() -> Compound {
@@ -2754,6 +2788,62 @@ fn a_map_save_writes_the_root_folder() {
             .compound("data")
             .and_then(|data| data.int("map")),
         Some(9)
+    );
+}
+
+/// A map is written until one write of it succeeds: a later save without it writes nothing,
+/// a failed write is repeated, and a change after a write goes to disk again.
+#[test]
+fn a_map_is_written_until_it_is_on_disk_and_again_only_when_changed() {
+    let world = World::copy_of("flat");
+    let (mut documents, _info) = world.read();
+    let path = world.root_copy("minecraft:maps/3");
+    let index = world.root_copy("minecraft:maps/last_id");
+    let save = |documents: &mut LevelDocuments, maps: Vec<(i32, Compound)>| {
+        documents.apply_maps_save(&MapsSave {
+            maps,
+            last_map_id: Some(3),
+        });
+        documents.write_maps()
+    };
+    // A folder in the file's place fails the write.
+    fs::create_dir_all(path.join("in the way")).unwrap();
+    assert!(save(&mut documents, vec![(3, map_data_at(1))]).is_err());
+    assert!(index.is_file(), "the counter did not fail with the map");
+    fs::remove_dir_all(&path).unwrap();
+    fs::remove_file(&index).unwrap();
+    save(&mut documents, Vec::new()).unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&map_data_at(1)));
+    assert!(!index.exists(), "a written counter is not written again");
+
+    fs::remove_file(&path).unwrap();
+    save(&mut documents, Vec::new()).unwrap();
+    assert!(!path.exists(), "a written map is not written again");
+
+    save(&mut documents, vec![(3, map_data_at(2))]).unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&map_data_at(2)));
+}
+
+/// Of several failed documents the I/O error is reported, not an earlier encoding error:
+/// only the former is retried at shutdown. (No document a test can build fails to encode.)
+#[test]
+fn an_io_error_is_not_hidden_by_an_encoding_error() {
+    use crate::error::{EncodeError, NbtFileError};
+    let encode = || NbtFileError::Encode {
+        path: PathBuf::from("encode"),
+        source: EncodeError::Invalid("no".to_owned()),
+    };
+    let io = |name: &str| NbtFileError::Io {
+        path: PathBuf::from(name),
+        source: std::io::ErrorKind::Other.into(),
+    };
+    let mut worst = None;
+    for error in [encode(), io("first"), encode(), io("second")] {
+        keep_worst(&mut worst, error);
+    }
+    assert!(
+        matches!(&worst, Some(NbtFileError::Io { path, .. }) if path == Path::new("first")),
+        "{worst:?}"
     );
 }
 

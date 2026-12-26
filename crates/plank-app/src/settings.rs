@@ -68,8 +68,8 @@ pub struct ServerSettings {
     /// Paper's `entity-broadcast-range-percentage` (default 100), applied to the tracking
     /// range. Not read from any file yet (M4 design D2).
     pub entity_broadcast_range_percentage: u32,
-    /// `white-list` (vanilla default true; `plank-config` writes false into existing files
-    /// that lack the key, M6 D15): only whitelisted players and ops may join.
+    /// `white-list` (default false; the official server and Paper default to true): only
+    /// whitelisted players and ops may join.
     pub white_list: bool,
     /// `enforce-whitelist` (default false): unlisted players are kicked when the whitelist
     /// changes.
@@ -214,7 +214,7 @@ impl Default for ServerSettings {
             moved_wrongly_threshold: 0.0625,
             entity_tracking_range_players: 128,
             entity_broadcast_range_percentage: 100,
-            white_list: true,
+            white_list: false,
             enforce_whitelist: false,
             op_permission_level: 4,
             function_permission_level: 2,
