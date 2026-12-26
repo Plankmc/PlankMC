@@ -2348,6 +2348,37 @@ fn a_held_terrain_save_does_not_bring_back_the_entities_saved_since() {
     assert_eq!(entity_record(&engine, a), None);
 }
 
+/// The slot then holds the entity save and nothing of what the chunk was generated with.
+#[test]
+fn a_held_terrain_save_leaves_a_newer_entity_save_as_it_is() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    let mut generated = save_with_animal(a);
+    generated.chunk.set_generated_entities(vec![
+        Compound::new().with("id", "minecraft:villager"),
+        Compound::new().with("id", "minecraft:cow"),
+    ]);
+    engine.storage.save_chunk(a, generated);
+    engine.flush(1);
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities: vec![Compound::new().with("id", "minecraft:cow")],
+            raw: None,
+        },
+    );
+    engine.hook.clear_always();
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+    let record = entity_record(&engine, a).expect("the entity save");
+    let ids: Vec<&Tag> = record.list("Entities").unwrap().iter().collect();
+    let cow = Tag::Compound(Compound::new().with("id", "minecraft:cow"));
+    assert_eq!(ids, [&cow]);
+}
+
 /// The same when the entity save arrives while the terrain save still waits.
 #[test]
 fn a_waiting_terrain_save_loses_its_entities_to_a_newer_entity_save() {
