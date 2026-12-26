@@ -22,7 +22,6 @@ use plank_worldlab::settings::{
 use plank_worldlab::util;
 
 fn options(tag: &str, radius: u32) -> RunOptions {
-    plank_mojang::testing::install_registries().unwrap();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
@@ -67,6 +66,7 @@ const TERRAIN: [Category; 5] = [
 
 #[test]
 fn network_only_run() {
+    plank_mojang::testing::install_registries().unwrap();
     let mut options = options("net", 2);
     options.skip_disk = true;
     let report = run::run(&options, &known()).unwrap();
@@ -82,6 +82,7 @@ fn network_only_run() {
 
 #[test]
 fn full_run_flat_world_matches() {
+    plank_mojang::testing::install_registries().unwrap();
     let options = options("full", 2);
     let report = run::run(&options, &known()).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
@@ -114,6 +115,7 @@ fn full_run_flat_world_matches() {
 /// world lab's independent region reader and compared with Paper's on disk.
 #[test]
 fn anvil_run_flat_world_matches() {
+    plank_mojang::testing::install_registries().unwrap();
     let mut options = options("anvil", 2);
     options.plank_anvil = true;
     options.skip_net = true;
