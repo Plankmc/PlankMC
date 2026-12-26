@@ -281,12 +281,9 @@ impl LivingState {
             absorption: nbt.float("AbsorptionAmount").unwrap_or(0.0).max(0.0),
             hurt_time: nbt.short("HurtTime").map_or(0, i32::from),
             death_time: nbt.short("DeathTime").map_or(0, i32::from),
-            raid_omen_position: match nbt.get(RAID_OMEN_POSITION_KEY) {
-                Some(Tag::IntArray(xyz)) if xyz.len() == 3 => {
-                    Some(BlockPos::new(xyz[0], xyz[1], xyz[2]))
-                }
-                _ => None,
-            },
+            raid_omen_position: nbt
+                .get(RAID_OMEN_POSITION_KEY)
+                .and_then(crate::entity::nbt::block_pos),
             waypoint_icon: super::waypoint_icon::WaypointIcon::from_compound(
                 nbt.compound("locator_bar_icon"),
             ),

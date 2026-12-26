@@ -1059,6 +1059,15 @@ fn armor_to_absorb(
     Some(armor)
 }
 
+/// Whether the wolf armor of the stored wolf `id` takes a hit from `source` instead of it.
+pub fn armor_takes(
+    world: &dyn crate::world::BlockWorld,
+    id: i32,
+    source: &crate::living::damage::DamageSource,
+) -> bool {
+    armor_to_absorb(world, id, source).is_some()
+}
+
 /// `Wolf.actuallyHurt`'s armor branch: the wolf armor takes the hit as durability instead of
 /// the wolf. Returns whether it absorbed.
 pub fn absorbs_hurt(

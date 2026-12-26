@@ -444,12 +444,9 @@ impl ChargeCursor {
     /// Reads [`ChargeCursor::encode`] (clamped like the codec: charge 0..=1000, decay delay
     /// 0..=1, update delay non-negative); `None` without a `pos`.
     pub fn decode(compound: &Compound) -> Option<Self> {
-        let pos = compound.int_array("pos")?;
-        let [x, y, z] = pos else {
-            return None;
-        };
+        let pos = crate::entity::nbt::block_pos(compound.get("pos")?)?;
         Some(Self {
-            pos: BlockPos::new(*x, *y, *z),
+            pos,
             charge: compound.int("charge").unwrap_or(0).clamp(0, MAX_CHARGE),
             decay_delay: compound
                 .int("decay_delay")

@@ -304,18 +304,15 @@ pub(crate) fn block_state(tag: &Tag) -> Option<u16> {
     nbt::read_state_tag(tag)
 }
 
-/// A stored block position: an int array of three or an `{X, Y, Z}` compound.
+/// A stored block position: three numbers ([`nbt::block_pos`]) or an `{X, Y, Z}` compound.
 fn block_pos_tag(tag: &Tag) -> Option<BlockPos> {
     match tag {
-        Tag::IntArray(values) if values.len() == 3 => {
-            Some(BlockPos::new(values[0], values[1], values[2]))
-        }
         Tag::Compound(compound) => Some(BlockPos::new(
             compound.int("X")?,
             compound.int("Y")?,
             compound.int("Z")?,
         )),
-        _ => None,
+        _ => crate::entity::nbt::block_pos(tag),
     }
 }
 
