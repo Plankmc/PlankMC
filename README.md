@@ -95,6 +95,14 @@ startup stops before the world opens with a message naming the expected checksum
 
 ## Releasing
 
+`cargo xtask dist` builds `plank` for the system it runs on (Linux or Windows) and writes the
+release archive and `SHA256SUMS.txt` into `target/dist`. The archive holds the program, the
+licences and a first-start `README.txt` (from `packaging/`). The command fails when the program
+names a directory of the build machine or a linked crate has no licence text.
+`cargo xtask dist-check <archive>` unpacks the archive and starts the program in it (it accepts
+the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `Cargo.toml` makes
+`.github/workflows/release.yml` build both archives and a draft release.
+
 The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
 protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
 tap on and decode every frame with the real client codecs.

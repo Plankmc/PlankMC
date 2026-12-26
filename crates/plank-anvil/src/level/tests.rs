@@ -2629,6 +2629,40 @@ fn a_saved_raids_compound_is_written_per_level_and_read_back() {
     assert_eq!(end.raids, None);
 }
 
+#[test]
+fn the_wandering_trader_document_is_read_and_written_in_the_overworld() {
+    let world = World::copy_of("flat");
+    let path = level_file(&world, LevelId::OVERWORLD, saved_data::WANDERING_TRADER);
+    let stored = Compound::new()
+        .with("spawn_delay", 12000i32)
+        .with("spawn_chance", 50i32);
+    put(
+        &path,
+        &Compound::new()
+            .with("DataVersion", DATA_VERSION)
+            .with("data", stored.clone()),
+    );
+    let (mut documents, info) = world.read();
+    assert_eq!(info.wandering_trader, Some(stored.clone()));
+    // A save that does not carry the data leaves the file alone.
+    documents.apply_save(&save(10), 5);
+    documents.write().unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&stored));
+
+    let next = Compound::new().with("spawn_delay", 22800i32);
+    documents.apply_save(
+        &LevelSave {
+            wandering_trader: Some(Box::new(next.clone())),
+            ..save(20)
+        },
+        5,
+    );
+    documents.write().unwrap();
+    assert_eq!(doc(&path).compound("data"), Some(&next));
+    let (_, info) = world.read();
+    assert_eq!(info.wandering_trader, Some(next));
+}
+
 // --- maps -----------------------------------------------------------------------------------
 
 fn map_data() -> Compound {

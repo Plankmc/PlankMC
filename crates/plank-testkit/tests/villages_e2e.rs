@@ -377,10 +377,12 @@ fn poi_persistence() {
                 ])
                 .await?;
             script.steps("settle", 5).await?;
-            // Night: the rest activity claims a bed, and the work activity has the
-            // composter. The bell is the meeting point.
-            script.command("time set 18000").await?;
+            // The work hours: a villager walks to a job site only while it is idle, works or
+            // plays. It looks for a bed and the bell at any time. Then night, as it rests.
+            script.command("time set 3000").await?;
             wait_for_places(&mut script).await?;
+            script.command("time set 18000").await?;
+            script.run_ticks("night", 40).await?;
             script.finish().await?;
             anyhow::Ok(())
         })
@@ -474,8 +476,10 @@ fn raid() {
                 ])
                 .await?;
             script.steps("settle", 5).await?;
-            script.command("time set 18000").await?;
+            // The work hours, in which it takes the composter, then night.
+            script.command("time set 3000").await?;
             wait_for_places(&mut script).await?;
+            script.command("time set 18000").await?;
             // Bad omen inside the village: it is consumed into a raid omen.
             script
                 .command("effect give Alpha minecraft:bad_omen 1000000 0")
