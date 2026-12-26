@@ -299,17 +299,24 @@ fn fixed_caller(name: &str, from_block: bool, volume: f32, pitch: f32) -> bool {
     fixed
 }
 
+/// The lowest and highest pitch the official server's draws give, from `0.6 - 0.4 = 0.2`
+/// to `2.6 + 0.8 = 3.4`, with a margin for the rounding of the rendered value. One range for every sound: it does not
+/// tell a baby's voice from an adult's.
+const DRAWN_PITCHES: std::ops::RangeInclusive<f32> = 0.19..=3.41;
+
 /// Whether the official server draws the pitch of the sound `name` at random, so that two
-/// runs of one server send different values. `from_block`: its source is `blocks`.
+/// runs of one server send different values. `from_block`: its source is `blocks`. A pitch no
+/// draw can give is not one, so it stays in the row.
 pub fn random_pitch(name: &str, from_block: bool, volume: f32, pitch: f32) -> bool {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     // A crossbow's first shot is at 1, the further shots of a Multishot at a drawn pitch.
     if name == "item.crossbow.shoot" {
         #[allow(clippy::float_cmp, reason = "the exact value of the first shot")]
         let first = pitch == 1.0;
-        return !first;
+        return !first && DRAWN_PITCHES.contains(&pitch);
     }
-    !fixed_caller(name, from_block, volume, pitch)
+    DRAWN_PITCHES.contains(&pitch)
+        && !fixed_caller(name, from_block, volume, pitch)
         && (RANDOM_PITCH_SOUNDS.contains(&name)
             || RANDOM_PITCH_MORE.contains(&name)
             || is_voice(name)
@@ -826,5 +833,15 @@ mod tests {
         assert_eq!(entries, [("8", "2 dirt[a=1, b=2]"), ("16", "true")]);
         assert_eq!(data_line(label, &entries), line);
         assert!(data_entries("remove [E1]").is_none());
+    }
+
+    #[test]
+    fn a_pitch_no_draw_can_give_stays_in_the_row() {
+        let line = "sound minecraft:entity.item.pickup 7 at (0, 0, 0) volume 0.2 pitch 1.7";
+        assert!(!without_random_pitch(line).contains("pitch"));
+        for pitch in ["0", "50"] {
+            let line = format!("sound minecraft:entity.pig.ambient 7 volume 1 pitch {pitch}");
+            assert!(without_random_pitch(&line).contains("pitch"), "{line}");
+        }
     }
 }
