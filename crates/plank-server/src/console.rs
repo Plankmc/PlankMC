@@ -64,22 +64,29 @@ pub struct Console {
 }
 
 impl Console {
-    /// Puts the terminal back, for an exit that drops nothing.
+    /// What dropping the console does, for an exit that drops nothing: the queued log lines
+    /// are written, within a limit, and the terminal is put back.
     pub fn restorer(&self) -> impl Fn() + Send + 'static {
-        let saved = Arc::clone(&self.saved);
-        move || saved.restore_and_clear_line()
+        let (saved, closing) = (Arc::clone(&self.saved), Arc::clone(&self.closing));
+        let queue = Arc::clone(&self.queue);
+        move || end(&saved, &closing, &queue)
     }
 }
 
 impl Drop for Console {
     fn drop(&mut self) {
-        self.closing.store(true, Ordering::SeqCst);
-        if self.queue.close(FLUSH_LIMIT) {
-            // The editor thread draws the last lines it was handed.
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        self.saved.restore_and_clear_line();
+        end(&self.saved, &self.closing, &self.queue);
     }
+}
+
+/// The end of the console. A terminal that takes no output holds it only for the limits.
+fn end(saved: &Saved, closing: &AtomicBool, queue: &LogQueue) {
+    closing.store(true, Ordering::SeqCst);
+    if queue.close(FLUSH_LIMIT) {
+        // The editor thread draws the last lines it was handed.
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    saved.restore_and_clear_line();
 }
 
 /// Starts the prompt: every line entered there goes to `deliver`, until it breaks, the input
@@ -91,6 +98,9 @@ pub fn start(
     let saved = Arc::new(Saved::capture()?);
     let closing = Arc::new(AtomicBool::new(false));
     let (ready, started) = mpsc::channel();
+    // Before the editor: nothing may read the input when this returns `None`.
+    let queue = Arc::new(LogQueue::new(QUEUED_LINES));
+    let hand_over = spawn_writer(Arc::clone(&queue))?;
     let stop_editing = Arc::clone(&closing);
     let editing = Arc::new(AtomicBool::new(true));
     let still_editing = Arc::clone(&editing);
@@ -115,8 +125,7 @@ pub fn start(
             }
         })
         .ok()?;
-    let mut printer = started.recv().ok()??;
-    let queue = Arc::new(LogQueue::new(QUEUED_LINES));
+    hand_over.send(started.recv().ok()??).ok()?;
     #[cfg(unix)]
     edit_again_after_a_stop(&saved, &editing, &queue);
     let written = Arc::clone(&queue);
@@ -137,6 +146,27 @@ pub fn start(
         closing,
         queue,
     })
+}
+
+/// The thread that writes the queued log lines, once it is handed the editor's printer.
+fn spawn_writer<P: ExternalPrinter + Send + 'static>(
+    queue: Arc<LogQueue>,
+) -> Option<mpsc::Sender<P>> {
+    let (hand_over, handed) = mpsc::channel::<P>();
+    std::thread::Builder::new()
+        .name("Console log writer".into())
+        .spawn(move || {
+            let Ok(mut printer) = handed.recv() else {
+                return;
+            };
+            queue.write_all_lines(|text| {
+                if printer.print(text.clone()).is_err() {
+                    write_stdout(text.as_bytes());
+                }
+            });
+        })
+        .ok()?;
+    Some(hand_over)
 }
 
 fn editor() -> rustyline::Result<DefaultEditor> {
@@ -600,13 +630,10 @@ mod tests {
         writer.join().expect("writer");
     }
 
-    /// The panic text is printed on the terminal as it was, and a panic the server survives
-    /// leaves the editor's settings.
+    /// A pseudo terminal: its controlling end, which keeps it open, and its terminal.
     #[cfg(unix)]
-    #[test]
-    fn a_panic_text_is_printed_on_the_restored_terminal() {
+    fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::fs::File) {
         use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
 
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("pty");
         grantpt(&master).expect("grant");
@@ -617,6 +644,44 @@ mod tests {
             .write(true)
             .open(name.to_str().expect("path"))
             .expect("slave");
+        (master, slave)
+    }
+
+    /// The watchdog ends the process right after the restorer: the lines that say why are
+    /// on the terminal by then.
+    #[cfg(unix)]
+    #[test]
+    fn the_restorer_writes_the_queued_lines_before_it_returns() {
+        let (_master, slave) = pseudo_terminal();
+        let console = Console {
+            saved: Arc::new(Saved::of(slave.into()).expect("saved")),
+            closing: Arc::default(),
+            queue: Arc::new(LogQueue::new(100)),
+        };
+        console.queue.push(b"why the server ends\n");
+        let shown = Arc::new(Mutex::new(String::new()));
+        let (written, into) = (Arc::clone(&console.queue), Arc::clone(&shown));
+        std::thread::spawn(move || {
+            written.write_all_lines(|text| {
+                // A writer that has not got to the line when the halt comes.
+                std::thread::sleep(Duration::from_millis(200));
+                into.lock().expect("shown").push_str(&text);
+            });
+        });
+
+        console.restorer()();
+
+        assert_eq!(*shown.lock().expect("shown"), "why the server ends\n");
+    }
+
+    /// The panic text is printed on the terminal as it was, and a panic the server survives
+    /// leaves the editor's settings.
+    #[cfg(unix)]
+    #[test]
+    fn a_panic_text_is_printed_on_the_restored_terminal() {
+        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+
+        let (_master, slave) = pseudo_terminal();
         let settings = |file: &std::fs::File| format!("{:?}", tcgetattr(file).expect("settings"));
         let before = settings(&slave);
         let saved = Saved::of(slave.try_clone().expect("copy").into()).expect("saved");
