@@ -17,7 +17,7 @@ Goals:
 - **Clean, hexagonal architecture** that can grow into Folia-style regionised multithreading
   without rewriting game logic.
 
-> **Status: preparing v1.0 "Survival".** Plank generates and hosts survival worlds (the
+> **Status: v1.0.0 "Survival".** Plank generates and hosts survival worlds (the
 > overworld, the nether and the end, with their structures) that vanilla clients join and play
 > in: blocks, inventories, containers and workstations, crafting, Paper's light, redstone and
 > pistons, growth and fire, players with damage, effects, food and combat, projectiles, every
@@ -44,23 +44,28 @@ Goals:
 | `docs/` | Architecture, ADRs, roadmap, testing strategy, porting guide |
 | `reference/` | *Git-ignored.* Local Paper clone and decompiled vanilla source, for reading only |
 
-## Building
+## Download and run
 
-Requirements:
+The [release](CHANGELOG.md) has one archive for each system, with checksums in `SHA256SUMS.txt`:
 
-- Rust, the version pinned in `rust-toolchain.toml` (rustup installs it on first use).
-- A C compiler (`gcc` or `clang`) on Linux; the MSVC toolchain and the Visual Studio Build
-  Tools on Windows.
-- Docker for the tooling that needs Java and for the differential tests: Docker Engine on Linux
-  (add your user to the `docker` group), Docker Desktop with the WSL2 backend on Windows.
-- [`cargo-nextest`](https://nexte.st) 0.9.115 or newer to run the tests.
+- `plank-<version>-linux-x86_64.tar.gz` for 64-bit Linux on x86-64 with the GNU C library (its
+  `README.txt` names the oldest version that works);
+- `plank-<version>-windows-x86_64.zip` for 64-bit Windows on x86-64.
 
-These two commands are the same in a Linux shell and in PowerShell:
+Java is not needed. There is no Docker image in this release.
 
-```sh
-cargo build --release
-cargo run --release -p plank-server
-```
+1. **Make a backup** of a world or server folder before you open it with Plank. If it comes from
+   Paper, read [moving a Paper server to Plank](docs/moving-from-paper.md) first.
+2. Unpack the archive, open a terminal in the server folder and start the program: `./plank` on
+   Linux, `.\plank.exe` on Windows. The server keeps its files in the folder you start it from, or
+   in the one given with `--dir`.
+3. Accept the EULA as described below. The server then downloads what it needs from Mojang (see
+   [First start](#first-start)) and listens on port 25565.
+4. **To stop**, type `stop` or press Ctrl-C and wait until the program ends. A forced kill skips
+   the final save.
+
+To update, stop the server, back the folder up and replace the program. Do not open the RCON port
+to the internet, and behind a proxy let only the proxy reach the server port.
 
 The first start writes `eula.txt` in the server directory (the folder with
 `server.properties`: `.` unless `--dir` says otherwise) and logs that the
@@ -88,11 +93,11 @@ Start options (Paper's start-script spellings are accepted where they are named)
 | Option | What it does | Default |
 |---|---|---|
 | `--dir <DIR>` | Server directory (holds `server.properties`, `logs/` and worlds) | `.` |
-| `--world-dir <DIR>`, `--universe <DIR>`, `--world-container <DIR>`, `-W <DIR>` | World container: the folder `level-name` is relative to; a relative path is resolved against the server directory | the server directory |
+| `--world-dir <DIR>`, `--universe <DIR>`, `--world-container <DIR>`, `-W <DIR>` | World container: the folder `level-name` is relative to; a relative path is resolved against the server directory | the folder Paper's files name (see [moving a Paper server](docs/moving-from-paper.md)), else the server directory |
 | `--world <NAME>`, `--level-name <NAME>`, `-w <NAME>` | World name, overriding `level-name` | `level-name` in `server.properties` |
 | `--port <port>`, `--server-port <port>`, `-p <port>` | Override `server-port` | `server-port` in `server.properties` |
 | `--game-version <26.3, 26.4 or 26.4.1>` | Override `[world] game-version` from `plank.toml` | `game-version` in `plank.toml` (26.3 when it is not set) |
-| `--world-copy <yes or no>` | What to do when the world needs a copy before it can run: `yes` copies it and starts on the copy, `no` stops | `world-copy-on-incompatible` in `plank.toml` (`ask` by default); a non-interactive start acts as `no` |
+| `--world-copy <yes or no>` | What to do when the world needs a copy before it can run: `yes` copies it and starts on the copy, `no` stops | `world-copy-on-incompatible` in `plank.toml` (`ask` by default); a start without an answer acts as `no` |
 | `--eula <true or false>` | Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is written to `eula.txt` | none (the `EULA` variable, then an agreed `eula.txt`; an interactive console is asked) |
 | `--nojline` | No input line at a terminal: the console reads plain lines, as it does without a terminal | off |
 | `--nogui`, `-nogui`, `nogui` | Accepted for compatibility with Paper start scripts; Plank never opens a GUI | off |
@@ -109,7 +114,7 @@ accepted too and read as the `--` forms above.
 Once the EULA is accepted, the first start downloads Minecraft's official server jar from
 Mojang into `cache/mojang_<version>.jar` next to the server and verifies its SHA-1 against
 the checksum pinned for the release. In 26.3 mode it downloads two, 26.3 and 26.4.1
-(62 MB and 64 MB), because Plank's engine works with the 26.4.1 data; in 26.4 mode only 26.4.1.
+(about 60 MB each), because Plank's engine works with the 26.4.1 data; in 26.4 mode only 26.4.1.
 Plank reads from them what it may not redistribute: the English translations, structure
 templates, recipes, tags, loot tables, advancements, trades, registries and world generation
 data. The jars are Mojang's content and are not part of Plank; using them is subject to the
@@ -126,8 +131,27 @@ checks their SHA-1 and does not download them. Online-mode sign-in still uses Mo
 session service, so an air-gapped server needs `online-mode=false` for players to sign in.
 If neither a right extracted jar nor a verified server jar is there and it cannot be
 downloaded, startup stops before the world opens with
-a message naming the expected checksums and the paths. `server.jar` downloads are logged
-once, with their URL.
+a message naming the expected checksums and the paths. Each download
+is logged with its URL.
+
+## Building
+
+Requirements:
+
+- Rust, the version pinned in `rust-toolchain.toml` (rustup installs it on first use).
+- A C compiler (`gcc` or `clang`) on Linux; the MSVC toolchain and the Visual Studio Build
+  Tools on Windows.
+- Docker only for the developer tooling that runs Java and for the tests against Paper, not to build or
+  run the server: Docker Engine on Linux
+  (add your user to the `docker` group), Docker Desktop with the WSL2 backend on Windows.
+- [`cargo-nextest`](https://nexte.st) 0.9.115 or newer to run the tests.
+
+These two commands are the same in a Linux shell and in PowerShell:
+
+```sh
+cargo build --release
+cargo run --release -p plank-server
+```
 
 ## Releasing
 
@@ -139,16 +163,8 @@ names a directory of the build machine or a linked crate has no licence text.
 the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `Cargo.toml` makes
 `.github/workflows/release.yml` build both archives and a draft release.
 
-The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
-protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
-tap on and decode every frame with the real client codecs, each version from its own folder,
-one after the other:
-
-```sh
-cargo nextest run -p plank-testkit --features plank-testkit/packet-tap
-cargo xtask packet-oracle --reencode --version 26.3
-cargo xtask packet-oracle --reencode --version 26.4
-```
+The release checklist, with the decoding of recorded frames by the real client's codecs, is in
+[docs/testing.md](docs/testing.md#release-checklist).
 
 ## Online mode and proxies
 
@@ -187,7 +203,7 @@ With `proxy-protocol = true` every connection, status pings included, must begin
 protocol v1 or v2 header from the proxy in front of the server; the forwarded address is used for
 login (including IP bans and the session check), logs and the proxy forwarding checks. A missing
 or malformed header closes the connection instead of falling back to the socket address, so direct
-clients can no longer connect, exactly as in Paper. When proxy forwarding is on, firewall the server
+clients can no longer connect (Paper leaves a connection without a header open and unanswered). When proxy forwarding is on, firewall the server
 port so that only the proxy can connect to it.
 
 Connection limits live in `server.properties` as Plank-only keys (read when present, never
@@ -375,8 +391,8 @@ permissions-level = 2   # gamemaster; 0..4 like the operator levels
 ```
 
 As on Paper, `allow-nether` in `server.properties` and `allow-end` in `plank.toml` decide whether
-the nether and the end are loaded at all (both on by default; Plank does not apply
-`bukkit.yml`):
+the nether and the end are loaded at all (both on by default; `allow-end` in
+`bukkit.yml` is not applied):
 
 ```toml
 [levels]
@@ -463,7 +479,8 @@ distributed WITHOUT ANY WARRANTY; see the license for details. Ported third-part
 own notices; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 PlankMC is not an official Minecraft product and is not approved by or associated with Mojang
-or Microsoft. It contains no Minecraft game code or assets. It does include a Rust port of
+or Microsoft. It contains no Minecraft game code or assets. `data/<version>/` holds facts such as ids,
+numbers and block shapes, extracted with Mojang's own data generator and a probe. It does include a Rust port of
 Brigadier, Mojang's command library, which Mojang publishes under the MIT license. The official
 Minecraft server jars are downloaded from Mojang at first start (see "First start") and are
 not redistributed. You need your own copy of Minecraft to play.

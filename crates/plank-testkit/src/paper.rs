@@ -1094,7 +1094,7 @@ const AOT_MOUNT: &str = "/plank-aot/paper.aot";
 
 /// The `--mount` value that shares the AOT cache file read-only with a throwaway, when that is
 /// possible: on Linux with a local daemon (`DOCKER_HOST` unset or a `unix://` socket), where
-/// the file is shared without a copy (copying its 160 MB took 1–1.7 s per start on the QA
+/// the file is shared without a copy (copying its 160 MB took 1–1.7 s per start on the test
 /// host) and every throwaway maps the same pages. Docker Desktop shares host files through a
 /// slower file system, and a remote daemon cannot see them: there the file is copied in.
 fn aot_mount(aot: &Path) -> Option<String> {

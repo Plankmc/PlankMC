@@ -1,7 +1,8 @@
 # Benchmarks
 
 Measurements are only comparable on the same machine with the same settings. Record new rows,
-never edit old ones.
+never edit old ones. Commit ids and branch names in this file refer to the history before the source
+was published.
 
 ## 2026-11-14 — M2 baseline
 
@@ -338,7 +339,7 @@ every stage after `rm -rf target/debug`:
 
 ## 2026-11-29 — M11a mobs (`plank-game/examples/mobs_bench.rs`)
 
-- Machine: a Linux QA node (6 cores), shared with other builds; rustc 1.100.0.
+- Machine: a Linux test machine (6 cores), shared with other builds; rustc 1.100.0.
 - Command: `cargo run --release -p plank-game --example mobs_bench` (release: `lto = "thin"`).
   One thread. Each scenario: a fresh `MemoryWorld` (200 × 200 stone floor, about 4 % of the
   columns two-block pillars), 25 creative players on a 40-block grid so that every mob stays

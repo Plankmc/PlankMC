@@ -31,12 +31,5 @@ server-icon.png
 .DS_Store
 Thumbs.db
 
-# Infrastructure, deployment and test-host tooling: kept outside the repository, never committed
-.wrangler/
-wrangler.toml
-wrangler.json
-wrangler.jsonc
-.dev.vars
+# Local environment files
 *.env
-/r2-archive/
-/oracle-data/

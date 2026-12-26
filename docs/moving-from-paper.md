@@ -2,8 +2,13 @@
 
 Plank reads an existing server folder: `server.properties`, the world, `eula.txt`, the operator,
 whitelist and ban lists. Of Paper's, Spigot's and Bukkit's own configuration files it applies
-the proxy settings and the world container; the rest is reported at start. Plank never writes any
-of these files, and never creates a `plank.toml`.
+the proxy settings and the world container; the rest is reported at start. Plank never writes
+Paper's, Spigot's and Bukkit's own files, and never creates a `plank.toml`.
+
+The world must be one of 26.3, 26.4 or 26.4.1. Open an older one once with Paper of one of these
+versions first. Plank starts in 26.3 mode unless told otherwise: for a 26.4 or 26.4.1 server, start
+it with `--game-version 26.4.1` or set `game-version = "26.4.1"` in the `[world]` table of
+`plank.toml`.
 
 The `plugins/` folder is not loaded: nothing in it runs, and its protections are gone from the
 first start (claims, permissions, login checks and anti-cheat plugins included). Jars left in it
