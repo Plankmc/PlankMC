@@ -15,7 +15,7 @@ Please do not open a public issue for a security problem. Report it privately, i
 
 A useful report includes:
 
-- the PlankMC version (or commit) and the Minecraft version it was started for (26.3 or 26.4);
+- the PlankMC version (or commit) and the Minecraft version it was started for (26.3, 26.4 or 26.4.1);
 - the operating system and any relevant settings (`online-mode`, proxy forwarding, RCON);
 - what an attacker can do and what access they need (an unauthenticated connection, a logged-in
   player, an operator, local access);
