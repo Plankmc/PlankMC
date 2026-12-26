@@ -65,18 +65,16 @@ pub fn stored_exit(world: &dyn BlockWorld, pos: BlockPos) -> (Option<BlockPos>, 
     let Some(entity) = world.block_entity(pos) else {
         return (None, false);
     };
-    let exit = match entity.nbt.get("exit_portal") {
-        Some(Tag::IntArray(values)) if values.len() == 3 => {
-            Some(BlockPos::new(values[0], values[1], values[2]))
-        }
-        _ => None,
-    }
-    .filter(|p| {
-        // `Level.isInSpawnableBounds`.
-        (-30_000_000..30_000_000).contains(&p.x)
-            && (-30_000_000..30_000_000).contains(&p.z)
-            && (-20_000_000..20_000_000).contains(&p.y)
-    });
+    let exit = entity
+        .nbt
+        .get("exit_portal")
+        .and_then(crate::entity::nbt::block_pos)
+        .filter(|p| {
+            // `Level.isInSpawnableBounds`.
+            (-30_000_000..30_000_000).contains(&p.x)
+                && (-30_000_000..30_000_000).contains(&p.z)
+                && (-20_000_000..20_000_000).contains(&p.y)
+        });
     let exact = matches!(entity.nbt.get("ExactTeleport"), Some(Tag::Byte(b)) if *b != 0);
     (exit, exact)
 }

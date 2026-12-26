@@ -194,13 +194,10 @@ impl RespawnData {
     }
 }
 
-/// A `GlobalPos`: `dimension` and a 3-int `pos`.
+/// A `GlobalPos`: `dimension` and a block `pos`.
 fn global_pos(compound: &Compound) -> Option<(String, BlockPos)> {
     let dimension = compound.string("dimension")?.to_owned();
-    let pos = match compound.int_array("pos")? {
-        [x, y, z] => BlockPos::new(*x, *y, *z),
-        _ => return None,
-    };
+    let pos = crate::entity::nbt::block_pos(compound.get("pos")?)?;
     Some((dimension, pos))
 }
 

@@ -199,10 +199,9 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     living.impulse = ImpulseContext::from_nbt(stored);
     // `LivingEntity.readAdditionalSaveData`: the sleeping position ([`load_live`] drops one
     // that is too far).
-    mob.mob.sleeping_pos = match stored.int_array("sleeping_pos") {
-        Some([x, y, z]) => Some(BlockPos::new(*x, *y, *z)),
-        _ => None,
-    };
+    mob.mob.sleeping_pos = stored
+        .get("sleeping_pos")
+        .and_then(crate::entity::nbt::block_pos);
     if let (Some(brain), Some(ai)) = (stored.compound("Brain"), mob.ai.as_deref_mut())
         && ai.brain.is_some()
     {
@@ -230,10 +229,10 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     state.leash = crate::entity::leash::LeashData::from_nbt(stored);
     let radius = stored.int("home_radius").unwrap_or(-1);
     state.home = (radius >= 0).then(|| {
-        let pos = match stored.int_array("home_pos") {
-            Some([x, y, z]) => BlockPos::new(*x, *y, *z),
-            _ => BlockPos::new(0, 0, 0),
-        };
+        let pos = stored
+            .get("home_pos")
+            .and_then(crate::entity::nbt::block_pos)
+            .unwrap_or(BlockPos::new(0, 0, 0));
         (pos, radius)
     });
     state.left_handed = stored.boolean("LeftHanded").unwrap_or(false);
