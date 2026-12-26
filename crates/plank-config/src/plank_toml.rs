@@ -563,6 +563,22 @@ impl PlankConfig {
         Ok(config)
     }
 
+    /// Whether `<dir>/plank.toml` chooses a release with `[world] game-version`. A file that
+    /// cannot be read or parsed counts as a choice: the load of it stops the start.
+    pub fn chooses_game_version(dir: &Path) -> bool {
+        match std::fs::read_to_string(dir.join("plank.toml")) {
+            Ok(text) => toml::from_str::<toml::Table>(&text)
+                .ok()
+                .is_none_or(|table| {
+                    table
+                        .get("world")
+                        .and_then(|world| world.get("game-version"))
+                        .is_some()
+                }),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
     /// `<dir>/plank.toml`, or the defaults when it does not exist, with the proxy keys it
     /// writes.
     fn read_plank_toml(dir: &Path) -> Result<(Self, WrittenKeys), ConfigError> {
@@ -1116,6 +1132,26 @@ mod tests {
         assert!(!config.disable_end_credits);
         let credits = load_text("[portals]\ndisable-end-credits = true\n").unwrap();
         assert!(credits.portals.disable_end_credits);
+    }
+
+    #[test]
+    fn only_a_written_game_version_is_a_choice() {
+        let dir = std::env::temp_dir().join(format!("plank-toml-choice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("plank.toml"));
+        assert!(!PlankConfig::chooses_game_version(&dir));
+        for (text, chosen) in [
+            ("", false),
+            ("[world]\n# game-version = \"26.4\"\n", false),
+            ("[world]\ngame-version = \"26.3\"\n", true),
+            ("world.game-version = \"26.4.1\"\n", true),
+            // Not to be read: the load stops the start.
+            ("[world\n", true),
+        ] {
+            std::fs::write(dir.join("plank.toml"), text).unwrap();
+            assert_eq!(PlankConfig::chooses_game_version(&dir), chosen, "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.
