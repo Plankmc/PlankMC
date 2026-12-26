@@ -64,6 +64,12 @@ different proxy settings (Paper would overwrite the second with the first); and 
 without quotes that YAML would change: a date, a decimal number, or a number with leading
 zeros such as 0012.
 
+The world is never replaced by a new one in silence. The start stops when the world container
+named in these files does not exist (Paper creates it), and when there is no world in the chosen
+folder but one in another folder this server names; the message gives the folders and what to do.
+It also stops, before anything is changed, when a ban list cannot be read, or `whitelist.json`
+while the whitelist is on.
+
 ## Settings that are not applied
 
 At start, one warning lists every setting in these files whose value differs both from Paper's
