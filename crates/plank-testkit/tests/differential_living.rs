@@ -281,8 +281,8 @@ const SERVER_TICKS: &str = "(server ticks) ";
 /// The server ticks two servers' timelines may differ by.
 const SERVER_TICK_SLACK: i64 = 0;
 
-/// Rows starting with this say whether a side's meal of the case that follows ended early by
-/// Paper's lag rule ([`Living::meal`]).
+/// Rows starting with this say whether Paper's meal of the case that follows ended early by
+/// its lag rule ([`judge_meal`]); Plank has no such rule, so its value is always `false`.
 const LAGGED: &str = "(info) meal cut short by lag: ";
 
 /// Where the tick clock hangs: 16 blocks above the ground, over everyone's head (the highest
@@ -348,7 +348,7 @@ fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
     // The meals a lag rule cut short, as the ends of their row labels (`(bread)`).
     let lagged: Vec<String> = all
         .iter()
-        .filter(|row| row.paper == "true" || row.plank == "true")
+        .filter(|row| row.paper == "true")
         .filter_map(|row| row.label.strip_prefix(LAGGED)?.split_once(':'))
         .map(|(_, meal)| format!("({meal})"))
         .collect();
@@ -639,6 +639,8 @@ const DAMAGE: &[&str] = &["damage_event"];
 struct Living {
     crew: LivingCrew,
     report: Report,
+    /// The server this is.
+    kind: Kind,
     /// Whether the tick rows count server ticks ([`Living::count_server_ticks`]).
     server_ticks: bool,
 }
@@ -662,6 +664,7 @@ impl Living {
             crew,
             report: Report::default(),
             server_ticks: false,
+            kind: server.kind(),
         })
     }
 
@@ -744,10 +747,7 @@ impl Living {
     }
 
     /// A check that the meal of `case` since `marks` took Alpha `ticks` server ticks, from the
-    /// start of the use to its end. Paper also ends the meal of a food once the wall time of
-    /// one tick more than its length has passed, however few ticks ran (its lag
-    /// compensation for eating): a shorter meal that lasted that long follows its rule, and
-    /// is marked for [`problems`].
+    /// start of the use to its end ([`judge_meal`]).
     fn meal(&mut self, case: &str, marks: &Marks, ticks: i64) -> Result<()> {
         let using: Vec<LivingLine> = self
             .crew
@@ -762,14 +762,7 @@ impl Living {
                 .map(|(from, to)| (to - from, last.ms - first.ms)),
             _ => None,
         };
-        // The arrival times are the client's: 100 ms of room for them.
-        let rule = u128::try_from(ticks + 1)? * 50;
-        let lagged = matches!(lasted, Some((took, ms)) if took < ticks && ms + 100 >= rule);
-        let value = if lagged || matches!(lasted, Some((took, _)) if took == ticks) {
-            "true".to_owned()
-        } else {
-            format!("(ticks, ms) {lasted:?}, expected {ticks} ticks")
-        };
+        let (value, lagged) = judge_meal(self.kind, lasted, ticks);
         self.put(format!("{CHECK}{case} meal length"), value);
         self.put(format!("{LAGGED}{case}"), lagged.to_string());
         Ok(())
@@ -1097,6 +1090,54 @@ fn label(case: &str, name: &str, kind: &str) -> String {
         Some((group, rest)) => format!("{group} {kind} @{name} ({rest})"),
         None => format!("{case} @{name} {kind}"),
     }
+}
+
+/// Judges a meal of `ticks` ticks that `lasted` so many server ticks and milliseconds on a
+/// server of `kind`: the value of its check row, and whether Paper's lag rule cut it short.
+/// Paper ends the meal of a food once the wall time of one tick more than its length has
+/// passed, however few ticks ran (its lag compensation for eating); a server that falls behind
+/// therefore ends it early. Every other length, on either side, is wrong.
+fn judge_meal(kind: Kind, lasted: Option<(i64, u128)>, ticks: i64) -> (String, bool) {
+    // The arrival times are the client's: 100 ms of room for them.
+    let rule = u128::try_from(ticks + 1).unwrap_or(0) * 50;
+    let lagged = kind == Kind::Paper
+        && matches!(lasted, Some((took, ms)) if took < ticks && ms + 100 >= rule);
+    let value = if lagged || matches!(lasted, Some((took, _)) if took == ticks) {
+        "true".to_owned()
+    } else {
+        format!("(ticks, ms) {lasted:?}, expected {ticks} ticks")
+    };
+    (value, lagged)
+}
+
+#[test]
+fn a_meal_of_its_length_is_right_on_both_servers() {
+    for kind in [Kind::Paper, Kind::Plank] {
+        assert_eq!(
+            judge_meal(kind, Some((32, 1600)), 32),
+            ("true".to_owned(), false)
+        );
+    }
+}
+
+#[test]
+fn a_short_meal_is_paper_lag_only_after_its_wall_time() {
+    assert_eq!(
+        judge_meal(Kind::Paper, Some((29, 1650)), 32),
+        ("true".to_owned(), true)
+    );
+    let (value, lagged) = judge_meal(Kind::Paper, Some((29, 1450)), 32);
+    assert!(value != "true" && !lagged);
+}
+
+#[test]
+fn a_long_meal_and_a_short_one_on_plank_are_wrong() {
+    for kind in [Kind::Paper, Kind::Plank] {
+        let (value, lagged) = judge_meal(kind, Some((33, 1700)), 32);
+        assert!(value != "true" && !lagged);
+    }
+    let (value, lagged) = judge_meal(Kind::Plank, Some((29, 1700)), 32);
+    assert!(value != "true" && !lagged);
 }
 
 /// The packets of a respawn's full resynchronisation, summarised instead of compared one by
