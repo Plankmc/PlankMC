@@ -1267,7 +1267,8 @@ impl Criterion {
                     )
             }
             "minecraft:item_durability_changed" => {
-                match_item_field(self.conditions.get("item"), context.item)
+                match_player_entity(self.conditions.get("player"), context)
+                    && match_item_field(self.conditions.get("item"), context.item)
                     && match_bounds(
                         self.conditions.get("durability"),
                         context.durability.map(f64::from),
