@@ -30,6 +30,8 @@
 //! (`FlowingFluid.getShape`), so the height of the first position traced sticks for the
 //! server's lifetime; here every position gets its own height.
 
+use std::borrow::Cow;
+
 use plank_data::physics::{self, OffsetType};
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
@@ -122,9 +124,9 @@ pub fn clip(world: &dyn BlockWorld, from: Vec3, to: Vec3, fluid: ClipFluid) -> O
 }
 
 /// `Level.clip` with `ClipContext.Block.VISUAL` and `Fluid.NONE`: the first block whose
-/// visual shape the segment hits, `None` for a miss. The visual shape is the outline shape
-/// except for the glass family, whose visual shape is empty (vanilla's
-/// `AbstractGlassBlock.getVisualShape`); line-of-sight checks use this mode.
+/// visual shape the segment hits with the empty collision context, `None` for a miss. The
+/// visual shape is the collision shape unless the block has its own (see `visual_shape`);
+/// line-of-sight checks use this mode.
 pub fn clip_visual(world: &dyn BlockWorld, from: Vec3, to: Vec3) -> Option<Hit> {
     walk(from, to, |pos| clip_visual_cell(world, pos, from, to))
 }
@@ -370,28 +372,41 @@ fn clip_block(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
     Some(with_interaction_override(state, pos, from, to, hit))
 }
 
-/// One cell of the visual walk: the block's visual shape with the outline's random offset
-/// and the interaction override; fluids are ignored.
+/// One cell of the visual walk: the block's visual shape and the interaction override;
+/// fluids are ignored.
 fn clip_visual_cell(world: &dyn BlockWorld, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
     let state = world.state(pos);
     if plank_data::blocks::is_air(state) {
         return None;
     }
-    let hit = clip_shape(visual_shape(state), shape_offset(state, pos), from, to, pos)?;
+    let shape = visual_shape(world, state, pos);
+    let hit = clip_shape(&shape, Vec3::ZERO, from, to, pos)?;
     Some(with_interaction_override(state, pos, from, to, hit))
 }
 
-/// `BlockState.getVisualShape`: the outline shape, empty for the blocks whose visual shape
-/// is empty (the glass family: glass, stained glass, stained glass panes and tinted glass).
-fn visual_shape(state: u16) -> &'static [Aabb] {
+/// `getVisualShape(level, pos, context)` of `state` with the empty collision context (relative
+/// boxes): the collision shape, random offset included, but for the classes listed here.
+fn visual_shape(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Cow<'static, [Aabb]> {
     let class = physics::block_of_state(state).map_or("", |b| b.class);
-    if matches!(
-        class,
-        "TransparentBlock" | "StainedGlassBlock" | "StainedGlassPaneBlock" | "TintedGlassBlock"
-    ) {
-        return &[];
+    match class {
+        // Transparent blocks, panes and bars, powder snow: nothing to see.
+        "TransparentBlock"
+        | "StainedGlassBlock"
+        | "TintedGlassBlock"
+        | "WaterloggedTransparentBlock"
+        | "WeatheringCopperGrateBlock"
+        | "IronBarsBlock"
+        | "StainedGlassPaneBlock"
+        | "WeatheringCopperBarsBlock"
+        | "PowderSnowBlock" => Cow::Borrowed(&[]),
+        // A full cube, though they collide lower.
+        "SoulSandBlock" | "MudBlock" => Cow::Borrowed(&FULL),
+        // The outline: fences without their higher collision, snow with all its layers.
+        "FenceBlock" | "SnowLayerBlock" => {
+            Cow::Borrowed(physics::state(state).map_or(&[], physics::StatePhysics::outline_shape))
+        }
+        _ => collision_shape_for(world, state, pos, &CollisionContext::empty()),
     }
-    physics::state(state).map_or(&[], physics::StatePhysics::outline_shape)
 }
 
 /// One cell of the collider walk (M10b B12): the block's collision shape with the empty
