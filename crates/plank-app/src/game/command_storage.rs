@@ -57,11 +57,8 @@ impl CommandStorage {
         self.dirty.insert(id.namespace().to_owned());
     }
 
-    /// Every stored id (`CommandStorage.keys`); the storage suggestions will use it.
-    #[allow(
-        dead_code,
-        reason = "the storage argument's suggestions are not wired yet"
-    )]
+    /// Every stored id (`CommandStorage.keys`): what the `storage` argument's
+    /// suggestions read.
     pub(crate) fn keys(&self) -> Vec<Identifier> {
         self.namespaces
             .iter()

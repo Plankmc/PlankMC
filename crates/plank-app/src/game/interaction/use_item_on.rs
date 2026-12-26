@@ -37,9 +37,11 @@
 //! Opening the menu leaves the world events of the opening (the lid's block event, the
 //! barrel's state) to the next broadcast, like vanilla's block events.
 //!
-//! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: the
-//! game-master screens of structure, jigsaw and test blocks) still consume the click with
-//! vanilla's result, so a held block is not placed against them; nothing opens. Command
+//! The game-master blocks outside command blocks ([`menu_outside_m7`]: structure,
+//! jigsaw and test blocks) have client-side screens. Their click is consumed with
+//! vanilla's result for a player with the game-master right when the block entity is
+//! there, so a held block is not placed against them; no menu packet follows, and the
+//! screen reads the block entity data the chunk and block updates carry. Command
 //! blocks send their block entity data instead ([`BlockMenu::CommandBlock`], the packet
 //! the client opens its editor from). The rules skip block use for a sneaking player with
 //! something in a hand, like for every block.
