@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
 use time::macros::format_description;
-use tracing::{Event, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{FilterFn, filter_fn};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::SubscriberExt;
@@ -133,6 +134,15 @@ impl Write for RollingWriter {
     }
 }
 
+/// Keeps the line editor's messages below warnings out of the log, whatever `PLANK_LOG` says.
+/// On Windows it logs one for each line it is handed to show, and that message would be such
+/// a line again, without end.
+fn without_editor_chatter() -> FilterFn<impl Fn(&Metadata<'_>) -> bool> {
+    filter_fn(|metadata| {
+        !metadata.target().starts_with("rustyline") || *metadata.level() <= Level::WARN
+    })
+}
+
 /// The time of day as `HH:MM:SS`, in local time (UTC when the local offset is unavailable).
 pub(crate) fn clock() -> String {
     OffsetDateTime::now_local()
@@ -176,6 +186,7 @@ pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::Worke
     let filter = EnvFilter::try_from_env("PLANK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(filter)
+        .with(without_editor_chatter())
         .with(
             tracing_subscriber::fmt::layer()
                 .event_format(PaperFormat)
@@ -212,6 +223,19 @@ mod tests {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut decoder, &mut text).unwrap();
         text
+    }
+
+    #[test]
+    fn no_setting_lets_the_line_editor_log_below_warnings() {
+        let log = tracing_subscriber::registry()
+            .with(EnvFilter::new("trace,rustyline=trace"))
+            .with(without_editor_chatter());
+        tracing::subscriber::with_default(log, || {
+            assert!(!tracing::enabled!(target: "rustyline", Level::DEBUG));
+            assert!(!tracing::enabled!(target: "rustyline::tty", Level::INFO));
+            assert!(tracing::enabled!(target: "rustyline", Level::WARN));
+            assert!(tracing::enabled!(target: "plank_server", Level::TRACE));
+        });
     }
 
     #[test]

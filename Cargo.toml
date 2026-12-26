@@ -54,8 +54,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "time",
 tracing-appender = "0.2"
 clap = { version = "4.6", features = ["derive"] }
 # Line editing at an interactive console: no history file, no completion; "signal-hook" leaves
-# SIGINT with the server's own listener.
-rustyline = { version = "19.0", default-features = false, features = ["signal-hook"] }
+# SIGINT with the server's own listener, "buffer-redux" keeps what was read past one line for
+# the next one.
+rustyline = { version = "19.0", default-features = false, features = ["signal-hook", "buffer-redux"] }
 # Safe calls to save and put back the Windows console mode.
 crossterm_winapi = "0.9"
 base64 = "0.23"

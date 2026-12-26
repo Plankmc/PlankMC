@@ -105,6 +105,14 @@ impl Folder {
     }
 }
 
+fn assert_order(log: &str, first: &str, then: &str) {
+    let at = |text| {
+        log.find(text)
+            .unwrap_or_else(|| panic!("no {text:?} in {log}"))
+    };
+    assert!(at(first) < at(then), "{log}");
+}
+
 fn without_colours(text: &str) -> String {
     let mut parts = text.split("\x1b[");
     let mut plain = parts.next().unwrap_or_default().to_owned();
@@ -250,7 +258,11 @@ impl Terminal {
     }
 
     fn type_keys(&mut self, keys: &str) {
-        self.master.write_all(keys.as_bytes()).expect("typed");
+        self.type_bytes(keys.as_bytes());
+    }
+
+    fn type_bytes(&mut self, keys: &[u8]) {
+        self.master.write_all(keys).expect("typed");
     }
 
     fn settings(&self) -> String {
@@ -422,13 +434,44 @@ fn ctrl_z_and_fg_give_the_prompt_again() {
 fn lines_typed_while_starting_run_first() {
     let folder = Folder::new();
     let mut terminal = Terminal::open();
-    terminal.type_keys("say early\r");
+    terminal.type_keys("say early\rsay second\r");
     let mut server = terminal.spawn(&folder.command());
     terminal.watch();
-    folder.wait_log("[Server] early");
+    folder.wait_log("[Server] second");
+    assert_order(&folder.log(), "[Server] early", "[Server] second");
     terminal.type_keys("stop\r");
     assert!(server.exit().success());
     terminal.assert_restored();
+}
+
+/// What one write brings is read at once; every line of it runs.
+#[test]
+fn lines_that_arrive_in_one_write_all_run_in_order() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    terminal.type_keys("say one\rsay two\rsay three\r");
+    folder.wait_log("[Server] three");
+    let log = folder.log();
+    assert_order(&log, "[Server] one", "[Server] two");
+    assert_order(&log, "[Server] two", "[Server] three");
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+}
+
+/// The rest of a line with a byte that is not UTF-8 is no command of its own.
+#[test]
+fn no_part_of_a_line_that_is_not_utf8_runs() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    terminal.type_bytes(b"say head \xff");
+    folder.wait_log("not UTF-8");
+    terminal.type_keys("say tail\r");
+    terminal.type_keys("say next\r");
+    folder.wait_log("[Server] next");
+    let log = folder.log();
+    assert!(!log.contains("[Server] tail"), "{log}");
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
 }
 
 /// Nobody reads the terminal: the game still answers, and the server still ends.

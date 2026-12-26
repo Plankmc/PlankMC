@@ -29,8 +29,10 @@ const PROMPT: &str = "> ";
 const QUEUED_LINES: usize = 8192;
 /// About the most text written to the terminal at once; the prompt is drawn once per write.
 const BATCH_BYTES: usize = 16 * 1024;
-/// How long the end of the run waits for the queued lines to be written.
-const FLUSH_LIMIT: Duration = Duration::from_secs(2);
+/// How long the end of the run waits for a terminal that takes nothing more.
+const STALL_LIMIT: Duration = Duration::from_secs(2);
+/// How long it waits in all for the queued lines, however slowly they are taken.
+const FLUSH_LIMIT: Duration = Duration::from_secs(10);
 /// The commands kept for the up and down keys.
 const HISTORY_LINES: usize = 100;
 
@@ -82,11 +84,21 @@ impl Drop for Console {
 /// The end of the console. A terminal that takes no output holds it only for the limits.
 fn end(saved: &Saved, closing: &AtomicBool, queue: &LogQueue) {
     closing.store(true, Ordering::SeqCst);
-    if queue.close(FLUSH_LIMIT) {
+    let missing = queue.close(STALL_LIMIT, FLUSH_LIMIT);
+    let mut note = String::new();
+    if missing == 0 {
         // The editor thread draws the last lines it was handed.
         std::thread::sleep(Duration::from_millis(100));
+    } else {
+        // For the log file; the queue takes no more lines for the terminal.
+        warn!("{missing} log lines were not shown on the terminal");
+        note = format!(
+            "[{} WARN]: {missing} log lines are not shown here: the terminal did not take them \
+             in time (logs/latest.log has them)\n",
+            crate::logging::clock()
+        );
     }
-    saved.restore_and_clear_line();
+    saved.restore_and_clear_line(note);
 }
 
 /// Starts the prompt: every line entered there goes to `deliver`, until it breaks, the input
@@ -171,13 +183,22 @@ fn editor() -> rustyline::Result<DefaultEditor> {
 }
 
 /// The editor thread's loop.
+///
+/// Input that is not UTF-8 ends the library's line with an error, and what it had read with it.
+/// The rest of that line can still arrive and would then be a command of its own, so the line
+/// entered next is dropped.
 fn edit_lines(
     mut editor: DefaultEditor,
     mut deliver: impl FnMut(Typed<'_>) -> ControlFlow<()>,
     closing: &AtomicBool,
 ) {
+    let mut damaged = false;
     while !closing.load(Ordering::SeqCst) {
         match editor.readline(PROMPT) {
+            Ok(_) if damaged => {
+                damaged = false;
+                warn!("Dropped the line entered after input that was not UTF-8");
+            }
             // A pasted block arrives as one entry: each of its lines is a command.
             Ok(entry) => {
                 for line in entry.split(['\n', '\r']) {
@@ -197,7 +218,13 @@ fn edit_lines(
             // A new window size.
             Err(ReadlineError::Signal(_)) => {}
             Err(ReadlineError::Io(e)) if e.kind() == ErrorKind::InvalidData => {
-                warn!("Dropped a console line that is not UTF-8");
+                damaged = true;
+                warn!("Dropped console input that is not UTF-8, and the line entered next");
+            }
+            #[cfg(windows)]
+            Err(ReadlineError::Decode(_)) => {
+                damaged = true;
+                warn!("Dropped console input that is not UTF-16, and the line entered next");
             }
             Err(e) => {
                 error!("Exception handling console input: {e}");
@@ -249,7 +276,7 @@ fn restore_before_panic_text(saved: &Arc<Saved>) {
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let editing = Saved::now(&saved);
-        saved.restore_and_clear_line();
+        saved.restore_and_clear_line(String::new());
         print(info);
         if let Some(editing) = editing {
             editing.restore();
@@ -314,8 +341,10 @@ struct Waiting {
     lines: VecDeque<String>,
     /// Lines that did not fit since the last one that did.
     dropped: u64,
-    /// The writer holds lines it has not written yet.
-    writing: bool,
+    /// The lines the writer holds and has not written yet.
+    writing: usize,
+    /// The writes that are done.
+    written: u64,
     /// The console is closing or closed.
     closed: bool,
     /// The queue was written out when it closed: later lines go to stdout directly.
@@ -363,20 +392,26 @@ impl LogQueue {
     /// queue is closed and empty.
     fn next(&self) -> Option<String> {
         let mut state = self.lock();
-        state.writing = false;
-        self.changed.notify_all();
+        if state.writing > 0 {
+            state.writing = 0;
+            state.written += 1;
+            self.changed.notify_all();
+        }
         loop {
             let mut text = String::new();
+            let mut lines = 0;
             while text.len() < BATCH_BYTES
                 && let Some(line) = state.lines.pop_front()
             {
                 text.push_str(&line);
+                lines += 1;
             }
             if text.is_empty() {
                 text = dropped_note(&mut state).unwrap_or_default();
+                lines = 1;
             }
             if !text.is_empty() {
-                state.writing = true;
+                state.writing = lines;
                 return Some(text);
             }
             if state.closed {
@@ -396,13 +431,20 @@ impl LogQueue {
         }
     }
 
-    /// Waits up to `limit` for everything queued to be written and takes no more lines into
-    /// the queue. Returns whether it was all written.
-    fn close(&self, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
+    /// Waits for everything queued to be written, for as long as the writer goes on: it gives
+    /// up once nothing was written for `stall`, or after `total`. Takes no more lines into the
+    /// queue and returns how many were not written.
+    fn close(&self, stall: Duration, total: Duration) -> u64 {
+        let end = Instant::now() + total;
         let mut state = self.lock();
-        while !state.lines.is_empty() || state.dropped > 0 || state.writing {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+        let mut seen = state.written;
+        let mut deadline = Instant::now() + stall;
+        while !state.lines.is_empty() || state.dropped > 0 || state.writing > 0 {
+            if state.written != seen {
+                seen = state.written;
+                deadline = Instant::now() + stall;
+            }
+            let Some(left) = deadline.min(end).checked_duration_since(Instant::now()) else {
                 break;
             };
             state = self
@@ -411,11 +453,12 @@ impl LogQueue {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        let written = state.lines.is_empty() && state.dropped == 0 && !state.writing;
+        let held = u64::try_from(state.lines.len() + state.writing).unwrap_or(u64::MAX);
+        let missing = held.saturating_add(state.dropped);
         state.closed = true;
-        state.direct = written;
+        state.direct = missing == 0;
         self.changed.notify_all();
-        written
+        missing
     }
 }
 
@@ -486,7 +529,9 @@ impl Saved {
     }
 
     /// Empties the line of the prompt and ends the marking of pasted text.
-    const CLEAR: &'static str = "\r\x1b[K\x1b[?2004l";
+    fn clear() -> String {
+        "\r\x1b[K\x1b[?2004l".to_owned()
+    }
 }
 
 #[cfg(windows)]
@@ -524,8 +569,14 @@ impl Saved {
     }
 
     /// Empties the line of the prompt; a console may not know escape sequences.
-    const CLEAR: &'static str =
-        "\r                                                                              \r";
+    fn clear() -> String {
+        use crossterm_winapi::ScreenBuffer;
+        // The window's columns less one, so that the spaces do not wrap.
+        let width = ScreenBuffer::current()
+            .and_then(|buffer| buffer.info())
+            .map_or(0, |info| info.terminal_size().width);
+        format!("\r{}\r", " ".repeat(usize::try_from(width).unwrap_or(0)))
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -545,18 +596,21 @@ impl Saved {
         match *self {}
     }
 
-    const CLEAR: &'static str = "";
+    fn clear() -> String {
+        String::new()
+    }
 }
 
 impl Saved {
-    fn restore_and_clear_line(&self) {
+    /// Puts the terminal back, empties the prompt's line and writes `after` there.
+    fn restore_and_clear_line(&self, after: String) {
         self.restore();
         // On a thread of its own: a terminal that takes no output must not hold the exit.
         let (done, written) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("Console reset".into())
             .spawn(move || {
-                write_stdout(Self::CLEAR.as_bytes());
+                write_stdout((Self::clear() + &after).as_bytes());
                 let _ = done.send(());
             });
         if spawned.is_ok() {
@@ -614,7 +668,8 @@ mod tests {
         for _ in 0..10_000 {
             queue.push(b"more\n");
         }
-        assert!(!queue.close(Duration::from_millis(50)));
+        let limit = Duration::from_millis(50);
+        assert!(queue.close(limit, FLUSH_LIMIT) > 0);
         drop(release);
         writer.join().expect("writer");
     }
@@ -710,8 +765,37 @@ mod tests {
                 into.lock().expect("shown").push_str(&text);
             });
         });
-        assert!(queue.close(Duration::from_secs(10)));
+        assert_eq!(queue.close(FLUSH_LIMIT, FLUSH_LIMIT), 0);
         assert_eq!(shown.lock().expect("shown").lines().count(), 50);
+        writer.join().expect("writer");
+    }
+
+    /// Ten writes of one line each, `each` apart.
+    fn slow_writer(each: Duration) -> (Arc<LogQueue>, std::thread::JoinHandle<()>) {
+        let queue = Arc::new(LogQueue::new(100));
+        for _ in 0..10 {
+            queue.push("x".repeat(BATCH_BYTES).as_bytes());
+        }
+        let written = Arc::clone(&queue);
+        let writer = std::thread::spawn(move || {
+            written.write_all_lines(|_| std::thread::sleep(each));
+        });
+        (queue, writer)
+    }
+
+    #[test]
+    fn closing_goes_on_while_a_slow_terminal_takes_lines() {
+        // 1.5 s in all, more than the limit for a stall.
+        let (queue, writer) = slow_writer(Duration::from_millis(150));
+        assert_eq!(queue.close(Duration::from_secs(1), FLUSH_LIMIT), 0);
+        writer.join().expect("writer");
+    }
+
+    #[test]
+    fn closing_counts_the_lines_that_the_total_limit_leaves() {
+        let (queue, writer) = slow_writer(Duration::from_millis(200));
+        let missing = queue.close(Duration::from_secs(1), Duration::from_millis(500));
+        assert!((1..=10).contains(&missing), "{missing}");
         writer.join().expect("writer");
     }
 }
