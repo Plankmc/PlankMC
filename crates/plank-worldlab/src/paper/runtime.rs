@@ -51,7 +51,7 @@ const CHUNKY_SHA256: &str = "a2c7877eaacf52605f5d2b08000656fbc43f7bec1eaf6ef9e71
 
 /// The owner of the files copied into a container: the image's default `minecraft` user
 /// (`UID`/`GID` 1000), which the server runs as.
-const SERVER_UID: u32 = 1000;
+pub(crate) const SERVER_UID: u32 = 1000;
 
 /// Where a container's server comes from.
 #[derive(Debug, Clone)]
