@@ -41,7 +41,7 @@
 //! old position (reason `BREEDING`; Paper's `ShulkerDuplicateEvent` has no hook).
 //!
 //! Not modelled (known differences): its box on a wall or the ceiling stays a cube, a
-//! shulker box lid does not teleport it, and the game events. Its peek pushes the entities
+//! shulker box lid does not teleport it. Its peek pushes the entities
 //! it opens into: stored ones moved here, players through the application's move event.
 
 use plank_data::shapes::Aabb;
