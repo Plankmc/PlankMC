@@ -916,8 +916,24 @@ mod tests {
         }
     }
 
+    /// Windows refuses to open a folder for writing with the error of a folder that takes no
+    /// new file, so the file itself is written, and the start goes on.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_in_the_way_of_the_temporary_file_is_written_around() {
+        let dir = TempDir::new("around");
+        let path = dir.0.join("server.properties");
+        fs::create_dir(dir.0.join("server.properties.tmp")).unwrap();
+        fs::write(&path, "white-list=true\n").unwrap();
+        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("white-list=true"), "{text}");
+        assert!(text.contains("server-port="), "{text}");
+    }
+
     /// The file is replaced, never written in place: when the new text cannot be written, the
-    /// old one is still whole.
+    /// old one is still whole. On Windows a folder in the way does not make the write fail.
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_file_as_it_was() {
         let dir = TempDir::new("replace");
