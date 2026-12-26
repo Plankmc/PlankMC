@@ -749,8 +749,10 @@ fn the_advice_of_the_stop_opens_the_old_world_with_a_relative_server_folder() {
     let advised = text
         .split_once("). Give ")
         .and_then(|(_, rest)| rest.split_once(" with --world-dir, or set "))
-        .map(|(folder, _)| folder.to_owned())
-        .unwrap_or_else(|| panic!("no advice: {text}"));
+        .map_or_else(
+            || panic!("no advice: {text}"),
+            |(folder, _)| folder.to_owned(),
+        );
     let opens_the_old_world = |output: Output| {
         let text = text_of(&output);
         assert!(output.status.success(), "{text}");
