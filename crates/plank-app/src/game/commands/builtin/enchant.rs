@@ -374,16 +374,8 @@ mod tests {
                     "commands.enchant.success.single",
                     "{version}: {chats:?}"
                 );
-                // The fullname component (the lang subset has no enchantment names, so
-                // the keys render as themselves).
-                assert_eq!(
-                    args(&chats[0]),
-                    [
-                        "enchantment.minecraft.sharpness enchantment.level.3",
-                        "Alex"
-                    ],
-                    "{version}"
-                );
+                // The fullname component.
+                assert_eq!(args(&chats[0]), ["Sharpness III", "Alex"], "{version}");
                 assert_eq!(
                     main_hand_levels(&server),
                     [(enchant_id("minecraft:sharpness"), 3)],
@@ -447,13 +439,7 @@ mod tests {
         server.run("enchant @a minecraft:sharpness");
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.enchant.success.single");
-        assert_eq!(
-            args(&chats[0]),
-            [
-                "enchantment.minecraft.sharpness enchantment.level.1",
-                "Alex"
-            ]
-        );
+        assert_eq!(args(&chats[0]), ["Sharpness I", "Alex"]);
         // Neither can change anything now (Alex already has it, Bravo has no item).
         server.run("enchant @a minecraft:sharpness");
         assert_eq!(server.only_key(), "commands.enchant.failed");
@@ -465,10 +451,7 @@ mod tests {
         server.run("enchant @a minecraft:unbreaking 2");
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.enchant.success.multiple");
-        assert_eq!(
-            args(&chats[0]),
-            ["enchantment.minecraft.unbreaking enchantment.level.2", "2"]
-        );
+        assert_eq!(args(&chats[0]), ["Unbreaking II", "2"]);
     }
 
     /// The targets resolve before the level check: with no matching entity
@@ -506,13 +489,7 @@ mod tests {
             "commands.enchant.success.single",
             "{chats:?}"
         );
-        assert_eq!(
-            args(&chats[0]),
-            [
-                "enchantment.minecraft.sharpness enchantment.level.2",
-                "Zombie"
-            ]
-        );
+        assert_eq!(args(&chats[0]), ["Sharpness II", "Zombie"]);
         let levels = {
             let record = server
                 .state

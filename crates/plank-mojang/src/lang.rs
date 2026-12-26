@@ -185,6 +185,8 @@ mod tests {
         assert!(!wanted("gui.done"));
     }
 
+    use std::collections::BTreeSet;
+
     /// Key prefixes that Plank's code names and the table leaves out, with the reason.
     const LEFT_OUT: &[(&str, &str)] = &[
         ("build.", "shown above the player's hotbar only"),
@@ -214,7 +216,9 @@ mod tests {
                 if name != "tests" {
                     sources(&path, out);
                 }
-            } else if name.ends_with(".rs") && !name.starts_with("tests") {
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                && !name.starts_with("tests")
+            {
                 let mut text = std::fs::read_to_string(&path).unwrap();
                 if let Some(tests) = text.find("#[cfg(test)]\nmod tests") {
                     text.truncate(tests);
@@ -226,7 +230,7 @@ mod tests {
 
     /// The translation key, or the fixed start of one, that a string literal beginning `text`
     /// names. `keys` are all translation keys.
-    fn named_key<'a>(text: &'a str, keys: &BTreeMap<&str, ()>) -> Option<&'a str> {
+    fn named_key<'a>(text: &'a str, keys: &BTreeSet<&str>) -> Option<&'a str> {
         let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || "_./-{}:".contains(c)))?;
         if !text[end..].starts_with('"') {
             return None;
@@ -237,22 +241,21 @@ mod tests {
         let starts_a_key = || {
             keys.range(stem..)
                 .next()
-                .is_some_and(|(key, ())| key.starts_with(stem))
+                .is_some_and(|key| key.starts_with(stem))
         };
-        (stem.contains('.') && (keys.contains_key(stem) || (built && starts_a_key())))
-            .then_some(stem)
+        (stem.contains('.') && (keys.contains(stem) || (built && starts_a_key()))).then_some(stem)
     }
 
     #[test]
     fn every_key_the_server_names_is_kept_or_left_out_for_a_reason() {
         let full = crate::testing::assets().unwrap().translations().unwrap();
-        let keys: BTreeMap<&str, ()> = full.keys().map(|key| (key.as_str(), ())).collect();
+        let keys: BTreeSet<&str> = full.keys().map(String::as_str).collect();
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut texts = Vec::new();
         for name in ["app", "data", "game", "items", "server", "types"] {
             sources(&crates.join(format!("plank-{name}/src")), &mut texts);
         }
-        let mut missing = std::collections::BTreeSet::new();
+        let mut missing = BTreeSet::new();
         for text in &texts {
             for (at, _) in text.match_indices('"') {
                 let Some(stem) = named_key(&text[at + 1..], &keys) else {

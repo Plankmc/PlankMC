@@ -888,11 +888,7 @@ mod tests {
             rendered(&mut server),
             [(
                 "commands.effect.give.success.single".to_owned(),
-                vec![
-                    "effect.minecraft.speed".to_owned(),
-                    "Alex".to_owned(),
-                    "30".to_owned()
-                ]
+                vec!["Speed".to_owned(), "Alex".to_owned(), "30".to_owned()]
             )]
         );
         // A stronger one updates without the blend bit; a weaker, shorter one is refused
@@ -939,7 +935,7 @@ mod tests {
             rendered(&mut server),
             [(
                 "commands.effect.clear.specific.success.single".to_owned(),
-                vec!["effect.minecraft.speed".to_owned(), "Alex".to_owned()]
+                vec!["Speed".to_owned(), "Alex".to_owned()]
             )]
         );
         server.run("effect clear Alex speed");
@@ -1000,11 +996,7 @@ mod tests {
             rendered(&mut server),
             [(
                 "commands.effect.give.success.single".to_owned(),
-                vec![
-                    "effect.minecraft.speed".to_owned(),
-                    "Pig".to_owned(),
-                    "30".to_owned()
-                ]
+                vec!["Speed".to_owned(), "Pig".to_owned(), "30".to_owned()]
             )]
         );
         server.run("effect clear @e[type=minecraft:pig] minecraft:speed");
@@ -1013,7 +1005,7 @@ mod tests {
             rendered(&mut server),
             [(
                 "commands.effect.clear.specific.success.single".to_owned(),
-                vec!["effect.minecraft.speed".to_owned(), "Pig".to_owned()]
+                vec!["Speed".to_owned(), "Pig".to_owned()]
             )]
         );
         server.run("effect give @e[type=minecraft:pig] minecraft:haste 30");
