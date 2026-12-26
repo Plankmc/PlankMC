@@ -45,6 +45,9 @@ plank.example.toml  every plank.toml key at its default, commented out.
 
 Make a backup of a world before you open it with Plank.
 
+On Windows a window opened by a double click stays open after an error until you
+press Enter, for five minutes at most. The text is also in logs/latest.log.
+
 
 Stopping
 --------

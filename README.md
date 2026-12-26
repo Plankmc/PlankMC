@@ -88,7 +88,12 @@ world there), and a ban list, or the whitelist while it is on, that cannot be re
 `continue` to run with an empty list; the file is not changed). Only an answer typed after the
 question counts, for that start alone. Anything else stops the server and changes nothing. A
 terminal nobody sits at waits at the question, as for the EULA; `--missing-world` answers the
-first in advance.
+first in advance. A world folder that holds files but no `level.dat` is never used for a new world.
+
+On Windows, when a start or a run ends with an error, or the EULA is not accepted, a window opened
+for this program (a double click) stays open until Enter is pressed, and closes by itself after five
+minutes. A `start.bat` gets no such wait; it can end with `pause`. In the session of the Windows
+services, where logins over Windows' own SSH server live too, nothing is asked: use the options.
 
 At a terminal the console has an input line (`> `) that stays below the log, with the usual
 editing keys and the commands typed earlier in this run on the up and down keys.

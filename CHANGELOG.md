@@ -21,8 +21,8 @@ in [docs/known-differences.md](docs/known-differences.md).
   `plank.toml` does not name them. Changed settings of Paper's files that have no effect are
   named at the start.
 - Plank never changes a world it cannot run as it is: it offers a numbered copy or refuses to
-  start. It also stops, instead of making a new world, when the old one lies in the server folder
-  or in another folder that its Bukkit or Paper files name.
+  start. When the old world lies in the server folder or in another folder that its Bukkit or
+  Paper files name, it stops or asks at the console instead of making a new one in silence.
 
 Not in this release: data packs, plugins, and most settings of Paper's configuration files.
 Minecraft's own files are not part of Plank: they are downloaded from Mojang at the first start,
