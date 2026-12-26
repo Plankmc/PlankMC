@@ -113,15 +113,6 @@ fn assert_order(log: &str, first: &str, then: &str) {
     assert!(at(first) < at(then), "{log}");
 }
 
-fn without_colours(text: &str) -> String {
-    let mut parts = text.split("\x1b[");
-    let mut plain = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        plain.push_str(part.split_once('m').map_or(part, |(_, rest)| rest));
-    }
-    plain
-}
-
 /// Waits for `done`; the limit fails and names the step.
 fn wait(step: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -524,8 +515,8 @@ fn piped_output_is_the_log_and_nothing_else() {
         lines.sort();
         lines
     };
-    // The file has no colours; stdout keeps those of field names.
-    assert_eq!(sorted(&without_colours(&output)), sorted(&folder.log()));
+    assert!(!output.contains('\x1b'), "{output:?}");
+    assert_eq!(sorted(&output), sorted(&folder.log()));
     assert!(output.contains("[Server] piped"));
 }
 
@@ -543,11 +534,8 @@ fn nojline_and_a_dumb_terminal_have_no_prompt() {
         assert!(server.exit().success());
         let output = terminal.expect(0, "Goodbye");
         let output = &terminal.output()[..output];
-        // The log's own colouring of field names is there without a terminal too.
         assert!(
-            !output.contains("\x1b[?2004")
-                && !output.contains("\x1b[K")
-                && !output.contains("\n> "),
+            !output.contains('\x1b') && !output.contains("\n> "),
             "{option:?} {term}: {output:?}"
         );
     }

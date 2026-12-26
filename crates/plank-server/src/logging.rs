@@ -15,8 +15,8 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::{FilterFn, filter_fn};
 use tracing_subscriber::fmt::format::Writer;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
-use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::layer::{Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -172,6 +172,18 @@ where
     }
 }
 
+/// The log as the console shows it: without escape codes, as in the file.
+fn console_layer<S, W>(writer: W) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .event_format(PaperFormat)
+        .with_ansi(false)
+        .with_writer(writer)
+}
+
 /// Installs console logging plus `logs/latest.log` under `dir`. Returns a guard that must be
 /// kept alive for the file writer to flush.
 pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::WorkerGuard> {
@@ -187,11 +199,7 @@ pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::Worke
     tracing_subscriber::registry()
         .with(filter)
         .with(without_editor_chatter())
-        .with(
-            tracing_subscriber::fmt::layer()
-                .event_format(PaperFormat)
-                .with_writer(crate::console::LogOutput),
-        )
+        .with(console_layer(crate::console::LogOutput))
         .with(
             tracing_subscriber::fmt::layer()
                 .event_format(PaperFormat)
@@ -236,6 +244,38 @@ mod tests {
             assert!(tracing::enabled!(target: "rustyline", Level::WARN));
             assert!(tracing::enabled!(target: "plank_server", Level::TRACE));
         });
+    }
+
+    /// Fields are written as plain text: no escape code reaches a console, a pipe or a file
+    /// that the console's output is redirected to.
+    #[test]
+    fn the_console_writes_fields_without_escape_codes() {
+        use std::sync::{Arc, Mutex};
+
+        struct Shown(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shown {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&shown);
+        let log =
+            tracing_subscriber::registry().with(console_layer(move || Shown(Arc::clone(&into))));
+        tracing::subscriber::with_default(log, || tracing::info!(count = 2, "loaded the key set"));
+
+        let shown = String::from_utf8(shown.lock().unwrap().clone()).unwrap();
+        assert!(
+            shown.ends_with("]: loaded the key set count=2\n"),
+            "{shown:?}"
+        );
+        assert!(!shown.contains('\x1b'), "{shown:?}");
     }
 
     #[test]
