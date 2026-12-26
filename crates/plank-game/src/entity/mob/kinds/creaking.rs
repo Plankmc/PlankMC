@@ -132,10 +132,7 @@ impl Default for CreakingData {
 impl CreakingData {
     /// `readAdditionalSaveData`'s species part: a saved `home_pos` makes it transient.
     pub fn load(&mut self, nbt: &Compound) {
-        let home = nbt.int_array("home_pos").and_then(|parts| match parts {
-            [x, y, z] => Some(BlockPos::new(*x, *y, *z)),
-            _ => None,
-        });
+        let home = nbt.get("home_pos").and_then(crate::entity::nbt::block_pos);
         if let Some(pos) = home {
             self.home_pos = Some(pos);
         }

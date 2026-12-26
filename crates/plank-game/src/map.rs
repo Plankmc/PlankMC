@@ -188,7 +188,7 @@ impl Banner {
     }
 
     fn from_nbt(tag: &Compound) -> Option<Self> {
-        let pos = block_pos(tag.get("pos")?)?;
+        let pos = crate::entity::nbt::block_pos(tag.get("pos")?)?;
         let color = tag
             .string("color")
             .and_then(|name| DyeColor::ALL.iter().copied().find(|c| c.name() == name))
@@ -227,7 +227,7 @@ impl Frame {
 
     fn from_nbt(tag: &Compound) -> Option<Self> {
         Some(Self {
-            pos: block_pos(tag.get("pos")?)?,
+            pos: crate::entity::nbt::block_pos(tag.get("pos")?)?,
             rotation: tag.int("rotation")?,
             entity_id: tag.int("entity_id")?,
         })
@@ -246,16 +246,6 @@ pub fn frame_entity_key(id: i32) -> String {
 
 fn int_array(pos: BlockPos) -> Tag {
     Tag::IntArray(vec![pos.x, pos.y, pos.z])
-}
-
-fn block_pos(tag: &Tag) -> Option<BlockPos> {
-    let Tag::IntArray(values) = tag else {
-        return None;
-    };
-    let [x, y, z] = values.as_slice() else {
-        return None;
-    };
-    Some(BlockPos::new(*x, *y, *z))
 }
 
 // =============================================================================================
