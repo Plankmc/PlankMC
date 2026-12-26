@@ -82,7 +82,7 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
-    let _log_guard = open_server_dir(&args.dir)?;
+    let log_guard = open_server_dir(&args.dir)?;
     // Before the configuration is read, so that its errors are reported below.
     info!("{}", start_lines::system());
 
@@ -168,14 +168,17 @@ fn main() -> Result<ExitCode> {
     if let Ok(mut relay) = console.lock() {
         relay.connect(server.server().console_input());
     }
-    // The watchdog's halt ends the process without dropping anything.
-    if let Some(prompt) = &prompt {
-        let restore = prompt.restorer();
-        server.server().on_watchdog_halt(move || {
+    // The watchdog's halt ends the process without dropping anything: the console and then
+    // the log file are written out first, each within about a second.
+    let restore = prompt.as_ref().map(console::Console::restorer);
+    let close_log = log_guard.closer();
+    server.server().on_watchdog_halt(move || {
+        if let Some(restore) = &restore {
             restore();
-            std::process::exit(1);
-        });
-    }
+        }
+        close_log();
+        std::process::exit(1);
+    });
     let failed = server.server().failure_flag();
     let failure = Arc::clone(&failed);
     server.server().on_stop_request(move || {
@@ -252,7 +255,7 @@ fn check_port_before_question(may_ask: bool, bind: SocketAddr) -> Result<()> {
 
 /// Creates the server folder and opens its log files. A refused folder is named in the
 /// error: nothing is logged yet, and the system's own message has no path.
-fn open_server_dir(dir: &Path) -> Result<impl Drop + use<>> {
+fn open_server_dir(dir: &Path) -> Result<logging::LogGuard> {
     let shown = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating the server folder {}", shown.display()))?;

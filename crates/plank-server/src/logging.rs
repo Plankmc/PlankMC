@@ -4,16 +4,27 @@
 //! `logs/yyyy-MM-dd-N.log.gz` at every start and every day change, keeping at most 1000
 //! rolled files. Line timestamps stay time-only, as in Paper's patterns; the date of a
 //! rolled file is its file name.
+//!
+//! A panic of any thread is also written to `latest.log`, with the thread, the place and the
+//! call stack; the terminal keeps the text of the standard panic handler.
 
+use std::backtrace::Backtrace;
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Write};
+use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use plank_types::log_text;
 use time::OffsetDateTime;
 use time::macros::format_description;
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber, error, warn};
+use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::filter::{FilterFn, filter_fn};
+use tracing_subscriber::filter::{FilterFn, LevelFilter, filter_fn};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
 use tracing_subscriber::layer::{Layer, SubscriberExt};
@@ -22,6 +33,12 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 /// The most rolled logs kept (Paper's rollover strategy maximum).
 const MAX_ROLLED_LOGS: usize = 1000;
+
+/// The log target of the panic entry, which the console leaves to the standard handler.
+const PANIC_TARGET: &str = "plank_server::panic";
+
+/// How often the panics of one place are written out in full.
+const PANIC_REPEAT: Duration = Duration::from_secs(60);
 
 /// Today as `yyyy-MM-dd` in local time (UTC when the local offset is unavailable).
 fn today() -> String {
@@ -34,6 +51,15 @@ fn today() -> String {
 /// Gzips `logs/latest.log` to `logs/{date}-{n}.log.gz` with the first free `n`, and removes
 /// the plain file. Returns the rolled path, or `None` when there was nothing to roll.
 fn roll_latest(dir: &Path, date: &str) -> io::Result<Option<PathBuf>> {
+    roll_latest_into(dir, date, |dest| std::fs::File::create(dest))
+}
+
+/// [`roll_latest`] with the way to make the archive's file.
+fn roll_latest_into(
+    dir: &Path,
+    date: &str,
+    create: impl FnOnce(&Path) -> io::Result<std::fs::File>,
+) -> io::Result<Option<PathBuf>> {
     let latest = dir.join("latest.log");
     if !latest.is_file() {
         return Ok(None);
@@ -47,12 +73,21 @@ fn roll_latest(dir: &Path, date: &str) -> io::Result<Option<PathBuf>> {
         index += 1;
     };
     let mut input = std::fs::File::open(&latest)?;
-    let output = std::fs::File::create(&dest)?;
-    let mut encoder = flate2::write::GzEncoder::new(output, flate2::Compression::default());
-    io::copy(&mut input, &mut encoder)?;
-    encoder.finish()?;
-    std::fs::remove_file(&latest)?;
-    Ok(Some(dest))
+    let output = create(&dest)?;
+    let archive = || {
+        let mut encoder = flate2::write::GzEncoder::new(output, flate2::Compression::default());
+        io::copy(&mut input, &mut encoder)?;
+        encoder.finish()?;
+        std::fs::remove_file(&latest)
+    };
+    match archive() {
+        Ok(()) => Ok(Some(dest)),
+        Err(e) => {
+            // The plain file is still whole, and half an archive helps nobody.
+            let _ = std::fs::remove_file(&dest);
+            Err(e)
+        }
+    }
 }
 
 /// Deletes the oldest rolled logs (`yyyy-MM-dd-N.log.gz`, by date then numeric index) until
@@ -89,41 +124,57 @@ struct RollingWriter {
     dir: PathBuf,
     date: String,
     file: Option<std::fs::File>,
+    today: Box<dyn Fn() -> String + Send>,
 }
 
 impl RollingWriter {
-    fn new(dir: &Path, date: &str) -> io::Result<Self> {
-        let file = std::fs::File::create(dir.join("latest.log"))?;
+    /// Writes to the end of `latest.log`, which [`open`] has archived away unless that
+    /// failed.
+    fn new(dir: &Path, today: impl Fn() -> String + Send + 'static) -> io::Result<Self> {
         Ok(Self {
             dir: dir.to_path_buf(),
-            date: date.to_owned(),
-            file: Some(file),
+            date: today(),
+            file: Some(append_to_latest(dir)?),
+            today: Box::new(today),
         })
     }
 
-    fn roll_if_date_changed(&mut self, today: &str) -> io::Result<()> {
+    /// Rolls the file on a new day. A roll that fails is said once and tried again at the
+    /// next day change; until then the lines go on into the same file.
+    fn roll_if_date_changed(&mut self) {
+        let today = (self.today)();
         if today == self.date {
-            return Ok(());
+            return;
         }
+        self.date = today;
         self.file = None;
-        roll_latest(&self.dir, today)?;
-        prune_rolled(&self.dir, MAX_ROLLED_LOGS)?;
-        self.file = Some(std::fs::File::create(self.dir.join("latest.log"))?);
-        today.clone_into(&mut self.date);
-        Ok(())
+        match roll_latest(&self.dir, &self.date) {
+            Ok(_) => {
+                let _ = prune_rolled(&self.dir, MAX_ROLLED_LOGS);
+            }
+            Err(e) => warn!(
+                "Could not roll logs/latest.log, going on in the same file until the next \
+                 day: {e}"
+            ),
+        }
     }
+}
+
+fn append_to_latest(dir: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("latest.log"))
 }
 
 impl Write for RollingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.roll_if_date_changed(&today())?;
-        match &mut self.file {
-            Some(file) => file.write(buf),
-            None => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "log file is closed",
-            )),
-        }
+        self.roll_if_date_changed();
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(append_to_latest(&self.dir)?),
+        };
+        file.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -184,30 +235,181 @@ where
         .with_writer(writer)
 }
 
-/// Installs console logging plus `logs/latest.log` under `dir`. Returns a guard that must be
-/// kept alive for the file writer to flush.
-pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::WorkerGuard> {
+/// Keeps the log file's writer; dropping it writes out the queued lines.
+pub struct LogGuard(Arc<Mutex<Option<WorkerGuard>>>);
+
+impl LogGuard {
+    /// What dropping the guard does, for an exit that drops nothing: the queued lines are
+    /// written to the file, within about a second.
+    pub fn closer(&self) -> impl Fn() + Send + 'static {
+        let writer = Arc::clone(&self.0);
+        move || drop(writer.lock().unwrap_or_else(PoisonError::into_inner).take())
+    }
+}
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        self.closer()();
+    }
+}
+
+/// Installs console logging plus `logs/latest.log` under `dir`, and the log entry of
+/// panics. Returns a guard that must be kept alive for the file writer to flush.
+pub fn init(dir: &Path) -> io::Result<LogGuard> {
+    let level = std::env::var_os("PLANK_LOG");
+    let (log, guard, problems) = open(dir, level.as_deref(), crate::console::LogOutput)?;
+    log.init();
+    report(&problems);
+    log_panics();
+    Ok(guard)
+}
+
+/// The log of [`init`], not yet installed, and what went wrong in opening it.
+fn open<W>(
+    dir: &Path,
+    level: Option<&OsStr>,
+    console: W,
+) -> io::Result<(
+    impl Subscriber + Send + Sync + use<W>,
+    LogGuard,
+    Vec<String>,
+)>
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
     let logs = dir.join("logs");
     std::fs::create_dir_all(&logs)?;
+    let mut problems = Vec::new();
     // Paper's startup roll: the previous run's latest.log becomes the next dated gz,
     // instead of replacing an older one.
-    let _ = roll_latest(&logs, &today());
+    if let Err(e) = roll_latest(&logs, &today()) {
+        problems.push(format!(
+            "Could not archive the last run's logs/latest.log, going on in the same file: {e}"
+        ));
+    }
     let _ = prune_rolled(&logs, MAX_ROLLED_LOGS);
-    let (file, guard) = tracing_appender::non_blocking(RollingWriter::new(&logs, &today())?);
+    let (file, guard) = tracing_appender::non_blocking(RollingWriter::new(&logs, today)?);
 
-    let filter = EnvFilter::try_from_env("PLANK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::registry()
+    let (filter, unread) = filter_from(level);
+    if let Some(value) = unread {
+        problems.push(format!(
+            "PLANK_LOG cannot be read: \"{}\"; using \"info\"",
+            log_text(&value)
+        ));
+    }
+    // The file comes first: a console that takes nothing keeps no line out of it.
+    let log = tracing_subscriber::registry()
         .with(filter)
         .with(without_editor_chatter())
-        .with(console_layer(crate::console::LogOutput))
         .with(
             tracing_subscriber::fmt::layer()
                 .event_format(PaperFormat)
                 .with_ansi(false)
                 .with_writer(file),
         )
-        .init();
-    Ok(guard)
+        .with(
+            console_layer(console)
+                .with_filter(filter_fn(|metadata| metadata.target() != PANIC_TARGET)),
+        );
+    Ok((log, LogGuard(Arc::new(Mutex::new(Some(guard)))), problems))
+}
+
+fn report(problems: &[String]) {
+    for problem in problems {
+        warn!("{problem}");
+    }
+}
+
+/// The filter that `PLANK_LOG` asks for, and the value when it cannot be read. Without a
+/// readable value the log is at `info`.
+fn filter_from(value: Option<&OsStr>) -> (EnvFilter, Option<String>) {
+    let Some(value) = value else {
+        return (EnvFilter::new("info"), None);
+    };
+    let read = value
+        .to_str()
+        .filter(|text| !is_unknown_word(text))
+        .and_then(|text| EnvFilter::try_new(text).ok());
+    match read {
+        Some(filter) => (filter, None),
+        None => (
+            EnvFilter::new("info"),
+            Some(value.to_string_lossy().into_owned()),
+        ),
+    }
+}
+
+/// A single word that is neither a level nor a part of the server, such as `verbose`. The
+/// filter would take it for the name of a module and silence everything else.
+fn is_unknown_word(text: &str) -> bool {
+    !text.contains(['=', ',', ':', '[', '_'])
+        && text.parse::<LevelFilter>().is_err()
+        && !["plank", "rustyline", "tokio"].contains(&text)
+}
+
+/// The places that panicked lately.
+#[derive(Default)]
+struct PanicPlaces(Mutex<HashMap<String, (Instant, u64)>>);
+
+impl PanicPlaces {
+    /// Whether a panic at `place` is written out now: the first one, and then one a minute.
+    /// The answer holds how many were left out since the last.
+    fn due(&self, place: &str, now: Instant) -> Option<u64> {
+        let mut places = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match places.get_mut(place) {
+            Some((written, left_out)) if now.duration_since(*written) < PANIC_REPEAT => {
+                *left_out += 1;
+                None
+            }
+            Some((written, left_out)) => {
+                *written = now;
+                Some(std::mem::take(left_out))
+            }
+            None => {
+                places.insert(place.to_owned(), (now, 0));
+                Some(0)
+            }
+        }
+    }
+}
+
+/// Adds the log entry to the panic handler in place, which keeps printing to the terminal.
+fn log_panics() {
+    let places = PanicPlaces::default();
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        log_panic(&places, info);
+    }));
+}
+
+/// One entry: the thread, the place, the panic's text and the call stack. It runs in the
+/// panicking thread, so it takes no lock the thread could hold: the console is left out and
+/// the file writer only takes a message.
+fn log_panic(places: &PanicPlaces, info: &PanicHookInfo<'_>) {
+    let place = info
+        .location()
+        .map_or_else(|| "an unknown place".to_owned(), ToString::to_string);
+    let Some(left_out) = places.due(&place, Instant::now()) else {
+        return;
+    };
+    let payload = info.payload();
+    let text = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown panic");
+    let again = match left_out {
+        0 => String::new(),
+        n => format!(" ({n} more panics here were not written out)"),
+    };
+    error!(
+        target: PANIC_TARGET,
+        "Thread \"{}\" panicked at {place}: {}{again}\nStack backtrace:\n{}",
+        std::thread::current().name().unwrap_or("<unnamed>"),
+        log_text(text),
+        Backtrace::force_capture()
+    );
 }
 
 #[cfg(test)]
@@ -323,27 +525,218 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A clock the test turns, and the writer that reads it.
+    fn writer_with_a_clock(dir: &Path, day: &str) -> (RollingWriter, Arc<Mutex<String>>) {
+        let clock = Arc::new(Mutex::new(day.to_owned()));
+        let read = Arc::clone(&clock);
+        let writer = RollingWriter::new(dir, move || read.lock().unwrap().clone()).unwrap();
+        (writer, clock)
+    }
+
+    fn turn(clock: &Mutex<String>, day: &str) {
+        day.clone_into(&mut clock.lock().unwrap());
+    }
+
     #[test]
     fn writer_rolls_when_the_date_changes() {
         let dir = tempdir("writer");
-        // The writer compares against the real today on every write, so the first day is
-        // the real today; the roll is then driven to a fixed later date.
-        let day_one = today();
-        let mut writer = RollingWriter::new(&dir, &day_one).unwrap();
+        let (mut writer, clock) = writer_with_a_clock(&dir, "2099-01-01");
         writer.write_all(b"day one\n").unwrap();
-        writer.roll_if_date_changed(&day_one).unwrap();
         assert!(
-            !dir.join(format!("{day_one}-1.log.gz")).exists(),
+            !dir.join("2099-01-01-1.log.gz").exists(),
             "same day: no roll"
         );
-        writer.roll_if_date_changed("2099-01-01").unwrap();
-        assert_eq!(gunzip(&dir.join("2099-01-01-1.log.gz")), "day one\n");
+        // Midnight: the next line starts a new file.
+        turn(&clock, "2099-01-02");
         writer.write_all(b"day two\n").unwrap();
         writer.flush().unwrap();
+        assert_eq!(gunzip(&dir.join("2099-01-02-1.log.gz")), "day one\n");
         assert_eq!(
             std::fs::read_to_string(dir.join("latest.log")).unwrap(),
             "day two\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A console that keeps what it is shown.
+    #[derive(Clone, Default)]
+    struct Shown(Arc<Mutex<Vec<u8>>>);
+
+    impl Shown {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl Write for Shown {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'w> MakeWriter<'w> for Shown {
+        type Writer = Shown;
+
+        fn make_writer(&'w self) -> Shown {
+            self.clone()
+        }
+    }
+
+    /// Opens the log in `dir`, runs `body` under it and returns what the console and then
+    /// `latest.log` hold.
+    fn logged(dir: &Path, level: Option<&str>, body: impl FnOnce()) -> (String, String) {
+        let shown = Shown::default();
+        let (log, guard, problems) =
+            open(dir, level.map(OsStr::new), shown.clone()).expect("the log opens");
+        tracing::subscriber::with_default(log, || {
+            report(&problems);
+            body();
+        });
+        // The closer is what an exit that drops nothing calls.
+        guard.closer()();
+        let file = std::fs::read_to_string(dir.join("logs").join("latest.log")).unwrap();
+        (shown.text(), file)
+    }
+
+    #[test]
+    fn a_start_with_nothing_wrong_says_nothing() {
+        let dir = tempdir("silent");
+        for level in [
+            None,
+            Some("info"),
+            Some("plank_app=debug,info"),
+            Some("WARN"),
+        ] {
+            let (console, file) = logged(&dir, level, || {});
+            assert_eq!((console.as_str(), file.as_str()), ("", ""), "{level:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_level_that_cannot_be_read_is_said_once() {
+        for level in ["verbose", "plank=verbose"] {
+            let dir = tempdir("level");
+            let (console, file) = logged(&dir, Some(level), || tracing::info!("goes on"));
+            let warning = format!("WARN]: PLANK_LOG cannot be read: \"{level}\"; using \"info\"");
+            assert_eq!(file.matches(&warning).count(), 1, "{file}");
+            assert!(file.contains("goes on"), "{file}");
+            assert_eq!(console, file);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The disk is full: the archive is begun and cannot be written.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_roll_that_fails_half_way_leaves_no_archive_and_the_whole_log() {
+        let dir = tempdir("half");
+        std::fs::write(dir.join("latest.log"), "the lines\n").unwrap();
+        let failed = roll_latest_into(&dir, "2099-01-01", |dest| {
+            std::fs::write(dest, "half")?;
+            std::fs::File::options().write(true).open("/dev/full")
+        });
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("latest.log")).unwrap(),
+            "the lines\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Makes the archive of `date` impossible to create: its name is a link into a folder
+    /// that does not exist.
+    #[cfg(unix)]
+    fn block_the_archive(logs: &Path, date: &str) {
+        let archive = logs.join(format!("{date}-1.log.gz"));
+        std::os::unix::fs::symlink(logs.join("no such folder/file"), archive).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_midnight_roll_keeps_every_line_and_warns_once() {
+        let dir = tempdir("full");
+        let (mut writer, clock) = writer_with_a_clock(&dir, "2099-01-01");
+        block_the_archive(&dir, "2099-01-02");
+        let shown = Shown::default();
+        let log = tracing_subscriber::registry().with(console_layer(shown.clone()));
+        tracing::subscriber::with_default(log, || {
+            writer.write_all(b"before\n").unwrap();
+            turn(&clock, "2099-01-02");
+            writer.write_all(b"first\n").unwrap();
+            writer.write_all(b"second\n").unwrap();
+        });
+        assert_eq!(
+            std::fs::read_to_string(dir.join("latest.log")).unwrap(),
+            "before\nfirst\nsecond\n"
+        );
+        let shown = shown.text();
+        assert_eq!(shown.matches("Could not roll").count(), 1, "{shown}");
+        // The next midnight tries again.
+        turn(&clock, "2099-01-03");
+        writer.write_all(b"third\n").unwrap();
+        assert_eq!(
+            gunzip(&dir.join("2099-01-03-1.log.gz")),
+            "before\nfirst\nsecond\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_that_cannot_be_archived_at_the_start_is_not_emptied() {
+        let dir = tempdir("kept");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("latest.log"), "the last run\n").unwrap();
+        block_the_archive(&logs, &today());
+        let (_, file) = logged(&dir, None, || {});
+        assert!(file.starts_with("the last run\n"), "{file}");
+        assert!(
+            file.contains("WARN]: Could not archive the last run's"),
+            "{file}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panic_is_written_to_the_file_with_its_place_and_stack() {
+        let dir = tempdir("panic");
+        log_panics();
+        let (console, file) = logged(&dir, None, || {
+            for _ in 0..3 {
+                let caught = std::panic::catch_unwind(|| panic!("on\npurpose"));
+                assert!(caught.is_err());
+            }
+        });
+        let _ = std::panic::take_hook();
+        eprintln!("{file}");
+        assert_eq!(console, "", "the terminal has the standard handler's text");
+        assert_eq!(file.matches("panicked at").count(), 1, "{file}");
+        assert!(file.contains(" ERROR]: Thread \""), "{file}");
+        assert!(file.contains("logging.rs:"), "{file}");
+        assert!(file.contains(": on purpose\nStack backtrace:\n"), "{file}");
+        // A frame of the test itself, with the line it was at.
+        let frames = file.split_once("Stack backtrace:").unwrap().1;
+        assert!(frames.contains("logging.rs:"), "{frames}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_place_that_panics_again_is_written_once_a_minute() {
+        let places = PanicPlaces::default();
+        let start = Instant::now();
+        assert_eq!(places.due("a.rs:1:1", start), Some(0));
+        assert_eq!(places.due("a.rs:1:1", start), None);
+        assert_eq!(places.due("b.rs:1:1", start), Some(0));
+        assert_eq!(places.due("a.rs:1:1", start + PANIC_REPEAT / 2), None);
+        assert_eq!(places.due("a.rs:1:1", start + PANIC_REPEAT), Some(2));
+        assert_eq!(places.due("a.rs:1:1", start + PANIC_REPEAT * 3 / 2), None);
     }
 }
