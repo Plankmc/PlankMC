@@ -9,10 +9,10 @@
 
 use plank_brigadier::arguments::{get_string, word};
 use plank_brigadier::{Requirement, argument, literal};
-use plank_ports::BanInfo;
+use plank_ports::{AdminListKind, BanInfo};
 use plank_types::TextComponent;
 
-use super::admin_common::{apply_kicks, arg, is_ip_literal, message, online};
+use super::admin_common::{apply_kicks, arg, is_ip_literal, message, online, writable};
 use crate::admin::texts;
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{MessageArgument, join_names};
@@ -64,6 +64,7 @@ fn ban_ip_or_name(
 }
 
 fn ban_ip(exec: &mut Exec<'_>, ip: &str, reason: Option<&TextComponent>) -> CommandOutcome {
+    writable(exec, AdminListKind::BannedIps)?;
     let now = crate::game::now_ms();
     let ban = BanInfo {
         created_ms: now,

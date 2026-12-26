@@ -149,6 +149,7 @@ pub fn plank_server_gen(
         world_container: None,
         level_name_from_cli: false,
         admin_dir: None,
+        lists_left_out: Vec::new(),
         rcon: None,
         mojang_cache: Some(plank_mojang::testing::cache_dir()),
     };

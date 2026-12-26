@@ -49,6 +49,25 @@ pub(super) fn writable(exec: &mut Exec<'_>, kind: AdminListKind) -> Result<(), C
     ))))
 }
 
+/// Says, after a listing, that the file of `kind` could not be read: what the listing shows
+/// is not what the file holds.
+pub(super) fn note_unread(exec: &mut Exec<'_>, kind: AdminListKind) {
+    if !exec.state().admin.unreadable(kind) {
+        return;
+    }
+    let note = match kind {
+        AdminListKind::Whitelist => {
+            "whitelist.json could not be read; who it lists is not let in until it is read"
+        }
+        AdminListKind::BannedPlayers => {
+            "banned-players.json could not be read; its bans are not in force"
+        }
+        AdminListKind::BannedIps => "banned-ips.json could not be read; its bans are not in force",
+        AdminListKind::Ops => "ops.json could not be read; its operators have no rights",
+    };
+    exec.success(TextComponent::text(note), false);
+}
+
 /// What custom suggestion providers may read: the online players (name and UUID, in join
 /// order), the admin lists and the time for ban expiry checks.
 pub(crate) struct SuggestionData {

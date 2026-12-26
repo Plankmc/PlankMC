@@ -290,6 +290,7 @@ pub fn launch_config_with(
         world_container: None,
         level_name_from_cli: false,
         admin_dir: Some(world.server_dir().to_path_buf()),
+        lists_left_out: Vec::new(),
         rcon: None,
         mojang_cache: Some(plank_mojang::testing::cache_dir()),
     })

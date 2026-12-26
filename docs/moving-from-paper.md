@@ -69,11 +69,16 @@ different proxy settings (Paper would overwrite the second with the first); and 
 without quotes that YAML would change: a date, a decimal number, or a number with leading
 zeros such as 0012.
 
-The world is never replaced by a new one in silence. The start stops when the world container
-named in these files does not exist (Paper creates it), and when there is no world in the chosen
-folder but one in another folder this server names; the message gives the folders and what to do.
-It also stops, before anything is changed, when a ban list cannot be read, or `whitelist.json`
-while the whitelist is on.
+The world is never replaced by a new one in silence. When the world container named in these
+files does not exist (Paper creates it), or there is no world in the chosen folder but one in
+another folder this server names, the message gives the folders and what to do. At a console you
+can then type `create` to make a new world in the chosen folder; `--missing-world create` says
+the same without a console. Otherwise the start stops. The existing world is not touched.
+
+A ban list that cannot be read, or `whitelist.json` while the whitelist is on, also stops the
+start before anything is changed. At a console you can type `continue` to run with an empty
+list: the file is not changed, the commands that would write it are refused, its bans do not
+work, and with the whitelist on only operators can join.
 
 ## Settings that are not applied
 

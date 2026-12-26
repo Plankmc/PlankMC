@@ -33,9 +33,11 @@ pub mod console;
 pub mod eula;
 pub mod logging;
 mod ring_file;
+pub mod start_questions;
 pub mod world_copy;
 
 use std::any::Any;
+use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -85,6 +87,7 @@ use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_bi
 use tracing::{error, info, warn};
 
 use crate::ring_file::RingFile;
+use crate::start_questions::MissingWorld;
 
 /// Everything needed to start a server.
 #[derive(Debug, Clone)]
@@ -115,6 +118,9 @@ pub struct LaunchConfig {
     /// `banned-ips.json`; `None` keeps the admin lists in memory only (empty at start, never
     /// written).
     pub admin_dir: Option<PathBuf>,
+    /// The lists this start goes on without although their file cannot be read, as the
+    /// operator confirmed; empty otherwise. Their files are never written.
+    pub lists_left_out: Vec<plank_ports::AdminListKind>,
     /// The remote console (`enable-rcon`); `None` when it is off.
     pub rcon: Option<RconSettings>,
     /// Where the official server jar is cached (`cache/` in the server folder when `None`).
@@ -333,6 +339,7 @@ impl LaunchConfig {
             world_container: None,
             level_name_from_cli: false,
             admin_dir: Some(server_dir.to_path_buf()),
+            lists_left_out: Vec::new(),
             rcon,
             mojang_cache: None,
         })
@@ -379,7 +386,8 @@ impl LaunchConfig {
     /// Fails, without creating anything, when the named folder is not there, or when it holds
     /// no world of the level name while another folder this server folder names does (the
     /// server folder itself, or what the file that does not count says): a new world would
-    /// look like a lost one.
+    /// look like a lost one. Both failures are a [`MissingWorld`], which
+    /// [`LaunchConfig::start_new_world`] may overrule.
     pub fn follow_world_container(&mut self) -> Result<()> {
         let in_server_dir = self.server_dir.join(&self.world.level_name);
         if self.world_container.is_some() || self.world.dir != in_server_dir {
@@ -409,7 +417,7 @@ impl LaunchConfig {
             }
             WorldContainer::Named(named) => {
                 let container = self.server_dir.join(&named.value);
-                check_container(&container, named)?;
+                self.check_container(&found, &container, named)?;
                 let why = format!("{} in {} names it", named.key, named.file);
                 (container, why)
             }
@@ -445,7 +453,37 @@ impl LaunchConfig {
         container: &Path,
         why: &str,
     ) -> Result<()> {
-        let name = &self.world.level_name;
+        let Some(seen) = self.world_seen_elsewhere(found, container) else {
+            return Ok(());
+        };
+        let name = log_text(&self.world.level_name);
+        let version =
+            if seen.of_26_4 && self.plank.world.game_version != plank_data::GameVersion::V26_4 {
+                ", or start with --game-version 26.4 if Paper 26.4 converted this folder"
+            } else {
+                ""
+            };
+        let problem = format!(
+            "there is no world \"{name}\" in {first} ({why}), but there is one at {} ({}). Give \
+             {} with --world-dir, or set {} in {} to it{version}; or move the world to the first \
+             folder. To start a new world in {first}, give that folder with --world-dir, or start \
+             with --missing-world create",
+            shown(&seen.world),
+            seen.says,
+            shown(&seen.folder),
+            found.key,
+            found.file,
+            first = shown(container)
+        );
+        Err(anyhow::Error::new(MissingWorld {
+            container: container.to_path_buf(),
+            problem,
+        }))
+    }
+
+    /// A world of the level name in another folder of this server than `container`: the
+    /// server folder, or what the file that does not count names.
+    fn world_seen_elsewhere(&self, found: &WorldContainers, container: &Path) -> Option<SeenWorld> {
         let server = (
             self.server_dir.clone(),
             "the server folder".to_owned(),
@@ -458,32 +496,97 @@ impl LaunchConfig {
                 other.file == "config/paper-global.yml",
             )
         });
-        let chosen = container.join(name);
-        for (folder, says, of_26_4) in std::iter::once(server).chain(other) {
-            let world = folder.join(name);
-            // Only a world that is really there: an error of the system at a place this
-            // start does not use must not stop it.
-            if world == chosen || !sees_world(&world) {
-                continue;
+        let chosen = container.join(&self.world.level_name);
+        std::iter::once(server)
+            .chain(other)
+            .find_map(|(folder, says, of_26_4)| {
+                let world = folder.join(&self.world.level_name);
+                // Only a world that is really there: an error of the system at a place this
+                // start does not use must not stop it.
+                (world != chosen && sees_world(&world)).then_some(SeenWorld {
+                    folder,
+                    world,
+                    says,
+                    of_26_4,
+                })
+            })
+    }
+
+    /// Refuses a named world container that is not a folder. Paper creates a missing one;
+    /// here it is a [`MissingWorld`], unless the system refuses the folder.
+    fn check_container(
+        &self,
+        found: &WorldContainers,
+        container: &Path,
+        named: &NamedContainer,
+    ) -> Result<()> {
+        let says = format!(
+            "{} in {} names \"{}\" ({})",
+            named.key,
+            named.file,
+            log_line(&named.value),
+            shown(container)
+        );
+        match std::fs::metadata(container) {
+            Ok(there) => anyhow::ensure!(
+                there.is_dir(),
+                "stopping the server: {says}, which is not a folder. Correct the value or remove \
+                 the key, or give the folder with --world-dir. No world was created"
+            ),
+            Err(error) => {
+                let mut problem = format!(
+                    "{says}, which cannot be opened ({error}). Create the folder, correct the \
+                     value or remove the key, or give the folder with --world-dir"
+                );
+                // A link to nothing stands for a folder on a disk that is not there, and an
+                // absolute level name may hold its world outside the folder.
+                let missing = error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(container).is_err()
+                    && !holds_world(&container.join(&self.world.level_name));
+                if !missing {
+                    anyhow::bail!("stopping the server: {problem}. No world was created");
+                }
+                if let Some(seen) = self.world_seen_elsewhere(found, container) {
+                    let _ = write!(problem, ". There is a world at {}", shown(&seen.world));
+                }
+                problem.push_str(". To start a new world there, start with --missing-world create");
+                return Err(anyhow::Error::new(MissingWorld {
+                    container: container.to_path_buf(),
+                    problem,
+                }));
             }
-            let version =
-                if of_26_4 && self.plank.world.game_version != plank_data::GameVersion::V26_4 {
-                    ", or start with --game-version 26.4 if Paper 26.4 converted this folder"
-                } else {
-                    ""
-                };
-            anyhow::bail!(
-                "stopping the server: there is no world \"{}\" in {first} ({why}), but there is \
-                 one at {} ({says}). Give {} with --world-dir, or set {} in {} to it{version}; or \
-                 move the world to the first folder. To start a new world in {first}, give that \
-                 folder with --world-dir. No world was created",
-                log_text(name),
-                shown(&world),
-                shown(&folder),
-                found.key,
-                found.file,
-                first = shown(container)
-            );
+        }
+        Ok(())
+    }
+
+    /// Makes the folder of a [`MissingWorld`] and places the new world in it. What is
+    /// elsewhere is not touched.
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be made.
+    pub fn start_new_world(&mut self, missing: &MissingWorld) -> Result<()> {
+        let container = &missing.container;
+        std::fs::create_dir_all(container).with_context(|| {
+            format!(
+                "stopping the server: {} cannot be created. No world was created",
+                shown(container)
+            )
+        })?;
+        info!(
+            "A new world \"{}\" is made in {}. From the next start on it is found there",
+            log_text(&self.world.level_name),
+            shown(container)
+        );
+        if std::fs::canonicalize(container).is_ok_and(|real| {
+            std::fs::canonicalize(&self.server_dir).is_ok_and(|server| server == real)
+        }) {
+            // Chosen as the command line would choose it, so that the launch does not
+            // refuse it again.
+            self.world_container = Some(self.server_dir.clone());
+            self.set_world_dir(self.server_dir.join(&self.world.level_name));
+        } else {
+            self.set_world_dir(container.join(&self.world.level_name));
         }
         Ok(())
     }
@@ -866,36 +969,24 @@ fn sees_world(dir: &Path) -> bool {
         .any(|file| dir.join(file).is_file())
 }
 
+/// A world found where this start does not look for it.
+struct SeenWorld {
+    /// The folder that holds it.
+    folder: PathBuf,
+    /// The world folder.
+    world: PathBuf,
+    /// What names the folder.
+    says: String,
+    /// Whether only Paper 26.4 names it.
+    of_26_4: bool,
+}
+
 /// A path as the messages about the world's folder print it: absolute, so that it means the
 /// same when it is given to `--world-dir` (which is relative to the server folder) or
 /// written into a file, and not cut, so that it can be copied.
 fn shown(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     log_line(&path.display().to_string()).into_owned()
-}
-
-/// Refuses a named world container that is not a folder. Paper creates a missing one.
-fn check_container(container: &Path, named: &NamedContainer) -> Result<()> {
-    let says = format!(
-        "{} in {} names \"{}\" ({})",
-        named.key,
-        named.file,
-        log_line(&named.value),
-        shown(container)
-    );
-    match std::fs::metadata(container) {
-        Ok(found) => anyhow::ensure!(
-            found.is_dir(),
-            "stopping the server: {says}, which is not a folder. Correct the value or remove \
-             the key, or give the folder with --world-dir. No world was created"
-        ),
-        Err(error) => anyhow::bail!(
-            "stopping the server: {says}, which cannot be opened ({error}). Create the folder, \
-             correct the value or remove the key, or give the folder with --world-dir. No world \
-             was created"
-        ),
-    }
-    Ok(())
 }
 
 /// The server folder holding `server.properties`, `eula.txt` and `usercache.json`. It is
@@ -1459,15 +1550,44 @@ fn warn_velocity_with_online_mode(config: &LaunchConfig) {
     }
 }
 
+/// A list file that cannot be read and that the start cannot do without.
+#[derive(Debug, Clone)]
+pub struct UnreadList {
+    /// The list.
+    pub kind: plank_ports::AdminListKind,
+    /// The file, why it cannot be read and how to repair it.
+    pub reason: String,
+}
+
+/// The lists that stop this start: the ban lists, and the white list while it is on, whose
+/// file cannot be read and that were not left out ([`LaunchConfig::lists_left_out`]).
+pub fn unread_lists(config: &LaunchConfig) -> Vec<UnreadList> {
+    let Some(dir) = &config.admin_dir else {
+        return Vec::new();
+    };
+    plank_userfiles::unreadable_lists(dir, config.settings.white_list)
+        .into_iter()
+        .filter(|(kind, _)| !config.lists_left_out.contains(kind))
+        .map(|(kind, error)| UnreadList {
+            kind,
+            reason: error.to_string(),
+        })
+        .collect()
+}
+
 /// Fails, changing nothing, when an admin list the server must not start without cannot be
 /// read. A launcher calls it before it copies or upgrades a world; [`launch`] loads the
 /// lists before it opens one.
 pub fn check_admin_lists(config: &LaunchConfig) -> Result<()> {
-    if let Some(dir) = &config.admin_dir {
-        plank_userfiles::check_lists(dir, config.settings.white_list)
-            .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
-    }
-    Ok(())
+    let Some(dir) = &config.admin_dir else {
+        return Ok(());
+    };
+    let unread = unread_lists(config);
+    let Some(first) = unread.first() else {
+        return Ok(());
+    };
+    Err(anyhow!("{}", first.reason))
+        .with_context(|| format!("loading the admin lists in {}", dir.display()))
 }
 
 /// Loads the admin lists from the server folder (step 5); without a folder they are empty
@@ -1479,7 +1599,11 @@ fn load_admin_lists(
     let Some(dir) = &config.admin_dir else {
         return Ok((Arc::new(NullAdminListStore::new()), AdminLists::default()));
     };
-    let store = Arc::new(UserFiles::open(dir.clone(), sink).white_list(config.settings.white_list));
+    let store = Arc::new(
+        UserFiles::open(dir.clone(), sink)
+            .white_list(config.settings.white_list)
+            .without(&config.lists_left_out),
+    );
     let lists = store
         .load_all()
         .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
@@ -2236,6 +2360,7 @@ mod tests {
             world_container: None,
             level_name_from_cli: false,
             admin_dir: Some(dir.to_path_buf()),
+            lists_left_out: Vec::new(),
             rcon: None,
             mojang_cache: Some(plank_mojang::testing::cache_dir()),
         }

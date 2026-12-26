@@ -27,7 +27,7 @@ use tracing::error;
 use plank_ports::{AdminListKind, NameAndId};
 
 use super::admin_common::{
-    apply_kicks, arg, online, suggest_from, tr, with_game_profiles, writable,
+    apply_kicks, arg, note_unread, online, suggest_from, tr, with_game_profiles, writable,
 };
 use crate::game::commands::arguments::GameProfileArgument;
 use crate::game::commands::{
@@ -106,6 +106,7 @@ fn show(exec: &mut Exec<'_>) -> CommandResult {
             false,
         );
     }
+    note_unread(exec, AdminListKind::Whitelist);
     count.into()
 }
 
