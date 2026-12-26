@@ -1179,7 +1179,8 @@ fn a_pre_release_world_is_named_as_one() {
     let dir = server_dir();
     create_world(dir.path());
     set_data_version(&dir.path().join("world"), 5137);
-    let output = run(dir.path(), &["--world-copy=no", "--port", "0"], true);
+    // The waiting `stop` answers the question of the copy, which is not a yes.
+    let output = run(dir.path(), &["--port", "0"], true);
     let text = text_of(&output);
     assert!(!output.status.success(), "{text}");
     assert!(
@@ -1187,6 +1188,11 @@ fn a_pre_release_world_is_named_as_one() {
         "{text}"
     );
     assert!(!text.contains("Minecraft a "), "{text}");
+    // The question of the copy.
+    assert!(
+        text.contains("upgrade it from a Minecraft 26.4.1 pre-release to"),
+        "{text}"
+    );
 
     let output = run(
         dir.path(),

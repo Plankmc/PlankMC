@@ -537,7 +537,7 @@ fn upgrade_proposal(copy_name: &str, survey: &Survey, found: &Found, packs: &[St
 
     let target = plank_data::GameVersion::V26_4.release_name();
     let what = match found {
-        Found::Release(release) => format!("upgrade it from Minecraft {release} to {target}"),
+        Found::Release(release) => format!("upgrade it from {} to {target}", minecraft(release)),
         Found::LeftBehind => format!(
             "upgrade the data still stored by Minecraft 26.3 ({}) to {target}",
             left_behind_counts(survey)
