@@ -33,6 +33,10 @@ const BATCH_BYTES: usize = 16 * 1024;
 const STALL_LIMIT: Duration = Duration::from_secs(2);
 /// How long it waits in all for the queued lines, however slowly they are taken.
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);
+/// Both limits for an exit that cannot wait, the watchdog's: under a second in all, with the
+/// terminal's reset.
+const HALT_STALL_LIMIT: Duration = Duration::from_millis(500);
+const HALT_FLUSH_LIMIT: Duration = Duration::from_millis(600);
 /// The commands kept for the up and down keys.
 const HISTORY_LINES: usize = 100;
 
@@ -67,24 +71,32 @@ pub struct Console {
 
 impl Console {
     /// What dropping the console does, for an exit that drops nothing: the queued log lines
-    /// are written, within a limit, and the terminal is put back.
+    /// are written, within a short limit, and the terminal is put back.
     pub fn restorer(&self) -> impl Fn() + Send + 'static {
         let (saved, closing) = (Arc::clone(&self.saved), Arc::clone(&self.closing));
         let queue = Arc::clone(&self.queue);
-        move || end(&saved, &closing, &queue)
+        move || {
+            end(&saved, &closing, &queue, HALT_STALL_LIMIT, HALT_FLUSH_LIMIT);
+        }
     }
 }
 
 impl Drop for Console {
     fn drop(&mut self) {
-        end(&self.saved, &self.closing, &self.queue);
+        end(
+            &self.saved,
+            &self.closing,
+            &self.queue,
+            STALL_LIMIT,
+            FLUSH_LIMIT,
+        );
     }
 }
 
 /// The end of the console. A terminal that takes no output holds it only for the limits.
-fn end(saved: &Saved, closing: &AtomicBool, queue: &LogQueue) {
+fn end(saved: &Saved, closing: &AtomicBool, queue: &LogQueue, stall: Duration, total: Duration) {
     closing.store(true, Ordering::SeqCst);
-    let missing = queue.close(STALL_LIMIT, FLUSH_LIMIT);
+    let missing = queue.close(stall, total);
     let mut note = String::new();
     if missing == 0 {
         // The editor thread draws the last lines it was handed.
@@ -716,6 +728,25 @@ mod tests {
         console.restorer()();
 
         assert_eq!(*shown.lock().expect("shown"), "why the server ends\n");
+    }
+
+    /// A terminal that takes nothing holds the watchdog's exit for about a second only.
+    #[cfg(unix)]
+    #[test]
+    fn the_restorer_gives_a_stuck_terminal_up_quickly() {
+        let (_master, slave) = pseudo_terminal();
+        let console = Console {
+            saved: Arc::new(Saved::of(slave.into()).expect("saved")),
+            closing: Arc::default(),
+            queue: Arc::new(LogQueue::new(100)),
+        };
+        console.queue.push(b"never taken\n");
+        let start = Instant::now();
+
+        console.restorer()();
+
+        let took = start.elapsed();
+        assert!(took < STALL_LIMIT, "{took:?}");
     }
 
     /// The panic text is printed on the terminal as it was, and a panic the server survives
