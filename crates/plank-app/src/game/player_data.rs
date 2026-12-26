@@ -291,7 +291,7 @@ fn load_items(stored: &StoredPlayer, selected_slot: u8, name: &str) -> LoadedIte
     if items.locked > 0 {
         warn!(
             "Player {}: kept {} item stack(s) that could not be read; they stay in their slots and cannot be moved",
-            log_text(&name),
+            log_text(name),
             items.locked
         );
     }
@@ -330,7 +330,7 @@ fn select_level(stored: &StoredPlayer, ctx: &SpawnContext) -> LevelId {
     }
     warn!(
         "Unknown respawn dimension {}, defaulting to overworld",
-        log_text(&name)
+        log_text(name)
     );
     LevelId::OVERWORLD
 }

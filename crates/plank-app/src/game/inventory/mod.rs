@@ -98,7 +98,7 @@ impl InventoryState {
                 // Keeping the stored keys is safer than writing a partial inventory.
                 warn!(
                     "Failed to encode the items of {}, keeping the stored ones: {e}",
-                    log_text(&name)
+                    log_text(name)
                 );
                 None
             }

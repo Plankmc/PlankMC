@@ -585,7 +585,7 @@ impl ServerState {
         info!(
             "{} issued server command: /{}",
             log_text(player.name()),
-            log_line(&command)
+            log_line(command)
         );
         // ADR 0022: `player.command`, where Paper fires `PlayerCommandPreprocessEvent`.
         let scope = self.hook_scope();
@@ -724,7 +724,7 @@ impl ServerState {
                 "Received unsigned command packet from {}, but the command requires signable \
                  arguments: {}",
                 log_text(player.name()),
-                log_line(&command)
+                log_line(command)
             );
             player.send(&SystemChat {
                 content: TextComponent::translatable(

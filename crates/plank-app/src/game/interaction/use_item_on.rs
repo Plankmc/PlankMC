@@ -583,7 +583,7 @@ impl ServerState {
         tracing::info!(
             "{} issued server command: /{}",
             log_text(&source.text_name),
-            log_line(&command)
+            log_line(command)
         );
         source.sender = Sender::Null;
         // The sign's level, wherever a command before this one moved the player.
