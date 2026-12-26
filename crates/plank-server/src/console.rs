@@ -128,17 +128,6 @@ pub fn start(
     hand_over.send(started.recv().ok()??).ok()?;
     #[cfg(unix)]
     edit_again_after_a_stop(&saved, &editing, &queue);
-    let written = Arc::clone(&queue);
-    std::thread::Builder::new()
-        .name("Console log writer".into())
-        .spawn(move || {
-            written.write_all_lines(|text| {
-                if printer.print(text.clone()).is_err() {
-                    write_stdout(text.as_bytes());
-                }
-            });
-        })
-        .ok()?;
     let _ = QUEUE.set(Arc::clone(&queue));
     restore_before_panic_text(&saved);
     Some(Console {
