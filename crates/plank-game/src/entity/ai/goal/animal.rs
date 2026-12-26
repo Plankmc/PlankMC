@@ -5,6 +5,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::target::{EntityClass, dist_sqr, inflate};
 use super::{Flags, GoalKind, LOOK, MOVE, adjusted_tick_delay, reduced_tick_delay};
+use crate::entity::ai::brain::behaviors::panic::PanicCauses;
 use crate::entity::ai::brain::memory::MemoryId;
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi, random_pos};
@@ -31,8 +32,8 @@ fn other_is_panicking(mob: &mut MobCtx<'_>, id: i32) -> bool {
         .unwrap_or(false)
 }
 
-/// `PanicGoal`: runs away after damage of `#minecraft:panic_causes`, toward water when
-/// burning.
+/// `PanicGoal`: runs away after damage of the mob's panic tag
+/// (`#minecraft:panic_causes` unless the mob names another), toward water when burning.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PanicGoal {
     /// `speedModifier`.
@@ -41,10 +42,11 @@ pub struct PanicGoal {
     pub pos: Vec3,
     /// `isRunning`.
     pub running: bool,
+    /// The damage types the mob flees from.
+    pub causes: PanicCauses,
+    /// A baby flees from every panic cause, whatever `causes` says (the polar bear).
+    pub young_flee_from_all: bool,
 }
-
-/// `DamageTypeTags.PANIC_CAUSES`.
-const PANIC_CAUSES: &str = "minecraft:panic_causes";
 
 impl PanicGoal {
     /// `new PanicGoal(mob, speed)`.
@@ -53,7 +55,16 @@ impl PanicGoal {
             speed,
             pos: Vec3::ZERO,
             running: false,
+            causes: PanicCauses::All,
+            young_flee_from_all: false,
         }
+    }
+
+    /// The same goal fleeing only from environmental damage.
+    #[must_use]
+    pub fn environmental(mut self) -> Self {
+        self.causes = PanicCauses::Environmental;
+        self
     }
 
     /// The goal's flags.
@@ -66,21 +77,25 @@ impl PanicGoal {
         "PanicGoal"
     }
 
-    /// `shouldPanic`: the last damage source (40 game ticks) is a panic cause.
-    fn should_panic(cx: &AiCx<'_, '_>) -> bool {
+    /// `shouldPanic`: the last damage source (40 game ticks) is one the mob flees from.
+    fn should_panic(&self, cx: &AiCx<'_, '_>) -> bool {
         let now = cx.mob.game_time();
-        cx.mob
-            .mob()
-            .living
+        let mob = cx.mob.mob();
+        let causes = if self.young_flee_from_all && mob.is_baby() {
+            PanicCauses::All
+        } else {
+            self.causes
+        };
+        mob.living
             .last_damage
             .as_ref()
-            .is_some_and(|(source, stamp)| now - stamp <= 40 && source.is_tagged(PANIC_CAUSES))
+            .is_some_and(|(source, stamp)| now - stamp <= 40 && source.is_tagged(causes.tag()))
     }
 
     /// `canUse`: a panic cause; on fire, the first water block within 5 (manhattan,
     /// vertically 1) when the mob's block has no collision; else `DefaultRandomPos(5, 4)`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if !Self::should_panic(cx) {
+        if !self.should_panic(cx) {
             return false;
         }
         if cx.mob.base().remaining_fire_ticks > 0

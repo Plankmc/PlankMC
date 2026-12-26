@@ -582,7 +582,7 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(1, GoalKind::Float(float));
-    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5)));
+    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5).environmental()));
     goals.add(2, GoalKind::SitWhenOrderedTo(SitWhenOrderedToGoal::new()));
     goals.add(
         3,

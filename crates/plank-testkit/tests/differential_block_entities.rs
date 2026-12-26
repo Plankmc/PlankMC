@@ -1110,14 +1110,13 @@ fn beacon(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 
 }
 
 /// Advances to the next tick whose game time is a multiple of `period`, with fixed labels so
-/// the two servers compare even when they start at different game times.
+/// the two servers compare even when they start at different game times: an `approach` record
+/// is always made, one period longer when the multiple is the very next tick.
 async fn step_to_multiple(s: &mut TickScript<'_>, period: i64, label: &str) -> Result<()> {
     let now = s.game_time()?;
     let to_next = period - now.rem_euclid(period);
-    if to_next > 1 {
-        let n = u32::try_from(to_next - 1).unwrap_or(u32::MAX);
-        s.run_ticks("approach", n).await?;
-    }
+    let approach = if to_next > 1 { to_next - 1 } else { period };
+    s.run_ticks("approach", u32::try_from(approach)?).await?;
     s.step(label).await?;
     Ok(())
 }

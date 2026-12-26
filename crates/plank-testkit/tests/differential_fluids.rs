@@ -83,7 +83,7 @@ use plank_testkit::inventory_cases::{
     Known, Report, clip, compare, encoded_text, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
-    Kind, StepKind, StepRecord, TickScript, TickServer, TickSetup, tick_list_rows,
+    Kind, SAVE_LABEL, StepKind, StepRecord, TickScript, TickServer, TickSetup, tick_list_rows,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -1468,10 +1468,13 @@ async fn use_bucket(
     Ok(())
 }
 
-/// Sends Alpha's movement keys (`flags`) and lets a few frozen ticks pass so the pose follows.
+/// Sends Alpha's movement keys (`flags`), waits until the server has handled them and then
+/// for one more server tick, in which the pose follows. Nothing of it is compared.
 async fn input(s: &mut TickScript<'_>, flags: u8) -> Result<()> {
     s.session(ALPHA)?.send(&PlayerInput { flags }).await?;
-    s.wait(Duration::from_millis(300)).await
+    s.handled(ALPHA).await?;
+    let marks = s.begin();
+    s.end_unreported(&marks).await
 }
 
 /// Adds `<label> client @<player>` rows for every action: the acknowledgements and the menu
@@ -1483,7 +1486,11 @@ fn put_client_rows(s: &mut TickScript<'_>) {
         .filter_map(|p| Some((p.session.trace().own_entity_id()?, p.name.clone())))
         .collect();
     let mut found = Vec::new();
-    for record in s.records().iter().filter(|r| r.kind == StepKind::Action) {
+    for record in s
+        .records()
+        .iter()
+        .filter(|r| r.kind == StepKind::Action && r.label != SAVE_LABEL)
+    {
         for step in &record.players {
             let packets = packets_of(s, &step.name);
             let view = step_view(

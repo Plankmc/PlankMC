@@ -63,8 +63,7 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, ClickType, ClientCommand, ClientCommandAction, ContainerButtonClick, Interact,
-    InteractionHand, MountScreenOpen,
+    AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, MountScreenOpen,
 };
 use plank_protocol::types::{LpVec3, VarInt, direction};
 use plank_protocol::{State, decode_exact};
@@ -111,10 +110,12 @@ macro_rules! step {
     };
     ($s:ident, $label:expr, $who:expr, $wait:expr, |$p:ident| $body:expr) => {{
         let marks = $s.begin();
+        let before = $s.sequence($who)?;
         {
             let $p = $s.session($who)?;
             $body.await?;
         }
+        $s.handled_since($who, before).await?;
         if $wait > Duration::ZERO {
             $s.wait($wait).await?;
         }
@@ -658,6 +659,9 @@ async fn mount_screens(s: &mut Script<'_>) -> Result<()> {
             .close(window));
         s.quietly(&format!("kill @e[type=minecraft:{kind}]"))
             .await?;
+        // Its 20 ticks of dying end before the next step.
+        s.wait_server_ticks(25).await?;
+        s.settle().await?;
     }
     Ok(())
 }
@@ -865,6 +869,7 @@ async fn close(s: &mut Script<'_>, label: &str, who: &str) -> Result<()> {
 async fn close_quietly(s: &mut Script<'_>, who: &str) -> Result<()> {
     if let Some(window) = s.view(who)?.open {
         s.session(who)?.close(window).await?;
+        s.handled(who).await?;
     }
     s.settle().await
 }
@@ -1024,6 +1029,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     // The chest's 5-tick viewer recheck closes it at a different point of the tick on each
     // server: compared as sets.
     let marks = s.begin();
+    let before = s.sequence("Alpha")?;
     s.session("Alpha")?
         .use_item_on(
             InteractionHand::MainHand,
@@ -1032,6 +1038,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
+    s.handled_since("Alpha", before).await?;
     s.end_unordered("open barrel over the chest (any order)", &marks)
         .await?;
     click(
@@ -1077,16 +1084,20 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
 
     // ---- Shulker box: no shulker boxes inside --------------------------------------------
     open(s, "open shulker box", "Alpha", SHULKER).await?;
-    // Player hotbar 2 (the shulker box item) is menu slot 29 in a 3-row menu.
+    // Player hotbar 2 (the shulker box item) is menu slot 56 in a 3-row menu.
     click(
         s,
         "shulker: take the shulker box item",
         "Alpha",
-        29,
+        56,
         0,
         ClickType::Pickup,
     )
     .await?;
+    anyhow::ensure!(
+        !s.view("Alpha")?.carried.is_empty(),
+        "shulker: the shulker box item is not on the cursor"
+    );
     click(
         s,
         "shulker: try to put it in 1",
@@ -1096,12 +1107,16 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
-    click(s, "shulker: put it back", "Alpha", 29, 0, ClickType::Pickup).await?;
+    anyhow::ensure!(
+        !s.view("Alpha")?.carried.is_empty(),
+        "shulker: the box left the cursor, so it went into the shulker box"
+    );
+    click(s, "shulker: put it back", "Alpha", 56, 0, ClickType::Pickup).await?;
     click(
         s,
         "shulker: quick move the shulker box item",
         "Alpha",
-        29,
+        56,
         0,
         ClickType::QuickMove,
     )
@@ -1263,7 +1278,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         let name = if slot < 9 {
             format!("hotbar.{slot}")
         } else {
-            format!("inventory.{slot}")
+            format!("inventory.{}", slot - 9)
         };
         s.quietly(&format!(
             "item replace entity Alpha {name} with minecraft:dirt 64"
@@ -1285,6 +1300,9 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    // The input left hotbar 0 empty: fill it again, or the second slab goes there.
+    s.quietly("item replace entity Alpha hotbar.0 with minecraft:dirt 64")
+        .await?;
     let window = s.view("Alpha")?.open.expect("the stonecutter is open");
     step!(s, "stonecutter: select cobblestone slab", "Alpha", |p| p
         .send(&ContainerButtonClick {
@@ -1300,7 +1318,15 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::QuickMove,
     )
     .await?;
+    anyhow::ensure!(
+        s.report
+            .get("stonecutter: shift the result (one drops) @Bravo")
+            .is_some_and(|row| row.contains("add_entity")),
+        "stonecutter: nothing dropped"
+    );
     close_quietly(s, "Alpha").await?;
+    // What was dropped lies where Alpha respawns below.
+    s.quietly("kill @e[type=minecraft:item]").await?;
 
     // ---- Death with a crafting table open ---------------------------------------------------
     // A log in the grid and seven diamonds on the cursor: dying drops both at the death
@@ -1344,17 +1370,21 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         ClickType::Pickup,
     )
     .await?;
-    // Alpha waits on the death screen and clicks respawn once the drops lie on the floor:
-    // the kill's settle outlasts their fall of a few ticks and ends before the 20 ticks
-    // after which the dead player leaves the level. When the drops are sent again is each
+    // Alpha waits on the death screen and clicks respawn once both drops lie on the floor, a
+    // few ticks after the kill and before the 20 ticks after which the dead player leaves the
+    // level. When the drops are sent again is each
     // server's chunk sender's (known-differences: `Chunk sending`).
     s.session("Alpha")?.stay_dead();
     let marks = s.begin();
-    s.quietly("kill Alpha").await?;
+    s.command("kill Alpha")?;
+    s.command_until(
+        "execute if entity @e[type=minecraft:item,x=20.5,y=-60,z=20.5,distance=..8,\
+         nbt={OnGround:1b}]",
+        |answer| answer.contains("Count: 2"),
+    )
+    .await?;
     s.session("Alpha")?
-        .send(&ClientCommand {
-            action: ClientCommandAction::PerformRespawn,
-        })
+        .press_respawn(Duration::from_secs(10))
         .await?;
     s.end_unordered("die with a crafting table open", &marks)
         .await?;
