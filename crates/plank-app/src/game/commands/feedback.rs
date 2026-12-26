@@ -22,8 +22,10 @@ use bytes::Bytes;
 use plank_ports::ConnectionId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::SystemChat;
-use plank_types::TextComponent;
-use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
+use plank_types::text::{
+    Content, NamedColor, ObjectContent, ObjectInfo, TextColor, TranslationArg,
+};
+use plank_types::{Identifier, ProfileBody, TextComponent};
 use tracing::{info, warn};
 
 use super::{CommandBlockTarget, CommandSource, Feedback, Sender};
@@ -232,6 +234,15 @@ const TRANSLATION_PIECES: u32 = 33;
 /// piece, so the pieces alone do not bound it.
 const TRANSLATION_WORK: usize = 1 << 22;
 
+/// An identifier as a sprite's text names it (`AtlasSprite.toShortName`).
+fn short_name(id: &Identifier) -> String {
+    if id.namespace() == "minecraft" {
+        id.path().to_owned()
+    } else {
+        id.to_string()
+    }
+}
+
 /// A translation has passed on as many pieces, or cost as much work, as it may.
 struct Full;
 
@@ -266,12 +277,50 @@ impl Bounded {
         Ok(())
     }
 
-    /// The content, then the children. Empty content is no piece.
+    /// One piece of text, if it has any.
+    fn text(&mut self, text: &str) -> Result<(), Full> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.piece(text)
+    }
+
+    /// `ObjectContents.visit`: the fallback like any component, else the object's own text.
+    fn object(&mut self, object: &ObjectContent) -> Result<(), Full> {
+        if let Some(fallback) = &object.fallback {
+            return self.component(fallback);
+        }
+        // The text is built from the object's strings, so their length is work.
+        match &object.info {
+            ObjectInfo::Atlas { atlas, sprite } => {
+                self.spend(atlas.path().len() + sprite.path().len())?;
+                let sprite = short_name(sprite);
+                if *atlas == ObjectInfo::default_atlas() {
+                    self.piece(&format!("[{sprite}]"))
+                } else {
+                    self.piece(&format!("[{sprite}@{}]", short_name(atlas)))
+                }
+            }
+            ObjectInfo::Player { player, .. } => {
+                let name = match &player.body {
+                    ProfileBody::Complete(profile) => Some(&profile.name),
+                    ProfileBody::Partial { name, .. } => name.as_ref(),
+                };
+                let Some(name) = name else {
+                    return self.piece("[unknown player head]");
+                };
+                self.spend(name.len())?;
+                self.piece(&format!("[{name} head]"))
+            }
+        }
+    }
+
+    /// The content, then the children. Empty content is no piece. Every kind of content
+    /// costs constant work beyond what it spends and the pieces it passes on.
     fn component(&mut self, component: &TextComponent) -> Result<(), Full> {
         self.spend(1)?;
         match &component.content {
-            Content::Text(text) if text.is_empty() => {}
-            Content::Text(text) => self.piece(text)?,
+            Content::Text(text) => self.text(text)?,
             Content::Translatable {
                 key,
                 args,
@@ -289,13 +338,11 @@ impl Bounded {
                     self.piece("...")?;
                 }
             }
-            other => {
-                let mut text = String::new();
-                other.write_plain(&mut text);
-                if !text.is_empty() {
-                    self.piece(&text)?;
-                }
-            }
+            Content::Keybind(key) => self.text(key)?,
+            Content::Selector { pattern, .. } => self.text(pattern)?,
+            // Written once resolved, which leaves literal text.
+            Content::Score { .. } | Content::Nbt(_) => {}
+            Content::Object(object) => self.object(object)?,
         }
         component
             .extra
@@ -723,5 +770,42 @@ mod tests {
         let text = render_english(&nested(12, ""));
         assert!(text.ends_with("..."), "{text}");
         assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    }
+
+    /// An inline sprite of `minecraft:item/stick` with `fallback`.
+    fn sprite(fallback: Option<TextComponent>) -> TextComponent {
+        let mut component = TextComponent::text("");
+        component.content = Content::Object(Box::new(ObjectContent {
+            info: ObjectInfo::Atlas {
+                atlas: ObjectInfo::default_atlas(),
+                sprite: plank_types::Identifier::minecraft("item/stick").unwrap(),
+            },
+            fallback: fallback.map(Box::new),
+        }));
+        component
+    }
+
+    /// A sprite's fallback costs work like any component, however little of it shows.
+    #[test]
+    fn a_large_fallback_without_text_takes_bounded_work() {
+        let mut fallback = TextComponent::text("");
+        fallback.extra = vec![TextComponent::text(""); 5000];
+        let leaf = sprite(Some(fallback));
+        let repeated = (0..8).fold(leaf, |inner, _| {
+            TextComponent::translatable("%1$s".repeat(10), vec![inner])
+        });
+        let started = std::time::Instant::now();
+        let text = render_english(&repeated);
+        assert!(text.ends_with("..."), "{text}");
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    /// `ObjectContents.visit`: the fallback like any component, else the sprite's own text.
+    #[test]
+    fn a_sprite_reads_as_its_fallback_or_its_name() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let pig = TextComponent::translatable("entity.minecraft.pig", vec![]);
+        assert_eq!(render_english(&sprite(Some(pig))), "Pig");
+        assert_eq!(render_english(&sprite(None)), "[item/stick]");
     }
 }
