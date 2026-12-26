@@ -265,7 +265,7 @@ fn nbt_matches(nbt: Option<&Compound>, world: &dyn BlockWorld, pos: BlockPos) ->
     };
     world
         .block_entity(pos)
-        .is_some_and(|entity| compound_contains(expected, &entity.nbt))
+        .is_some_and(|entity| compound_contains(expected, &entity.saved_nbt()))
 }
 
 /// `NbtUtils.compareNbt(expected, actual, true)` for compounds: every key of `expected` is in

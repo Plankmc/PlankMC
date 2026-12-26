@@ -143,7 +143,7 @@ impl CommandWorld for StateWorld<'_> {
         chunk
             .block_entities()
             .get(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
-            .map(|entity| entity.nbt.clone())
+            .map(|entity| entity.saved_nbt().into_owned())
     }
 
     fn random_below(&self, bound: usize) -> usize {

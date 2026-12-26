@@ -114,7 +114,7 @@ pub fn block_predicate_matches(
         };
         if !compare_nbt(
             &Tag::Compound(expected.clone()),
-            &Tag::Compound(entity.nbt.clone()),
+            &Tag::Compound(entity.saved_nbt().into_owned()),
         ) {
             return false;
         }

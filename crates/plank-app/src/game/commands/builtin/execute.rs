@@ -1032,7 +1032,7 @@ fn same_block_entity(
         }
         nbt
     };
-    custom(&source.nbt) == custom(&destination.nbt)
+    custom(&source.saved_nbt()) == custom(&destination.saved_nbt())
 }
 
 /// `checkRegions`: how many source positions match their destination, or `None` on the first

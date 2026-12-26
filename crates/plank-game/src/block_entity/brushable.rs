@@ -85,9 +85,9 @@ impl BrushableLive {
         }
     }
 
-    /// Writes the owned keys (`saveAdditional`, plus the transient hit direction
-    /// through the update write-through): the loot table and its nonzero seed, else
-    /// a non-empty item; the stale keys go away first.
+    /// Writes the owned keys (`saveAdditional`, plus the hit direction for the update
+    /// tag, which [`plank_world::BlockEntity::saved_nbt`] leaves out of a save): the loot
+    /// table and its nonzero seed, else a non-empty item; the stale keys go away first.
     pub fn encode(&self, nbt: &mut Compound) {
         for key in ["item", "hit_direction", "LootTable", "LootTableSeed"] {
             nbt.remove(key);

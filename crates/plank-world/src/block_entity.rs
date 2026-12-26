@@ -10,6 +10,7 @@
 //! ([`BlockEntity::new_at`]); placement, breaking and the codec's validation (design D15) use
 //! them.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use plank_data::registry::static_registry;
@@ -70,6 +71,23 @@ impl BlockEntity {
             .with("y", y)
             .with("z", z);
         Some(Self { kind, nbt })
+    }
+
+    /// The compound without what `saveAdditional` never writes, for everything that saves or
+    /// copies a block entity. A brushable block keeps its `hit_direction` in memory, where its
+    /// update tag reads it (`getUpdateTag`), and loads it from an old save; neither the disk
+    /// nor a copy gets it.
+    pub fn saved_nbt(&self) -> Cow<'_, Compound> {
+        if !self.nbt.contains_key("hit_direction")
+            || static_registry("minecraft:block_entity_type")
+                .and_then(|registry| registry.entry(self.kind))
+                != Some("minecraft:brushable_block")
+        {
+            return Cow::Borrowed(&self.nbt);
+        }
+        let mut nbt = self.nbt.clone();
+        nbt.remove("hit_direction");
+        Cow::Owned(nbt)
     }
 }
 
