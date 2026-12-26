@@ -2,7 +2,8 @@
 //!
 //! The archive holds one top folder with the program, `LICENSE`, `THIRD_PARTY_NOTICES.md`, the
 //! licence texts of every crate linked into the program, the copyright notices of the Rust
-//! standard library and a `README.txt` (from `packaging/README.txt`). Two runs over the same
+//! standard library, a `README.txt` (from `packaging/README.txt`) and a `plank.example.toml`
+//! (from `packaging/plank.example.toml`). Two runs over the same
 //! program give the same archive: the entries are sorted and carry fixed times.
 //!
 //! The program must not name the machine that built it: build paths are remapped, and the
@@ -175,6 +176,10 @@ pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
             executable: true,
         },
         text_entry("LICENSE", read(&root.join("LICENSE"))?),
+        text_entry(
+            "plank.example.toml",
+            read(&root.join("packaging/plank.example.toml"))?,
+        ),
         text_entry("README.txt", crlf(&readme, target.system).into_bytes()),
         text_entry(
             "THIRD_PARTY_NOTICES.md",
@@ -693,6 +698,7 @@ fn check_names(entries: &[Entry], program: &str) -> Result<()> {
     let expected = BTreeSet::from([
         program,
         "LICENSE",
+        "plank.example.toml",
         "README.txt",
         "THIRD_PARTY_NOTICES.md",
         "THIRD_PARTY_LICENSES.txt",

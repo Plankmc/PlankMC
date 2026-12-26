@@ -4,6 +4,7 @@ fn entries(program: &str) -> Vec<Entry> {
     let mut entries: Vec<Entry> = [
         "THIRD_PARTY_NOTICES.md",
         "LICENSE",
+        "plank.example.toml",
         "README.txt",
         "THIRD_PARTY_LICENSES.txt",
         "RUST-LIBRARY-COPYRIGHT.html",
@@ -72,6 +73,7 @@ fn a_tar_is_sorted_keeps_the_executable_bit_and_is_the_same_twice() {
             "top/THIRD_PARTY_LICENSES.txt",
             "top/THIRD_PARTY_NOTICES.md",
             "top/plank",
+            "top/plank.example.toml",
         ]
     );
     assert!(listed.iter().all(|(name, mode, time)| {
@@ -96,7 +98,7 @@ fn a_zip_is_sorted_and_is_the_same_twice_and_sums_name_it() {
         let time = zip.by_index(i).unwrap().last_modified();
         assert_eq!(time, Some(zip::DateTime::default()));
     }
-    assert_eq!(names.len(), 6);
+    assert_eq!(names.len(), 7);
     fs::write(dir.path().join("unrelated.zip"), b"x").unwrap();
     let sums = write_sums(dir.path(), "1.0.0").unwrap();
     assert_eq!(sums.lines().count(), 1, "{sums}");
