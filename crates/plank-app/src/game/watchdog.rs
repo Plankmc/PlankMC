@@ -4,12 +4,23 @@
 //! Paper's own watchdog thread watches a different setting (`spigot.yml` timeout, which
 //! Plank does not read), so the vanilla mechanism keyed on `max-tick-time` is the one
 //! implemented here. No crash report file is written.
+//!
+//! Before that, after ten seconds without a finished tick and every ten seconds from then
+//! on, one line says so, as Paper's watchdog does. It is silent while the server is frozen
+//! and before the first tick.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tracing::error;
+use tracing::{Dispatch, error};
+
+/// How long no tick finishes before a line says so, and how long until it says so again.
+const SILENCE_REPORTED: Duration = Duration::from_secs(10);
+
+/// The longest a line may take before the watchdog goes on: a console that takes nothing
+/// must not keep the process from ending.
+const REPORT_LIMIT: Duration = Duration::from_secs(2);
 
 /// Whether a tick scheduled at `next_tick_millis` is hung at `now_millis`.
 fn overdue(next_tick_millis: u64, now_millis: u64, max_millis: u64) -> bool {
@@ -21,6 +32,12 @@ fn overdue(next_tick_millis: u64, now_millis: u64, max_millis: u64) -> bool {
 pub(crate) struct Watchdog {
     next_tick_millis: AtomicU64,
     period_millis: AtomicU64,
+    /// When the last tick was published, which is when the one before it finished.
+    finished_millis: AtomicU64,
+    /// The publications so far; the first comes before any tick.
+    published: AtomicU64,
+    frozen: AtomicBool,
+    silence_reported: Duration,
     running: Arc<AtomicBool>,
     origin: Instant,
 }
@@ -48,21 +65,35 @@ impl Drop for WatchdogHandle {
 
 impl Watchdog {
     pub(crate) fn new(origin: Instant) -> Arc<Self> {
+        Self::reporting_after(origin, SILENCE_REPORTED)
+    }
+
+    fn reporting_after(origin: Instant, silence_reported: Duration) -> Arc<Self> {
         Arc::new(Self {
             next_tick_millis: AtomicU64::new(0),
             period_millis: AtomicU64::new(50),
+            finished_millis: AtomicU64::new(0),
+            published: AtomicU64::new(0),
+            frozen: AtomicBool::new(false),
+            silence_reported,
             running: Arc::new(AtomicBool::new(true)),
             origin,
         })
     }
 
-    /// Publishes the next scheduled tick (and the current tick period).
-    pub(crate) fn publish(&self, at: Instant, period: Duration) {
-        self.next_tick_millis.store(
-            u64::try_from(at.saturating_duration_since(self.origin).as_millis())
-                .unwrap_or(u64::MAX),
-            Ordering::SeqCst,
-        );
+    fn millis_at(&self, at: Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(self.origin).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Publishes the next scheduled tick, the current tick period and whether the server is
+    /// frozen.
+    pub(crate) fn publish(&self, at: Instant, period: Duration, frozen: bool) {
+        self.finished_millis
+            .store(self.millis_at(Instant::now()), Ordering::SeqCst);
+        self.frozen.store(frozen, Ordering::SeqCst);
+        self.published.fetch_add(1, Ordering::SeqCst);
+        self.next_tick_millis
+            .store(self.millis_at(at), Ordering::SeqCst);
         self.period_millis.store(
             u64::try_from(period.as_millis()).unwrap_or(50),
             Ordering::SeqCst,
@@ -83,29 +114,53 @@ impl Watchdog {
         let max = u64::try_from(max_millis).ok()?;
         let watchdog = Arc::clone(self);
         let running = Arc::clone(&self.running);
+        let every = u64::try_from(self.silence_reported.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let log = tracing::dispatcher::get_default(Clone::clone);
         let thread = std::thread::Builder::new()
             .name("Server Watchdog".to_owned())
             .spawn(move || {
+                // The publication the lines so far were about, and how many there were.
+                let mut reported = (0, 0);
                 while watchdog.running.load(Ordering::SeqCst) {
-                    let now_millis = u64::try_from(watchdog.origin.elapsed().as_millis())
-                        .unwrap_or(u64::MAX);
+                    let now_millis =
+                        u64::try_from(watchdog.origin.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let next = watchdog.next_tick_millis.load(Ordering::SeqCst);
                     if overdue(next, now_millis, max) {
                         let took = Duration::from_millis(now_millis - next).as_secs_f64();
-                        let period = Duration::from_millis(
-                            watchdog.period_millis.load(Ordering::SeqCst),
-                        )
-                        .as_secs_f64();
-                        error!(
-                            "A single server tick took {took:.2} seconds (should be max {period:.2})"
-                        );
-                        error!("Considering it to be crashed, server will forcibly shutdown.");
+                        let period =
+                            Duration::from_millis(watchdog.period_millis.load(Ordering::SeqCst))
+                                .as_secs_f64();
+                        report(&log, move || {
+                            error!(
+                                "A single server tick took {took:.2} seconds (should be max \
+                                 {period:.2})"
+                            );
+                            error!("Considering it to be crashed, server will forcibly shutdown.");
+                        });
                         halt();
                         return;
                     }
-                    let until = next
-                        .saturating_add(max)
-                        .saturating_sub(now_millis);
+                    let mut until = next.saturating_add(max).saturating_sub(now_millis);
+                    let finished = watchdog.finished_millis.load(Ordering::SeqCst);
+                    if reported.0 != finished {
+                        reported = (finished, 0);
+                    }
+                    if watchdog.published.load(Ordering::SeqCst) > 1
+                        && !watchdog.frozen.load(Ordering::SeqCst)
+                    {
+                        let silent = now_millis.saturating_sub(finished);
+                        if silent / every > reported.1 {
+                            reported.1 = silent / every;
+                            let seconds = silent / 1000;
+                            report(&log, move || {
+                                error!("The server has not responded for {seconds} seconds");
+                            });
+                        }
+                        let next_line = every.saturating_mul(reported.1 + 1);
+                        until = until.min(next_line.saturating_sub(silent));
+                    }
                     let sleep = Duration::from_millis(until.clamp(10, 1000));
                     std::thread::sleep(sleep);
                 }
@@ -115,6 +170,21 @@ impl Watchdog {
             running,
             _thread: Some(thread),
         })
+    }
+}
+
+/// Runs `say` on a thread of its own and waits for it, within [`REPORT_LIMIT`].
+fn report(log: &Dispatch, say: impl FnOnce() + Send + 'static) {
+    let log = log.clone();
+    let (done, said) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("Server Watchdog report".to_owned())
+        .spawn(move || {
+            tracing::dispatcher::with_default(&log, say);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = said.recv_timeout(REPORT_LIMIT);
     }
 }
 
@@ -182,5 +252,82 @@ mod tests {
         drop(handle);
         std::thread::sleep(Duration::from_millis(200));
         assert!(!halted.load(Ordering::SeqCst));
+    }
+
+    /// The log as text.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Log {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A watchdog that reports silence after 100 ms, with a kill far off, and its log.
+    /// `publications` come 1 ms apart before it is left alone.
+    fn watched(publications: u32, frozen: bool) -> (Log, WatchdogHandle) {
+        let log = Log::default();
+        let into = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || into.clone())
+            .finish();
+        let watchdog = Watchdog::reporting_after(Instant::now(), Duration::from_millis(100));
+        for _ in 0..publications {
+            let next = Instant::now() + Duration::from_millis(50);
+            watchdog.publish(next, Duration::from_millis(50), frozen);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let handle = crate::game::tests::with_subscriber(subscriber, || {
+            watchdog
+                .spawn(600_000, Arc::new(|| {}))
+                .expect("watchdog enabled")
+        });
+        (log, handle)
+    }
+
+    fn lines(log: &Log) -> usize {
+        log.text()
+            .matches("The server has not responded for")
+            .count()
+    }
+
+    #[test]
+    fn a_tick_that_does_not_finish_is_said_again_and_again() {
+        let (log, handle) = watched(2, false);
+        let start = Instant::now();
+        while lines(&log) < 3 && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(handle);
+        assert!(lines(&log) >= 3, "{}", log.text());
+        // One line for each period of silence, not one for each look.
+        let most = start.elapsed().as_millis() / 100 + 1;
+        assert!((lines(&log) as u128) <= most, "{}", log.text());
+    }
+
+    #[test]
+    fn a_frozen_starting_or_stopped_server_is_not_said_to_hang() {
+        let frozen = watched(2, true);
+        let starting = watched(1, false);
+        let stopped = watched(2, false);
+        stopped.1.stop();
+        std::thread::sleep(Duration::from_millis(400));
+        for (log, _handle) in [&frozen, &starting] {
+            assert_eq!(lines(log), 0, "{}", log.text());
+        }
+        // The stop can come after one line at most: the thread was already looking.
+        assert!(lines(&stopped.0) <= 1, "{}", stopped.0.text());
     }
 }
