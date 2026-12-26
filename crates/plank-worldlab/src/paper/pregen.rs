@@ -283,6 +283,86 @@ pub fn forceload(
     Ok(())
 }
 
+/// Forceloads `chunks` of a world that was saved without light and waits until each is saved
+/// with light the server trusts (`starlight.light_version`), which it writes only for a chunk
+/// it has lit.
+pub fn forceload_until_lit(
+    container: &PaperContainer,
+    dimension: &str,
+    chunks: &[ChunkCoord],
+    scratch: &Path,
+) -> Result<()> {
+    let scope = execute_in(dimension);
+    for (min, max) in rectangles(chunks) {
+        let inside: Vec<ChunkCoord> = chunks
+            .iter()
+            .copied()
+            .filter(|c| (min.x..=max.x).contains(&c.x) && (min.z..=max.z).contains(&c.z))
+            .collect();
+        let command = format!(
+            "{scope}forceload add {} {} {} {}",
+            i64::from(min.x) * 16,
+            i64::from(min.z) * 16,
+            i64::from(max.x) * 16 + 15,
+            i64::from(max.z) * 16 + 15
+        );
+        expect_reply(container, &command, &[FORCELOAD_MARKED, FORCELOAD_NOTHING])?;
+        let timeout = forceload_timeout(inside.len());
+        let started = Instant::now();
+        let result = loop {
+            thread::sleep(FORCELOAD_POLL);
+            let unlit = unlit_among(container, dimension, &inside, scratch)?;
+            if unlit.is_empty() {
+                break Ok(());
+            }
+            if started.elapsed() > timeout {
+                break Err(anyhow::anyhow!(
+                    "Paper has not lit {} of {} forceloaded chunks after {} s (first: {})",
+                    unlit.len(),
+                    inside.len(),
+                    timeout.as_secs(),
+                    unlit[0]
+                ));
+            }
+        };
+        container.command(&format!("{scope}forceload remove all"))?;
+        result?;
+    }
+    Ok(())
+}
+
+/// Those of `chunks` that the server has not saved with trusted light yet.
+fn unlit_among(
+    container: &PaperContainer,
+    dimension: &str,
+    chunks: &[ChunkCoord],
+    scratch: &Path,
+) -> Result<Vec<ChunkCoord>> {
+    container.save_all()?;
+    remove_old_copies(scratch);
+    let k = COPY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = container.copy_region_dir(dimension, &scratch.join(format!("regions-{k}")))?;
+    let mut lit = BTreeSet::new();
+    for (_, path) in anvil::region_files(&dir)? {
+        let region = anvil::RegionFile::open(&path)?;
+        for pos in region.chunks() {
+            if chunks.contains(&pos)
+                && region
+                    .read_chunk(pos)?
+                    .is_some_and(|root| root.contains_key("starlight.light_version"))
+            {
+                lit.insert(pos);
+            }
+        }
+    }
+    fs::remove_dir_all(&dir).ok();
+    Ok(chunks
+        .iter()
+        .copied()
+        .filter(|c| !lit.contains(c))
+        .collect())
+}
+
 /// Splits a set of chunks into axis-aligned rectangles `(min, max)` (inclusive) of at most
 /// [`FORCELOAD_MAX_CHUNKS`] chunks that cover exactly those chunks.
 ///

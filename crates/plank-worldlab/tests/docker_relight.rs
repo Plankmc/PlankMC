@@ -14,10 +14,10 @@
 // The reports' summaries are the useful output of these runs; helpers may fail loudly.
 #![allow(clippy::print_stdout, clippy::expect_used)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use plank_worldlab::diff::Verdict;
+use plank_worldlab::diff::{Category, Scope, Verdict, diff_worlds};
 use plank_worldlab::edits::{self, EditsOptions};
 use plank_worldlab::known::KnownDifferences;
 use plank_worldlab::model::ChunkCoord;
@@ -26,7 +26,7 @@ use plank_worldlab::report::{self, RunReport};
 use plank_worldlab::settings::{
     DEFAULT_SEED, DiffOptions, LevelType, PaperGenOptions, PaperOptions, PregenStrategy, WorldSpec,
 };
-use plank_worldlab::{paper, util};
+use plank_worldlab::{disk, paper, util};
 
 fn out_dir(tag: &str) -> PathBuf {
     plank_mojang::testing::install_registries().expect("official server jar");
@@ -50,8 +50,49 @@ fn write(report: &RunReport, dir: &std::path::Path) {
     println!("report: {}", paths.markdown.display());
 }
 
-/// Paper pregenerates noise terrain of radius 4; Plank relights it from its blocks and the
-/// interior of radius 2 must carry exactly Paper's saved light.
+/// The light levels of the interior of radius `interior` that differ between two saves of one
+/// world (block light, sky light).
+fn light_changes(first: &Path, second: &Path, square: &WorldSpec, interior: u32) -> (u64, u64) {
+    let read = |dir: &Path| {
+        let mut world = disk::read_world(
+            dir,
+            plank_worldlab::settings::OVERWORLD,
+            Some(square),
+            disk::PAPER_LABEL,
+        )
+        .unwrap();
+        world.retain_square(&WorldSpec {
+            radius: interior,
+            ..square.clone()
+        });
+        world
+    };
+    let diff = diff_worlds(
+        &read(first),
+        &read(second),
+        Scope::Disk,
+        "Paper's first save against its own relight",
+        &DiffOptions::default(),
+        &KnownDifferences::default(),
+    );
+    let count = |category| {
+        diff.categories
+            .iter()
+            .filter(|c| c.category == category)
+            .map(|c| c.count)
+            .sum()
+    };
+    (
+        count(Category::BlockLightLevel),
+        count(Category::SkyLightLevel),
+    )
+}
+
+/// Paper pregenerates noise terrain of radius 4 and lights the saved blocks once more; Plank
+/// relights those blocks and the interior of radius 2 must carry exactly Paper's light.
+///
+/// The reference is Paper's second light, not the light it saved while generating: that one
+/// can miss what Paper's own relight of the same blocks gives.
 #[test]
 fn relight_noise_interior_matches_paper() {
     let out = out_dir("relight");
@@ -76,15 +117,26 @@ fn relight_noise_interior_matches_paper() {
         relight::paper_square(&generated.world_dir),
         Some(square.clone())
     );
+    let reference = paper::relight_by_paper(
+        &generated.world_dir,
+        &square,
+        plank_worldlab::settings::OVERWORLD,
+        &PaperOptions::default(),
+        &out.join("relit"),
+    )
+    .unwrap();
+    let interior = relight::default_interior(square.radius);
+    let (block, sky) = light_changes(&generated.world_dir, &reference, &square, interior);
+    println!("Paper's second light differs from its first in {block} block and {sky} sky levels");
     let mut report = RunReport::new("relight-disk (docker)");
     report.spec = Some(square.clone());
     for order in [RelightOrder::Load, RelightOrder::Fixlight] {
         let diff = relight::relight_disk(
             &RelightOptions {
-                paper_world: generated.world_dir.clone(),
+                paper_world: reference.clone(),
                 dimension: plank_worldlab::settings::OVERWORLD.to_owned(),
                 square: square.clone(),
-                interior: relight::default_interior(square.radius),
+                interior,
                 order,
                 diff: DiffOptions::default(),
             },

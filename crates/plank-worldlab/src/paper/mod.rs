@@ -58,10 +58,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use plank_testkit::paper::{DoneEvent, DoneWatch};
+use plank_anvil::RegionCompression;
+use plank_testkit::paper::{DoneEvent, DoneWatch, TarPlan};
+use plank_types::ChunkPos;
 
+use crate::anvil::{self, RegionFile};
+use crate::model::ChunkCoord;
 use crate::paper::rcon::Rcon;
-use crate::paper::runtime::Source;
+use crate::paper::runtime::{SERVER_UID, Source};
 use crate::report::PaperRunInfo;
 use crate::settings::{PaperGenOptions, PaperOptions, PregenStrategy, WorldSpec};
 
@@ -748,6 +752,100 @@ pub fn paper_gen(options: &PaperGenOptions) -> Result<PaperGenOutcome> {
     Ok(PaperGenOutcome { world_dir, info })
 }
 
+/// Paper's own light for the blocks of the world in `world_dir`: a copy without any light is
+/// given to a new server, which lights every chunk of `square` again with its ticks frozen
+/// (no block changes under the light), and the saved result is copied to `<out>/world`.
+///
+/// Paper can save a freshly generated chunk with light that its next relight corrects, so a
+/// comparison of light takes this world as Paper's side.
+pub fn relight_by_paper(
+    world_dir: &Path,
+    square: &WorldSpec,
+    dimension: &str,
+    options: &PaperOptions,
+    out: &Path,
+) -> Result<PathBuf> {
+    let out = std::path::absolute(out)?;
+    let unlit = out.join("unlit");
+    copy_dir(world_dir, &unlit)?;
+    strip_region_light(&anvil::region_dir(&unlit, dimension))?;
+
+    // The server makes its `world` directory first; the unlit world then replaces it.
+    let container = PaperContainer::start_ready(square, options, false)?;
+    container.stop()?;
+    // As one archive owned by the server's user: files a plain `docker cp` writes belong to
+    // root and the server could not save them.
+    let mut plan = TarPlan::new(SERVER_UID, SERVER_UID);
+    plan.add_tree(&unlit, "world", &|_| true)?;
+    plan.copy_into(&container.id, DATA_DIR)
+        .context("copying the unlit world into the container")?;
+    docker_ok(["start", container.id.as_str()])?;
+    // The log still holds the first start's `Done` line: wait for the console to answer.
+    let started = Instant::now();
+    while let Err(e) = container.command("tick freeze") {
+        ensure!(
+            started.elapsed() < options.startup_timeout,
+            "{} did not answer `tick freeze` after its restart: {e:#}",
+            container.name
+        );
+        thread::sleep(POLL);
+    }
+    let mut chunks = Vec::new();
+    let radius = i32::try_from(square.radius).context("the square's radius")?;
+    for x in square.center.x - radius..=square.center.x + radius {
+        for z in square.center.z - radius..=square.center.z + radius {
+            chunks.push(ChunkCoord::new(x, z));
+        }
+    }
+    pregen::forceload_until_lit(&container, dimension, &chunks, &out.join(".scratch"))?;
+    fs::remove_dir_all(out.join(".scratch")).ok();
+    container.save_all()?;
+    container.stop()?;
+    let relit = container.copy_world(&out)?;
+    container.remove()?;
+    Ok(relit)
+}
+
+/// Copies the files and directories of `from` to `to`.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in fs::read_dir(from).with_context(|| format!("listing {}", from.display()))? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)
+                .with_context(|| format!("copying {}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites every chunk of the region files in `dir` without its light and light flags.
+fn strip_region_light(dir: &Path) -> Result<()> {
+    for (_, path) in anvil::region_files(dir)? {
+        let file = RegionFile::open(&path)?;
+        let mut roots = Vec::new();
+        for pos in file.chunks() {
+            if let Some(mut root) = file.read_chunk(pos)? {
+                crate::relight::strip_light(&mut root);
+                roots.push((pos, root));
+            }
+        }
+        drop(file);
+        for (pos, root) in roots {
+            plank_anvil::inspect::write_raw_chunk_nbt(
+                dir,
+                ChunkPos::new(pos.x, pos.z),
+                RegionCompression::Zlib,
+                &root,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// `worldlab paper-cleanup`: removes every container labelled [`LABEL`] (never
 /// [`PROTECTED`] ones) and returns their names. A container whose owner process
 /// ([`LABEL_PID`]) is still running belongs to a live run and is skipped unless `force`;
@@ -854,7 +952,7 @@ fn reap_orphans() {
 }
 
 /// Copies `plan` into the created container `id` (if any) and runs `docker start`.
-fn copy_and_start(id: &str, plan: Option<&plank_testkit::paper::TarPlan>) -> Result<Output> {
+fn copy_and_start(id: &str, plan: Option<&TarPlan>) -> Result<Output> {
     if let Some(plan) = plan {
         plan.copy_into(id, DATA_DIR)
             .context("copying the Paper runtime into the container")?;
