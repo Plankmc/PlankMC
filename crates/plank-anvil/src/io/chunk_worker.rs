@@ -386,6 +386,7 @@ impl ChunkWorker {
     /// Coalesces an entity save into the queue: the latest list wins, in the place the chunk's
     /// entities first became pending.
     fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave, request: u64) {
+        self.drop_generated_entities(key);
         if let Some(pending) = self.entity_writes.get_mut(&key) {
             pending.save = save;
             pending.request = request;
@@ -403,6 +404,17 @@ impl ChunkWorker {
             );
         }
         self.failed_entities.remove(&key);
+    }
+
+    /// From the first entity save of a chunk on, that save is the truth about its entities: a
+    /// terrain save still to be written (waiting, or held after a failure) no longer carries
+    /// the generated ones, or a later write of it would bring back what has left or died.
+    fn drop_generated_entities(&mut self, key: ChunkKey) {
+        let waiting = self.writes.get_mut(&key).map(|pending| &mut pending.save);
+        let held = self.failed.get_mut(&key).map(|(_, save)| save);
+        for save in waiting.into_iter().chain(held) {
+            save.chunk.take_generated_entities();
+        }
     }
 
     /// Accumulates the changed blocks of a chunk's POI record (with any failed write of the

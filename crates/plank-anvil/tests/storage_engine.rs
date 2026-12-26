@@ -2313,6 +2313,59 @@ fn failed_generated_entities_are_held() {
     assert_eq!(engine.storage.held_writes(), 0);
 }
 
+/// A new chunk's terrain save that carries an animal.
+fn save_with_animal(key: ChunkKey) -> ChunkSave {
+    let mut save = save(key, 1, SaveIntent::CreateIfAbsent);
+    save.chunk
+        .set_generated_entities(vec![Compound::new().with("id", "minecraft:villager")]);
+    save
+}
+
+/// The stored entity record of the chunk at `key`.
+fn entity_record(engine: &Engine, key: ChunkKey) -> Option<Compound> {
+    let folder = engine.region_dir().parent().unwrap().join("entities");
+    inspect::read_chunk_nbt(&folder, key.pos).unwrap()
+}
+
+/// The animals of a held terrain save are gone once the game has saved the chunk's entities:
+/// writing the terrain later does not bring them back.
+#[test]
+fn a_held_terrain_save_does_not_bring_back_the_entities_saved_since() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save_with_animal(a));
+    engine.flush(1);
+    assert_eq!(engine.storage.held_writes(), 1);
+    assert_eq!(marker(&engine.load(a)), 1);
+    engine.storage.save_entities(a, EntitySave::clear());
+    engine.hook.clear_always();
+    engine.flush(2);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(marker(&engine.load(a)), 1);
+    assert_eq!(entity_record(&engine, a), None);
+}
+
+/// The same when the entity save arrives while the terrain save still waits.
+#[test]
+fn a_waiting_terrain_save_loses_its_entities_to_a_newer_entity_save() {
+    let engine = Engine::new(1);
+    let a = key(2, 2);
+    engine
+        .hook
+        .once(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.park();
+    engine.storage.save_chunk(a, save_with_animal(a));
+    engine.storage.save_entities(a, EntitySave::clear());
+    engine.unpark();
+    engine.flush(1);
+    assert_eq!(engine.storage.held_writes(), 0);
+    assert_eq!(marker(&engine.load(a)), 1);
+    assert_eq!(entity_record(&engine, a), None);
+}
+
 /// A region that cannot be synced counts: its data may not be on disk.
 #[test]
 fn a_failed_region_sync_is_a_failed_write() {
