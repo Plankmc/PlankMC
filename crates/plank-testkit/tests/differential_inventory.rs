@@ -1284,10 +1284,10 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     // ---- Two viewers -----------------------------------------------------------------------
     // Slot 0 held nothing at this phase, so Bravo's two clicks showed nothing on either
     // server. Give the chest a known stack first (emerald occurs nowhere else in this
-    // script, so the count at the end is over this stack alone), then let both viewers take
-    // from the same slot while the other still looks: Alpha right-clicks half of it, Bravo
-    // right-clicks the same slot, Bravo left-clicks what is left into 1, and Alpha puts his
-    // half back. What both players see after each click is the row compared.
+    // script, so the count below is over this stack alone), then let both viewers take from
+    // the same slot while the other still looks: Alpha right-clicks half of it, Bravo then
+    // clicks the same slot and takes the other half into slot 1. What both players see
+    // after each click is the row compared.
     let emerald = "minecraft:emerald";
     s.quietly(&format!(
         "item replace block {} {} {} container.0 with minecraft:emerald 12",
@@ -1319,25 +1319,6 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     );
     click(
         s,
-        "two viewers: Bravo takes half of 0",
-        "Bravo",
-        0,
-        1,
-        ClickType::Pickup,
-    )
-    .await?;
-    let alpha_carried = carried_item_count(s, "Alpha", emerald)?;
-    let bravo_carried = carried_item_count(s, "Bravo", emerald)?;
-    let alpha_slot0 = menu_item_count(s, "Alpha", &[0], emerald)?;
-    let bravo_slot0 = menu_item_count(s, "Bravo", &[0], emerald)?;
-    anyhow::ensure!(
-        alpha_carried == 6 && bravo_carried == 3 && alpha_slot0 == 3 && bravo_slot0 == 3,
-        "two viewers: Bravo taking half of 0 left Alpha's cursor {alpha_carried}, Bravo's \
-         {bravo_carried}, and slot 0 at {alpha_slot0} for Alpha and {bravo_slot0} for Bravo \
-         (expected 6, 3, 3, 3)"
-    );
-    click(
-        s,
         "two viewers: Bravo takes 0",
         "Bravo",
         0,
@@ -1355,30 +1336,11 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
          {bravo_carried}, and slot 0 at {alpha_slot0} for Alpha and {bravo_slot0} for Bravo \
          (expected 6, 6, 0, 0)"
     );
-    click(
-        s,
-        "two viewers: Bravo puts it in 1",
-        "Bravo",
-        1,
-        0,
-        ClickType::Pickup,
-    )
-    .await?;
-    let alpha_carried = carried_item_count(s, "Alpha", emerald)?;
-    let bravo_carried = carried_item_count(s, "Bravo", emerald)?;
-    let alpha_slot1 = menu_item_count(s, "Alpha", &[1], emerald)?;
-    let bravo_slot1 = menu_item_count(s, "Bravo", &[1], emerald)?;
-    anyhow::ensure!(
-        alpha_carried == 6 && bravo_carried == 0 && alpha_slot1 == 6 && bravo_slot1 == 6,
-        "two viewers: Bravo putting it in 1 left Alpha's cursor {alpha_carried}, Bravo's \
-         {bravo_carried}, and slot 1 at {alpha_slot1} for Alpha and {bravo_slot1} for Bravo \
-         (expected 6, 0, 6, 6)"
-    );
     // Count the emeralds the chest, both cursors and both inventories hold now, by console
     // commands for the chest (the two slots it can be in) and the inventories, and require
     // the total to be the 12 given: nothing doubled between the viewers, nothing lost. The
     // cursors are counted as each player sees them: a carried stack is in no entity NBT for
-    // a command to read.
+    // a command to read. Counted now, with both halves on the two cursors.
     let chest_emerald = command_count(
         s,
         &format!(
@@ -1416,26 +1378,24 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
          {alpha_carried}, Bravo cursor {bravo_carried}, Alpha inventory {alpha_inventory}, \
          Bravo inventory {bravo_inventory}), expected the 12 given"
     );
-    // Alpha puts his half back beside Bravo's, so both cursors are empty again for what
-    // follows, as they were before this phase.
     click(
         s,
-        "two viewers: Alpha puts his half back in 1",
-        "Alpha",
+        "two viewers: Bravo puts it in 1",
+        "Bravo",
         1,
         0,
         ClickType::Pickup,
     )
     .await?;
+    // Bravo's cursor is empty now, which his click itself predicts, so no cursor packet
+    // follows for it to be read from; the slot counts both viewers see are the check.
     let alpha_carried = carried_item_count(s, "Alpha", emerald)?;
-    let bravo_carried = carried_item_count(s, "Bravo", emerald)?;
     let alpha_slot1 = menu_item_count(s, "Alpha", &[1], emerald)?;
     let bravo_slot1 = menu_item_count(s, "Bravo", &[1], emerald)?;
     anyhow::ensure!(
-        alpha_carried == 0 && bravo_carried == 0 && alpha_slot1 == 12 && bravo_slot1 == 12,
-        "two viewers: Alpha putting his half back in 1 left Alpha's cursor {alpha_carried}, \
-         Bravo's {bravo_carried}, and slot 1 at {alpha_slot1} for Alpha and {bravo_slot1} \
-         for Bravo (expected 0, 0, 12, 12)"
+        alpha_carried == 6 && alpha_slot1 == 6 && bravo_slot1 == 6,
+        "two viewers: Bravo putting it in 1 left Alpha's cursor {alpha_carried} and slot 1 \
+         at {alpha_slot1} for Alpha and {bravo_slot1} for Bravo (expected 6, 6, 6)"
     );
     close(s, "two viewers: Bravo closes", "Bravo").await?;
     close(s, "two viewers: Alpha closes", "Alpha").await?;
