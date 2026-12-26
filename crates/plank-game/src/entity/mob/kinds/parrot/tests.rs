@@ -200,6 +200,7 @@ fn m11d_pr_a_landed_tamed_owned_parrot_toggles_sitting() {
         "the sitting toggle uses no item"
     );
     assert!(parrot_of(&world, id).tame.sitting);
+    assert!(!parrot_of(&world, id).sitting_pose, "a click sets no pose");
     let result = run_interact(&mut world, &mut players, id, Hand::Main);
     assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert!(!parrot_of(&world, id).tame.sitting);
