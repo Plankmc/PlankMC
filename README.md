@@ -74,6 +74,9 @@ option counts, without it the variable; `false` refuses the start. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
 (26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
 
+At a terminal the console has an input line (`> `) that stays below the log, with the usual
+editing keys and the commands typed earlier in this run on the up and down keys.
+
 Start options (Paper's start-script spellings are accepted where they are named):
 
 | Option | What it does | Default |
@@ -85,12 +88,14 @@ Start options (Paper's start-script spellings are accepted where they are named)
 | `--game-version <26.3, 26.4 or 26.4.1>` | Override `[world] game-version` from `plank.toml` | `game-version` in `plank.toml` (26.3 when it is not set) |
 | `--world-copy <yes or no>` | What to do when the world needs a copy before it can run: `yes` copies it and starts on the copy, `no` stops | `world-copy-on-incompatible` in `plank.toml` (`ask` by default); a non-interactive start acts as `no` |
 | `--eula <true or false>` | Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is written to `eula.txt` | none (the `EULA` variable, then an agreed `eula.txt`; an interactive console is asked) |
+| `--nojline` | No input line at a terminal: the console reads plain lines, as it does without a terminal | off |
 | `--nogui`, `-nogui`, `nogui` | Accepted for compatibility with Paper start scripts; Plank never opens a GUI | off |
 | `-h`, `--help` | Print help and exit | — |
 | `-V`, `--version` | Print the Plank version and exit | — |
 
 Paper's single-dash long spellings (`-dir`, `-world-dir`, `-universe`, `-world-container`,
-`-world`, `-level-name`, `-port`, `-server-port`, `-game-version`, `-world-copy`, `-eula`) are
+`-world`, `-level-name`, `-port`, `-server-port`, `-game-version`, `-world-copy`, `-eula`,
+`-nojline`) are
 accepted too and read as the `--` forms above.
 
 ## First start
