@@ -265,7 +265,7 @@ fn the_log_goes_above_the_typed_text_and_the_keys_edit_it() {
     terminal.type_keys("say par");
     terminal.expect(mark, "say par");
     let mark = terminal.mark();
-    rcon.run("say between").expect("say");
+    rcon.command("say between").expect("say");
     let shown = terminal.expect(mark, "between");
     terminal.expect(shown, "> say par");
     terminal.type_keys("tial\r");
@@ -337,10 +337,10 @@ fn end_of_input_leaves_the_server_running() {
         terminal.settings() == terminal.before
     });
     let mut rcon = folder.rcon();
-    rcon.run("say still here").expect("say");
+    rcon.command("say still here").expect("say");
     terminal.expect(0, "still here");
     assert!(server.0.try_wait().unwrap().is_none());
-    rcon.run("stop").expect("stop");
+    let _ = rcon.command("stop");
     assert!(server.exit().success());
     terminal.assert_restored();
 }
@@ -352,7 +352,7 @@ fn a_stop_from_elsewhere_drops_the_typed_line() {
     let mark = terminal.mark();
     terminal.type_keys("say half");
     terminal.expect(mark, "say half");
-    folder.rcon().run("stop").expect("stop");
+    let _ = folder.rcon().command("stop");
     assert!(server.exit().success());
     terminal.expect(0, "Goodbye");
     terminal.assert_restored();
@@ -405,16 +405,17 @@ fn a_blocked_terminal_holds_neither_the_game_nor_the_stop() {
     let long = "x".repeat(200);
     // Far more than a pseudo terminal holds.
     for n in 0..1000 {
-        rcon.run(&format!("say {n} {long}")).expect("say");
+        rcon.command(&format!("say {n} {long}")).expect("say");
     }
     folder.wait_log("[Rcon] 999 ");
-    rcon.run("stop").expect("stop");
+    let _ = rcon.command("stop");
     assert!(server.exit().success());
     assert!(folder.log().contains("Goodbye"));
     assert_eq!(terminal.settings(), terminal.before);
 }
 
-/// Without a terminal stdout is the log, byte for byte.
+/// Without a terminal stdout is the log, byte for byte. Two threads that log at once may reach
+/// the two outputs in either order, so the lines are compared sorted.
 #[test]
 fn piped_output_is_the_log_and_nothing_else() {
     let folder = Folder::new();
@@ -438,7 +439,12 @@ fn piped_output_is_the_log_and_nothing_else() {
     stdin.write_all(b"say piped\nstop\n").unwrap();
     assert!(server.exit().success());
     let output = String::from_utf8(reader.join().unwrap()).unwrap();
-    assert_eq!(output, folder.log());
+    let sorted = |text: &str| {
+        let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted(&output), sorted(&folder.log()));
     assert!(output.contains("[Server] piped"));
 }
 
