@@ -456,6 +456,7 @@ impl LaunchConfig {
         let Some(seen) = self.world_seen_elsewhere(found, container) else {
             return Ok(());
         };
+        refuse_a_used_folder(&container.join(&self.world.level_name), Some(&seen.world))?;
         let name = log_text(&self.world.level_name);
         let version =
             if seen.of_26_4 && self.plank.world.game_version != plank_data::GameVersion::V26_4 {
@@ -546,10 +547,19 @@ impl LaunchConfig {
                 if !missing {
                     anyhow::bail!("stopping the server: {problem}. No world was created");
                 }
-                if let Some(seen) = self.world_seen_elsewhere(found, container) {
+                let seen = self.world_seen_elsewhere(found, container);
+                refuse_a_used_folder(
+                    &container.join(&self.world.level_name),
+                    seen.as_ref().map(|seen| seen.world.as_path()),
+                )?;
+                if let Some(seen) = &seen {
                     let _ = write!(problem, ". There is a world at {}", shown(&seen.world));
                 }
-                problem.push_str(". To start a new world there, start with --missing-world create");
+                let _ = write!(
+                    problem,
+                    ". To start a new world in {}, start with --missing-world create",
+                    shown(container)
+                );
                 return Err(anyhow::Error::new(MissingWorld {
                     container: container.to_path_buf(),
                     problem,
@@ -567,6 +577,8 @@ impl LaunchConfig {
     /// The folder cannot be made.
     pub fn start_new_world(&mut self, missing: &MissingWorld) -> Result<()> {
         let container = &missing.container;
+        // Looked at again: the answer may have taken a while.
+        refuse_a_used_folder(&container.join(&self.world.level_name), None)?;
         std::fs::create_dir_all(container).with_context(|| {
             format!(
                 "stopping the server: {} cannot be created. No world was created",
@@ -574,7 +586,8 @@ impl LaunchConfig {
             )
         })?;
         info!(
-            "A new world \"{}\" is made in {}. From the next start on it is found there",
+            "The new world \"{}\" will be made in {}; once it is there, the next starts open it \
+             without asking",
             log_text(&self.world.level_name),
             shown(container)
         );
@@ -967,6 +980,33 @@ fn sees_world(dir: &Path) -> bool {
     ["level.dat", "level.dat_old"]
         .iter()
         .any(|file| dir.join(file).is_file())
+}
+
+/// No new world is made in a folder that holds anything, which may be a damaged world or a
+/// copy that broke off: its files would end up under a new seed.
+fn refuse_a_used_folder(world: &Path, elsewhere: Option<&Path>) -> Result<()> {
+    let problem = match std::fs::read_dir(world) {
+        Ok(mut entries) => match entries.next() {
+            None => return Ok(()),
+            Some(_) => "is not empty and has no level.dat".to_owned(),
+        },
+        // Nothing there at all, not even a link to nothing.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(world).is_err() =>
+        {
+            return Ok(());
+        }
+        Err(e) => format!("has no level.dat and cannot be listed as a folder ({e})"),
+    };
+    let elsewhere = elsewhere.map_or_else(String::new, |world| {
+        format!(". There is a world at {}", shown(world))
+    });
+    bail!(
+        "stopping the server: {} {problem}, so no new world is made in it. Move it away or repair \
+         it, and start again{elsewhere}. No world was created",
+        shown(world)
+    )
 }
 
 /// A world found where this start does not look for it.
@@ -1551,12 +1591,14 @@ fn warn_velocity_with_online_mode(config: &LaunchConfig) {
 }
 
 /// A list file that cannot be read and that the start cannot do without.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct UnreadList {
     /// The list.
     pub kind: plank_ports::AdminListKind,
-    /// The file, why it cannot be read and how to repair it.
-    pub reason: String,
+    /// The file.
+    pub path: PathBuf,
+    /// Why it cannot be read.
+    pub error: std::io::Error,
 }
 
 /// The lists that stop this start: the ban lists, and the white list while it is on, whose
@@ -1570,7 +1612,8 @@ pub fn unread_lists(config: &LaunchConfig) -> Vec<UnreadList> {
         .filter(|(kind, _)| !config.lists_left_out.contains(kind))
         .map(|(kind, error)| UnreadList {
             kind,
-            reason: error.to_string(),
+            path: dir.join(plank_userfiles::file_name(kind)),
+            error,
         })
         .collect()
 }
@@ -1586,7 +1629,7 @@ pub fn check_admin_lists(config: &LaunchConfig) -> Result<()> {
     let Some(first) = unread.first() else {
         return Ok(());
     };
-    Err(anyhow!("{}", first.reason))
+    Err(plank_userfiles::refusal(&first.path, &first.error))
         .with_context(|| format!("loading the admin lists in {}", dir.display()))
 }
 

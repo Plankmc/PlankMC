@@ -56,8 +56,11 @@ pub(super) fn note_unread(exec: &mut Exec<'_>, kind: AdminListKind) {
         return;
     }
     let note = match kind {
-        AdminListKind::Whitelist => {
+        AdminListKind::Whitelist if exec.state().admin.white_list() => {
             "whitelist.json could not be read; who it lists is not let in until it is read"
+        }
+        AdminListKind::Whitelist => {
+            "whitelist.json could not be read; the white list is off, so everybody can join"
         }
         AdminListKind::BannedPlayers => {
             "banned-players.json could not be read; its bans are not in force"

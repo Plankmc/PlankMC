@@ -927,6 +927,8 @@ fn a_ban_list_that_could_not_be_read_is_not_changed_by_commands() {
             assert!(answer.contains(&note), "{command}: {answer}");
         }
     }
+    let answer = rcon(&mut state, "whitelist list");
+    assert!(answer.contains("everybody can join"), "{answer}");
 }
 
 #[test]
