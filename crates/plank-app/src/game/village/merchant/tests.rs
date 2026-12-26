@@ -1209,10 +1209,11 @@ fn m11e_me_repeated_placement_within_twenty_ticks_stays_silent() {
     );
 }
 
-/// T5: a quick move plays the notify-trade yes per take (not gated), the trade-updated
-/// sound stays silent, and the ambient timer ends reset.
+/// T5: a quick move sends no sound (`playTradeSound` is `Level.playLocalSound`, which does
+/// nothing on a server), the trade-updated sound stays silent, and the ambient timer ends
+/// reset.
 #[test]
-fn m11e_me_quick_move_plays_notify_sound_once_per_take() {
+fn m11e_me_quick_move_sends_no_sound_and_resets_the_timer() {
     let mut game = Game::new();
     let id = open_villager(
         &mut game,
@@ -1229,11 +1230,7 @@ fn m11e_me_quick_move_plays_notify_sound_once_per_take() {
     let yes = sound_id("minecraft:entity.villager.yes");
     assert_eq!(sound_ids(&game.take()), vec![yes], "the placement's yes");
     game.quick_click(2);
-    assert_eq!(
-        sound_ids(&game.take()),
-        vec![yes, yes],
-        "one notify-trade yes per repeated take, no trade-updated extra"
-    );
+    assert_eq!(sound_ids(&game.take()), Vec::<i32>::new(), "both takes");
     assert_eq!(
         ambient_time(&game, id),
         -80,

@@ -906,11 +906,6 @@ fn merchant_voice_pitch(state: &mut ServerState, merchant: i32) -> f32 {
     ) * plank_game::entity::mob::living::pitch_factor(type_id)
 }
 
-/// Plays `sound` at the merchant for everyone nearby at pitch 1.0.
-fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
-    play_merchant_sound_at(state, merchant, sound, 1.0);
-}
-
 /// Plays `sound` at the merchant for everyone nearby at `pitch`.
 fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, pitch: f32) {
     let Some(sound) = sound_id(sound) else {
@@ -1096,11 +1091,8 @@ pub(crate) fn finish_pending_trade(
         connection,
         crate::game::advancements::TriggerEvent::VillagerTrade,
     );
-    if pending.quick_move {
-        // `MerchantMenu.playTradeSound`: the notify-trade sound, not timer-gated.
-        let (yes, _) = trade_sound_names(state, session.merchant);
-        play_merchant_sound(state, session.merchant, yes);
-    }
+    // `MerchantMenu.playTradeSound` of a quick move is `Level.playLocalSound`, which does
+    // nothing on a server: the client plays it for itself.
     if level_up {
         refresh_menu_data(state, connection, session.merchant);
         send_offers(state, connection);
@@ -1184,7 +1176,7 @@ pub(crate) fn drop_result(
     true
 }
 
-/// The yes/no trade sounds of a merchant (`getNotifyTradeSound`/`getTradeUpdatedSound`):
+/// The yes/no trade sounds of a merchant (`getTradeUpdatedSound`):
 /// the villager's or the wandering trader's.
 fn trade_sound_names(state: &ServerState, merchant: i32) -> (&'static str, &'static str) {
     if is_villager(state, merchant) {
