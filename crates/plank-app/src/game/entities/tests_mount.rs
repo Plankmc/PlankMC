@@ -638,7 +638,10 @@ fn an_imported_passenger_duplicate_is_discarded_and_a_missing_uuid_is_assigned()
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
     let at = state.players[&1].pos();
     let spot = Vec3::new(at.x + 3.0, at.y, at.z);
-    let zombie = state.summon_entity("minecraft:zombie", spot, None).unwrap();
+    // With NBT, even empty, the zombie rolls nothing: no chicken of its own to ride.
+    let zombie = state
+        .summon_entity("minecraft:zombie", spot, Some(&plank_nbt::Compound::new()))
+        .unwrap();
     let zombie_uuid = state
         .block_changes
         .context

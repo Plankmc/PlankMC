@@ -43,6 +43,13 @@ fn summon(state: &mut ServerState, name: &str, pos: Vec3) -> i32 {
     state.summon_entity(name, pos, None).unwrap()
 }
 
+/// A zombie summoned with NBT, though empty: it rolls no weapon and no chicken to ride.
+fn plain_zombie(state: &mut ServerState, pos: Vec3) -> i32 {
+    state
+        .summon_entity("minecraft:zombie", pos, Some(&plank_nbt::Compound::new()))
+        .unwrap()
+}
+
 /// Design §5 TK, research M2.11: a summoned zombie pairs at once with `add_entity` (its head
 /// yaw), its non-default data (the health, never the default mob flags), its syncable
 /// attributes, and no `set_equipment` while it holds nothing.
@@ -50,11 +57,7 @@ fn summon(state: &mut ServerState, name: &str, pos: Vec3) -> i32 {
 fn zombie_pairing_bundle() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = feet(&state);
-    let id = summon(
-        &mut state,
-        "minecraft:zombie",
-        Vec3::new(at.x + 4.0, at.y, at.z),
-    );
+    let id = plain_zombie(&mut state, Vec3::new(at.x + 4.0, at.y, at.z));
     let sent = packets(&recorder);
     let ks = kinds(&sent);
     let first = ks.iter().position(|k| *k == cb::BUNDLE_DELIMITER).unwrap();
@@ -79,8 +82,7 @@ fn zombie_pairing_bundle() {
     let data: SetEntityData = decode(&sent[first + 2].1);
     let indices: Vec<u8> = data.items.iter().map(|i| i.index).collect();
     assert!(indices.contains(&9), "the health: {indices:?}");
-    // The mob flags go only when they differ from the default: a spawned mob is left-handed
-    // with a 5 % chance (vanilla's finalizeSpawn roll), which sets one of them.
+    // The mob flags go only when they differ from the default (being left-handed is one).
     let default_flags = !mob.mob.no_ai && !mob.mob.left_handed && !mob.mob.aggressive;
     assert_eq!(
         indices.contains(&15),
@@ -1414,7 +1416,7 @@ fn an_idle_zombie_walks_to_a_village_at_night() {
     manager.take(|_| true, |_, _| true, poi, 1, 0);
     // 16 blocks west: further than one stroll (10) reaches from the point of interest, near
     // enough that the goal's ten random land positions (15 around) hold one within 10 of it.
-    let id = summon(&mut state, "minecraft:zombie", Vec3::new(-3.5, -60.0, 0.5));
+    let id = plain_zombie(&mut state, Vec3::new(-3.5, -60.0, 0.5));
     let mut closest = f64::MAX;
     for _ in 0..600 {
         state.tick(Instant::now());
