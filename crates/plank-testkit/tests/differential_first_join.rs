@@ -83,11 +83,29 @@ impl Side {
     /// can be answered by the reference from an unloaded one (measured once: a nether join at
     /// y 1), so the places compared are always read from loaded terrain.
     fn load(&mut self, level: &str, from: (i32, i32), to: (i32, i32)) {
-        self.run(&format!(
+        let marked = self.run(&format!(
             "execute in {level} run forceload add {} {} {} {}",
             from.0, from.1, to.0, to.1
         ));
-        std::thread::sleep(Duration::from_secs(5));
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        for x in (from.0 >> 4)..=(to.0 >> 4) {
+            for z in (from.1 >> 4)..=(to.1 >> 4) {
+                let probe = format!(
+                    "execute in {level} if loaded {} 0 {} run seed",
+                    x * 16,
+                    z * 16
+                );
+                // Not through `run`: a probe every 200 ms would bury the log.
+                while !self.rcon.command(&probe).unwrap().contains("Seed") {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{}: chunk {x} {z} of {level} was not loaded in time after: {marked}",
+                        self.who
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
     }
 
     /// [`Side::fill_in`] in the overworld, by name: the console's own level follows the world

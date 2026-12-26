@@ -57,7 +57,8 @@ impl RaidsLevel {
     }
 
     /// The saved data when it changed since the last call (`SavedData.isDirty`): the store's
-    /// document, empty raids included (Paper writes it every 200 ticks).
+    /// document, without the `raids` key when there is no raid (Paper writes it every 200
+    /// ticks).
     pub(crate) fn take_changes(&self) -> Option<Compound> {
         if !self.dirty.swap(false, Ordering::Relaxed) {
             return None;
