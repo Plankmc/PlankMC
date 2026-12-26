@@ -326,6 +326,10 @@ fn effect(key: &str) -> (&'static str, bool) {
             return (GENERATOR, true);
         }
         "misc.enable-nether" => "the nether is loaded; set allow-nether in server.properties",
+        "misc.world-container" => {
+            "not applied in 26.3 mode; the worlds are where bukkit.yml or --world-dir say, else \
+             in the server folder"
+        }
         "misc.enable-end" | "settings.allow-end" => {
             "the end is loaded; set [levels] allow-end in plank.toml"
         }

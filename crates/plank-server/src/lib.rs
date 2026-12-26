@@ -60,8 +60,8 @@ use plank_auth::{
     UserCacheFile, VelocitySettings,
 };
 use plank_config::{
-    EffectiveSettings, PlankConfig, PropertiesWriter, ServerProperties, WorldContainer,
-    ignored_settings, world_container,
+    EffectiveSettings, NamedContainer, PlankConfig, PropertiesWriter, ServerProperties,
+    WorldContainer, WorldContainers, ignored_settings, world_containers,
 };
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{
@@ -377,76 +377,111 @@ impl LaunchConfig {
     /// folder that was already placed elsewhere is left alone.
     ///
     /// Fails, without creating anything, when the named folder is not there, or when it holds
-    /// no world of the level name while the server folder does: a new world would look like
-    /// a lost one.
+    /// no world of the level name while another folder this server folder names does (the
+    /// server folder itself, or what the file that does not count says): a new world would
+    /// look like a lost one.
     pub fn follow_world_container(&mut self) -> Result<()> {
         let in_server_dir = self.server_dir.join(&self.world.level_name);
         if self.world_container.is_some() || self.world.dir != in_server_dir {
             return Ok(());
         }
-        // A folder that cannot be looked into counts as holding a world: opening it says why.
-        let holds_world = |dir: &Path| {
-            ["level.dat", "level.dat_old"]
-                .iter()
-                .any(|file| !matches!(dir.join(file).try_exists(), Ok(false)))
+        let version = self.plank.world.game_version;
+        let found = world_containers(&self.server_dir, version)?;
+        let (container, why) = match &found.counting {
+            WorldContainer::Unset => (
+                self.server_dir.clone(),
+                format!(
+                    "the server folder, as {} in {} names no other",
+                    found.key, found.file
+                ),
+            ),
+            WorldContainer::Unknown { file, problem } => {
+                anyhow::ensure!(
+                    holds_world(&in_server_dir),
+                    "stopping the server: {} cannot be read ({problem}), and there is no world \
+                     \"{}\" in {}. The file may name the folder of the worlds: give the server \
+                     read access to it. Nothing was created",
+                    self.server_dir.join(file).display(),
+                    log_text(&self.world.level_name),
+                    self.server_dir.display()
+                );
+                return Ok(());
+            }
+            WorldContainer::Named(named) => {
+                let container = self.server_dir.join(&named.value);
+                check_container(&container, named)?;
+                let why = format!("{} in {} names it", named.key, named.file);
+                (container, why)
+            }
         };
-        let (value, file, key) =
-            match world_container(&self.server_dir, self.plank.world.game_version)? {
-                WorldContainer::Unset => return Ok(()),
-                WorldContainer::Unknown { file, problem } => {
-                    anyhow::ensure!(
-                        holds_world(&in_server_dir),
-                        "stopping the server: {} cannot be read ({problem}), and there is no \
-                         world \"{}\" in {}. The file may name the folder of the worlds: give \
-                         the server read access to it. Nothing was created",
-                        self.server_dir.join(file).display(),
-                        log_text(&self.world.level_name),
-                        self.server_dir.display()
-                    );
-                    return Ok(());
-                }
-                WorldContainer::Named { value, file, key } => (value, file, key),
-            };
-        let container = self.server_dir.join(&value);
-        let named = format!(
-            "{key} in {file} names \"{}\" ({})",
-            log_text(&value),
-            log_text(&container.display().to_string())
-        );
-        match std::fs::metadata(&container) {
-            Ok(found) => anyhow::ensure!(
-                found.is_dir(),
-                "stopping the server: {named}, which is not a folder. Correct the value or \
-                 remove the key, or give the folder with --world-dir. Nothing was created"
-            ),
-            Err(error) => anyhow::bail!(
-                "stopping the server: {named}, which cannot be opened ({error}). Create the \
-                 folder, correct the value or remove the key, or give the folder with \
-                 --world-dir. Nothing was created"
-            ),
+        let dir = container.join(&self.world.level_name);
+        if !holds_world(&dir) {
+            self.refuse_a_world_elsewhere(&found, &container, &why)?;
         }
-        // The server folder itself under another spelling.
-        if std::fs::canonicalize(&container)
-            .is_ok_and(|real| std::fs::canonicalize(&self.server_dir).is_ok_and(|dir| dir == real))
-        {
+        // The server folder, perhaps under another spelling.
+        if std::fs::canonicalize(&container).is_ok_and(|real| {
+            std::fs::canonicalize(&self.server_dir).is_ok_and(|server| server == real)
+        }) {
             return Ok(());
         }
-        let dir = container.join(&self.world.level_name);
-        anyhow::ensure!(
-            holds_world(&dir) || !holds_world(&in_server_dir),
-            "stopping the server: {named}, which holds no world \"{}\", but {} holds one. Move \
-             that world (with its _nether and _the_end folders, if any) to {}, or remove the \
-             key. No new world was created",
-            log_text(&self.world.level_name),
-            log_text(&in_server_dir.display().to_string()),
-            log_text(&container.display().to_string())
+        if let WorldContainer::Named(named) = &found.counting {
+            info!(
+                "The world \"{}\" is in {}: {} in {}",
+                log_text(&self.world.level_name),
+                log_text(&container.display().to_string()),
+                named.key,
+                named.file
+            );
+            self.set_world_dir(dir);
+        }
+        Ok(())
+    }
+
+    /// Stops a start whose chosen `container` holds no world of the level name while another
+    /// folder of this server does.
+    fn refuse_a_world_elsewhere(
+        &self,
+        found: &WorldContainers,
+        container: &Path,
+        why: &str,
+    ) -> Result<()> {
+        let name = &self.world.level_name;
+        let server = (
+            self.server_dir.clone(),
+            "the server folder".to_owned(),
+            false,
         );
-        info!(
-            "The world \"{}\" is in {}: {key} in {file}",
-            log_text(&self.world.level_name),
-            log_text(&container.display().to_string())
-        );
-        self.set_world_dir(dir);
+        let other = found.other.as_ref().map(|other| {
+            (
+                self.server_dir.join(&other.value),
+                format!("{} in {}, which does not count here", other.key, other.file),
+                other.file == "config/paper-global.yml",
+            )
+        });
+        let chosen = container.join(name);
+        for (folder, says, of_26_4) in std::iter::once(server).chain(other) {
+            let world = folder.join(name);
+            if world == chosen || !holds_world(&world) {
+                continue;
+            }
+            let version =
+                if of_26_4 && self.plank.world.game_version != plank_data::GameVersion::V26_4 {
+                    ", or start with --game-version 26.4 if Paper 26.4 converted this folder"
+                } else {
+                    ""
+                };
+            anyhow::bail!(
+                "stopping the server: there is no world \"{}\" in {} ({why}), but there is one \
+                 at {} ({says}). Give {} with --world-dir, or set {} in {} to it{version}; or \
+                 move the world to the first folder. Nothing was created",
+                log_text(name),
+                log_text(&container.display().to_string()),
+                log_text(&world.display().to_string()),
+                log_text(&folder.display().to_string()),
+                found.key,
+                found.file
+            );
+        }
         Ok(())
     }
 
@@ -811,6 +846,38 @@ impl Drop for RunningServer {
             self.stop();
         }
     }
+}
+
+/// Whether `dir` is a world. A folder that cannot be looked into counts as one: opening it
+/// says why.
+fn holds_world(dir: &Path) -> bool {
+    ["level.dat", "level.dat_old"]
+        .iter()
+        .any(|file| !matches!(dir.join(file).try_exists(), Ok(false)))
+}
+
+/// Refuses a named world container that is not a folder. Paper creates a missing one.
+fn check_container(container: &Path, named: &NamedContainer) -> Result<()> {
+    let says = format!(
+        "{} in {} names \"{}\" ({})",
+        named.key,
+        named.file,
+        log_text(&named.value),
+        log_text(&container.display().to_string())
+    );
+    match std::fs::metadata(container) {
+        Ok(found) => anyhow::ensure!(
+            found.is_dir(),
+            "stopping the server: {says}, which is not a folder. Correct the value or remove \
+             the key, or give the folder with --world-dir. Nothing was created"
+        ),
+        Err(error) => anyhow::bail!(
+            "stopping the server: {says}, which cannot be opened ({error}). Create the folder, \
+             correct the value or remove the key, or give the folder with --world-dir. Nothing \
+             was created"
+        ),
+    }
+    Ok(())
 }
 
 /// The server folder holding `server.properties`, `eula.txt` and `usercache.json`. It is
@@ -4162,6 +4229,86 @@ permissions-level = 1
             std::fs::create_dir(dir.path().join(folder)).unwrap();
             let config = followed(dir.path(), None).unwrap();
             assert_eq!(config.world.dir, dir.path().join(folder).join("world"));
+        }
+    }
+
+    const MERGED: &str = "_version: 32\nmisc:\n  world-container: merged\n";
+
+    fn refusal(dir: &Path, version: plank_data::GameVersion) -> String {
+        followed(dir, Some(version)).unwrap_err().to_string()
+    }
+
+    /// A folder Paper 26.4 converted has no bukkit.yml: a 26.3 start must not make a new
+    /// world beside the one `paper-global.yml` names.
+    #[test]
+    fn a_converted_folder_started_as_26_3_stops() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED)]);
+        holds_world(&dir.path().join("merged/world"));
+        let error = refusal(dir.path(), plank_data::GameVersion::V26_3);
+        for part in [
+            "settings.world-container in bukkit.yml",
+            "misc.world-container in config/paper-global.yml",
+            "--world-dir",
+            "--game-version 26.4",
+            &dir.path().join("merged").display().to_string(),
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert!(!dir.path().join("world").exists());
+    }
+
+    #[test]
+    fn a_left_over_bukkit_yml_with_the_world_stops_a_26_4_start() {
+        let global = "_version: 32\nmisc:\n  world-container: .\n";
+        let dir = server_folder(&[
+            ("bukkit.yml", &bukkit("worlds")),
+            ("config/paper-global.yml", global),
+        ]);
+        holds_world(&dir.path().join("worlds/world"));
+        let error = refusal(dir.path(), plank_data::GameVersion::V26_4);
+        assert!(
+            error.contains("settings.world-container in bukkit.yml, which does not count here")
+                && !error.contains("--game-version"),
+            "{error}"
+        );
+        assert!(!dir.path().join("world").exists());
+    }
+
+    /// The server folder is one of the places looked at, in both releases.
+    #[test]
+    fn a_world_in_the_server_folder_stops_a_26_4_start_with_an_empty_container() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED)]);
+        std::fs::create_dir(dir.path().join("merged")).unwrap();
+        holds_world(&dir.path().join("world"));
+        let error = refusal(dir.path(), plank_data::GameVersion::V26_4);
+        assert!(error.contains("(the server folder)"), "{error}");
+        assert!(!dir.path().join("merged/world").exists());
+    }
+
+    #[test]
+    fn a_world_in_the_chosen_container_is_opened_whatever_the_other_file_says() {
+        let dir = server_folder(&[("config/paper-global.yml", MERGED)]);
+        holds_world(&dir.path().join("world"));
+        holds_world(&dir.path().join("merged/world"));
+        let config = followed(dir.path(), Some(plank_data::GameVersion::V26_3)).unwrap();
+        assert_eq!(config.world.dir, dir.path().join("world"));
+    }
+
+    #[test]
+    fn an_empty_quoted_or_null_value_is_read_as_paper_reads_it() {
+        for (written, folder) in [("\"\"", ""), ("~", ""), ("\"~\"", "~")] {
+            let dir = server_folder(&[(
+                "config/paper-global.yml",
+                &format!("_version: 32\nmisc:\n  world-container: {written}\n"),
+            )]);
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            let config = followed(dir.path(), Some(plank_data::GameVersion::V26_4)).unwrap();
+            assert_eq!(
+                config.world.dir,
+                dir.path().join(folder).join("world"),
+                "{written}"
+            );
+            assert_eq!(config.world_container, None);
         }
     }
 

@@ -131,14 +131,7 @@ pub enum WorldContainer {
     /// No file names one, or it names the server folder (`.` or nothing).
     Unset,
     /// The folder, as written.
-    Named {
-        /// The value: a path, relative ones against the server folder.
-        value: String,
-        /// The file.
-        file: &'static str,
-        /// The key.
-        key: &'static str,
-    },
+    Named(NamedContainer),
     /// The system refused the file, so what it names is not known.
     Unknown {
         /// The file.
@@ -148,69 +141,115 @@ pub enum WorldContainer {
     },
 }
 
-/// The world container of the Paper files in `dir` for the release `version`:
-/// `settings.world-container` of `bukkit.yml`, and from 26.4, once `paper-global.yml` holds
-/// the settings of `bukkit.yml`, its `misc.world-container`.
+/// A folder a Paper file names, with where it says so.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NamedContainer {
+    /// The value: a path, relative ones against the server folder.
+    pub value: String,
+    /// The file.
+    pub file: &'static str,
+    /// The key.
+    pub key: &'static str,
+}
+
+/// What the Paper files of a server folder say about the world container.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WorldContainers {
+    /// What the key that counts for this release says.
+    pub counting: WorldContainer,
+    /// The file that holds the key that counts.
+    pub file: &'static str,
+    /// The key that counts.
+    pub key: &'static str,
+    /// What the other file names, which this release does not follow: a world found there
+    /// tells that the folder was set up for another release.
+    pub other: Option<NamedContainer>,
+}
+
+const BUKKIT_KEY: &str = "settings.world-container";
+const GLOBAL_KEY: &str = "misc.world-container";
+
+/// The world containers of the Paper files in `dir` for the release `version`. The key that
+/// counts is `settings.world-container` of `bukkit.yml`, and from 26.4, once
+/// `paper-global.yml` holds the settings of `bukkit.yml`, its `misc.world-container`.
 ///
-/// Fails when the file that holds the key states it but cannot be understood: a server that
-/// guessed would open, or create, another world.
-pub fn world_container(dir: &Path, version: GameVersion) -> Result<WorldContainer, ConfigError> {
-    let refused = |file: &str, problem: String| ConfigError::WorldContainer {
-        path: dir.join(file).display().to_string(),
-        problem,
-    };
-    let merged = if version == GameVersion::V26_4 {
-        yaml::read(&dir.join(GLOBAL_FILE))
-            .ok()
-            .flatten()
-            .filter(holds_spigot)
+/// Fails when the file of the key that counts states it but cannot be understood: a server
+/// that guessed would open, or create, another world. The other file never fails.
+pub fn world_containers(dir: &Path, version: GameVersion) -> Result<WorldContainers, ConfigError> {
+    let merged = version == GameVersion::V26_4 && merged_format(dir);
+    let bukkit = || named_in_bukkit(dir);
+    let global = || named_in_global(dir);
+    let (counting, other, file, key) = if merged {
+        (global(), bukkit(), GLOBAL_FILE, GLOBAL_KEY)
     } else {
-        None
+        (bukkit(), global(), BUKKIT_FILE, BUKKIT_KEY)
     };
-    let (file, key, found) = if let Some(global) = &merged {
-        let key = "misc.world-container";
-        let found = value(global, &["misc", "world-container"])
-            .map_err(|problem| refused(GLOBAL_FILE, problem))?;
-        (GLOBAL_FILE, key, found.cloned())
-    } else {
-        let key = "settings.world-container";
-        let root = match yaml::read(&dir.join(BUKKIT_FILE)) {
-            Ok(Some(root)) => root,
-            Ok(None) => return Ok(WorldContainer::Unset),
-            Err(yaml::FileError::Io(kind)) => {
-                return Ok(WorldContainer::Unknown {
-                    file: BUKKIT_FILE,
-                    problem: kind.to_string(),
-                });
-            }
-            Err(error) if mentions_world_container(&dir.join(BUKKIT_FILE)) => {
-                return Err(refused(BUKKIT_FILE, error.to_string()));
-            }
-            // A broken file without the key: the report of ignored settings names it.
-            Err(_) => return Ok(WorldContainer::Unset),
-        };
-        let found = match bukkit_value(&root, &["settings", "world-container"]) {
-            Some(Node::Map(_) | Node::Seq(_)) => {
-                return Err(refused(BUKKIT_FILE, format!("`{key}` needs a folder name")));
-            }
-            found => found.cloned(),
-        };
-        (BUKKIT_FILE, key, found)
+    let counting = match counting {
+        Ok(found) => found,
+        Err(problem) => {
+            return Err(ConfigError::WorldContainer {
+                path: dir.join(file).display().to_string(),
+                problem,
+            });
+        }
     };
-    // Paper takes the text of whatever the key holds; a YAML boolean reads `true` or `false`.
-    let named = found.and_then(|node| match &node {
+    let other = match other {
+        Ok(WorldContainer::Named(named)) => Some(named),
+        _ => None,
+    };
+    Ok(WorldContainers {
+        counting,
+        file,
+        key,
+        other,
+    })
+}
+
+fn named_in_global(dir: &Path) -> Result<WorldContainer, String> {
+    let Some(root) = yaml::read(&dir.join(GLOBAL_FILE)).map_err(|error| error.to_string())? else {
+        return Ok(WorldContainer::Unset);
+    };
+    let found = value(&root, &["misc", "world-container"])?;
+    Ok(named(found, GLOBAL_FILE, GLOBAL_KEY))
+}
+
+fn named_in_bukkit(dir: &Path) -> Result<WorldContainer, String> {
+    let path = dir.join(BUKKIT_FILE);
+    let root = match yaml::read(&path) {
+        Ok(Some(root)) => root,
+        Ok(None) => return Ok(WorldContainer::Unset),
+        Err(yaml::FileError::Io(kind)) => {
+            return Ok(WorldContainer::Unknown {
+                file: BUKKIT_FILE,
+                problem: kind.to_string(),
+            });
+        }
+        Err(error) if mentions_world_container(&path) => return Err(error.to_string()),
+        // A broken file without the key: the report of ignored settings names it.
+        Err(_) => return Ok(WorldContainer::Unset),
+    };
+    match bukkit_value(&root, &["settings", "world-container"]) {
+        Some(Node::Map(_) | Node::Seq(_)) => Err(format!("`{BUKKIT_KEY}` needs a folder name")),
+        found => Ok(named(found, BUKKIT_FILE, BUKKIT_KEY)),
+    }
+}
+
+/// Paper takes the text of whatever the key holds; a YAML boolean reads `true` or `false`.
+/// Nothing, `~`, an empty text and `.` are the server folder.
+fn named(found: Option<&Node>, file: &'static str, key: &'static str) -> WorldContainer {
+    let value = found.and_then(|node| match node {
         Node::Scalar {
             kind: Kind::Bool, ..
         } => node.truth().map(|on| on.to_string()),
         Node::Scalar { text, .. } => Some(text.clone()),
         _ => None,
     });
-    Ok(match named {
+    match value {
         Some(value) if !value.is_empty() && value != "." => {
-            WorldContainer::Named { value, file, key }
+            WorldContainer::Named(NamedContainer { value, file, key })
         }
         _ => WorldContainer::Unset,
-    })
+    }
 }
 
 /// Whether the text of a file the YAML reader refused names the key.

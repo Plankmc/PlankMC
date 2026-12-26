@@ -40,7 +40,7 @@ use plank_types::{Difficulty, GameMode};
 use tracing::{info, warn};
 
 pub use ignored::{EffectiveSettings, IgnoredReport, IgnoredSetting, ignored_settings};
-pub use paper::{WorldContainer, world_container};
+pub use paper::{NamedContainer, WorldContainer, WorldContainers, world_containers};
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
     DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,
