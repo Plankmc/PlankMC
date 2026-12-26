@@ -745,6 +745,22 @@ fn start_trading(cx: &mut MobCtx<'_>, player: i32) {
     }
 }
 
+/// The console's line about a villager that lightning turns into a witch.
+fn log_struck(cx: &mut MobCtx<'_>, bolt: i32) {
+    let context = cx.world.context();
+    let (Some(victim), Some(at)) = (
+        context.entities.get(cx.id).cloned(),
+        context.entities.get(bolt).map(|bolt| bolt.base.pos),
+    ) else {
+        return;
+    };
+    context.events.entities.push(EntityEvent::VillagerStruck {
+        victim: Box::new(victim),
+        bolt,
+        bolt_pos: at,
+    });
+}
+
 /// `Villager.thunderHit`: outside peaceful, a villager struck by lightning becomes a witch
 /// (Paper's `EntityZapEvent` may cancel, then the base hit), with the witch finalized as a
 /// conversion, persistent, and the villager's POIs released.
@@ -786,6 +802,7 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
                 Decision::Cancel
             );
             if !cancelled {
+                log_struck(cx, bolt);
                 release_all_pois(&mut *cx.world, cx.id);
             }
             !cancelled

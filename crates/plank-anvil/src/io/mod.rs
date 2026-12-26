@@ -552,6 +552,20 @@ impl WorldStorage for AnvilStorage {
         self.counters.backlog()
     }
 
+    fn write_failures(&self) -> u64 {
+        self.counters.write_failures.load(Ordering::SeqCst)
+    }
+
+    fn held_writes(&self) -> u64 {
+        let held: usize = self
+            .counters
+            .workers
+            .iter()
+            .map(|worker| worker.held.load(Ordering::SeqCst))
+            .sum();
+        u64::try_from(held).unwrap_or(u64::MAX) + self.counters.lost_writes.load(Ordering::SeqCst)
+    }
+
     fn shutdown(&self) -> ShutdownReport {
         let Some(running) = self.running().take() else {
             return ShutdownReport::default();
@@ -674,6 +688,12 @@ impl FlushBarrier {
     }
 }
 
+/// Below this many free bytes the disk is nearly full (`checkForLowDiskSpace`).
+const LOW_SPACE_BYTES: u64 = 64 << 20;
+
+/// How long a low disk space line holds back the next one.
+const LOW_SPACE_REPEAT: Duration = Duration::from_mins(5);
+
 /// What every worker shares with the storage front end.
 #[derive(Clone)]
 pub(crate) struct WorkerEnv {
@@ -692,6 +712,48 @@ impl WorkerEnv {
         self.fault.as_deref()
     }
 
+    /// Counts a failed write for [`WorldStorage::write_failures`] when nothing will try it
+    /// again. An I/O failure is held instead ([`WorldStorage::held_writes`]), and a refusal
+    /// to overwrite protected data is not counted: it repeats at every save and says so
+    /// itself.
+    pub(crate) fn count_failure(&self, kind: StorageErrorKind) {
+        if matches!(kind, StorageErrorKind::Encode | StorageErrorKind::TooLarge) {
+            self.count_unheld();
+        }
+    }
+
+    /// Counts data that may not be on disk and that nothing holds.
+    pub(crate) fn count_unheld(&self) {
+        self.counters.write_failures.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Logs that the disk of `world` is nearly full (the official limit), at most once in
+    /// [`LOW_SPACE_REPEAT`]. Called where the writes happen: asking a network disk for its
+    /// free space can block.
+    pub(crate) fn check_disk_space(&self, world: &std::path::Path) {
+        let free = self
+            .fault()
+            .and_then(FaultHook::free_space)
+            .or_else(|| crate::world_copy::available_space(world).ok().flatten());
+        let Some(free) = free.filter(|free| *free < LOW_SPACE_BYTES) else {
+            return;
+        };
+        let mut logged = self
+            .counters
+            .low_space_logged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if logged.is_some_and(|at| at.elapsed() < LOW_SPACE_REPEAT) {
+            return;
+        }
+        *logged = Some(Instant::now());
+        warn!(
+            "Low disk space! Might not be able to save the world. ({} MiB free in {})",
+            free >> 20,
+            world.display()
+        );
+    }
+
     /// Marks this worker dead after its loop ended other than through `Shutdown`: its pending
     /// writes, plus `held` failed writes it kept for the shutdown retry, move to
     /// `lost_writes`, so the backlog no longer counts them and the report shows them.
@@ -701,6 +763,8 @@ impl WorkerEnv {
     pub(crate) fn die(&self, held: usize) {
         let held = u64::try_from(held).unwrap_or(u64::MAX);
         let lost = self.counters.mark_dead(self.index).saturating_add(held);
+        // What it held is counted as lost from here on.
+        self.me().held.store(0, Ordering::SeqCst);
         if held > 0 {
             self.counters.lost_writes.fetch_add(held, Ordering::SeqCst);
         }
@@ -727,6 +791,8 @@ pub(crate) struct WorkerCounters {
     pub(crate) reads: AtomicUsize,
     /// Writes submitted and not executed (a coalesced save counts once).
     pub(crate) writes: AtomicUsize,
+    /// Failed writes the worker still held after the last flush barrier.
+    pub(crate) held: AtomicUsize,
     pub(crate) alive: AtomicBool,
     /// Makes "the worker died" and "no more jobs reach it" one step: submitters check
     /// `alive` and send under the read lock, the drop guard marks the worker dead under the
@@ -744,6 +810,10 @@ pub(crate) struct Counters {
     pub(crate) players_written: AtomicU64,
     pub(crate) level_writes: AtomicU64,
     pub(crate) failures: AtomicU64,
+    /// Writes that failed for good while running: nothing holds them for another try.
+    write_failures: AtomicU64,
+    /// When low disk space was last logged.
+    low_space_logged: Mutex<Option<Instant>>,
 }
 
 impl Counters {
@@ -753,6 +823,7 @@ impl Counters {
                 .map(|_| WorkerCounters {
                     reads: AtomicUsize::new(0),
                     writes: AtomicUsize::new(0),
+                    held: AtomicUsize::new(0),
                     alive: AtomicBool::new(true),
                     gate: RwLock::new(()),
                 })
@@ -763,6 +834,8 @@ impl Counters {
             players_written: AtomicU64::new(0),
             level_writes: AtomicU64::new(0),
             failures: AtomicU64::new(0),
+            write_failures: AtomicU64::new(0),
+            low_space_logged: Mutex::new(None),
         }
     }
 

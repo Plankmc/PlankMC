@@ -311,6 +311,11 @@ pub trait GameGateway: Send + Sync {
     fn kick(&self, _connection: ConnectionId, _reason: TextComponent) {}
     /// The connection closed (for any reason).
     fn leave(&self, connection: ConnectionId);
+    /// The connection failed (a time-out, a protocol error): [`Self::leave`] with the reason
+    /// its "lost connection" line shows.
+    fn lost(&self, connection: ConnectionId, _reason: String) {
+        self.leave(connection);
+    }
 }
 
 /// Commands from a remote console (RCON), as seen from the RCON adapter.

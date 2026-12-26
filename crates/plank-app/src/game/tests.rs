@@ -2000,6 +2000,9 @@ fn a_dead_player_is_not_alive_in_the_level_facts() {
 
 mod chat;
 
+/// The "lost connection" lines.
+mod leave_lines;
+
 /// Commands through the game loop (M6 W1-A).
 mod commands;
 

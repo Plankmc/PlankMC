@@ -25,6 +25,15 @@ use crate::living::damage::DamageSource;
 use crate::world::events::SoundSource;
 use crate::world::explosion::ExplosionOutcome;
 
+/// A console line about a death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathLine {
+    /// `Villager.die`: before the death event is asked.
+    Villager,
+    /// `LivingEntity.die`, a mob with a custom name: once the death event let it happen.
+    Named,
+}
+
 /// One entity side effect or request, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityEvent {
@@ -108,6 +117,28 @@ pub enum EntityEvent {
         id: i32,
         /// The source.
         source: DamageSource,
+    },
+    /// A villager or a mob with a custom name dies: one of the console's lines about it.
+    MobDied {
+        /// Which line.
+        line: DeathLine,
+        /// The mob at the death.
+        victim: Box<super::Entity>,
+        /// The kill credit at the death.
+        credit: Option<super::EntityRef>,
+        /// The mob's combat record at the death.
+        combat: Box<crate::living::combat_tracker::CombatTracker>,
+        /// The records of the entities that record and the credit refer to.
+        attackers: Vec<super::Entity>,
+    },
+    /// Lightning turns a villager into a witch: the console's line (`Villager.thunderHit`).
+    VillagerStruck {
+        /// The villager as the bolt hit it.
+        victim: Box<super::Entity>,
+        /// The bolt's entity id.
+        bolt: i32,
+        /// Where the bolt is.
+        bolt_pos: Vec3,
     },
     /// A tamable animal with an owner died (`TamableAnimal.die`): its owner reads the death
     /// message, when a player of this server.

@@ -74,6 +74,7 @@ use plank_protocol::text::nbt_value_to_tag;
 use plank_protocol::types::{Nbt, VarInt};
 use plank_types::text::{DialogRef, NamedColor, TextColor, TranslationArg};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
+use plank_types::{log_line, log_text};
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
@@ -579,7 +580,11 @@ impl ServerState {
         let Some(mut source) = self.player_source(connection) else {
             return;
         };
-        tracing::info!("{} issued server command: /{command}", source.text_name);
+        tracing::info!(
+            "{} issued server command: /{}",
+            log_text(&source.text_name),
+            log_line(command)
+        );
         source.sender = Sender::Null;
         // The sign's level, wherever a command before this one moved the player.
         source.level = self.world.level;

@@ -82,7 +82,7 @@ use plank_ports::{
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
-use plank_types::{GameProfile, TextComponent};
+use plank_types::{GameProfile, TextComponent, log_line, log_text};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -156,6 +156,13 @@ pub enum Inbound {
         connection: ConnectionId,
         /// The disconnect reason.
         reason: TextComponent,
+    },
+    /// The connection failed; `reason` is what its "lost connection" line shows.
+    Lost {
+        /// The closed connection.
+        connection: ConnectionId,
+        /// The reason.
+        reason: String,
     },
     /// A connection closed.
     Leave {
@@ -502,9 +509,9 @@ impl Joiner {
         } else if let Some(gate) = &self.gate {
             debug!(
                 "refusing {} (connection {}) in configuration: {}",
-                self.profile.name,
+                log_text(&self.profile.name),
                 self.connection,
-                commands::render_english(&reason)
+                log_line(&commands::render_english(&reason))
             );
             let _ = gate.send(SpawnGate::Refused(reason));
         }
@@ -862,6 +869,7 @@ impl ServerState {
                 }
             }
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
+            Inbound::Lost { connection, reason } => self.remove(connection, &reason),
             Inbound::Io(completion) => self.complete(completion, now),
             Inbound::Console { line } => {
                 self.console_command(&line);
@@ -1037,7 +1045,7 @@ impl ServerState {
                 if let Some(player) = self.players.get(&connection) {
                     info!(
                         "Disconnecting {} due to resource pack {} rejection",
-                        player.name(),
+                        log_text(player.name()),
                         response.id
                     );
                 }
@@ -1494,9 +1502,9 @@ impl ServerState {
             self.pending_by_conn.remove(&pending.joiner.connection);
             info!(
                 "Disconnecting {} ({}): {}",
-                pending.joiner.profile.name,
+                log_text(&pending.joiner.profile.name),
                 pending.joiner.address_text(self.settings.log_ips),
-                commands::render_english(&reason)
+                log_line(&commands::render_english(&reason))
             );
             pending.joiner.kick(reason);
         }
@@ -1557,9 +1565,9 @@ impl ServerState {
         {
             info!(
                 "Disconnecting {} ({}): {}",
-                joiner.profile.name,
+                log_text(&joiner.profile.name),
                 joiner.address_text(self.settings.log_ips),
-                commands::render_english(&reason)
+                log_line(&commands::render_english(&reason))
             );
             joiner.kick(reason);
             return;
@@ -1576,7 +1584,8 @@ impl ServerState {
             self.pending_by_conn.remove(&old.joiner.connection);
             debug!(
                 "{} (connection {}) replaced by a new login before they entered the game",
-                old.joiner.profile.name, old.joiner.connection
+                log_text(&old.joiner.profile.name),
+                old.joiner.connection
             );
             old.joiner.kick(duplicate_login());
         }
@@ -1665,7 +1674,7 @@ impl ServerState {
                 // Vanilla `PlayerList.placeNewPlayer` failure path; nothing is saved.
                 error!(
                     "Couldn't place player in world: {}: {detail}",
-                    pending.joiner.profile.name
+                    log_text(&pending.joiner.profile.name)
                 );
                 let reason = TextComponent::translatable(
                     "multiplayer.disconnect.invalid_player_data",
@@ -1715,7 +1724,7 @@ impl ServerState {
         };
         error!(
             "Cannot place {}: {error}; stopping the server",
-            request.profile.name
+            log_text(&request.profile.name)
         );
         kick_request(
             request,
@@ -1881,7 +1890,7 @@ impl ServerState {
             if let Some(pending) = self.pending.remove(&uuid) {
                 debug!(
                     "{} left before they entered the game",
-                    pending.joiner.profile.name
+                    log_text(&pending.joiner.profile.name)
                 );
             }
             return;
@@ -1925,7 +1934,13 @@ impl ServerState {
         self.leash_holder_gone(player.uuid());
         // `onTrackingEnd`: the level's sleeping player list loses the player.
         self.update_sleeping_player_list();
-        info!("{} lost connection: {reason}", player.name());
+        // A kick's reason stands: what ends the connection afterwards follows from it.
+        let reason = player.kick_reason().unwrap_or(reason);
+        info!(
+            "{} lost connection: {}",
+            log_text(player.name()),
+            log_line(reason)
+        );
         if let Some(count) = self
             .join_guard
             .left(player.uuid(), player.login_ms(), now_ms())
@@ -1933,7 +1948,7 @@ impl ServerState {
             warn!(
                 "{} disconnected {} times in a row within {} ms of joining; last packets sent: \
                  {}; this looks like a join loop (client crash, proxy or resource-pack problem)",
-                player.name(),
+                log_text(player.name()),
                 count,
                 join_guard::FAST_LEAVE_MS,
                 player.recent_packets().describe()
@@ -2410,7 +2425,7 @@ impl ServerState {
             self.pending_by_conn.remove(&pending.joiner.connection);
             error!(
                 "Timed out loading player data for {}",
-                pending.joiner.profile.name
+                log_text(&pending.joiner.profile.name)
             );
             pending
                 .joiner
@@ -2561,6 +2576,15 @@ impl ServerState {
         for player in self.players.values_mut() {
             player.kick(reason.clone());
         }
+        let mut leaving: Vec<&Player> = self.players.values().collect();
+        leaving.sort_by_key(|player| player.entity_id());
+        for player in leaving {
+            info!(
+                "{} lost connection: {}",
+                log_text(player.name()),
+                log_line(player.kick_reason().unwrap_or("Disconnected"))
+            );
+        }
         self.players.clear();
         self.command_players.clear();
         for (_, pending) in self.pending.drain() {
@@ -2648,7 +2672,7 @@ impl ServerState {
             self.restore_after_panic();
             if let Some(connection) = suspect {
                 if let Some(player) = self.players.get_mut(&connection) {
-                    warn!("Disconnecting {} after the panic", player.name());
+                    warn!("Disconnecting {} after the panic", log_text(player.name()));
                     player.kick(TextComponent::text("Internal server error"));
                 }
                 self.remove(connection, "Internal error");
@@ -2814,9 +2838,9 @@ fn save_player(storage: &dyn WorldStorage, world_uuid: Option<Uuid>, player: &Pl
 fn kick_request(request: &JoinRequest, reason: TextComponent) {
     debug!(
         "kicking {} (connection {}): {}",
-        request.profile.name,
+        log_text(&request.profile.name),
         request.connection,
-        commands::render_english(&reason)
+        log_line(&commands::render_english(&reason))
     );
     match encode_packet(&play::Disconnect { reason }) {
         Ok(packet) => {

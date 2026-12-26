@@ -56,6 +56,7 @@ use plank_protocol::packets::play::{
     UpdateRecipes,
 };
 use plank_protocol::types::{EncodedStackTemplate, HolderSet, VarInt};
+use plank_types::log_text;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent};
 use tracing::{debug, error, warn};
 
@@ -99,7 +100,10 @@ impl PlayerRecipes {
     pub fn load(stored: Option<&Compound>, name: &str) -> Self {
         let (book, dropped) = RecipeBook::load(manager(), stored);
         for id in dropped {
-            error!("Tried to load unrecognized recipe: {id} removed now. ({name})");
+            error!(
+                "Tried to load unrecognized recipe: {id} removed now. ({})",
+                log_text(name)
+            );
         }
         Self {
             ctx: CraftingContext::new(book),
@@ -793,7 +797,10 @@ fn place_recipe(
         .placement(recipe_idx)
         .is_none_or(recipe::Placement::is_impossible)
     {
-        debug!("{} tried to place an impossible recipe", player.name());
+        debug!(
+            "{} tried to place an impossible recipe",
+            log_text(player.name())
+        );
         return;
     }
     let creative = player.game_mode() == GameMode::Creative;

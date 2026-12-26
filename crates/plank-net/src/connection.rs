@@ -28,8 +28,9 @@ use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
     DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
+use plank_types::log_line;
 use plank_types::text::{NamedColor, TextColor};
-use plank_types::{GameProfile, Identifier, TextComponent};
+use plank_types::{GameProfile, Identifier, TextComponent, log_text};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -188,6 +189,12 @@ struct Conn {
     /// 26.4.1 clients share one), so every computation that depends on the client's own
     /// protocol reads it from here and never from the server's version.
     client_protocol: i32,
+    /// The client's address as log lines may show it (`log-ips`), forwarded ones included.
+    address: String,
+    /// The name of the login start, cleaned for the log; `None` before it.
+    login_name: Option<String>,
+    /// The English reason the server disconnected this client in configuration.
+    reason: Option<String>,
 }
 
 impl Conn {
@@ -205,6 +212,9 @@ impl Conn {
             state: State::Handshake,
             adapter,
             client_protocol,
+            address: String::new(),
+            login_name: None,
+            reason: None,
         }
     }
 
@@ -434,6 +444,47 @@ fn protocol_mismatch(
     })
 }
 
+/// The client's address: with `proxies.proxy-protocol` the one the header every connection
+/// then starts with forwards, else the socket peer.
+async fn proxied_peer(
+    id: ConnectionId,
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    deadline: TokioInstant,
+) -> Result<SocketAddr> {
+    if !shared.settings.proxy_protocol {
+        return Ok(peer);
+    }
+    let (header, rest) = match crate::proxy::read(&mut conn.reader, deadline).await {
+        Ok(read) => read,
+        Err(error) => {
+            // A check that connects and leaves, or sends nothing, is not a fault.
+            if !matches!(
+                error,
+                crate::proxy::Error::Io(_)
+                    | crate::proxy::Error::Timeout
+                    | crate::proxy::Error::Closed
+            ) {
+                log_unnamed_refusal(shared, peer, &error.to_string());
+            }
+            return Err(error.into());
+        }
+    };
+    if !rest.is_empty() {
+        conn.decoder.queue(&rest);
+    }
+    Ok(match header {
+        crate::proxy::Header::Forwarded(address) => {
+            let shown = shared.settings.loggable_address(address);
+            let socket = shared.settings.loggable_address(peer);
+            debug!("connection {id}: PROXY protocol address {shown} (socket {socket})");
+            address
+        }
+        crate::proxy::Header::Local => peer,
+    })
+}
+
 /// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
@@ -447,25 +498,8 @@ pub(crate) async fn handle(
     let mut conn = Conn::new(stream, adapter);
     conn.set_deadline(Some(deadline));
 
-    // With `proxies.proxy-protocol`, every connection starts with a header; the forwarded
-    // address replaces the socket peer everywhere below (login, bans, logs, forwarding).
-    let peer = if shared.settings.proxy_protocol {
-        let (header, rest) = crate::proxy::read(&mut conn.reader, deadline).await?;
-        if !rest.is_empty() {
-            conn.decoder.queue(&rest);
-        }
-        match header {
-            crate::proxy::Header::Forwarded(address) => {
-                let shown = shared.settings.loggable_address(address);
-                let socket = shared.settings.loggable_address(peer);
-                debug!("connection {id}: PROXY protocol address {shown} (socket {socket})");
-                address
-            }
-            crate::proxy::Header::Local => peer,
-        }
-    } else {
-        peer
-    };
+    let peer = proxied_peer(id, &mut conn, &shared, peer, deadline).await?;
+    conn.address = shared.settings.loggable_address(peer);
 
     let packet = conn.read_packet().await?;
     let (packet_id, body) = split_packet_id(&packet)?;
@@ -516,7 +550,9 @@ pub(crate) async fn handle(
             // server that does not accept transfers is refused before `beginLogin`, so
             // this message wins over the throttle and version refusals.
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
-                return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
+                let reason = login_flow::transfers_disabled();
+                log_unnamed_refusal(&shared, peer, &login_flow::english(&reason));
+                return login_disconnect(&mut conn, reason).await;
             }
             // Paper's connection throttle runs at the start of the login handshake, before
             // the version check: a repeat login from one address inside the window is
@@ -524,6 +560,7 @@ pub(crate) async fn handle(
             if login_throttled(&shared, peer) {
                 let reason =
                     TextComponent::text("Connection throttled! Please wait before reconnecting.");
+                log_unnamed_refusal(&shared, peer, &login_flow::english(&reason));
                 return login_disconnect(&mut conn, reason).await;
             }
             let game_version = shared.settings.game_version;
@@ -533,7 +570,18 @@ pub(crate) async fn handle(
             // The address is the forwarded one behind a proxy (design D13).
             conn.state = State::Login;
             let (profile, address) =
-                login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await?;
+                match login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await {
+                    Ok(joining) => joining,
+                    Err(error) => {
+                        // The server's own refusals are logged where they are made.
+                        if let Some(name) = &conn.login_name
+                            && let Some(reason) = lost_reason(&error)
+                        {
+                            info!("{name} ({}) lost connection: {reason}", conn.address);
+                        }
+                        return Err(error);
+                    }
+                };
             conn.set_deadline(None);
             let spawn = SpawnRequestFor {
                 connection: id,
@@ -611,12 +659,62 @@ async fn status_phase(conn: &mut Conn, shared: &Shared) -> Result<()> {
 
 async fn login_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<T> {
     let text = reason.to_plain_string();
+    // Without a login start there is nothing to tell (status pings, port scanners); the
+    // refusals worth a line there have their own, limited one.
+    if let Some(name) = &conn.login_name {
+        info!(
+            "Disconnecting {name} ({}): {}",
+            conn.address,
+            log_line(&login_flow::english(&reason))
+        );
+    }
     conn.send(&login::LoginDisconnect {
         reason: JsonText(reason),
     })
     .await?;
     let _ = conn.writer.shutdown().await;
     Err(ConnectionError::Disconnected(text))
+}
+
+/// A refusal of a connection that has not named a player, at most once in a while for one
+/// address.
+fn log_unnamed_refusal(shared: &Shared, peer: SocketAddr, reason: &str) {
+    let Some(held) = shared.unnamed.allow(peer.ip(), Instant::now()) else {
+        return;
+    };
+    let address = shared.settings.loggable_address(peer);
+    if held == 0 {
+        info!("Disconnecting {address}: {}", log_line(reason));
+    } else {
+        info!(
+            "Disconnecting {address}: {} ({held} more refused from this address since its last \
+             line)",
+            log_line(reason)
+        );
+    }
+}
+
+/// Why a connection ended, as its "lost connection" line says it; `None` for the server's own
+/// disconnect, whose reason is told where it is made.
+fn lost_reason(error: &ConnectionError) -> Option<String> {
+    use std::io::ErrorKind;
+    Some(match error {
+        ConnectionError::Disconnected(_) => return None,
+        ConnectionError::Timeout => "Timed out".to_owned(),
+        ConnectionError::Closed => "Disconnected".to_owned(),
+        ConnectionError::Io(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+            ) =>
+        {
+            "Disconnected".to_owned()
+        }
+        other => log_line(&format!("Internal Exception: {other}")).into_owned(),
+    })
 }
 
 /// Asks the game to disconnect the sessions this login replaces and waits for them to
@@ -726,6 +824,7 @@ async fn login_phase(
         }
     };
     let hello_name = hello.name.0;
+    conn.login_name = Some(log_text(&hello_name).into_owned());
     if shared.ports.login.proxy_online_mode() && !login_flow::is_reasonable_player_name(&hello_name)
     {
         debug!(
@@ -766,16 +865,18 @@ async fn login_phase(
     let profile = match shared.ports.login.login(attempt) {
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
-            info!(
-                "Disconnecting {} ({}): {}",
-                profile.name,
-                shared.settings.loggable_address(address),
-                reason.to_plain_string()
-            );
+            conn.login_name = Some(log_text(&profile.name).into_owned());
+            conn.address = shared.settings.loggable_address(address);
             return login_disconnect(conn, reason).await;
         }
     };
-    info!("UUID of player {} is {}", profile.name, profile.id);
+    conn.login_name = Some(log_text(&profile.name).into_owned());
+    conn.address = shared.settings.loggable_address(address);
+    info!(
+        "UUID of player {} is {}",
+        log_text(&profile.name),
+        profile.id
+    );
 
     if let Some(threshold) = shared.settings.compression_threshold {
         send_login(
@@ -928,16 +1029,18 @@ async fn login_phase_26_4(
     let profile = match shared.ports.login.login(attempt) {
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
-            info!(
-                "Disconnecting {} ({}): {}",
-                profile.name,
-                shared.settings.loggable_address(address),
-                reason.to_plain_string()
-            );
+            conn.login_name = Some(log_text(&profile.name).into_owned());
+            conn.address = shared.settings.loggable_address(address);
             return login_disconnect(conn, reason).await;
         }
     };
-    info!("UUID of player {} is {}", profile.name, profile.id);
+    conn.login_name = Some(log_text(&profile.name).into_owned());
+    conn.address = shared.settings.loggable_address(address);
+    info!(
+        "UUID of player {} is {}",
+        log_text(&profile.name),
+        profile.id
+    );
 
     let threshold = shared.settings.compression_threshold;
     let options = if threshold.is_some() {
@@ -1050,7 +1153,10 @@ async fn authenticate_26_4(
     match auth_call(conn, shared, query, deadline).await? {
         AuthOutcome::Profile(profile) => Ok((keys, profile)),
         AuthOutcome::Unverified => {
-            info!("Username '{name}' tried to join with an invalid session");
+            info!(
+                "Username '{}' tried to join with an invalid session",
+                log_text(name)
+            );
             login_disconnect(conn, login_flow::unverified_username()).await
         }
         AuthOutcome::Unavailable => {
@@ -1140,7 +1246,10 @@ async fn authenticate(
     match auth_call(conn, shared, query, deadline).await? {
         AuthOutcome::Profile(profile) => Ok(profile),
         AuthOutcome::Unverified => {
-            info!("Username '{name}' tried to join with an invalid session");
+            info!(
+                "Username '{}' tried to join with an invalid session",
+                log_text(name)
+            );
             login_disconnect(conn, login_flow::unverified_username()).await
         }
         AuthOutcome::Unavailable => {
@@ -1280,8 +1389,21 @@ async fn configuration_phase(
 ) -> Result<ConfiguredClient> {
     let mut asked = false;
     let result = configuration_loop(conn, shared, &spawn, &mut asked).await;
-    if result.is_err() && asked {
-        shared.ports.game.leave(spawn.connection);
+    if let Err(error) = &result {
+        let reason = conn
+            .reason
+            .take()
+            .or_else(|| lost_reason(error))
+            .unwrap_or_else(|| "Disconnected".to_owned());
+        info!(
+            "{} ({}) lost connection: {}",
+            log_text(&spawn.profile.name),
+            spawn.profile.id,
+            log_line(&reason)
+        );
+        if asked {
+            shared.ports.game.leave(spawn.connection);
+        }
     }
     result
 }
@@ -1299,7 +1421,8 @@ async fn handle_pack_answer(
     if action == cfg::resource_pack_action::DECLINED && plan.resource_pack_required {
         info!(
             "Disconnecting {} due to resource pack {} rejection",
-            spawn.profile.name, response.id
+            log_text(&spawn.profile.name),
+            response.id
         );
         return config_disconnect(
             conn,
@@ -1508,6 +1631,7 @@ async fn configuration_loop(
 
 async fn config_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<T> {
     let text = reason.to_plain_string();
+    conn.reason = Some(login_flow::english(&reason));
     conn.send(&cfg::Disconnect { reason }).await?;
     let _ = conn.writer.shutdown().await;
     Err(ConnectionError::Disconnected(text))
@@ -1523,11 +1647,16 @@ async fn config_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<
 struct LeaveOnDrop {
     game: Arc<dyn GameGateway>,
     connection: ConnectionId,
+    /// Why the connection ended, when the reader knows better than "Disconnected".
+    reason: Option<String>,
 }
 
 impl Drop for LeaveOnDrop {
     fn drop(&mut self) {
-        self.game.leave(self.connection);
+        match self.reason.take() {
+            Some(reason) => self.game.lost(self.connection, reason),
+            None => self.game.leave(self.connection),
+        }
     }
 }
 
@@ -1554,6 +1683,9 @@ async fn play_phase(
         adapter,
         client_protocol: _,
         deadline: _,
+        address: _,
+        login_name: _,
+        reason: _,
     } = conn;
     let (read_cipher, write_cipher) = match cipher {
         Some(pair) => (Some(pair.read), Some(pair.write)),
@@ -1568,9 +1700,10 @@ async fn play_phase(
     let pending_bytes = Arc::new(AtomicUsize::new(0));
     let name = profile.name.clone();
     // Also on a panic: the quit path must run to save the player.
-    let leave = LeaveOnDrop {
+    let mut leave = LeaveOnDrop {
         game: Arc::clone(&shared.ports.game),
         connection: id,
+        reason: None,
     };
     shared.ports.game.join(JoinRequest {
         connection: id,
@@ -1702,12 +1835,18 @@ async fn play_phase(
     }
     .await;
 
-    debug!("{name} ({id}) reader finished: {result:?}");
+    debug!("{} ({id}) reader finished: {result:?}", log_text(&name));
     // The forwarder ends when the queue's sender is gone; it has handed every queued
     // packet to the game (or discarded them after a stop) before the leave below, so the
     // game sees this connection's packets in order and its leave last.
     drop(inbound_tx);
     let _ = forwarder.await;
+    // After a stop the game closed the connection and knows why.
+    if !stop.is_stopped()
+        && let Err(error) = &result
+    {
+        leave.reason = lost_reason(error).filter(|reason| reason != "Disconnected");
+    }
     // Tell the game now: it drops the sink when it removes the player, which ends the writer
     // waited for below. On a panic the guard still runs while unwinding.
     drop(leave);
@@ -2058,6 +2197,7 @@ mod tests {
             let _leave = LeaveOnDrop {
                 game,
                 connection: 7,
+                reason: None,
             };
             panic!("reader panic");
         }));

@@ -1,4 +1,4 @@
-//! How Plank names itself: the two first lines of a start, and `--version`.
+//! How Plank names itself: the two first lines of a start, `--version` and `/version`.
 
 use std::sync::LazyLock;
 
@@ -22,14 +22,16 @@ fn system_of(os: &str, arch: &str) -> String {
 
 /// The product, for the release of Minecraft this start runs.
 pub fn loading(minecraft: &str) -> String {
-    loading_of(COMMIT, minecraft)
+    format!("Loading {}", product(minecraft))
 }
 
-fn loading_of(commit: Option<&str>, minecraft: &str) -> String {
-    format!(
-        "Loading Plank {} for Minecraft {minecraft}",
-        version_of(commit)
-    )
+/// Plank's name, version and commit, and the release of Minecraft it runs.
+pub fn product(minecraft: &str) -> String {
+    product_of(COMMIT, minecraft)
+}
+
+fn product_of(commit: Option<&str>, minecraft: &str) -> String {
+    format!("Plank {} for Minecraft {minecraft}", version_of(commit))
 }
 
 /// What `--version` shows after the name.
@@ -68,13 +70,13 @@ mod tests {
     fn the_product_line_has_the_commit_only_when_the_build_named_one() {
         let version = env!("CARGO_PKG_VERSION");
         assert_eq!(
-            loading_of(Some("abc123def"), "26.4.1"),
-            format!("Loading Plank {version} (abc123def) for Minecraft 26.4.1")
+            product_of(Some("abc123def"), "26.4.1"),
+            format!("Plank {version} (abc123def) for Minecraft 26.4.1")
         );
         for none in [None, Some("")] {
             assert_eq!(
-                loading_of(none, "26.3"),
-                format!("Loading Plank {version} for Minecraft 26.3")
+                product_of(none, "26.3"),
+                format!("Plank {version} for Minecraft 26.3")
             );
         }
     }

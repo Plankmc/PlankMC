@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use plank_ports::testing::MemoryAdminLists;
 use plank_ports::{
     AdminListKind, AdminListStore, AdminLists, IoCompletion, IoCompletionSink, NameAndId,
-    ProfileResolver, ServerPropertiesStore,
+    ProfileResolver, ServerPropertiesStore, StorageErrorKind,
 };
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::command::{
@@ -1028,6 +1028,34 @@ fn save_all_saves_everything_and_flush_waits_for_storage() {
         "Saving the game (this may take a moment!)Saved the game"
     );
     assert!(state.pending_commands.is_empty());
+
+    // Writes that failed for good since the command: an error with their number.
+    storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    let answer = rcon_pending(&mut state, "save-all flush");
+    pump(&mut state, &storage, &rx);
+    let answer = answer.try_recv().unwrap();
+    assert!(
+        answer.starts_with("Saving the game (this may take a moment!)The game was not saved: ")
+            && answer.ends_with(" write(s) failed, see the server log"),
+        "{answer}"
+    );
+    // Failures before the command do not count, unless their data is still held.
+    storage.fail_saves(None);
+    storage.set_held_writes(2);
+    let answer = rcon_pending(&mut state, "save-all flush");
+    pump(&mut state, &storage, &rx);
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        "Saving the game (this may take a moment!)The game was not saved: 2 write(s) failed, \
+         see the server log"
+    );
+    storage.set_held_writes(0);
+    let answer = rcon_pending(&mut state, "save-all flush");
+    pump(&mut state, &storage, &rx);
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        "Saving the game (this may take a moment!)Saved the game"
+    );
 }
 
 #[test]

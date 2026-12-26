@@ -18,6 +18,7 @@ use plank_game::environment::attributes;
 use plank_ports::{ConnectionId, LevelId, SpawnPoint};
 use plank_protocol::packets::play::{self, GameEvent, game_event};
 use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::log_text;
 use plank_types::{BlockPos, Difficulty, Identifier, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::warn;
@@ -172,7 +173,7 @@ impl ServerState {
         if self.op_level(player.uuid()) < GAMEMASTER_LEVEL {
             warn!(
                 "Player {} tried to request game rule values without required permissions",
-                player.name()
+                log_text(player.name())
             );
             return;
         }
@@ -209,7 +210,7 @@ impl ServerState {
         if self.op_level(player.uuid()) < GAMEMASTER_LEVEL {
             warn!(
                 "Player {} tried to set game rule values without required permissions",
-                player.name()
+                log_text(player.name())
             );
             return;
         }

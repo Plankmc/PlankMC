@@ -24,6 +24,7 @@ use plank_protocol::packets::play::{
     self, ContainerClick, PickItemFromBlock, SetCreativeModeSlot, SetHeldSlot,
 };
 use plank_protocol::types::{DelimitedStack, HashedStack, VarInt};
+use plank_types::log_text;
 use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
@@ -88,7 +89,10 @@ fn set_carried_item(state: &mut ServerState, connection: ConnectionId, slot: i16
 }
 
 fn invalid_hotbar(player: &mut crate::game::player::Player) {
-    warn!("{} tried to set an invalid carried item", player.name());
+    warn!(
+        "{} tried to set an invalid carried item",
+        log_text(player.name())
+    );
     player.kick(TextComponent::text("Invalid hotbar selection (Hacking?)"));
 }
 
@@ -137,7 +141,10 @@ fn set_creative_mode_slot(
     let stack = match decoded {
         Ok(stack) => stack,
         Err(e) => {
-            debug!("{} sent an invalid creative stack: {e}", player.name());
+            debug!(
+                "{} sent an invalid creative stack: {e}",
+                log_text(player.name())
+            );
             player.kick(TextComponent::translatable(
                 "disconnect.genericReason",
                 vec![TextComponent::text("Internal Exception: Protocol error")],
@@ -243,7 +250,10 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     // neighbour updates go out before the click's slot updates.
     state.drain_phase_outbox(mark);
     if out.refused_locked {
-        debug!("{name}: a click touched a locked stack and was refused");
+        debug!(
+            "{}: a click touched a locked stack and was refused",
+            log_text(&name)
+        );
     }
     // M11e ME: the trade event of a take from a merchant's result slot, inside the click
     // like Paper's.
