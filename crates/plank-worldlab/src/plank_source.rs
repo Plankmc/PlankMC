@@ -23,8 +23,6 @@
 //! as trusted, so that light reads as unknown (the D36 pin,
 //! [`crate::known::WRITE_TRUSTED_DEFAULT`]).
 //! Blocks, biomes and heightmaps compare as usual.
-//!
-//! **Owner: WP-B.**
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -151,6 +149,7 @@ pub fn plank_server_gen(
         world_container: None,
         level_name_from_cli: false,
         admin_dir: None,
+        lists_left_out: Vec::new(),
         rcon: None,
         mojang_cache: Some(plank_mojang::testing::cache_dir()),
     };

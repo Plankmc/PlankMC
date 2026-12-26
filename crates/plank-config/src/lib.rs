@@ -559,6 +559,24 @@ fn parse_difficulty(raw: &str) -> Difficulty {
 }
 
 impl ServerProperties {
+    /// The `level-name` a start would read from `path`, without creating or changing the
+    /// file; `None` when it cannot be read.
+    pub fn stored_level_name(path: &Path) -> Option<String> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return None,
+        };
+        let bytes = bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&bytes);
+        let text = std::str::from_utf8(bytes).map_or_else(
+            |_| bytes.iter().map(|&b| char::from(b)).collect(),
+            str::to_owned,
+        );
+        // Only this key: the other readers warn, and the load of the file warns once.
+        let props = Properties::parse(&text);
+        Some(props.get("level-name").unwrap_or("world").to_owned())
+    }
+
     /// Loads `path`, creating it with vanilla defaults if it does not exist, and adding any
     /// missing keys Plank knows about.
     pub fn load_or_create(path: &Path) -> Result<Self, ConfigError> {
@@ -777,6 +795,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_level_name_is_read_without_touching_the_file() {
+        let dir = TempDir::new("levelname");
+        let path = dir.0.join("server.properties");
+        let read = || ServerProperties::stored_level_name(&path);
+        assert_eq!(read().as_deref(), Some("world"));
+        assert!(!path.exists());
+        for (bytes, name) in [
+            (b"motd=x\n".as_slice(), "world"),
+            (b"\xef\xbb\xbflevel-name=maps\n", "maps"),
+            // ISO-8859-1, as the start reads a file that is not UTF-8.
+            (b"level-name=m\xfcnze\n", "m\u{fc}nze"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read().as_deref(), Some(name));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn defaults_match_vanilla() {
         let props = ServerProperties::from_properties(&Properties::default()).unwrap();
         assert_eq!(props.server_port, 25565);
@@ -879,8 +916,24 @@ mod tests {
         }
     }
 
+    /// Windows refuses to open a folder for writing with the error of a folder that takes no
+    /// new file, so the file itself is written, and the start goes on.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_in_the_way_of_the_temporary_file_is_written_around() {
+        let dir = TempDir::new("around");
+        let path = dir.0.join("server.properties");
+        fs::create_dir(dir.0.join("server.properties.tmp")).unwrap();
+        fs::write(&path, "white-list=true\n").unwrap();
+        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("white-list=true"), "{text}");
+        assert!(text.contains("server-port="), "{text}");
+    }
+
     /// The file is replaced, never written in place: when the new text cannot be written, the
-    /// old one is still whole.
+    /// old one is still whole. On Windows a folder in the way does not make the write fail.
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_file_as_it_was() {
         let dir = TempDir::new("replace");

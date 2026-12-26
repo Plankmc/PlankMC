@@ -219,3 +219,94 @@ fn a_cold_arrow_only_hurts_it() {
     assert!(world.context_ref().entities.get(id).is_some());
     assert_eq!(fuse(&world, id), DEFAULT_FUSE);
 }
+
+// A primed cart spares the track (`getBlockExplosionResistance`, `shouldBlockExplode`).
+
+fn block_state(name: &str) -> u16 {
+    plank_data::blocks::default_state(&format!("minecraft:{name}")).expect("a block")
+}
+
+const TRACK: std::ops::RangeInclusive<i32> = -2..=2;
+
+/// A stone floor, `rail` along x on it, glass beside the middle rail and a TNT cart in it.
+fn on_a_track(rail: u16) -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    for x in -3..=3 {
+        for z in -2..=2 {
+            world.put(plank_types::BlockPos::new(x, 63, z), block_state("stone"));
+        }
+    }
+    for x in TRACK {
+        world.put(plank_types::BlockPos::new(x, 64, 0), rail);
+    }
+    for z in [-1, 1] {
+        world.put(plank_types::BlockPos::new(0, 64, z), block_state("glass"));
+    }
+    let id = cart(&mut world, Vec3::new(0.5, 64.0625, 0.5), Vec3::ZERO);
+    (world, id)
+}
+
+fn name_at(world: &MemoryWorld, x: i32, y: i32, z: i32) -> &'static str {
+    crate::blocks::families::state::name(world.state(plank_types::BlockPos::new(x, y, z)))
+}
+
+fn assert_track_spared(world: &MemoryWorld, rail: &str) {
+    for x in TRACK {
+        assert_eq!(name_at(world, x, 64, 0), rail, "rail at {x}");
+        assert_eq!(name_at(world, x, 63, 0), "minecraft:stone", "under {x}");
+    }
+    for z in [-1, 1] {
+        assert_eq!(name_at(world, 0, 64, z), "minecraft:air", "glass at {z}");
+    }
+}
+
+#[test]
+fn a_primed_cart_spares_rails_and_what_is_under_them() {
+    for rail in ["rail", "powered_rail", "detector_rail", "activator_rail"] {
+        let (mut world, id) = on_a_track(block_state(rail));
+        prime(&mut world, id);
+        explode(&mut world, id, 0.0);
+        assert!(world.context_ref().entities.get(id).is_none());
+        assert_track_spared(&world, &format!("minecraft:{rail}"));
+    }
+}
+
+#[test]
+fn the_fuse_of_a_cart_on_a_track_spares_it() {
+    let (mut world, id) = on_a_track(block_state("rail"));
+    prime(&mut world, id);
+    world.step(u32::try_from(PRIME_TICKS).unwrap() + 1);
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert_track_spared(&world, "minecraft:rail");
+}
+
+#[test]
+fn an_unprimed_cart_breaks_the_track() {
+    let (mut world, id) = on_a_track(block_state("rail"));
+    explode(&mut world, id, 0.0);
+    for x in -1..=1 {
+        assert_eq!(name_at(&world, x, 64, 0), "minecraft:air", "rail at {x}");
+    }
+    assert_eq!(name_at(&world, 0, 63, 0), "minecraft:air");
+}
+
+/// The water of a waterlogged rail costs a primed cart's rays nothing either.
+#[test]
+fn a_waterlogged_rail_does_not_stop_a_primed_cart() {
+    let waterlogged = plank_data::blocks::block("minecraft:rail")
+        .expect("rail")
+        .state_with(&[("waterlogged", "true")])
+        .expect("a waterlogged rail");
+    let (mut world, id) = on_a_track(waterlogged);
+    prime(&mut world, id);
+    explode(&mut world, id, 0.0);
+    assert_track_spared(&world, "minecraft:rail");
+    assert_eq!(
+        world.state(plank_types::BlockPos::new(0, 64, 0)),
+        waterlogged
+    );
+    // Unprimed, the water stops every ray in the first cell.
+    let (mut world, id) = on_a_track(waterlogged);
+    explode(&mut world, id, 0.0);
+    assert_eq!(name_at(&world, 0, 64, 1), "minecraft:glass");
+}

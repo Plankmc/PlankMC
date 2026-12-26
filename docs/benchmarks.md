@@ -1,7 +1,8 @@
 # Benchmarks
 
 Measurements are only comparable on the same machine with the same settings. Record new rows,
-never edit old ones.
+never edit old ones. Commit ids and branch names in this file refer to the history before the source
+was published.
 
 ## 2026-11-14 — M2 baseline
 
@@ -58,8 +59,8 @@ Notes:
 
 ## 2026-11-18 — M8 light engine (`plank-world/benches/light.rs`)
 
-- Machine: the Linux QA host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7 GB RAM, Linux 6.6),
-  nothing else running (the QA lock held); rustc 1.100.0.
+- Machine: the Linux host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7 GB RAM, Linux 6.6),
+  nothing else running; rustc 1.100.0.
 - Command: `cargo bench -p plank-world --bench light` (bench profile: release, `lto = "thin"`).
   A `harness = false` binary timed with `std::time::Instant`: warm-up iterations, then N
   timed ones; median and 90th percentile. Only the light work is timed (gather, engine call,
@@ -103,9 +104,9 @@ game does not do yet (one light pass per tick, D35).
 
 ## T1 baseline (2026-11-19)
 
-- Machine: the Linux QA host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7.2 GB RAM, 12.6 GB
+- Machine: the Linux host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7.2 GB RAM, 12.6 GB
   swap, NVMe 84 % full, Linux 6.6); rustc 1.100.0, cargo-nextest 0.9.152, image
-  `itzg/minecraft-server:java25`, Paper 26.3-256. Commit c65a827, the QA lock held,
+  `itzg/minecraft-server:java25`, Paper 26.3-256. Commit c65a827,
   `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6`.
 - Always running: `plank-paper-reference` (0.6–1.2 GiB resident), `plank-paper-terrain`
   (0.8–0.95 GiB) and a desktop session. With no throwaway the host had about 4.0 GB used,
@@ -271,7 +272,7 @@ long-lived containers up and no throwaway: 3.2 GB.
 
 ## T1 results (2026-11-19)
 
-Same QA host and settings as the baseline, at the end of T1 (the five T1 changes integrated:
+Same host and settings as the baseline, at the end of T1 (the five T1 changes integrated:
 line-table debug info and two testkit test binaries, one build for gates and Docker, two
 throwaway slots, cheaper Paper starts, filtered and concurrent settles). One full batch run,
 every stage after `rm -rf target/debug`:
@@ -338,7 +339,7 @@ every stage after `rm -rf target/debug`:
 
 ## 2026-11-29 — M11a mobs (`plank-game/examples/mobs_bench.rs`)
 
-- Machine: a Linux QA node (6 cores), shared with other builds; rustc 1.100.0.
+- Machine: a Linux test machine (6 cores), shared with other builds; rustc 1.100.0.
 - Command: `cargo run --release -p plank-game --example mobs_bench` (release: `lto = "thin"`).
   One thread. Each scenario: a fresh `MemoryWorld` (200 × 200 stone floor, about 4 % of the
   columns two-block pillars), 25 creative players on a 40-block grid so that every mob stays
@@ -1303,7 +1304,7 @@ Method (the same as the 2026-12-13 section):
 
 Reproduce: `worldlab bench run --server plank|paper|vanilla` (exploration), `worldlab load`
 (load, on a server the caller started), `worldlab chunkgen chunky|plank-pregen` plus
-`worldlab chunkgen scan` (pregeneration). Raw results: dev-notes/bench/v1-more/raw.
+`worldlab chunkgen scan` (pregeneration). Raw results are kept outside the repository.
 
 New tooling of this round: `worldlab bench` gained `kind explore` (bots walk straight outward
 from a ring instead of pacing a line, the world is only a small spawn square and the rest is
@@ -1905,9 +1906,8 @@ Method (the server-level A/B contract of `chunk-cpu-design.md`):
   three blocks. The noise band is the largest `|duplicate / baseline - 1|` of a metric over
   the blocks; a candidate is kept only if it beats the band in at least one cell, with the
   same direction in every block there, and regresses nothing (CPU, wall, RSS) beyond it.
-- The kit is the server-level A/B kit of `dev-notes/perf/kit` (a copy extended for profile
-  builds and for this tree's chunkgen output). Raw results under
-  `dev-notes/perf/data/build-<candidate>/`.
+- The kit is the server-level A/B kit kept outside the repository (a copy extended for profile
+  builds and for this tree's chunkgen output). Raw results are kept outside the repository.
 
 ### Candidates, each measured alone
 
@@ -2375,7 +2375,7 @@ windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at r
 Between the two profiles the tree gained the aquifer flat grid, the batched section writes,
 fat LTO with one codegen unit, the bounded biome search and the surface-rule program;
 density reuse (A1) was already in place and density culling was measured and dropped. Raw
-folded stacks, logs and the per-cell analysis are under `dev-notes/perf/data/reprofile/`.
+folded stacks, logs and the per-cell analysis are kept outside the repository.
 
 ### Cell cost
 
@@ -2809,7 +2809,7 @@ path.
 
 Code under test: `perf/sections2` (from `integ/perf` at `1d9be33b`), the section/palette write
 path again after the first pass. Where it went, from the folded stacks of the 2026-12-15
-re-profile (`dev-notes/perf/data/reprofile/`): of the 20-22 % block-write share, the surface
+re-profile (kept outside the repository): of the 20-22 % block-write share, the surface
 pass is the largest writer (6-8 % of all samples), then decoration (4-7 %), the terrain fill
 (4 % in the four-worker and view cells) and ore (2-3 %). Inside the surface pass the hot
 leaves were the per-state air/fluid lookups (`is_air` is the whole
@@ -2879,7 +2879,7 @@ Third pass over the section/palette path after the second-batch re-profile ("Chu
 profile after the second batch", rank 1: 21.1 % of chunk CPU at one worker, 23.3 % at four).
 Code under test: `perf/sections3` from `integ/perf` at `5a8cbbc5`, release build, seed
 1234567, structures on, fresh normal worlds. The folded stacks are the re-profile's
-(`dev-notes/perf/data/reprofile2/out/`, pregen r32 at 1 and 4 workers).
+(kept outside the repository, pregen r32 at 1 and 4 workers).
 
 ### Where it goes
 
@@ -3497,8 +3497,8 @@ in-process sampler (pprof-rs, 199 Hz of process CPU time, frame pointers, `SIGUS
 windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at radius 32.
 Since the last profile (`6b70c5b0`) the tree gained the features batch, the surface second
 pass, the section-write second pass, the aquifer second pass, the biome-search second pass
-and libdeflate compression. Raw folded stacks, logs and the per-cell analysis are under
-`dev-notes/perf/data/reprofile2/`.
+and libdeflate compression. Raw folded stacks, logs and the per-cell analysis are kept
+outside the repository.
 
 The cold view cell is missing this round: the job carrying it did not finish inside the
 measurement VM's time limit, so no view profile was written. The two pregen cells below are
@@ -5012,7 +5012,7 @@ workers' rows stay as they are.
 ## 2026-12-17 - Section biome containers, 26.3 (64 cells) against 26.4 (4096 blocks)
 
 `crates/plank-world/tests/biome_cost.rs` (run with `nextest run --release -p plank-world
---test biome_cost --run-ignored all`), on a boat sandbox: 24 sections of an overworld chunk,
+--test biome_cost --run-ignored all`), on a sandbox VM: 24 sections of an overworld chunk,
 each filled with 16 distinct biomes, then every entry read back; 100 rounds. Heap is the
 packed longs plus the indirect palette's capacity. The 26.3 row is the same test at the base
 commit `de681a55` (before) and on this branch (after).
@@ -5031,7 +5031,7 @@ commit `de681a55` (before) and on this branch (after).
 
 ## 2026-12-17 - The 26.4 biomes step (`biome_step_cost`)
 
-`crates/plank-worldgen/tests/biome_step_cost.rs`, debug test profile, nine overworld chunks around (0, 0), seed 1234567890, on a boat sandbox: the base commit `de681a55` (no upscale; sections keep the 64 noise biomes) against this branch (each section upscaled to 4096 block biomes).
+`crates/plank-worldgen/tests/biome_step_cost.rs`, debug test profile, nine overworld chunks around (0, 0), seed 1234567890, on a sandbox VM: the base commit `de681a55` (no upscale; sections keep the 64 noise biomes) against this branch (each section upscaled to 4096 block biomes).
 
 | Variant | Seconds for 9 chunks | Per chunk |
 |---|---:|---:|
@@ -6062,3 +6062,70 @@ autosave): peak 270.3 to 266.3 MiB in 26.3 and 281.4 to 274.3 MiB in 26.4; time 
 `Done` 2.68 to 2.71 s and 2.34 to 2.41 s (1 to 3 % longer, the one-thread
 conversion). Restart of a saved world without players, three runs per arm, CPU 15 s
 after `Done`: 3.67 to 0.46 s and 3.59 to 0.38 s (the stored ring positions).
+
+## 2026-12-26 - v1.0.0 against the head of 2026-12-22
+
+The last measurement before the release: `d0e35eabd` against `bf971188b`, the head of
+2026-12-22, and at the end the frozen `c551883cd`, whose program is the released one, against
+`d0e35eabd`. 6-vCPU cloud VMs,
+server pinned to 4 CPUs, cold release builds. Every comparison is made inside one VM, in
+rotated order, with the older build run twice; three blocks, medians over the blocks with the
+lowest and the highest in brackets. "Noise" is the largest difference between the two runs of
+the older build. The 26.4 columns compare 26.4 with 26.4.1, so a part of a difference there can
+come from the game update.
+
+Chunk generation, CPU per chunk:
+
+| | change | noise |
+|---|---:|---:|
+| 26.3, pregeneration, 1 worker | +0.4 % [+0.4..+0.5] | 0.4 % |
+| 26.4, pregeneration, 1 worker | -1.9 % [-2.1..-1.5] | 0.2 % |
+| 26.4, pregeneration, 4 workers | -1.6 % [-2.8..+0.3] | 1.8 % |
+| 26.4, a player loads a new area | -0.7 % [-1.2..+0.3] | 1.0 % |
+
+All 4,225 stored 26.3 chunks are the same with both builds, in every block.
+
+Memory and start without players:
+
+| | 26.3 | 26.4 |
+|---|---:|---:|
+| saved world, idle | 57.5 to 62.5 MiB | 57.8 to 63.0 MiB |
+| new world, idle | +2.4 MiB (+3.2 %) | +1.4 MiB (+1.8 %) |
+| start of a saved world | +0.09 s | +0.10 s |
+| start of a new world | +0.13 s | +0.11 s |
+
+Most of the memory of a saved world came with the game data that is now read from the server
+jar instead of being part of the program. Against a build with only those changes the rest is
++0.65 MiB [+0.60..+1.69] in 26.3 and +0.28 MiB [-0.50..+0.62] in 26.4, with a noise of up to
+1.8 %; the heap did not grow.
+
+New world, 10 bots that join the process that created it about 400 s after its start and stay
+for about 260 s. The peak is that of the whole session; the server CPU is measured over the last
+200 s of it, after 60 s for the join to settle:
+
+| | 26.3 | 26.4 |
+|---|---:|---:|
+| session peak | 309.1 to 276.1 MiB (-10.4 %) | 315.5 to 283.5 MiB (-10.3 %) |
+| time to `Done` | 2.42 to 2.70 s | 2.17 to 2.39 s |
+| all 10 bots joined after | 1.80 to 2.38 s | 1.82 to 2.43 s |
+| server CPU, bots standing | +4.8 % [+3.5..+8.2] | +5.5 % [+1.5..+13.9] |
+
+The longer join and the CPU of standing bots are above the noise (up to 3.7 % and 2.1 %) and
+not traced yet.
+
+Network, 26.3 mode, 25 bots and about 2,200 mobs, against `2feea332`, the last build that
+served one version only: the network threads use 1.61 times the CPU [1.51..1.67] (noise 5.7 %),
+the whole server 1.17 times [1.14..1.19] per tick. Both keep 20 ticks per second. This is the
+price of serving both versions from one canonical engine plus the behaviour added since.
+
+100 villagers that sit in minecarts and boats in one-block cells with a workstation each, 100
+beds, 4 bots near, 26.3, average tick over three times of day: mobs in vehicles plan paths
+since `f17341e03`, so these villagers now find their workstations, and the tick rose from between
+3.4 and 3.6 ms to between 5.1 and 5.4 ms (three blocks). The path searches were 0.5 % of it. A lookup of the
+villager's entity type by name, for every neighbour in the workstation check, was 20 %. Looked
+up once per check (`d0b564081`), the tick fell from between 4.9 and 5.1 ms to between 4.0 and
+4.2 ms, 17 % less (two blocks).
+
+`c551883cd` against `d0e35eabd`: saved world idle -0.19 MiB [-0.24..+0.77] in 26.3 and
+-0.03 MiB [-0.85..+0.14] in 26.4, start times within 0.01 s (three blocks), average tick with
+2,200 mobs -0.5 % (two blocks, noise 1.6 %): no change.

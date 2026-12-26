@@ -235,11 +235,11 @@ pub fn check_spawn_rules(
     pos: BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
+    let _ = l;
     if world.context_ref().environment.difficulty == 0 {
         return false;
     }
-    super::blaze::mob_spawn_floor(world, reason, pos)
+    super::blaze::mob_spawn_floor(world, type_id, reason, pos)
 }
 
 /// `customServerAiStep`: the brain tick, then the activity update.

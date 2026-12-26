@@ -1191,29 +1191,90 @@ fn last_source(world: &MemoryWorld) -> crate::living::damage::DamageSource {
         .expect("a damage event")
 }
 
-/// An explosion hits the dragon itself before its parts: the body-rule hit lands, and every
-/// part hit is inside its cooldown with a smaller amount, so only one `DamageEvent` appears.
+/// Paper gives the dragon no hit of its own: each part takes one in part order, from the
+/// part's distance `p` and the dragon's exposure (1 here), with `e = 1 - p / 8` and
+/// `28 (e² + e) + 1`. The head (6.5 away) deals its full 7.234375, the neck (5.5) its full
+/// 12.484375, the body (0.5) a quarter of 51.859375 plus one, 13.96484375; the tails and
+/// wings stay below that. Inside the hurt cooldown only the excess of a larger hit lands, so
+/// the loss is the largest hit, told by one `DamageEvent`.
 #[test]
-fn the_dragon_takes_the_parent_hit_before_its_parts() {
+fn the_dragon_takes_only_its_parts_hits() {
     let mut world = seeded(3);
     let id = dragon(&mut world, C);
     explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
-    // The parent's 57-odd raw hit takes the body rule (a quarter plus one): 15.25.
-    assert_eq!(dragon_health(&world, id), 184.75);
+    assert_eq!(dragon_health(&world, id), 186.035_16);
     assert_eq!(damage_ids(&world), vec![id]);
 }
 
-/// A small explosion at the head: the parent is out of reach, and the head's hit is full
-/// (head and neck are not quartered), 29 where the body rule would take 8.25.
+/// An explosion at the head with the dragon in reach (6.5 of 8): the head's hit is full
+/// (head and neck are not quartered), `e = 1`: `28 × 2 + 1 = 57`, and every later part is
+/// smaller.
 #[test]
 fn a_head_explosion_hits_the_head_fully() {
     let mut world = seeded(3);
     let id = dragon(&mut world, C);
     let head = Vec3::new(C.x, C.y, C.z - 6.5);
-    explode(&mut world, params(head, 2.0, BlockInteraction::Keep));
-    assert_eq!(dragon_health(&world, id), 171.0);
+    explode(&mut world, params(head, 4.0, BlockInteraction::Keep));
+    assert_eq!(dragon_health(&world, id), 143.0);
     // The part's hit is routed to its parent.
     assert_eq!(damage_ids(&world), vec![id]);
+}
+
+/// The reach is judged at the dragon's position alone: with the dragon 6.5 away from an
+/// explosion that reaches 4, nothing happens, though the head is at its centre.
+#[test]
+fn a_dragon_out_of_reach_takes_nothing_at_its_head() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    let head = Vec3::new(C.x, C.y, C.z - 6.5);
+    explode(&mut world, params(head, 2.0, BlockInteraction::Keep));
+    assert_eq!(dragon_health(&world, id), 200.0);
+    assert!(damage_ids(&world).is_empty());
+}
+
+/// A part far beyond the reach gets a tiny or negative amount, which the dragon's hurt
+/// refuses: less than 0.01 does nothing, not even a `DamageEvent`.
+#[test]
+fn a_dragon_refuses_a_part_hit_under_a_hundredth() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    let head = world.context_ref().entities.part_ids(id)[0];
+    let source = crate::living::damage::DamageSource::of("minecraft:explosion");
+    for amount in [-2.28, 0.0, 0.009] {
+        hurt_stored(&mut world, head, &source, amount);
+    }
+    assert_eq!(dragon_health(&world, id), 200.0);
+    assert!(damage_ids(&world).is_empty());
+    hurt_stored(&mut world, head, &source, 0.01);
+    assert_eq!(damage_ids(&world), vec![id]);
+}
+
+/// The parts' amounts use the dragon's exposure, not their own: stone around the bottom of
+/// the neck hides more of the neck's box than of the dragon's, and the neck's hit (the
+/// largest here) is the dragon's exposure's.
+#[test]
+fn a_parts_hit_takes_the_dragons_exposure() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    fill(
+        &mut world,
+        BlockPos::new(7, 64, 1),
+        BlockPos::new(9, 64, 4),
+        s("stone"),
+    );
+    let centre = Vec3::new(8.5, 65.0, 8.5);
+    let context = CollisionContext::empty();
+    let dragon_box = world.context_ref().entities.get(id).unwrap().bounding_box();
+    let neck_id = world.context_ref().entities.part_ids(id)[1];
+    let neck = world.context_ref().entities.part(neck_id).unwrap();
+    let seen = seen_percent(&world, centre, &dragon_box, &context);
+    let neck_seen = seen_percent(&world, centre, &neck.bounds, &context);
+    assert!(seen > neck_seen + 0.05, "{seen} {neck_seen}");
+    let distance = neck.pos.distance_squared(centre).sqrt();
+    let expected = 200.0 - damage_amount(6.0, distance, seen);
+    explode(&mut world, params(centre, 6.0, BlockInteraction::Keep));
+    let health = dragon_health(&world, id);
+    assert!((health - expected).abs() < 1.0e-3, "{health} {expected}");
 }
 
 /// A sitting flaming dragon takes off once a quarter of its health went: the phase change
@@ -1855,4 +1916,213 @@ fn an_explosion_takes_the_whole_egg_clutch() {
         params(Vec3::new(8.5, 64.5, 9.5), 2.0, BlockInteraction::Destroy),
     );
     assert_eq!(world.state(pos), 0);
+}
+
+// `ignoreExplosion` of block-attached entities and of vehicles.
+
+fn attached(world: &mut MemoryWorld, id: &str, at: BlockPos) -> i32 {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pos = [at.x, at.y, at.z].map(|v| plank_nbt::Tag::Double(f64::from(v) + 0.5));
+    let raw = plank_nbt::Compound::new()
+        .with("id", format!("minecraft:{id}").as_str())
+        .with("Pos", plank_nbt::Tag::List(pos.to_vec()))
+        .with(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![at.x, at.y, at.z]),
+        );
+    crate::entity::static_entity::place::spawn(world, raw).expect("a static entity")
+}
+
+fn exists(world: &MemoryWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.base.is_alive())
+}
+
+/// The kind of direct source and whether it is in water.
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Tnt { wet: bool },
+    Cart { wet: bool },
+    Player { wet: bool },
+}
+
+fn source(world: &mut MemoryWorld, kind: Source) -> EntityRef {
+    let cell = BlockPos::new(8, 64, 8);
+    match kind {
+        Source::Tnt { wet } => {
+            let id = tnt::prime(world, cell, None).unwrap();
+            // Primed TNT keeps what its last tick found.
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .physics
+                .in_water = wet;
+            EntityRef::Stored(id)
+        }
+        Source::Cart { wet } => {
+            if wet {
+                world.put(cell, s("water"));
+            }
+            let id = crate::entity::vehicle::minecart::spawn(
+                world,
+                crate::entity::vehicle::record::MinecartKind::Tnt,
+                C,
+                Vec3::ZERO,
+            )
+            .unwrap();
+            EntityRef::Stored(id)
+        }
+        Source::Player { wet } => {
+            if wet {
+                world.put(cell, s("water"));
+            }
+            world.add_player(PlayerFacts::standing(900, C));
+            EntityRef::Player(900)
+        }
+    }
+}
+
+#[test]
+fn a_wet_direct_source_is_ignored_by_block_attached_entities() {
+    both_versions(|_| {
+        for make in [
+            |wet| Source::Tnt { wet },
+            |wet| Source::Cart { wet },
+            |wet| Source::Player { wet },
+        ] {
+            for wet in [false, true] {
+                for name in ["item_frame", "glow_item_frame", "painting", "leash_knot"] {
+                    let mut world = seeded(3);
+                    let hung = attached(&mut world, name, BlockPos::new(10, 64, 8));
+                    let stand = attached(&mut world, "armor_stand", BlockPos::new(6, 64, 8));
+                    let kind = make(wet);
+                    let mut blast = params(C, 4.0, BlockInteraction::Keep);
+                    blast.source = Some(source(&mut world, kind));
+                    explode(&mut world, blast);
+                    // The rule is theirs alone: the stand breaks either way.
+                    assert!(!exists(&world, stand), "{kind:?}");
+                    assert_eq!(exists(&world, hung), wet, "{name} {kind:?}");
+                }
+            }
+        }
+    });
+}
+
+/// Who stands behind an explosion that reaches a boat and a minecart.
+#[derive(Debug, Clone, Copy)]
+enum Cause {
+    Creeper,
+    Player,
+    Nobody,
+    TntOfAMob,
+    ChargeOf(bool),
+    FireballOfAMob,
+}
+
+fn blast_of(world: &mut MemoryWorld, cause: Cause) -> ExplosionParams {
+    let mut blast = params(C, 3.0, BlockInteraction::Keep);
+    let behind = Vec3::new(C.x, C.y + 20.0, C.z);
+    let mob = |world: &mut MemoryWorld| durable_mob(world, "minecraft:breeze", behind);
+    blast.source = match cause {
+        Cause::Creeper => Some(EntityRef::Stored(durable_mob(
+            world,
+            "minecraft:creeper",
+            C,
+        ))),
+        Cause::Player => {
+            world.add_player(PlayerFacts::standing(900, behind));
+            Some(EntityRef::Player(900))
+        }
+        Cause::Nobody => None,
+        Cause::TntOfAMob => {
+            let owner = EntityRef::Stored(mob(world));
+            tnt::prime(world, BlockPos::new(8, 64, 8), Some(owner)).map(EntityRef::Stored)
+        }
+        Cause::ChargeOf(by_mob) => {
+            let owner = by_mob.then(|| {
+                let id = mob(world);
+                world.context_ref().entities.get(id).unwrap().base.uuid
+            });
+            Some(EntityRef::Stored(charge(world, owner)))
+        }
+        Cause::FireballOfAMob => {
+            // The caller resolved the owner, as a large fireball does.
+            blast.indirect_source = Some(EntityRef::Stored(mob(world)));
+            Some(EntityRef::Stored(charge(world, None)))
+        }
+    };
+    blast
+}
+
+fn charge(world: &mut MemoryWorld, owner: Option<u128>) -> i32 {
+    let mut projectile =
+        crate::entity::projectile::Projectile::for_type("minecraft:breeze_wind_charge")
+            .expect("a wind charge");
+    projectile.common.owner = owner;
+    let id = world.context().entity_ids.next();
+    let type_id = crate::entity::types::type_id("minecraft:breeze_wind_charge").unwrap();
+    let base = crate::entity::EntityBase::new(
+        id,
+        u128::from(id.cast_unsigned()) + 7_000,
+        type_id,
+        C,
+        0.3,
+        0.3,
+    );
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: EntityKind::Projectile(Box::new(projectile)),
+    });
+    id
+}
+
+#[test]
+fn vehicles_ignore_a_mobs_explosion_without_mob_griefing() {
+    use crate::entity::vehicle::{BoatWood, VehicleKind, record::MinecartKind};
+    let cases = [
+        (Cause::Creeper, true),
+        (Cause::TntOfAMob, true),
+        (Cause::ChargeOf(true), true),
+        (Cause::FireballOfAMob, true),
+        (Cause::Player, false),
+        (Cause::Nobody, false),
+        (Cause::ChargeOf(false), false),
+    ];
+    both_versions(|_| {
+        for (cause, from_a_mob) in cases {
+            for griefing in [true, false] {
+                let mut world = seeded(3);
+                world.context().rules.mob_griefing = griefing;
+                let boat = VehicleKind::Boat {
+                    wood: BoatWood::Oak,
+                    chest: false,
+                }
+                .spawn(&mut world, Vec3::new(C.x + 5.5, C.y, C.z), 0.0)
+                .unwrap();
+                let cart = crate::entity::vehicle::minecart::spawn(
+                    &mut world,
+                    MinecartKind::Rideable,
+                    Vec3::new(C.x - 5.5, C.y, C.z),
+                    Vec3::ZERO,
+                )
+                .unwrap();
+                let blast = blast_of(&mut world, cause);
+                explode(&mut world, blast);
+                let ignored = from_a_mob && !griefing;
+                for id in [boat, cart] {
+                    assert_eq!(
+                        stored_motion(&world, id) == Vec3::ZERO,
+                        ignored,
+                        "{cause:?}, mob griefing {griefing}, vehicle {id}"
+                    );
+                }
+            }
+        }
+    });
 }

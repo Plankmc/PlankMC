@@ -8,10 +8,10 @@
 use std::sync::Arc;
 
 use plank_brigadier::{Requirement, literal};
-use plank_ports::BanInfo;
+use plank_ports::{AdminListKind, BanInfo};
 use plank_types::TextComponent;
 
-use super::admin_common::{arg, tr};
+use super::admin_common::{arg, note_unread, tr};
 use crate::admin::texts;
 use crate::game::commands::{BuilderExt, CommandRegistry, CommandResult, Exec};
 
@@ -27,14 +27,26 @@ enum Lists {
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let ips = literal("ips").runs(registry, |_, exec| Ok(show(exec, Lists::Ips)));
-    let players = literal("players").runs(registry, |_, exec| Ok(show(exec, Lists::Players)));
+    let ips = literal("ips").runs(registry, |_, exec| Ok(listed(exec, Lists::Ips)));
+    let players = literal("players").runs(registry, |_, exec| Ok(listed(exec, Lists::Players)));
     let node = literal("banlist")
         .requires(Requirement::Level(LEVEL))
-        .runs(registry, |_, exec| Ok(show(exec, Lists::All)))
+        .runs(registry, |_, exec| Ok(listed(exec, Lists::All)))
         .then(ips)
         .then(players);
     registry.register(node);
+}
+
+/// [`show`], then which of the shown lists were not read.
+fn listed(exec: &mut Exec<'_>, lists: Lists) -> CommandResult {
+    let result = show(exec, lists);
+    if matches!(lists, Lists::All | Lists::Players) {
+        note_unread(exec, AdminListKind::BannedPlayers);
+    }
+    if matches!(lists, Lists::All | Lists::Ips) {
+        note_unread(exec, AdminListKind::BannedIps);
+    }
+    result
 }
 
 fn show(exec: &mut Exec<'_>, lists: Lists) -> CommandResult {

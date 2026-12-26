@@ -324,6 +324,7 @@ pub fn sounds(_mob: &Mob, _type_id: i32) -> MobSoundSet {
 /// module documentation).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
+    type_id: i32,
     reason: SpawnReason,
     pos: BlockPos,
     l: &mut dyn RandomSource,
@@ -344,7 +345,7 @@ pub fn check_spawn_rules(
         return false;
     }
     matches!(reason, SpawnReason::Spawner | SpawnReason::TrialSpawner)
-        || super::zombie::valid_spawn_floor(floor)
+        || super::zombie::valid_spawn_floor(floor, type_id)
 }
 
 /// `getHeightmapPos(WORLD_SURFACE, pos).getY()`: the column's first free block above the

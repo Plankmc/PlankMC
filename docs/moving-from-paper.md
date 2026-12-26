@@ -2,8 +2,13 @@
 
 Plank reads an existing server folder: `server.properties`, the world, `eula.txt`, the operator,
 whitelist and ban lists. Of Paper's, Spigot's and Bukkit's own configuration files it applies
-the proxy settings and the world container; the rest is reported at start. Plank never writes any
-of these files, and never creates a `plank.toml`.
+the proxy settings and the world container; the rest is reported at start. Plank never writes
+Paper's, Spigot's and Bukkit's own files, and never creates a `plank.toml`.
+
+The world must be one of 26.3, 26.4 or 26.4.1. Open an older one once with Paper of one of these
+versions first. Without a chosen version Plank runs the version of your world: a 26.4 or 26.4.1
+world starts as 26.4.1, a 26.3 world or no world as 26.3. To choose it, use `--game-version` or
+`game-version` in the `[world]` table of `plank.toml`.
 
 The `plugins/` folder is not loaded: nothing in it runs, and its protections are gone from the
 first start (claims, permissions, login checks and anti-cheat plugins included). Jars left in it
@@ -64,11 +69,16 @@ different proxy settings (Paper would overwrite the second with the first); and 
 without quotes that YAML would change: a date, a decimal number, or a number with leading
 zeros such as 0012.
 
-The world is never replaced by a new one in silence. The start stops when the world container
-named in these files does not exist (Paper creates it), and when there is no world in the chosen
-folder but one in another folder this server names; the message gives the folders and what to do.
-It also stops, before anything is changed, when a ban list cannot be read, or `whitelist.json`
-while the whitelist is on.
+The world is never replaced by a new one in silence. When the world container named in these
+files does not exist (Paper creates it), or there is no world in the chosen folder but one in
+another folder this server names, the message gives the folders and what to do. At a console you
+can then type `create` to make a new world in the chosen folder; `--missing-world create` says
+the same without a console. Otherwise the start stops. The existing world is not touched.
+
+A ban list that cannot be read, or `whitelist.json` while the whitelist is on, also stops the
+start before anything is changed. At a console you can type `continue` to run with an empty
+list: the file is not changed, the commands that would write it are refused, its bans do not
+work, and with the whitelist on only operators can join.
 
 ## Settings that are not applied
 

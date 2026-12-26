@@ -11,7 +11,7 @@
 //! throwaway, so throwaways start offline instead of downloading Paper. The image runs it with
 //! `TYPE=CUSTOM`.
 //!
-//! A start, step by step (Linux QA host, Paper 26.3-256):
+//! A start, step by step (Linux test host, Paper 26.3-256):
 //!
 //! 1. `docker create` with [`PaperProps`]' environment (heap [`DEFAULT_MEMORY`], or
 //!    [`MEMORY_ENV`] when set), no health check and the JDK AOT cache bind-mounted (Linux; see
@@ -1094,7 +1094,7 @@ const AOT_MOUNT: &str = "/plank-aot/paper.aot";
 
 /// The `--mount` value that shares the AOT cache file read-only with a throwaway, when that is
 /// possible: on Linux with a local daemon (`DOCKER_HOST` unset or a `unix://` socket), where
-/// the file is shared without a copy (copying its 160 MB took 1–1.7 s per start on the QA
+/// the file is shared without a copy (copying its 160 MB took 1–1.7 s per start on the test
 /// host) and every throwaway maps the same pages. Docker Desktop shares host files through a
 /// slower file system, and a remote daemon cannot see them: there the file is copied in.
 fn aot_mount(aot: &Path) -> Option<String> {
@@ -1115,7 +1115,7 @@ const AOT_LOCK_STALE: Duration = Duration::from_mins(20);
 
 /// The JDK ahead-of-time cache of the throwaway JVM (JEP 483 and 514, JDK 25), made on first
 /// use: Paper then finds its classes already loaded and linked and logs `Done` about 10.8 s
-/// after `docker start` instead of 14.1 s (the image's init included; Linux QA host, Paper
+/// after `docker start` instead of 14.1 s (the image's init included; Linux test host, Paper
 /// 26.3-256), and the throwaway's resident memory drops slightly (1.07 GiB against 1.10–1.15 GiB
 /// at 768M). It changes how classes get into the JVM, not what runs. The file (about 160 MB) is
 /// bind-mounted read-only where possible ([`aot_mount`]), else copied in with the runtime.

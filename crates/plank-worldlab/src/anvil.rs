@@ -24,8 +24,6 @@
 //! must be at least 1 and fit in its sectors (except `count == 255`, which Paper recomputes
 //! from the length for Spigot compatibility) and in the file. A region file shorter than its
 //! header (vanilla: "truncated header") reads the missing entries as absent.
-//!
-//! **Owner: WP-B.**
 
 mod lz4;
 
@@ -330,7 +328,7 @@ pub fn for_each_chunk(
 
 /// The `Status` of every chunk stored in `dir` (unreadable chunks are omitted; a missing
 /// directory has no chunks yet). Statuses are full identifiers (`minecraft:full`). Used by
-/// WP-A to poll forceload pregeneration.
+/// `paper::pregen` to poll forceload pregeneration.
 pub fn scan_statuses(dir: &Path) -> Result<BTreeMap<ChunkCoord, String>> {
     let mut statuses = BTreeMap::new();
     if !dir.exists() {

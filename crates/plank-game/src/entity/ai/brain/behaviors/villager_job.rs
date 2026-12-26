@@ -689,6 +689,8 @@ fn poi_competitor_scan(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
     };
     let me = cx.mob.id;
     let mut winner_xp = villager_state(cx.mob.mob()).map_or(0, |state| state.xp);
+    // Looked up once: a search by name for every neighbour dominated this scan in a full hall.
+    let villager = villager_type();
     for entity in nearby {
         let crate::entity::EntityRef::Stored(other) = entity else {
             continue;
@@ -699,7 +701,7 @@ fn poi_competitor_scan(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
         let Some(facts) = cx.mob.living(entity) else {
             continue;
         };
-        if !facts.alive || Some(facts.type_id) != villager_type() {
+        if !facts.alive || Some(facts.type_id) != villager {
             continue;
         }
         let Some((other_job, other_profession, other_xp)) =
@@ -801,6 +803,7 @@ fn yield_job_site(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
     };
     let nearby: Vec<crate::entity::EntityRef> =
         memories.entities(MemoryId::NearestLivingEntities).to_vec();
+    let villager = villager_type();
     for entity in nearby {
         let crate::entity::EntityRef::Stored(id) = entity else {
             continue;
@@ -811,7 +814,7 @@ fn yield_job_site(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
         let Some(facts) = cx.mob.living(entity) else {
             continue;
         };
-        if !facts.alive || Some(facts.type_id) != villager_type() {
+        if !facts.alive || Some(facts.type_id) != villager {
             continue;
         }
         if !nearby_wants_jobsite(cx, entity, id, poi_kind, poi_pos) {

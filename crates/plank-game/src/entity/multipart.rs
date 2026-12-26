@@ -12,8 +12,6 @@
 //! a query finds a part id, the store resolves it to its parent, and the exact hit test uses
 //! the part's own box. The parent's tick calls [`PartList::update`] to place them, and the
 //! entity phase re-files them after it.
-//!
-//! The confirmed vanilla constants are in the research note `dev-notes/m11c2/notes/mp.md`.
 
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;
@@ -765,14 +763,13 @@ mod tests {
         }
     }
 
-    /// The level's box query returns the parts after the records (`Level.getEntities`), the
-    /// parent as their entity, and an explosion beside one damages the parent through the
-    /// part's rule.
+    /// The level's box query returns the parts after the records (`Level.getEntities`). An
+    /// explosion that reaches a part but not the parent does nothing: Paper skips a part as a
+    /// victim of its own and hurts the parts only when the dragon itself is reached.
     #[test]
-    fn m11c2_mp_explosion_beside_a_part_hurts_the_parent_through_the_rule() {
+    fn m11c2_mp_explosion_beside_a_part_alone_hurts_nothing() {
         use crate::world::explosion::{
-            BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals, damage_amount,
-            explode,
+            BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals, explode,
         };
 
         let mut world = MemoryWorld::new();
@@ -790,8 +787,8 @@ mod tests {
         assert!(found.contains(&tail.id));
         assert!(!found.contains(&parent));
         // An explosion centred on the tail (the parent's box is more than sixteen blocks below)
-        // hurts only the tail's box: exposure 1 in the air, distance 0, radius 0.5. The dragon
-        // really hurts only from a player cause (DE), so the explosion's source names one.
+        // reaches only the tail's box (radius 0.5). The source names a player cause, which
+        // would hurt the dragon.
         let before = health(&world, parent);
         let mut damage_source = DamageSource::of("minecraft:magic");
         damage_source.causing = Some(crate::entity::EntityRef::Player(0));
@@ -808,8 +805,6 @@ mod tests {
             indirect_source: None,
         };
         explode(&mut world, params);
-        let amount = damage_amount(0.5, 0.0, 1.0);
-        let expected = part_damage(false, amount);
-        assert_eq!(health(&world, parent), before - expected);
+        assert_eq!(health(&world, parent), before);
     }
 }

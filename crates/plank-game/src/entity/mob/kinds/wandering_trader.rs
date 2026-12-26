@@ -896,7 +896,7 @@ fn trader_sounds(mob: &Mob, _type_id: i32) -> super::super::sounds::MobSoundSet 
 /// `Mob.checkMobSpawnRules`: a spawner reason, or a valid floor under the position.
 fn check_spawn_rules(
     world: &dyn BlockWorld,
-    _type_id: i32,
+    type_id: i32,
     reason: SpawnReason,
     pos: BlockPos,
     _l: &mut dyn crate::loot::random::RandomSource,
@@ -905,5 +905,5 @@ fn check_spawn_rules(
         return true;
     }
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    super::zombie::valid_spawn_floor(world.state(below))
+    super::zombie::valid_spawn_floor(world.state(below), type_id)
 }

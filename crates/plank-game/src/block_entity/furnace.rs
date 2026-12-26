@@ -48,7 +48,7 @@
 //! The recipe is looked up without the block entity's last-recipe hint
 //! ([`crate::recipe::cooking`]: no item has two recipes of one cooking type).
 //!
-//! # Awards (D26, lead; experience M10 D16)
+//! # Awards (D26; experience M10 D16)
 //!
 //! Taking from the result slot awards every recipe in `RecipesUsed` to the player's recipe
 //! book ([`award_used_recipes`]) and pays the experience at the player's feet
@@ -650,7 +650,7 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
     }
 }
 
-/// `awardUsedRecipes` without the experience (D26, lead): every cooking recipe of
+/// `awardUsedRecipes` without the experience (D26): every cooking recipe of
 /// `recipes_used` (Paper skips any other) becomes known in `book`, the new ones waiting for
 /// their `recipe_book_add` ([`RecipeBook::take_pending`]); the counts are not cleared (M10's
 /// orbs pay them). Returns the recipes awarded, in `recipes_used` order.
@@ -1328,7 +1328,7 @@ mod tests {
         assert_eq!(data(&world, F), [0, 0, 0, 200]);
     }
 
-    /// D26 (lead): the result slot's awards make every cooking recipe of `RecipesUsed` known
+    /// D26: the result slot's awards make every cooking recipe of `RecipesUsed` known
     /// (Paper skips any other id) and leave the counts alone.
     #[test]
     fn awards_keep_recipes_used() {

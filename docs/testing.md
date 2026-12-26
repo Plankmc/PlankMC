@@ -28,7 +28,7 @@ for data and packets default to 26.4.
 |---|---|---|
 | Paper 26.4.1 | `PAPER_VERSION=26.4.1 PAPER_BUILD=88 PAPER_HOST_PORT=25570 PAPER_CONTAINER_NAME=plank-paper-26-4-1 PAPER_COMPOSE_PROJECT=plank-reference-26-4-1 PAPER_DATA_VOLUME=plank-reference-26-4-1_paper-data docker compose -f docker/paper/compose.yml up -d` | build 88 (`paper-26.4.1-88.jar`, SHA-256 `063a920abf3c9ee50c1e17dae69cf6b15716790c3bd7c033f799d0e52052c06c`), BETA |
 | Vanilla 26.4.1 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` (or `26.4.1`) downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench script takes it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
-| World lab | `cargo run --release -p plank-worldlab -- run --version 26.4` | as above |
+| World lab | `cargo run --release -p plank-worldlab -- run --version 26.4.1` | as above |
 
 Paper 26.4.1 builds are published on Paper's downloads API (`fill.papermc.io/v3`); build 88
 (2026-12-23) is on the BETA channel. It is pinned because unpinned containers take
@@ -196,7 +196,7 @@ throwaway Paper is up), so a suite takes about as long as its Paper half. A step
 when every player, all read at the same time, has received no rendered packet for a quiet
 period: 700 ms in `inventory_differential` and `inventory_e2e`, 450 ms in
 `containers_differential` and `blocks_differential` (sliding, connection noise ignored), 300 ms
-in `recipes_differential`. The windows come from gaps measured on the QA host: the longest wait
+in `recipes_differential`. The windows come from gaps measured on one host: the longest wait
 between two rendered packets of one step was 248–252 ms on Paper (its 5-tick chest and lid
 timers) and 49 ms in the recipe script. The block suite's join and rejoin waits ignore the
 periodic packets of an idle connection (time, keep-alives) but count chunks.
@@ -935,6 +935,7 @@ in-process case with a real bot player.
 |---|---|---|
 | Spawn oracle digests (no Docker) | `plank-game` `entity::ai::testdata/spawn.digest` | Below |
 | Chunk-generation golden (no Docker) | `plank-app` `game::spawning/testdata/chunkgen.txt` | Vanilla's creature pass per generation seed: the mobs as IEEE bits and both randoms' next longs |
+| Generated-chunk creature passes (no Docker) | `plank-app` `game::spawning/testdata/chunkgen_26_4.txt`, `chunkgen_bamboo.txt`, `chunkgen_bamboo_26_4.txt` | The official server's pass over real generated chunks (26.4; bamboo jungle on 26.3 and 26.4): biomes, kind, position, yaw and variant of every mob. The bamboo jungle files come from `cargo xtask worldgen-probe --source xtask/probe/CreaturePassProbe.java` |
 | Domain (no Docker) | `plank-game` (`entity::mob::{natural, placement, despawn, mount}`, `block_entity::{spawner, trial_spawner}`, `entity::mob::kinds`) | The pack loop on a `MemoryWorld` with a fake `NearbyPlayerAccess`, pre-spawn cancel and abort with backoff, unsupported picks consuming their draws, structure overrides on hand-built saved starts, despawn bands and persistence, both spawners' saved state and ticks, the mount seam, each species |
 | App (no Docker) | `plank-app` `game::{spawning, chunks, entities}` | `NearbyPlayers` buckets and allowances, the scaled-cap and 400-tick cadence arithmetic, `InhabitedTime` of spawning chunks only and its save round trip, the creature pass on a fixture world against the golden |
 | End to end (no Docker) | `spawning_e2e.rs` (in `tests/inprocess.rs`) | Below |

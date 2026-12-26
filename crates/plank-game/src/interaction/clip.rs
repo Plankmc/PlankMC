@@ -30,6 +30,8 @@
 //! (`FlowingFluid.getShape`), so the height of the first position traced sticks for the
 //! server's lifetime; here every position gets its own height.
 
+use std::borrow::Cow;
+
 use plank_data::physics::{self, OffsetType};
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
@@ -122,9 +124,9 @@ pub fn clip(world: &dyn BlockWorld, from: Vec3, to: Vec3, fluid: ClipFluid) -> O
 }
 
 /// `Level.clip` with `ClipContext.Block.VISUAL` and `Fluid.NONE`: the first block whose
-/// visual shape the segment hits, `None` for a miss. The visual shape is the outline shape
-/// except for the glass family, whose visual shape is empty (vanilla's
-/// `AbstractGlassBlock.getVisualShape`); line-of-sight checks use this mode.
+/// visual shape the segment hits with the empty collision context, `None` for a miss. The
+/// visual shape is the collision shape unless the block has its own (see `visual_shape`);
+/// line-of-sight checks use this mode.
 pub fn clip_visual(world: &dyn BlockWorld, from: Vec3, to: Vec3) -> Option<Hit> {
     walk(from, to, |pos| clip_visual_cell(world, pos, from, to))
 }
@@ -370,28 +372,41 @@ fn clip_block(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
     Some(with_interaction_override(state, pos, from, to, hit))
 }
 
-/// One cell of the visual walk: the block's visual shape with the outline's random offset
-/// and the interaction override; fluids are ignored.
+/// One cell of the visual walk: the block's visual shape and the interaction override;
+/// fluids are ignored.
 fn clip_visual_cell(world: &dyn BlockWorld, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
     let state = world.state(pos);
     if plank_data::blocks::is_air(state) {
         return None;
     }
-    let hit = clip_shape(visual_shape(state), shape_offset(state, pos), from, to, pos)?;
+    let shape = visual_shape(world, state, pos);
+    let hit = clip_shape(&shape, Vec3::ZERO, from, to, pos)?;
     Some(with_interaction_override(state, pos, from, to, hit))
 }
 
-/// `BlockState.getVisualShape`: the outline shape, empty for the blocks whose visual shape
-/// is empty (the glass family: glass, stained glass, stained glass panes and tinted glass).
-fn visual_shape(state: u16) -> &'static [Aabb] {
+/// `getVisualShape(level, pos, context)` of `state` with the empty collision context (relative
+/// boxes): the collision shape, random offset included, but for the classes listed here.
+fn visual_shape(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Cow<'static, [Aabb]> {
     let class = physics::block_of_state(state).map_or("", |b| b.class);
-    if matches!(
-        class,
-        "TransparentBlock" | "StainedGlassBlock" | "StainedGlassPaneBlock" | "TintedGlassBlock"
-    ) {
-        return &[];
+    match class {
+        // Transparent blocks, panes and bars, powder snow: nothing to see.
+        "TransparentBlock"
+        | "StainedGlassBlock"
+        | "TintedGlassBlock"
+        | "WaterloggedTransparentBlock"
+        | "WeatheringCopperGrateBlock"
+        | "IronBarsBlock"
+        | "StainedGlassPaneBlock"
+        | "WeatheringCopperBarsBlock"
+        | "PowderSnowBlock" => Cow::Borrowed(&[]),
+        // A full cube, though they collide lower.
+        "SoulSandBlock" | "MudBlock" => Cow::Borrowed(&FULL),
+        // The outline: fences without their higher collision, snow with all its layers.
+        "FenceBlock" | "SnowLayerBlock" => {
+            Cow::Borrowed(physics::state(state).map_or(&[], physics::StatePhysics::outline_shape))
+        }
+        _ => collision_shape_for(world, state, pos, &CollisionContext::empty()),
     }
-    physics::state(state).map_or(&[], physics::StatePhysics::outline_shape)
 }
 
 /// One cell of the collider walk (M10b B12): the block's collision shape with the empty
@@ -893,7 +908,7 @@ mod tests {
 
     /// `ClipContext.Block.VISUAL`: the glass family's visual shape is empty, so sight passes
     /// through it, while the collider mode still stops (glass has a full collision shape);
-    /// every other block uses its outline.
+    /// stone stops both.
     #[test]
     fn visual_clip_sees_through_glass() {
         let mut world = MemoryWorld::new();
@@ -927,6 +942,69 @@ mod tests {
         let (from, to) = (v(0.3, 1.5, 3.5), v(1.3, 0.3, 3.5));
         let hit = clip_visual(&world, from, to).unwrap();
         assert_eq!((hit.pos, hit.face), (p(0, 0, 3), Direction::Up));
+    }
+
+    /// Whether a visual ray along z at height `y` of the cell stops at `state`.
+    fn stops_sight(state: u16, y: f64) -> bool {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 1), state);
+        clip_visual(&world, v(0.5, y, -1.5), v(0.5, y, 3.5)).is_some()
+    }
+
+    #[test]
+    fn visual_shape_is_empty_for_transparent_blocks_bars_and_powder_snow() {
+        let mut names = vec![
+            "glass".to_owned(),
+            "white_stained_glass".to_owned(),
+            "tinted_glass".to_owned(),
+            "glass_pane".to_owned(),
+            "red_stained_glass_pane".to_owned(),
+            "iron_bars".to_owned(),
+            "powder_snow".to_owned(),
+        ];
+        for waxed in ["", "waxed_"] {
+            for age in ["", "exposed_", "weathered_", "oxidized_"] {
+                names.push(format!("{waxed}{age}copper_grate"));
+                names.push(format!("{waxed}{age}copper_bars"));
+            }
+        }
+        let seen: Vec<_> = names
+            .iter()
+            .filter(|name| stops_sight(s(name), 0.5))
+            .collect();
+        assert!(seen.is_empty(), "stop the ray: {seen:?}");
+    }
+
+    #[test]
+    fn visual_shape_is_empty_without_collision() {
+        let seen: Vec<_> = [
+            (s("torch"), "torch"),
+            (s("cobweb"), "cobweb"),
+            (s("short_grass"), "short_grass"),
+            (s("rail"), "rail"),
+            (s("oak_sign"), "oak_sign"),
+            (sw("oak_fence_gate", &[("open", "true")]), "open gate"),
+        ]
+        .into_iter()
+        .filter(|&(state, _)| stops_sight(state, 0.0625))
+        .map(|(_, name)| name)
+        .collect();
+        assert!(seen.is_empty(), "stop the ray: {seen:?}");
+    }
+
+    #[test]
+    fn visual_shape_is_the_collision_shape_or_the_blocks_own() {
+        for name in ["stone", "oak_slab", "oak_fence", "oak_fence_gate"] {
+            assert!(stops_sight(s(name), 0.25), "{name}");
+        }
+        assert!(!stops_sight(s("oak_slab"), 0.75));
+        // A full cube, though the collision shape is lower.
+        assert!(stops_sight(s("soul_sand"), 0.9375));
+        assert!(stops_sight(s("mud"), 0.9375));
+        // Snow: the height of its layers, one layer more than it collides with.
+        assert!(stops_sight(s("snow"), 0.0625));
+        assert!(!stops_sight(s("snow"), 0.1875));
+        assert!(stops_sight(sw("snow", &[("layers", "2")]), 0.1875));
     }
 
     /// M10b B12, B13: `clipIncludingBorder`: a segment from inside the world border to outside

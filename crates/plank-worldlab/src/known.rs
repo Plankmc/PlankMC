@@ -67,9 +67,6 @@
 //! `craters.ring`, `living.health`, `living.food`) have no pin: they fail unless the document
 //! lists them. (`entities.anvil_item` was pinned for a Plank bug the `drop` scenario found, a
 //! broken falling anvil dropping the stage its landing chipped, fixed in the M10 W5 fix batch.)
-//!
-//! **Owner: WP-B** (this file and the `## World lab` section of the document); the light pins
-//! belong to M8 W5-S, the tick pins to M9 W4-TL and M9b W4-TL.
 
 use std::path::{Path, PathBuf};
 

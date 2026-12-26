@@ -21,6 +21,9 @@ Mojang's code.
 6. **Record the mapping.** When you port a vanilla/Paper class, add a row to
    [`docs/porting-map.md`](docs/porting-map.md).
 
+Short codes in comments, such as `M11a`, `R64` or "design D10", name milestones, rules and design
+notes from before the source was published. Those notes are not in the repository.
+
 ## Architecture rules
 
 The workspace follows a hexagonal layout. Dependency directions are enforced by

@@ -41,8 +41,6 @@
 //!
 //! The network comparison drives Plank's server with the world's level type (the classic
 //! superflat preset or the noise overworld); custom `generator_settings` are refused up front.
-//!
-//! **Owner: WP-C** (also `crates/plank-testkit/src/session.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;

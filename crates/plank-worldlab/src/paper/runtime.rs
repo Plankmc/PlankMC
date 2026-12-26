@@ -23,8 +23,6 @@
 //! `ensure_paper_26_4` when needed and copies its runtime with `RuntimeCache::ensure_from`.
 //! 26.3 keeps the default reference (`RuntimeCache::ensure`), and the version and build
 //! checks below still refuse any other runtime.
-//!
-//! **Owner: WP-A.**
 
 use std::fs;
 use std::path::{Path, PathBuf};

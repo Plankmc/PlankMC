@@ -1455,3 +1455,41 @@ fn m11b_natural_slime_spawn_box_fits_its_largest_size() {
         );
     }
 }
+
+/// Natural spawning of a parrot on jungle leaves: the leaves take parrots.
+#[test]
+fn natural_spawning_places_a_parrot_on_leaves() {
+    let spawned: i32 = (0..64)
+        .map(|seed| {
+            let mut world = pack_world(PreSpawnDecision::Allow);
+            let leaves = plank_data::blocks::default_state("minecraft:jungle_leaves").unwrap();
+            for x in -32..=32 {
+                for z in -32..=32 {
+                    world.put(BlockPos::new(x, -1, z), leaves);
+                }
+            }
+            world.light_all();
+            world.context().environment.day_time = 6_000;
+            world.context().environment.sky_darken = 0;
+            let mut state = SpawnState::default();
+            let mut nearby = Nearby {
+                owners: vec![0],
+                ..Nearby::default()
+            };
+            let mut random = LegacyRandom::new(seed);
+            spawn_category_for_position(
+                &mut world,
+                BlockPos::new(8, 0, 8),
+                MobCategory::Creature,
+                Some(&[one("parrot")]),
+                &mut state,
+                &mut nearby,
+                Some(BlockPos::new(1_000, 0, 1_000)),
+                i32::MAX,
+                &mut random,
+            )
+            .spawned
+        })
+        .sum();
+    assert!(spawned > 0, "no parrot spawned on leaves");
+}

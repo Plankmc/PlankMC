@@ -580,3 +580,24 @@ fn move_to_drops_a_missing_path_and_refuses_a_finished_one() {
     });
     assert_eq!(nav.speed_modifier(), 1.0);
 }
+
+/// `canUpdatePath` with a passenger: a walking mob may path while it rides, a flying one
+/// may not.
+#[test]
+fn a_passenger_paths_on_foot_but_not_in_flight() {
+    let cases = [("pig", false, true), ("bee", true, false)];
+    for (name, on_foot, riding) in cases {
+        for (vehicle, expected) in [(None, on_foot), (Some(9999), riding)] {
+            let mut world = floor_world();
+            let id = add(&mut world, name, Vec3::new(0.5, 1.0, 0.5));
+            let base = &mut world.context().entities.get_mut(id).unwrap().base;
+            base.on_ground = false;
+            base.vehicle = vehicle;
+            let mut nav = PathNavigation::for_type(type_id(name), 35.0);
+            let found = with_mob(&mut world, id, |mob| {
+                nav.move_to_pos(mob, 5.5, 1.0, 0.5, 1.0)
+            });
+            assert_eq!(found, expected, "{name}, vehicle {vehicle:?}");
+        }
+    }
+}

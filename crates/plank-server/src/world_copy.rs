@@ -316,6 +316,15 @@ fn guard_data_packs(
     Ok(adopt_copy(config, target, new_level_name))
 }
 
+/// "Minecraft 26.4" for a release as the upgrade names it; a pre-release comes with its
+/// article, which goes before the game's name.
+pub(crate) fn minecraft(release: &str) -> String {
+    release.strip_prefix("a ").map_or_else(
+        || format!("Minecraft {release}"),
+        |rest| format!("a Minecraft {rest}"),
+    )
+}
+
 /// Why an upgrade is offered.
 enum Found {
     /// The world is stored by an older release.
@@ -328,7 +337,7 @@ impl Found {
     /// The end of "the world ...", for messages.
     fn describe(&self, survey: &Survey) -> String {
         match self {
-            Self::Release(release) => format!("was saved by Minecraft {release}"),
+            Self::Release(release) => format!("was saved by {}", minecraft(release)),
             Self::LeftBehind => format!(
                 "still holds data stored by Minecraft 26.3 ({})",
                 left_behind_counts(survey)
@@ -366,12 +375,14 @@ fn guard_game_version(
         (Some(_), Some(to))
             if to == GameVersion::V26_4 && upgrade::is_upgradable(version.stored) => {}
         (Some(from), Some(to)) if from > to => {
+            let way = from.release_name();
             return Err(anyhow!(
-                "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
+                "refusing to open the world \"{}\": it was saved by {} (DataVersion \
                  {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
-                 was not modified",
+                 was not modified. To run it, start with --game-version {way}, or set \
+                 game-version = \"{way}\" under [world] in plank.toml",
                 config.world.level_name,
-                stored_release.unwrap_or("a newer version"),
+                minecraft(stored_release.unwrap_or("a newer version")),
                 version.stored,
                 to.release_name()
             ));
@@ -526,7 +537,7 @@ fn upgrade_proposal(copy_name: &str, survey: &Survey, found: &Found, packs: &[St
 
     let target = plank_data::GameVersion::V26_4.release_name();
     let what = match found {
-        Found::Release(release) => format!("upgrade it from Minecraft {release} to {target}"),
+        Found::Release(release) => format!("upgrade it from {} to {target}", minecraft(release)),
         Found::LeftBehind => format!(
             "upgrade the data still stored by Minecraft 26.3 ({}) to {target}",
             left_behind_counts(survey)

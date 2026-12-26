@@ -3076,7 +3076,7 @@ mod tests {
     }
 
     /// The oracle's `ST` lines for monuments within 128 chunks of the origin
-    /// (`dev-notes/oracle/data/structure-starts-*.txt`): start chunk, piece count, box and the
+    /// (`structure-starts-*.txt`): start chunk, piece count, box and the
     /// canonical hash of the start tag.
     const ORACLE: &[(i64, &str)] = &[
         (

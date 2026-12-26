@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use plank_testkit::client::Session;
 use plank_testkit::rcon::{Rcon, RconTarget};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -546,4 +547,280 @@ fn nojline_and_a_dumb_terminal_have_no_prompt() {
             "{option:?} {term}: {output:?}"
         );
     }
+}
+
+/// The question a start may ask before it goes on ends with this.
+const ANSWER: &str = "Answer: ";
+
+impl Folder {
+    /// A server folder whose world lies in the server folder while `bukkit.yml` names
+    /// `worlds`, which is not there.
+    fn with_missing_container() -> Self {
+        let folder = Self::new();
+        let dir = folder.dir.path();
+        fs::create_dir(dir.join("world")).unwrap();
+        fs::write(dir.join("world/level.dat"), b"the old world").unwrap();
+        fs::write(
+            dir.join("bukkit.yml"),
+            "settings:\n  world-container: worlds\n",
+        )
+        .unwrap();
+        folder
+    }
+
+    fn assert_old_world_untouched(&self) {
+        let world = self.dir.path().join("world");
+        assert_eq!(fs::read(world.join("level.dat")).unwrap(), b"the old world");
+        assert_eq!(fs::read_dir(world).unwrap().count(), 1);
+    }
+
+    fn assert_nothing_made(&self) {
+        assert!(!self.dir.path().join("worlds").exists(), "{}", self.log());
+        self.assert_old_world_untouched();
+    }
+}
+
+/// A started server at a watched terminal, waiting at a question.
+fn asked(folder: &Folder) -> (Terminal, Server) {
+    let terminal = Terminal::open();
+    let server = terminal.spawn(&folder.command());
+    terminal.watch();
+    terminal.expect(0, ANSWER);
+    (terminal, server)
+}
+
+#[test]
+fn create_at_the_console_makes_a_new_world_beside_the_old_one() {
+    let folder = Folder::with_missing_container();
+    let (mut terminal, mut server) = asked(&folder);
+    let worlds = folder.dir.path().join("worlds");
+    let shown = terminal.output();
+    let question = format!(
+        "Type create to make a new world \"world\" in {}",
+        worlds.display()
+    );
+    assert!(shown.contains(&question), "{shown}");
+    let old = folder.dir.path().join("world");
+    assert!(shown.contains(&old.display().to_string()), "{shown}");
+    assert!(!worlds.exists(), "made before the answer");
+    terminal.type_keys("create\r");
+    folder.wait_log("Done (");
+    assert!(worlds.join("world/level.dat").is_file());
+    folder.assert_old_world_untouched();
+    terminal.expect(0, "> ");
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+
+    // The next start is a normal one.
+    let (mut terminal, mut server) = started(&folder);
+    assert!(!terminal.output().contains(ANSWER), "{}", terminal.output());
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    folder.assert_old_world_untouched();
+}
+
+#[test]
+fn any_other_answer_stops_and_makes_nothing() {
+    for typed in ["\r", "yes\r", "create it\r", "\x04"] {
+        let folder = Folder::with_missing_container();
+        let (mut terminal, mut server) = asked(&folder);
+        terminal.type_keys(typed);
+        assert_eq!(server.exit().code(), Some(1), "{typed:?}");
+        folder.assert_nothing_made();
+    }
+}
+
+#[test]
+fn a_line_typed_before_the_question_is_no_answer() {
+    let folder = Folder::with_missing_container();
+    let mut terminal = Terminal::open();
+    terminal.type_keys("create\r");
+    let mut server = terminal.spawn(&folder.command());
+    terminal.watch();
+    terminal.expect(0, ANSWER);
+    terminal.type_keys("\r");
+    assert_eq!(server.exit().code(), Some(1));
+    folder.assert_nothing_made();
+}
+
+/// Both lines are pasted at the EULA question: the second answers nothing.
+#[test]
+fn the_eula_question_comes_first_and_its_paste_does_not_create() {
+    let folder = Folder::with_missing_container();
+    let eula = folder.dir.path().join("eula.txt");
+    for (paste, answer, made) in [
+        ("true\rcreate\r", "\r", false),
+        ("true\r", "create\r", true),
+    ] {
+        fs::remove_file(&eula).unwrap();
+        let mut terminal = Terminal::open();
+        let mut server = terminal.spawn(&folder.command());
+        terminal.watch();
+        let asked = terminal.expect(0, "EULA=");
+        terminal.type_keys(paste);
+        terminal.expect(asked, ANSWER);
+        terminal.type_keys(answer);
+        if made {
+            folder.wait_log("Done (");
+            terminal.expect(0, "> ");
+            terminal.type_keys("stop\r");
+            assert!(server.exit().success());
+            assert!(folder.dir.path().join("worlds/world/level.dat").is_file());
+            folder.assert_old_world_untouched();
+        } else {
+            assert_eq!(server.exit().code(), Some(1));
+            folder.assert_nothing_made();
+        }
+    }
+}
+
+/// Ban lists and a white list that cannot be read: links to a disk that is not there.
+fn unreadable_lists() -> Folder {
+    let folder = Folder::new();
+    let dir = folder.dir.path();
+    for name in LISTS {
+        std::os::unix::fs::symlink("gone", dir.join(name)).unwrap();
+    }
+    let properties = dir.join("server.properties");
+    let mut text = fs::read_to_string(&properties).unwrap();
+    text.push_str("white-list=true\n");
+    fs::write(properties, text).unwrap();
+    folder
+}
+
+const LISTS: [&str; 3] = ["banned-players.json", "banned-ips.json", "whitelist.json"];
+
+fn assert_lists_untouched(folder: &Folder) {
+    for name in LISTS {
+        let link = fs::read_link(folder.dir.path().join(name));
+        assert_eq!(link.expect("still a link"), Path::new("gone"), "{name}");
+    }
+}
+
+#[test]
+fn continue_at_the_console_starts_with_empty_lists_and_never_writes_them() {
+    let folder = unreadable_lists();
+    let (mut terminal, mut server) = asked(&folder);
+    let shown = terminal.output();
+    for name in LISTS {
+        assert!(shown.contains(name), "{name}: {shown}");
+    }
+    assert!(
+        shown.contains("Type continue to start with an empty list"),
+        "{shown}"
+    );
+    terminal.type_keys("continue\r");
+    folder.wait_log("Done (");
+    folder.wait_log("do not work in this run");
+    folder.wait_log("only operators can join");
+    let mut rcon = folder.rcon();
+    for command in [
+        "ban Alex",
+        "pardon Alex",
+        "ban-ip 192.0.2.1",
+        "pardon-ip 192.0.2.1",
+        "whitelist add Alex",
+        "whitelist remove Alex",
+    ] {
+        let answer = rcon.command(command).expect(command);
+        assert!(
+            answer.contains("nothing was changed"),
+            "{command}: {answer}"
+        );
+    }
+    for command in ["banlist", "whitelist list"] {
+        let answer = rcon.command(command).expect(command);
+        assert!(answer.contains("could not be read"), "{command}: {answer}");
+    }
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    assert_lists_untouched(&folder);
+}
+
+#[test]
+fn any_other_answer_about_the_lists_stops_and_writes_nothing() {
+    for typed in ["\r", "create\r", "\x04"] {
+        let folder = unreadable_lists();
+        let (mut terminal, mut server) = asked(&folder);
+        terminal.type_keys(typed);
+        assert_eq!(server.exit().code(), Some(1), "{typed:?}");
+        assert!(!folder.dir.path().join("world").exists(), "{typed:?}");
+        assert!(!folder.dir.path().join("ops.json").exists(), "{typed:?}");
+        assert_lists_untouched(&folder);
+    }
+}
+
+#[test]
+fn a_start_with_nothing_wrong_asks_nothing() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    let shown = terminal.output();
+    for text in [ANSWER, "missing-world", "Type create", "Type continue"] {
+        assert!(!shown.contains(text), "{text}: {shown}");
+    }
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+}
+
+#[test]
+fn a_folder_that_holds_files_is_not_asked_about() {
+    let folder = Folder::with_missing_container();
+    let world = folder.dir.path().join("worlds/world");
+    fs::create_dir_all(world.join("region")).unwrap();
+    fs::write(world.join("region/r.0.0.mca"), b"old chunks").unwrap();
+    let terminal = Terminal::open();
+    let mut server = terminal.spawn(&folder.command());
+    terminal.watch();
+    assert_eq!(server.exit().code(), Some(1));
+    let shown = terminal.output();
+    assert!(!shown.contains(ANSWER), "{shown}");
+    assert!(
+        shown.contains("is not empty and has no level.dat"),
+        "{shown}"
+    );
+    assert_eq!(
+        fs::read(world.join("region/r.0.0.mca")).unwrap(),
+        b"old chunks"
+    );
+    assert_eq!(fs::read_dir(&world).unwrap().count(), 1);
+    folder.assert_old_world_untouched();
+}
+
+#[test]
+fn create_then_continue_in_one_start() {
+    let folder = Folder::with_missing_container();
+    let list = folder.dir.path().join("banned-players.json");
+    std::os::unix::fs::symlink("gone", &list).unwrap();
+    let (mut terminal, mut server) = asked(&folder);
+    let mark = terminal.mark();
+    terminal.type_keys("create\r");
+    let question = terminal.expect(mark, ANSWER);
+    let worlds = folder.dir.path().join("worlds");
+    assert!(!worlds.exists(), "made before the last answer");
+    assert!(terminal.output().contains("banned players can then join"));
+    terminal.type_keys("continue\r");
+    terminal.expect(question, "> ");
+    folder.wait_log("Done (");
+    assert!(worlds.join("world/level.dat").is_file());
+
+    // A login while the ban list is unread gets in, and the log has said so.
+    folder.wait_log("do not work in this run");
+    let log = folder.log();
+    let address = log
+        .lines()
+        .find_map(|line| line.split("Listening on ").nth(1))
+        .expect("address");
+    let address: std::net::SocketAddr = address.trim().parse().expect("address");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(async { Session::join(address, "Alex").await?.disconnect().await })
+        .expect("joined");
+
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    assert_eq!(fs::read_link(&list).unwrap(), Path::new("gone"));
+    folder.assert_old_world_untouched();
 }

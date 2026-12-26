@@ -30,7 +30,8 @@ First start
    port 25565. The jars are Mojang's and are not part of this archive.
 
 4. In Minecraft, add the server localhost:25565 (or the address of the machine)
-   with a client of version 26.3. For 26.4 or 26.4.1 clients start the server
+   with a client of version 26.3. In a folder with a world of 26.4 or 26.4.1 the
+   server starts as 26.4.1 by itself; for a new world of that version start it
    with --game-version 26.4.1.
 
 
@@ -43,6 +44,9 @@ plank.toml          optional, next to server.properties: game version, proxies
 plank.example.toml  every plank.toml key at its default, commented out.
 
 Make a backup of a world before you open it with Plank.
+
+On Windows a window opened by a double click stays open after an error until you
+press Enter, for five minutes at most. The text is also in logs/latest.log.
 
 
 Stopping

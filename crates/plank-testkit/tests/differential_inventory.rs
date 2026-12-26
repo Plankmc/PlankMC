@@ -78,7 +78,7 @@ use plank_types::{BlockPos, Vec3, offline_uuid};
 
 /// Player feet height on the classic flat world (grass top at -61).
 const FLOOR: i32 = -60;
-/// The quiet period of the container scripts. Measured on the QA host (T1): the longest wait
+/// The quiet period of the container scripts. Measured on the test host (T1): the longest wait
 /// between two rendered packets of one step was 248 ms on Paper (the chest close sound and
 /// the 5-tick viewer recheck) and 200 ms on Plank, every other wait at most 50 ms; this
 /// leaves four ticks of margin. The window 0 script keeps the default 700 ms: Paper once

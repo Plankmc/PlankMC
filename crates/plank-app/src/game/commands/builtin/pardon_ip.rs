@@ -5,9 +5,10 @@
 
 use plank_brigadier::arguments::{get_string, word};
 use plank_brigadier::{Requirement, argument, literal};
+use plank_ports::AdminListKind;
 use plank_types::TextComponent;
 
-use super::admin_common::{arg, is_ip_literal, suggest_from};
+use super::admin_common::{arg, is_ip_literal, suggest_from, writable};
 use crate::game::commands::{BuilderExt, CommandRegistry, command_error_key};
 
 /// `Commands.LEVEL_ADMINS`.
@@ -26,6 +27,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             if !is_ip_literal(&ip) {
                 return Err(command_error_key("commands.pardonip.invalid", vec![]));
             }
+            writable(exec, AdminListKind::BannedIps)?;
             if !exec.state().admin.pardon_ip(&ip, crate::game::now_ms()) {
                 return Err(command_error_key("commands.pardonip.failed", vec![]));
             }

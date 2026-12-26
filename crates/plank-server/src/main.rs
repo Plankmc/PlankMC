@@ -1,7 +1,9 @@
 //! The `plank` executable.
 
+mod closing_window;
+
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal};
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -15,10 +17,12 @@ use anyhow::{Context, Result};
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
+use closing_window::{Closing, in_service_session};
 use plank_app::{ConsoleInput, start_lines};
 use plank_server::console::{self, Typed};
-use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
-use plank_server::{LaunchConfig, eula, launch_cancellable, logging};
+use plank_server::start_questions::{self, MissingWorldFlag};
+use plank_server::world_copy::{self, PromptAnswer, StdinPrompt, WorldCopyFlag, WorldCopyPrompt};
+use plank_server::{LaunchConfig, eula, launch_cancellable, logging, version_from_world};
 use tracing::{error, info};
 
 /// Plank: a Minecraft: Java Edition server written in Rust.
@@ -48,7 +52,8 @@ struct Args {
     /// Override `server-port` (Paper: --port, --server-port or -p).
     #[arg(long, short = 'p', visible_alias = "server-port")]
     port: Option<u16>,
-    /// Override `[world] game-version` from `plank.toml` (26.3, 26.4 or 26.4.1).
+    /// Override `[world] game-version` from `plank.toml` (26.3, 26.4 or 26.4.1). Without
+    /// either, a world saved by 26.4 or 26.4.1 starts as 26.4.1, anything else as 26.3.
     #[arg(long, value_name = "26.3|26.4|26.4.1")]
     game_version: Option<plank_data::GameVersion>,
     /// What to do when the world needs a copy before it can run (v1.0: it uses data packs):
@@ -56,6 +61,11 @@ struct Args {
     /// the console asks, and a non-interactive start acts as `no`.
     #[arg(long, value_name = "yes|no")]
     world_copy: Option<WorldCopyFlag>,
+    /// What to do when the folder chosen for the worlds is not there, or has no world while
+    /// another folder does: `create` makes a new world there, `stop` stops. Without it the
+    /// console asks, and a start without a console stops.
+    #[arg(long, value_name = "create|stop")]
+    missing_world: Option<MissingWorldFlag>,
     /// Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is
     /// written to `eula.txt`. Overrides the environment variable `EULA`; without either, an
     /// interactive console asks.
@@ -77,35 +87,47 @@ struct Args {
 const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --world-dir/--universe/--world-container/-W <dir> (world container), \
      --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
-     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy and --eula";
+     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy, \
+     --missing-world and --eula";
 
-fn main() -> Result<ExitCode> {
-    let args = parse_args();
+fn main() -> ExitCode {
+    let window = Closing::new();
+    let code = match parse_args_from(std::env::args_os()) {
+        // What `run` holds (the server, the terminal, the log file) is gone when it returns.
+        Ok(args) => run(&args, &window).unwrap_or_else(|e| {
+            let _ = writeln!(std::io::stderr(), "Error: {e:?}");
+            window.failed();
+            ExitCode::FAILURE
+        }),
+        // An argument error with its hint, or the text of `--help` and `--version`.
+        Err(error) => {
+            let _ = error.print();
+            let code = u8::try_from(error.exit_code()).unwrap_or(2);
+            if code != 0 {
+                window.failed();
+            }
+            ExitCode::from(code)
+        }
+    };
+    // On Windows a window opened for this program would close with an error's text.
+    window.hold();
+    code
+}
+
+/// The server from its start to its stop.
+fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
     let log_guard = open_server_dir(&args.dir)?;
     // Before the configuration is read, so that its errors are reported below.
     info!("{}", start_lines::system());
 
-    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
-        Ok(config) => config,
-        Err(e) => {
-            error!("Failed to load the configuration: {e:#}");
-            return Err(e);
-        }
-    };
-    let release = config.plank.world.game_version.release_name();
-    info!("{}", start_lines::loading(release));
-    // Paper's launcher overrides: a relative world container is resolved against the server
-    // directory, as it is against the working directory there.
-    let container = args.world_dir.map(|dir| {
-        if dir.is_absolute() {
-            dir
-        } else {
-            args.dir.join(dir)
-        }
-    });
-    config.set_world_location(container, args.world);
+    let mut config = load_config(args)?;
     // Before anything is created in or beside a world folder.
-    logged(config.follow_world_container())?;
+    let console = at_a_console();
+    let missing = logged(start_questions::follow(
+        &mut config,
+        args.missing_world,
+        console,
+    ))?;
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
     }
@@ -115,7 +137,7 @@ fn main() -> Result<ExitCode> {
     // path checks again for library callers.
     match agree_to_eula(&args.dir, args.eula, config.net.bind) {
         Ok(true) => {}
-        Ok(false) => return Ok(ExitCode::SUCCESS),
+        Ok(false) => return Ok(refused(window)),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -125,13 +147,19 @@ fn main() -> Result<ExitCode> {
     // Before a world copy or its question, the longest first start: a busy port.
     logged(plank_server::check_port(config.net.bind))?;
 
-    // Before a world is copied or upgraded.
-    logged(plank_server::check_admin_lists(&config))?;
+    // Before a world is made, copied or upgraded.
+    logged(start_questions::settle(
+        &mut config,
+        missing,
+        args.missing_world,
+        console,
+        &mut confirm_at_console,
+    ))?;
 
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
     let records_marker =
-        match world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
+        match world_copy::guard_before_start(&mut config, args.world_copy, &mut ConsolePrompt) {
             Ok(world) => world,
             Err(e) => {
                 error!("{e:#}");
@@ -144,10 +172,13 @@ fn main() -> Result<ExitCode> {
     // starting is still queued once the server runs, so it then stops right away.
     let cancel = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<&'static str>();
-    let console = Arc::new(Mutex::new(ConsoleRelay::default()));
+    let console = Arc::new(Mutex::new(ConsoleRelay {
+        window: Some(window.clone()),
+        ..ConsoleRelay::default()
+    }));
     // Dropped when `main` returns, which puts the terminal back.
     let prompt = console_handler(&stop_tx, &cancel, &console, args.nojline)?;
-    ctrlc_handler(stop_tx.clone(), Arc::clone(&cancel))?;
+    ctrlc_handler(stop_tx.clone(), Arc::clone(&cancel), window.clone())?;
 
     let server = match launch_cancellable(config, cancel) {
         Ok(Some(server)) => server,
@@ -157,7 +188,7 @@ fn main() -> Result<ExitCode> {
         }
         // The official server returns from `main` (a normal exit) when the EULA is not
         // accepted; the gate has already logged its message.
-        Err(e) if eula::not_accepted(&e) => return Ok(ExitCode::SUCCESS),
+        Err(e) if eula::not_accepted(&e) => return Ok(refused(window)),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -205,10 +236,49 @@ fn main() -> Result<ExitCode> {
     }
     if failed.load(Ordering::SeqCst) {
         error!("The server stopped after an internal error");
+        window.failed();
         return Ok(ExitCode::FAILURE);
     }
     info!("Goodbye");
     Ok(ExitCode::SUCCESS)
+}
+
+/// The end of a start whose EULA was not accepted: no error, as in the official server, but
+/// a window of its own stays open for the text.
+fn refused(window: &Closing) -> ExitCode {
+    window.keep_open();
+    ExitCode::SUCCESS
+}
+
+/// The configuration of the server folder, with the world folder of the command line.
+fn load_config(args: &Args) -> Result<LaunchConfig> {
+    // Paper's launcher overrides: a relative world container is resolved against the server
+    // directory, as it is against the working directory there.
+    let container = args.world_dir.clone().map(|dir| {
+        if dir.is_absolute() {
+            dir
+        } else {
+            args.dir.join(dir)
+        }
+    });
+    // Before the configuration: the release decides how the Paper files are read.
+    let version = logged(version_from_world::settle(
+        &args.dir,
+        args.game_version,
+        container.as_deref(),
+        args.world.as_deref(),
+    ))?;
+    let mut config = match LaunchConfig::load_for(&args.dir, version) {
+        Ok(config) => config,
+        Err(e) => {
+            error!("Failed to load the configuration: {e:#}");
+            return Err(e);
+        }
+    };
+    let release = config.plank.world.game_version.release_name();
+    info!("{}", start_lines::loading(release));
+    config.set_world_location(container, args.world.clone());
+    Ok(config)
 }
 
 /// How long the watchdog's exit waits for the log file.
@@ -248,7 +318,7 @@ fn parse_eula(value: &str) -> Result<bool, &'static str> {
 fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<bool> {
     let variable = std::env::var_os(eula::VARIABLE);
     let given = eula::given_answer(option, variable.as_deref());
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let interactive = at_a_console();
     check_port_before_question(interactive && given.is_none(), bind)?;
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout());
     let mut discard = discard_typed_input;
@@ -264,6 +334,44 @@ fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<b
     eula::settle(dir, given, console)
 }
 
+/// Whether somebody can be asked: both the input and the output that shows the question are
+/// terminals, and this is not the services' session.
+fn at_a_console() -> bool {
+    !in_service_session() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// The world copy question's console: [`StdinPrompt`], but nobody is asked in the services'
+/// session.
+struct ConsolePrompt;
+
+impl WorldCopyPrompt for ConsolePrompt {
+    fn ask(&mut self, message: &str) -> PromptAnswer {
+        if in_service_session() {
+            PromptAnswer::NoInput
+        } else {
+            StdinPrompt.ask(message)
+        }
+    }
+}
+
+/// A question of the start at this process's console.
+fn confirm_at_console(word: &str, question: &str) -> bool {
+    let next_line = || {
+        let mut line = Vec::new();
+        match std::io::stdin().lock().read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line),
+        }
+    };
+    start_questions::confirm(
+        word,
+        question,
+        next_line,
+        &mut std::io::stdout(),
+        &mut discard_typed_input,
+    )
+}
+
 /// Drops the input the terminal holds that nobody has read yet, such as the rest of a pasted
 /// block of lines. A failure leaves it there.
 #[cfg(unix)]
@@ -271,7 +379,8 @@ fn discard_typed_input() {
     let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
 }
 
-/// Without a safe call for it, what was typed before the question stays and answers it.
+/// Without a safe call for it, what was typed before the EULA question stays and answers it;
+/// the other questions drop it themselves ([`start_questions::confirm`]).
 #[cfg(not(unix))]
 fn discard_typed_input() {}
 
@@ -295,16 +404,8 @@ fn open_server_dir(dir: &Path) -> Result<logging::LogGuard> {
         .with_context(|| format!("opening the log files in {}", shown.join("logs").display()))
 }
 
-/// Parses the command line; an argument error is printed with a hint and exits the process.
-fn parse_args() -> Args {
-    match parse_args_from(std::env::args_os()) {
-        Ok(args) => args,
-        Err(error) => error.exit(),
-    }
-}
-
-/// [`parse_args`] without the process exit, for tests. A bare `nogui` (the vanilla launcher's
-/// spelling) is accepted; any other positional is an unknown argument.
+/// Parses the command line. A bare `nogui` (the vanilla launcher's spelling) is accepted;
+/// any other positional is an unknown argument.
 fn parse_args_from(argv: impl IntoIterator<Item = OsString>) -> Result<Args, clap::Error> {
     let mut args = Args::try_parse_from(normalize_args(argv)).map_err(with_hint)?;
     match args.legacy_nogui.take() {
@@ -335,6 +436,7 @@ fn normalize_args(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         "server-port",
         "game-version",
         "world-copy",
+        "missing-world",
         "eula",
         "nogui",
         "nojline",
@@ -379,6 +481,8 @@ fn with_hint(mut error: clap::Error) -> clap::Error {
 struct ConsoleRelay {
     input: Option<ConsoleInput>,
     queued: Vec<String>,
+    /// Takes the lines entered while the window waits to be closed.
+    window: Option<Closing>,
 }
 
 impl ConsoleRelay {
@@ -413,15 +517,25 @@ fn console_handler(
     nojline: bool,
 ) -> Result<Option<console::Console>> {
     let handles = || (stop.clone(), Arc::clone(cancel), Arc::clone(console));
+    let window = console.lock().ok().and_then(|relay| relay.window.clone());
+    // Dropped with the thread that reads the console.
+    let reading = || window.as_ref().map(Closing::reader);
     if console::wanted(nojline) {
         let (stop, cancel, console) = handles();
-        let prompt = console::start(move |typed| match typed {
-            Typed::Line(line) => take_line(line, &stop, &cancel, &console),
-            // What the signal listener does for Ctrl+C without a prompt.
-            Typed::Interrupt => {
-                cancel.store(true, Ordering::SeqCst);
-                let _ = stop.send("interrupt");
-                ControlFlow::Break(())
+        let (reader, interrupted) = (reading(), window.clone());
+        let prompt = console::start(move |typed| {
+            let _held = &reader;
+            match typed {
+                Typed::Line(line) => take_line(line, &stop, &cancel, &console),
+                // What the signal listener does for Ctrl+C without a prompt.
+                Typed::Interrupt => {
+                    if let Some(window) = &interrupted {
+                        window.interrupted();
+                    }
+                    cancel.store(true, Ordering::SeqCst);
+                    let _ = stop.send("interrupt");
+                    ControlFlow::Break(())
+                }
             }
         });
         if prompt.is_some() {
@@ -429,9 +543,13 @@ fn console_handler(
         }
     }
     let (stop, cancel, console) = handles();
+    let reader = reading();
     std::thread::Builder::new()
         .name("Server console handler".into())
-        .spawn(move || read_console(std::io::stdin().lock(), &stop, &cancel, &console))?;
+        .spawn(move || {
+            let _held = reader;
+            read_console(std::io::stdin().lock(), &stop, &cancel, &console);
+        })?;
     Ok(None)
 }
 
@@ -470,6 +588,11 @@ fn take_line(
     cancel: &AtomicBool,
     console: &Mutex<ConsoleRelay>,
 ) -> ControlFlow<()> {
+    if let Ok(relay) = console.lock()
+        && relay.window.as_ref().is_some_and(Closing::line)
+    {
+        return ControlFlow::Continue(());
+    }
     // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
     // mark before the first line.
     let line = line.trim_start_matches('\u{feff}');
@@ -498,7 +621,11 @@ fn take_line(
 /// stop`, `systemctl stop`, a closed SSH session) and console close, Ctrl-Break and system
 /// shutdown on Windows, like the shutdown hook vanilla registers, so the world is saved
 /// instead of the process ending at once.
-fn ctrlc_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Result<()> {
+fn ctrlc_handler(
+    stop: Sender<&'static str>,
+    cancel: Arc<AtomicBool>,
+    window: Closing,
+) -> Result<()> {
     std::thread::Builder::new()
         .name("Signal handler".into())
         .spawn(move || {
@@ -508,6 +635,7 @@ fn ctrlc_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Result<
             if let Ok(runtime) = runtime {
                 runtime.block_on(async {
                     if let Some(reason) = stop_signal().await {
+                        window.interrupted();
                         cancel.store(true, Ordering::SeqCst);
                         let _ = stop.send(reason);
                     }
@@ -719,6 +847,27 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         let queued = console.lock().expect("console").queued.clone();
         assert_eq!(queued, ["say \u{fffd}", long.as_str(), "say last"]);
+    }
+
+    #[test]
+    fn the_enter_of_a_waiting_window_closes_it_and_is_no_command() {
+        let window = Closing::new();
+        let _reader = window.reader();
+        let console = Mutex::new(ConsoleRelay {
+            window: Some(window.clone()),
+            ..ConsoleRelay::default()
+        });
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let (shown, done) = closing_window::tests::waiting(&window, || false);
+        let patience = Duration::from_secs(10);
+        shown.recv_timeout(patience).expect("asked");
+        for line in ["", "stop"] {
+            assert!(take_line(line, &stop, &cancel, &console).is_continue());
+        }
+        done.recv_timeout(patience).expect("closes");
+        assert!(stopped.try_recv().is_err());
+        assert!(console.lock().expect("console").queued.is_empty());
     }
 
     #[test]

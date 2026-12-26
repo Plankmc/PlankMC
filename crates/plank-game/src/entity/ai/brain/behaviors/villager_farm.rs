@@ -2,7 +2,7 @@
 //! the villager's item mechanics (inventory pickup, sharing and throwing).
 //!
 //! Each stateful behavior keeps vanilla's instance fields in its own state struct, carried by
-//! its [`VillagerBehavior`] variant (the lead's ruling: the dispatch enum carries per-instance
+//! its [`VillagerBehavior`] variant (the dispatch enum carries per-instance
 //! state the way the other behavior kinds do).
 //!
 //! The source behaviors are `HarvestFarmland`, `UseBonemeal`, `WorkAtComposter` (with the

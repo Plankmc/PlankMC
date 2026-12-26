@@ -671,3 +671,87 @@ fn spawn_rules_follow_the_registrations() {
         });
     }
 }
+
+/// `BlockState.isValidSpawn(level, pos, type)`: the blocks with a predicate of their own in
+/// the official `Blocks` ask the type, so each group is tried with a type that may stand on it
+/// and one that may not, in both releases.
+#[test]
+fn spawn_floors_ask_the_entity_type() {
+    use plank_data::GameVersion;
+
+    let cases: &[(&[&str], &[&str], &[&str])] = &[
+        (
+            &[
+                "jungle_leaves",
+                "cherry_leaves",
+                "pale_oak_leaves",
+                "azalea_leaves",
+            ],
+            &["parrot", "ocelot"],
+            &["pig", "zombie", "polar_bear"],
+        ),
+        (
+            &["ice", "frosted_ice", "brittle_ice"],
+            &["polar_bear"],
+            &["pig", "zombie", "parrot"],
+        ),
+        (&["packed_ice", "blue_ice"], &["pig", "polar_bear"], &[]),
+        (
+            &["magma_block"],
+            &["blaze", "zombified_piglin", "magma_cube"],
+            &["pig", "zombie", "polar_bear"],
+        ),
+        (
+            &[
+                "bedrock",
+                "barrier",
+                "glass",
+                "white_stained_glass",
+                "tinted_glass",
+                "oak_trapdoor",
+                "iron_trapdoor",
+                "copper_grate",
+                "waxed_oxidized_copper_grate",
+                "scaffolding",
+                "honey_block",
+            ],
+            &[],
+            &["pig", "zombie", "blaze", "parrot"],
+        ),
+        (
+            &[
+                "soul_sand",
+                "carved_pumpkin",
+                "jack_o_lantern",
+                "redstone_lamp",
+                "mud",
+            ],
+            &["pig", "zombie", "parrot"],
+            &[],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            for (blocks, may, may_not) in cases {
+                for block in *blocks {
+                    let mut world = MemoryWorld::new();
+                    world.put(BlockPos::new(0, -1, 0), state(block));
+                    let types = may.iter().map(|t| (t, true));
+                    for (name, expected) in types.chain(may_not.iter().map(|t| (t, false))) {
+                        let got = check_position(
+                            &world,
+                            ty(name),
+                            Placement::OnGround,
+                            BlockPos::new(0, 0, 0),
+                        );
+                        if got != expected {
+                            wrong.push(format!("{version:?} {name} on {block}: {got}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

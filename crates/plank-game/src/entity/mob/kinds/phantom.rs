@@ -287,14 +287,14 @@ pub fn check_spawn_rules(
     pos: BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
+    let _ = l;
     if matches!(
         reason,
         crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
     ) {
         return true;
     }
-    super::zombie::valid_spawn_floor(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
+    super::zombie::valid_spawn_floor(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)), type_id)
 }
 
 /// `customServerAiStep`.

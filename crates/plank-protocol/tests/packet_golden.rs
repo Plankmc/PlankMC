@@ -1415,7 +1415,7 @@ fn m9_note_block_event_and_sound() {
     assert_eq!((p.x, p.y, p.z), (-12, -476, 20));
     assert_eq!(p.volume, 3.0);
     // Note 1: 2^((1 - 12) / 12) computed in double precision and rounded to a float once
-    // (0.5297316); `f32::powf` gives 0.5297315 on the QA host.
+    // (0.5297316); `f32::powf` gives 0.5297315 on the test host.
     #[allow(clippy::cast_possible_truncation)]
     let pitch = 2f64.powf(-11.0 / 12.0) as f32;
     assert_eq!(p.pitch, pitch);

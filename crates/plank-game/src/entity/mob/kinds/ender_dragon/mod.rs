@@ -151,7 +151,6 @@ pub fn before_hurt(
     source: &DamageSource,
     amount: f32,
 ) -> Option<HurtOutcome> {
-    let _ = amount;
     let phase = record::of(world, id).map(|data| data.phases.current);
     // `EnderDragon.hurt`: a dying dragon takes nothing.
     if phase == Some(phases::DragonPhase::Dying) {
@@ -197,6 +196,11 @@ pub fn before_hurt(
                 return Some(HurtOutcome::default());
             }
         }
+    }
+    // `EnderDragon.hurt` refuses less than 0.01 after the part's rule (a part far from an
+    // explosion gets a tiny or negative amount).
+    if amount < 0.01 {
+        return Some(HurtOutcome::default());
     }
     // Only a player cause (or a damage type that always hurts ender dragons) really hurts it.
     let from_player = matches!(source.causing, Some(EntityRef::Player(_)));
