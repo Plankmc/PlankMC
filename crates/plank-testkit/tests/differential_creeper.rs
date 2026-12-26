@@ -4,11 +4,15 @@
 //! Alpha stands next to a creeper, which takes him as its target and starts to swell. From that
 //! tick on every game tick has exactly one client movement: the packet is sent while the game
 //! is frozen, the server's answer to a later query shows it was handled, and then one tick is
-//! stepped. Each row is one tick: Alpha's position, the creeper's position and motion as the
-//! server holds them, their distance, the swell direction last sent to Alpha and whether the
-//! creeper targets him. The rows must be equal on both servers for as long as the creeper
-//! swells; once it chases again its path follows its own random draws, and only the direction,
-//! the target and the outcome are compared.
+//! stepped. Each row is one tick: Alpha's position, the swell direction last sent to Alpha,
+//! whether the ignited flag (data index 18) was sent and whether the creeper targets him. Up to
+//! each case's [`Case::compared`] tick the row also has the creeper's position and motion as
+//! the server holds them and its distance to Alpha in three dimensions, as the goals measure
+//! it. Later the creeper may chase again, along a path of its own random draws.
+//!
+//! Until that tick the creeper must not move under its own power either. The one thing that
+//! may do so by chance, once the swell goal has let go of it, is a random stroll: the run is
+//! then repeated with a new creeper, so a creeper that always walks on fails.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -44,6 +48,11 @@ struct Case {
     /// A wall two blocks past the creeper's side of Alpha's run.
     wall: bool,
     explodes: bool,
+    /// The last tick whose position, motion and distance are compared. The melee goal cannot
+    /// start again before it: see [`WAITED`] for its twenty-tick check, and while the swell
+    /// goal still runs (up to the first full tick after the swell reverses, even ticks here)
+    /// it cannot start at all.
+    compared: u32,
 }
 
 /// Straight away past 7 blocks.
@@ -55,6 +64,7 @@ const AWAY: Case = Case {
     hit: Some((2, false)),
     wall: false,
     explodes: false,
+    compared: 15,
 };
 /// Past the creeper to its other side and on.
 const PAST: Case = Case {
@@ -65,6 +75,8 @@ const PAST: Case = Case {
     hit: Some((2, false)),
     wall: false,
     explodes: false,
+    // The swell reverses at tick 22 and its goal stops at tick 24.
+    compared: 23,
 };
 /// Behind a wall, inside 7 blocks.
 const WALL: Case = Case {
@@ -75,6 +87,7 @@ const WALL: Case = Case {
     hit: Some((2, false)),
     wall: true,
     explodes: false,
+    compared: 15,
 };
 /// As [`AWAY`] without the hit.
 const NO_HIT: Case = Case { hit: None, ..AWAY };
@@ -82,6 +95,8 @@ const NO_HIT: Case = Case { hit: None, ..AWAY };
 const NEAR: Case = Case {
     path: &[[0.5, -1.5]],
     explodes: true,
+    // The swell never reverses.
+    compared: TICKS,
     ..AWAY
 };
 /// As [`AWAY`] with a sprinting hit.
@@ -90,12 +105,18 @@ const SPRINT_HIT: Case = Case {
     ..AWAY
 };
 
-/// The ticks followed after the swell starts (the fuse is 30). When a creeper that lost its
-/// swell starts to chase again is not a matter of the rows: the melee goal looks for a target
-/// at most every twenty ticks of game time, counted from zero, so that moment follows the
-/// world's age and the creeper's own summon, which differ between the servers. Alpha stays
-/// within the follow range (16), beyond which the creeper would forget him.
+/// The ticks followed after the swell starts (the fuse is 30). Alpha stays within the follow
+/// range (16), beyond which the creeper would forget him.
 const TICKS: u32 = 36;
+
+/// How many ticks after its summon a creeper may take to see Alpha. The melee goal looks for
+/// a target at most every twenty game ticks, counted from its own last check (only the first
+/// check of all is counted from game time zero), and a check that fails, as one in the air
+/// does, costs another twenty. In a world older than that, a creeper that sees Alpha in its
+/// second tick or later has checked in its first one, so it cannot chase before its
+/// twenty-first tick: tick 16 of the rows at the earliest. One that sees him in its first
+/// tick has not checked yet and could chase as soon as the swell goal stops.
+const WAITED: std::ops::RangeInclusive<u32> = 2..=5;
 
 fn point(case: &Case, tick: u32) -> [f64; 2] {
     let mut at = case.alpha;
@@ -163,24 +184,207 @@ async fn move_to(lab: &mut Lab<'_>, at: [f64; 2]) -> Result<()> {
     lab.s.handled(ALPHA).await
 }
 
-async fn sprint(lab: &mut Lab<'_>) -> Result<()> {
+/// Sends the player command `action` of Alpha and waits until it is handled.
+async fn command(lab: &mut Lab<'_>, action: i32) -> Result<()> {
     let id = lab.entity_id("@Alpha")?;
     lab.s
         .session(ALPHA)?
         .send(&PlayerCommand {
             entity_id: VarInt(id),
-            action: VarInt(player_command_action::START_SPRINTING),
+            action: VarInt(action),
             data: VarInt(0),
         })
         .await?;
     lab.s.handled(ALPHA).await
 }
 
+/// Takes the creeper `creeper` out of the scene.
+async fn remove(lab: &mut Lab<'_>, creeper: &str) -> Result<()> {
+    lab.cmd(&format!("tp {creeper} 40 -60 40")).await?;
+    lab.cmd(&format!("kill {creeper}")).await?;
+    lab.steps("removed", 2).await
+}
+
+/// A creeper that has just started to swell at Alpha, where it was summoned.
+struct Swelling {
+    /// Its label in the records.
+    label: String,
+    /// The command selector that names it.
+    selector: String,
+    /// The game time of its summon.
+    summoned: i64,
+    /// Its ticks until it saw Alpha.
+    waited: u32,
+}
+
+/// Summons creepers until one sees Alpha within [`WAITED`] ticks without having strolled off
+/// first (both its own random draws).
+async fn swelling(lab: &mut Lab<'_>, case: &Case, count: &mut u32) -> Result<Swelling> {
+    for _ in 0..40 {
+        *count += 1;
+        let from = lab.s.records().len();
+        let label = lab
+            .summon(
+                &format!("creeper {count}"),
+                "creeper",
+                [case.creeper[0], -60.0, case.creeper[1]],
+                &format!("{{Tags:[\"m{count}\"],PersistenceRequired:1b,Rotation:[180f,0f]}}"),
+            )
+            .await?;
+        // Nothing is stepped by the summon: the creeper's first tick is the next one.
+        let summoned = lab.s.game_time()?;
+        let selector = format!("@e[tag=m{count},limit=1]");
+        let mut dir = direction(lab, from, &label, -1);
+        let mut waited = 0;
+        while dir != 1 && waited < *WAITED.end() {
+            let at = lab.s.records().len();
+            lab.s.step("target").await?;
+            waited += 1;
+            dir = direction(lab, at, &label, dir);
+        }
+        let pos = get(lab, &selector, "Pos").await?.context("the creeper")?;
+        let stayed = (pos[0] - case.creeper[0]).hypot(pos[2] - case.creeper[1]) < 0.001;
+        if dir == 1 && stayed && WAITED.contains(&waited) {
+            return Ok(Swelling {
+                label,
+                selector,
+                summoned,
+                waited,
+            });
+        }
+        remove(lab, &selector).await?;
+    }
+    anyhow::bail!("no creeper stayed put and saw Alpha within {WAITED:?} ticks")
+}
+
+/// Alpha's run from the first tick of `creeper`'s swell: the rows, or `None` when the creeper
+/// walked on its own before [`Case::compared`].
+async fn follow(lab: &mut Lab<'_>, case: &Case, creeper: &Swelling) -> Result<Option<Vec<String>>> {
+    let Swelling {
+        label: victim,
+        selector,
+        summoned,
+        waited,
+    } = creeper;
+    let prefix = format!("entity_data {victim} ");
+    let mut rows = Vec::new();
+    let mut dir = 1;
+    let mut exploded = None;
+    let mut before = get(lab, selector, "Pos").await?.context("the creeper")?;
+    let mut pushed: f64 = 0.0;
+    for tick in 1..=TICKS {
+        let mut hit_now = false;
+        if let Some((at, sprinting)) = case.hit
+            && at == tick
+        {
+            if sprinting {
+                command(lab, player_command_action::START_SPRINTING).await?;
+            }
+            let records = lab.s.records().len();
+            lab.attack("hit", victim).await?;
+            let hurt = format!("damage_event {victim} ");
+            lab.require_lines(records, "the creeper is hit", |l| l.starts_with(&hurt))?;
+            hit_now = true;
+        }
+        let to = point(case, tick);
+        move_to(lab, to).await?;
+        let alpha = get(lab, ALPHA, "Pos").await?.context("Alpha")?;
+        anyhow::ensure!(
+            (alpha[0] - to[0]).hypot(alpha[2] - to[1]) < 1e-6,
+            "tick {tick}: Alpha stands at {alpha:?}, not at {to:?}"
+        );
+        let records = lab.s.records().len();
+        lab.s.step("run").await?;
+        dir = direction(lab, records, victim, dir);
+        let data: Vec<String> = (records..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            .filter(|l| l.starts_with(&prefix))
+            .collect();
+        let ignited = data
+            .iter()
+            .any(|l| l.contains("[18=") || l.contains(" 18="));
+        // The melee goal's start and stop show as the mob's aggressive flag (data index 15).
+        let flags: Vec<&String> = data.iter().filter(|l| l.contains("15=")).collect();
+        if !flags.is_empty() {
+            anyhow::ensure!(
+                tick > case.compared,
+                "tick {tick}: the melee goal started within the compared ticks: {flags:?}"
+            );
+            let time = lab.s.game_time()? - summoned;
+            rows.push(format!(
+                "{NOTE}t{tick:02} step {} game ticks {time} {flags:?}",
+                waited + tick
+            ));
+        }
+        let mut row = format!(
+            "t{tick:02} alpha ({:.3}, {:.3}) dir {dir} ignited {ignited}",
+            alpha[0], alpha[2]
+        );
+        let Some(pos) = get(lab, selector, "Pos").await? else {
+            exploded = Some(tick);
+            rows.push(format!("{row} the creeper exploded"));
+            break;
+        };
+        let motion = get(lab, selector, "Motion").await?.context("the creeper")?;
+        let targets = lab
+            .cmd(&format!(
+                "execute as {selector} on target if entity @s[name=Alpha]"
+            ))
+            .await?;
+        row += &format!(
+            " target {}",
+            targets.to_ascii_lowercase().contains("passed")
+        );
+        // What the goals of this tick measured: the creeper before it moved, Alpha after.
+        let distance = (before[0] - alpha[0])
+            .hypot(before[1] - alpha[1])
+            .hypot(before[2] - alpha[2]);
+        before = pos;
+        let body = format!(
+            "creeper ({:.3}, {:.3}, {:.3}) motion ({:.3}, {:.3}, {:.3}) distance {distance:.3}",
+            pos[0], pos[1], pos[2], motion[0], motion[1], motion[2]
+        );
+        if tick <= case.compared {
+            rows.push(format!("{row} {body}"));
+            rows.push(format!("{NOTE}t{tick:02} dir {dir} {body}"));
+            // A push only ever slows down: more speed than it left is the creeper's own.
+            let speed = motion[0].hypot(motion[2]);
+            if !hit_now && speed > pushed * 0.92 + 0.005 {
+                return Ok(None);
+            }
+            pushed = speed;
+        } else {
+            rows.push(row);
+            rows.push(format!("{NOTE}t{tick:02} {body}"));
+        }
+        if hit_now && case.hit.is_some_and(|(_, sprinting)| sprinting) {
+            anyhow::ensure!(
+                motion[2] > 0.3,
+                "tick {tick}: no sprint push, the creeper moves at {motion:?}"
+            );
+        }
+        anyhow::ensure!(
+            lab.s.kind() != Kind::Paper || distance <= 7.0 || dir == -1,
+            "tick {tick}: Paper swells at {distance:.3} blocks"
+        );
+    }
+    anyhow::ensure!(
+        lab.s.kind() != Kind::Paper || exploded.is_some() == case.explodes,
+        "Paper's outcome is not the expected one: {exploded:?}\n{}",
+        rows.join("\n")
+    );
+    rows.push(format!("exploded: {exploded:?}"));
+    rows.push(format!(
+        "{NOTE}summoned at game time {summoned}, {waited} ticks to the target, \
+         exploded: {exploded:?}"
+    ));
+    Ok(Some(rows))
+}
+
 async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
     lab.s.set_movement_quiet(true);
     lab.cmds(&[
         "gamemode survival Alpha",
-        &format!("tp Alpha {} -60 {} 0 0", case.alpha[0], case.alpha[1]),
         "time set 18000",
         "difficulty normal",
         "gamerule spawn_mobs false",
@@ -191,122 +395,25 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
     if case.wall {
         lab.cmd("fill -4 -60 1 0 -58 1 minecraft:stone").await?;
     }
-    lab.steps("settle", 2).await?;
-    // The target is drawn: step until the creeper swells; that tick is tick 0. Now and then
-    // it strolls off before it has its target (its own random draw): another one is tried.
-    let mut attempt = 0;
-    let (victim, mut dir, waited, creeper, summoned) = loop {
-        attempt += 1;
-        anyhow::ensure!(attempt <= 6, "no creeper stayed put until it swelled");
-        let from = lab.s.records().len();
-        let victim = lab
-            .summon(
-                &format!("creeper {attempt}"),
-                "creeper",
-                [case.creeper[0], -60.0, case.creeper[1]],
-                &format!("{{Tags:[\"m{attempt}\"],PersistenceRequired:1b,Rotation:[180f,0f]}}"),
-            )
-            .await?;
-        // Nothing is stepped by the summon: the creeper's first tick is the next one.
-        let summoned = lab.s.game_time()?;
-        let mut dir = direction(lab, from, &victim, -1);
-        let mut waited = 0;
-        while dir != 1 {
-            anyhow::ensure!(waited < 80, "waiting for the creeper to start swelling");
-            let at = lab.s.records().len();
-            lab.s.step("target").await?;
-            waited += 1;
-            dir = direction(lab, at, &victim, dir);
+    // Older than the melee goal's twenty ticks (see [`WAITED`]).
+    lab.s.run_ticks("age", 30).await?;
+    let mut count = 0;
+    for _ in 0..6 {
+        command(lab, player_command_action::STOP_SPRINTING).await?;
+        lab.cmd(&format!(
+            "tp Alpha {} -60 {} 0 0",
+            case.alpha[0], case.alpha[1]
+        ))
+        .await?;
+        lab.steps("settle", 2).await?;
+        let creeper = swelling(lab, case, &mut count).await?;
+        if let Some(rows) = follow(lab, case, &creeper).await? {
+            lab.out.extend(rows);
+            return Ok(());
         }
-        let creeper = format!("@e[tag=m{attempt},limit=1]");
-        let pos = get(lab, &creeper, "Pos").await?.context("the creeper")?;
-        if (pos[0] - case.creeper[0]).hypot(pos[2] - case.creeper[1]) < 0.001 {
-            break (victim, dir, waited, creeper, summoned);
-        }
-        lab.cmd(&format!("tp {creeper} 40 -60 40")).await?;
-        lab.cmd(&format!("kill {creeper}")).await?;
-        lab.steps("retry", 2).await?;
-    };
-    let creeper = creeper.as_str();
-    let mut chasing = false;
-    let mut exploded = None;
-    let mut before = get(lab, creeper, "Pos").await?.context("the creeper")?;
-    for tick in 1..=TICKS {
-        if let Some((at, sprinting)) = case.hit
-            && at == tick
-        {
-            if sprinting {
-                sprint(lab).await?;
-            }
-            let records = lab.s.records().len();
-            lab.attack("hit", &victim).await?;
-            let hurt = format!("damage_event {victim} ");
-            lab.require_lines(records, "the creeper is hit", |l| l.starts_with(&hurt))?;
-        }
-        move_to(lab, point(case, tick)).await?;
-        let alpha = get(lab, ALPHA, "Pos").await?.context("Alpha")?;
-        let records = lab.s.records().len();
-        lab.s.step("run").await?;
-        dir = direction(lab, records, &victim, dir);
-        // The melee goal's start and stop show as the mob's aggressive flag (data index 15):
-        // noted beside the game ticks since the creeper was summoned.
-        let prefix = format!("entity_data {victim} ");
-        let flags: Vec<String> = (records..lab.s.records().len())
-            .flat_map(|index| lab.record_lines(index, Style::QUIET))
-            .filter(|l| l.starts_with(&prefix) && l.contains("15="))
-            .collect();
-        if !flags.is_empty() {
-            let step = waited + tick;
-            let time = lab.s.game_time()? - summoned;
-            lab.out.push(format!(
-                "{NOTE}t{tick:02} step {step} game ticks {time} {flags:?}"
-            ));
-        }
-        let row = format!("t{tick:02} alpha ({:.3}, {:.3})", alpha[0], alpha[2]);
-        let Some(pos) = get(lab, creeper, "Pos").await? else {
-            exploded = Some(tick);
-            lab.out.push(format!("{row} the creeper exploded"));
-            break;
-        };
-        let motion = get(lab, creeper, "Motion").await?.context("the creeper")?;
-        let targets = lab
-            .cmd(&format!(
-                "execute as {creeper} on target if entity @s[name=Alpha]"
-            ))
-            .await?;
-        let targets = targets.to_ascii_lowercase().contains("passed");
-        // What the goals of this tick measured: the creeper before it moved, Alpha after.
-        let distance = (before[0] - alpha[0]).hypot(before[2] - alpha[2]);
-        before = pos;
-        let body = format!(
-            "creeper ({:.3}, {:.3}, {:.3}) motion ({:.3}, {:.3}, {:.3}) distance {distance:.3}",
-            pos[0], pos[1], pos[2], motion[0], motion[1], motion[2]
-        );
-        chasing |= dir != 1;
-        if chasing {
-            lab.out.push(format!("{row} dir {dir} target {targets}"));
-            lab.out.push(format!("{NOTE}t{tick:02} {body}"));
-        } else {
-            lab.out
-                .push(format!("{row} dir {dir} target {targets} {body}"));
-            lab.out.push(format!("{NOTE}t{tick:02} dir {dir} {body}"));
-        }
-        anyhow::ensure!(
-            lab.s.kind() != Kind::Paper || distance <= 7.0 || dir == -1,
-            "tick {tick}: Paper swells at {distance:.3} blocks"
-        );
+        remove(lab, &creeper.selector).await?;
     }
-    lab.out.push(format!("exploded: {exploded:?}"));
-    lab.out.push(format!(
-        "{NOTE}creeper {attempt} summoned at game time {summoned}, {waited} ticks to the target, \
-         exploded: {exploded:?}"
-    ));
-    anyhow::ensure!(
-        lab.s.kind() != Kind::Paper || exploded.is_some() == case.explodes,
-        "Paper's outcome is not the expected one: {exploded:?}\n{}",
-        lab.out.join("\n")
-    );
-    Ok(())
+    anyhow::bail!("every creeper walked on its own within the compared ticks")
 }
 
 fn scene(test: &str, version: plank_data::GameVersion, body: crate::differential_mobs::Body) {
