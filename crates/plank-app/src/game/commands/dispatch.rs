@@ -675,7 +675,7 @@ impl ServerState {
                 warn!(
                     "Failed to update secure chat state for {}: '{}'",
                     player.name(),
-                    message.to_plain_string()
+                    crate::game::commands::render_english(&message)
                 );
                 player.send(&SystemChat {
                     content: message.color(TextColor::Named(NamedColor::Red)),

@@ -40,7 +40,7 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, Vec3};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
 use super::super::ServerState;
@@ -498,10 +498,6 @@ impl Player {
             return;
         }
         self.movement.last_supported_blocks_send = self.movement.tick_count;
-        info!(
-            "Player {} standing on air - force-sending blocks below",
-            self.profile.name
-        );
         let bbox = self.pose_box(at);
         let below = bbox[1] - 1.0e-5;
         let corner = |x: f64, z: f64| {
@@ -1843,7 +1839,7 @@ impl Player {
     }
 
     /// `resetPosition`.
-    fn reset_position(&mut self) {
+    pub(super) fn reset_position(&mut self) {
         self.movement.first_good = self.pos;
         self.movement.last_good = self.pos;
     }

@@ -195,32 +195,18 @@ pub fn plan_raw_failure(source: &CommandSource, message: TextComponent) -> Optio
 /// Renders a component as plain English text, like vanilla's `Component.getString()` with the
 /// server's `en_us` table: literal text as is, translatable text from [`plank_data::lang`]
 /// (the fallback, then the key itself when unknown) with its arguments rendered recursively,
-/// then the children. Styles are dropped.
+/// then the children. Styles are dropped. Paper's bound on what each translated component
+/// adds applies ([`TRANSLATION_PIECES`]), and the work spent inside translations is bounded
+/// too ([`TRANSLATION_WORK`]).
 pub fn render_english(component: &TextComponent) -> String {
-    let mut out = String::new();
-    write_english(component, &mut out);
-    out
-}
-
-fn write_english(component: &TextComponent, out: &mut String) {
-    match &component.content {
-        Content::Text(text) => out.push_str(text),
-        Content::Translatable {
-            key,
-            args,
-            fallback,
-        } => {
-            let template = plank_data::lang::get(key)
-                .or(fallback.as_deref())
-                .unwrap_or(key);
-            let args: Vec<String> = args.iter().map(render_arg).collect();
-            out.push_str(&plank_data::lang::format(template, &args));
-        }
-        other => other.write_plain(out),
-    }
-    for child in &component.extra {
-        write_english(child, out);
-    }
+    let mut plain = Bounded {
+        out: String::new(),
+        pieces: Vec::new(),
+        work: TRANSLATION_WORK,
+    };
+    // Only a translation bounds the text, and it takes its own overflow.
+    let _ = plain.component(component);
+    plain.out
 }
 
 /// Renders a translation argument as plain English text: a component like
@@ -241,25 +227,20 @@ pub fn render_arg(arg: &TranslationArg) -> String {
 /// rest of it reads `...` (`TranslatableContents.visit`, the same in both versions).
 const TRANSLATION_PIECES: u32 = 33;
 
-/// The plain text of an RCON answer: [`render_english`] with Paper's bound on what each
-/// translated component adds.
-fn render_rcon(component: &TextComponent) -> String {
-    let mut plain = Bounded {
-        out: String::new(),
-        pieces: Vec::new(),
-    };
-    // Only a translation bounds the text, and it takes its own overflow.
-    let _ = plain.component(component);
-    plain.out
-}
+/// The work one rendering spends inside translations, in components visited and template
+/// bytes taken apart, before what is left of them reads `...`. Arguments without text add no
+/// piece, so the pieces alone do not bound it.
+const TRANSLATION_WORK: usize = 1 << 22;
 
-/// A translation has passed on as many pieces as it may.
+/// A translation has passed on as many pieces, or cost as much work, as it may.
 struct Full;
 
 /// Plain text in the making, with the pieces counted by each translation being written.
 struct Bounded {
     out: String,
     pieces: Vec<u32>,
+    /// What is left of [`TRANSLATION_WORK`].
+    work: usize,
 }
 
 impl Bounded {
@@ -275,8 +256,19 @@ impl Bounded {
         Ok(())
     }
 
+    /// Takes `cost` from the work left, inside a translation only: the rest of a component
+    /// is walked once.
+    fn spend(&mut self, cost: usize) -> Result<(), Full> {
+        if self.pieces.is_empty() {
+            return Ok(());
+        }
+        self.work = self.work.checked_sub(cost).ok_or(Full)?;
+        Ok(())
+    }
+
     /// The content, then the children. Empty content is no piece.
     fn component(&mut self, component: &TextComponent) -> Result<(), Full> {
+        self.spend(1)?;
         match &component.content {
             Content::Text(text) if text.is_empty() => {}
             Content::Text(text) => self.piece(text)?,
@@ -289,7 +281,9 @@ impl Bounded {
                     .or(fallback.as_deref())
                     .unwrap_or(key);
                 self.pieces.push(0);
-                let whole = self.translation(template, args);
+                let whole = self
+                    .spend(template.len())
+                    .and_then(|()| self.translation(template, args));
                 self.pieces.pop();
                 if whole.is_err() {
                     self.piece("...")?;
@@ -402,7 +396,7 @@ impl ServerState {
                 }
             }
             Delivery::Console(message) => info!("System chat: {}", render_english(&message)),
-            Delivery::Rcon(message) => rcon.push_str(&render_rcon(&message)),
+            Delivery::Rcon(message) => rcon.push_str(&render_english(&message)),
             Delivery::CommandBlockOutput { target, message } => {
                 self.capture_command_block_output(target, message);
             }
@@ -704,5 +698,30 @@ mod tests {
         );
         let unknown = TextComponent::translatable("no.such.key", vec![]);
         assert_eq!(render_english(&unknown), "no.such.key");
+    }
+
+    /// `levels` translations, each of which names its one argument ten times, around `leaf`.
+    /// The keys are unknown, so each is its own template.
+    fn nested(levels: usize, leaf: &str) -> TextComponent {
+        (0..levels).fold(TextComponent::text(leaf.to_owned()), |inner, _| {
+            TextComponent::translatable("%1$s".repeat(10), vec![inner])
+        })
+    }
+
+    #[test]
+    fn repeated_translation_arguments_are_cut_short() {
+        // Without a limit: 300 000 characters.
+        let text = render_english(&nested(5, "abc"));
+        assert!(text.len() < 500, "{} characters", text.len());
+        assert!(text.ends_with("..."), "{text}");
+    }
+
+    /// Arguments without any text add no piece, yet the work stays bounded.
+    #[test]
+    fn repeated_empty_arguments_take_bounded_work() {
+        let started = std::time::Instant::now();
+        let text = render_english(&nested(12, ""));
+        assert!(text.ends_with("..."), "{text}");
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }
 }

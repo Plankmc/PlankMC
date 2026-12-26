@@ -24,6 +24,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use super::ServerState;
+use super::commands::render_english;
 use super::commands::signing::SignedArgument;
 use super::player::Player;
 use super::scoreboard::with_team_name;
@@ -311,7 +312,7 @@ pub(crate) fn broadcast_advancement(state: &mut ServerState, message: TextCompon
 /// event (`/random roll`), the message as it is, to every player of every level who accepts
 /// system messages.
 pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextComponent) {
-    info!("System chat: {}", message.to_plain_string());
+    info!("System chat: {}", render_english(&message));
     state.send_to_everyone_if(
         &SystemChat {
             content: message,
@@ -323,12 +324,8 @@ pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextCompo
 
 /// `PlayerList.broadcastSystemMessage(message, false)`: logs `System chat: <text>` and sends
 /// the message to every player that accepts system messages.
-fn broadcast_system(
-    players: &mut FxHashMap<ConnectionId, Player>,
-    message: TextComponent,
-    console: &str,
-) {
-    info!("System chat: {console}");
+fn broadcast_system(players: &mut FxHashMap<ConnectionId, Player>, message: TextComponent) {
+    info!("System chat: {}", render_english(&message));
     let Some(packet) = encode(&SystemChat {
         content: message,
         overlay: false,
@@ -383,12 +380,8 @@ pub(crate) fn announce_join(
         hooks.join(scope, &event)
     });
     match decision.modification() {
-        None => broadcast_system(players, message, &format!("{name} joined the game")),
-        Some(Some(message)) => {
-            let message = event_form(message);
-            let console = message.to_plain_string();
-            broadcast_system(players, message, &console);
-        }
+        None => broadcast_system(players, message),
+        Some(Some(message)) => broadcast_system(players, event_form(message)),
         Some(None) => {}
     }
 
@@ -461,16 +454,8 @@ pub(crate) fn announce_quit(
         hooks.quit(scope, &event)
     });
     match decision.modification() {
-        None => broadcast_system(
-            players,
-            message,
-            &format!("{} left the game", leaver.name()),
-        ),
-        Some(Some(message)) => {
-            let message = event_form(message);
-            let console = message.to_plain_string();
-            broadcast_system(players, message, &console);
-        }
+        None => broadcast_system(players, message),
+        Some(Some(message)) => broadcast_system(players, event_form(message)),
         Some(None) => {}
     }
 }
@@ -597,7 +582,7 @@ pub(crate) fn handle_chat(
             warn!(
                 "Failed to update secure chat state for {}: '{}'",
                 player.name(),
-                TextComponent::translatable(failure.component(), vec![]).to_plain_string()
+                render_english(&TextComponent::translatable(failure.component(), vec![]))
             );
             player.send(&SystemChat {
                 content: red(failure.component()),
@@ -923,7 +908,7 @@ pub(crate) fn broadcast_command_chat(
 ) {
     let decorated =
         TextComponent::translatable(chat_key, vec![chat_type.name.clone(), message.decorated()]);
-    let line = super::commands::render_english(&decorated);
+    let line = render_english(&decorated);
     if message.is_trusted() {
         info!("{line}");
     } else {
