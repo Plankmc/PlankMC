@@ -16,7 +16,7 @@
 //! 2. **Entities** ([`hurt_entities`]): with a radius of at least 1e-5, every entity in the
 //!    box `centre ± (2r + 1)` (floored) in query order except the source, alive and not
 //!    spectating (Paper); items are skipped when the explosion does not affect block-like
-//!    entities. Within `2r` (feet distance): the direction from the centre to the eyes (a
+//!    entities, and block-attached entities also when the direct source is in water. Within `2r` (feet distance): the direction from the centre to the eyes (a
 //!    TNT: its position), the exposure ([`seen_percent`]), the damage
 //!    `((1 − d) e)² + (1 − d) e) / 2 × 7 × 2r + 1` ([`damage_amount`]) through the hurt rules
 //!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction.
@@ -798,7 +798,7 @@ struct Victim {
 
 /// The victims of the explosion, in query order (step 2 of the module documentation).
 #[allow(clippy::too_many_lines, reason = "one arm per kind of victim")]
-fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
+fn victims(world: &dyn BlockWorld, params: &ExplosionParams, source_wet: bool) -> Vec<Victim> {
     let area = victim_area(params);
     let blocklike = affects_blocklike_entities(world.as_dyn(), params);
     let entities = &world.context_ref().entities;
@@ -836,11 +836,12 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 let aim = match &entity.kind {
                     // `ignoreExplosion`: an end crystal is never ignored (it has no
                     // override); block-attached entities (leash knots too), and visible armor
-                    // stands, are hit when the explosion reaches block-like entities.
+                    // stands, are hit when the explosion reaches block-like entities, the
+                    // former only when the direct source is not in water.
                     EntityKind::Static(stored) => {
                         let hit = match stored.kind() {
                             Some(StaticKind::EndCrystal) => true,
-                            Some(kind) if kind.is_block_attached() => blocklike,
+                            Some(kind) if kind.is_block_attached() => blocklike && !source_wet,
                             Some(StaticKind::ArmorStand) => blocklike && !stored.is_invisible(),
                             _ => false,
                         };
@@ -870,6 +871,23 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         }
     }
     out
+}
+
+/// `getDirectSourceEntity().isInWater()`: what the source's last fluid update found. A player
+/// and a vehicle keep no such mark here, so their box is asked now.
+fn source_in_water(world: &mut dyn BlockWorld, params: &ExplosionParams) -> bool {
+    match params.source {
+        None => false,
+        Some(player @ EntityRef::Player(_)) => {
+            crate::entity::physics::fluid::update_fluid_state(world, player).in_water
+        }
+        Some(EntityRef::Stored(id)) => match world.context_ref().entities.get(id) {
+            Some(entity) if matches!(entity.kind, EntityKind::Vehicle(_)) => {
+                crate::entity::physics::fluid::touches_water(world.as_dyn(), id)
+            }
+            entity => entity.is_some_and(|entity| entity.base.physics.in_water),
+        },
+    }
 }
 
 /// The box victims are looked for in: `centre ± (2r + 1)`, floored.
@@ -1092,7 +1110,8 @@ pub fn hurt_entities(
     let diameter = f64::from(params.radius * 2.0);
     let center = params.center;
     let source = damage_source(world.as_dyn(), params);
-    for victim in victims(world.as_dyn(), params) {
+    let source_wet = source_in_water(world, params);
+    for victim in victims(world.as_dyn(), params, source_wet) {
         // Only the removal is asked again: health is asked when the list is made (as in
         // Paper), so a victim this blast kills is still pushed.
         if let EntityRef::Stored(id) = victim.entity {

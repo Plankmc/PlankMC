@@ -53,6 +53,11 @@ pub struct FluidHeights {
     pub in_lava: bool,
 }
 
+/// Whether the box of the stored entity `id` touches water now; nothing is changed.
+pub fn touches_water(world: &dyn BlockWorld, id: i32) -> bool {
+    ContactBody::of_stored(world, id).is_some_and(|body| scan(world, &body, true).is_some())
+}
+
 /// `Entity.updateInWaterStateAndDoFluidPushing` (and the lava part) for `entity`: pushes it
 /// and returns the heights. A stored entity is changed in the store (motion, fall distance,
 /// "in water"; its first tick, `tick_count` ≤ 1, plays no splash); for a player only the
