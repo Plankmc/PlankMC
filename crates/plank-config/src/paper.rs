@@ -197,13 +197,17 @@ pub fn world_container(dir: &Path, version: GameVersion) -> Result<WorldContaine
         };
         (BUKKIT_FILE, key, found)
     };
-    Ok(match found {
-        Some(Node::Scalar { text, .. }) if !text.is_empty() && text != "." => {
-            WorldContainer::Named {
-                value: text,
-                file,
-                key,
-            }
+    // Paper takes the text of whatever the key holds; a YAML boolean reads `true` or `false`.
+    let named = found.and_then(|node| match &node {
+        Node::Scalar {
+            kind: Kind::Bool, ..
+        } => node.truth().map(|on| on.to_string()),
+        Node::Scalar { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    Ok(match named {
+        Some(value) if !value.is_empty() && value != "." => {
+            WorldContainer::Named { value, file, key }
         }
         _ => WorldContainer::Unset,
     })

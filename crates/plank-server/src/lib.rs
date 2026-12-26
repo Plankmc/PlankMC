@@ -4140,6 +4140,32 @@ permissions-level = 1
     }
 
     #[test]
+    fn a_level_name_with_folders_and_an_absolute_one_work_with_a_container() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let absolute = elsewhere.path().join("w");
+        for name in ["a/b", &absolute.display().to_string()] {
+            let dir = server_folder(&[
+                ("bukkit.yml", &bukkit("worlds")),
+                ("server.properties", &format!("level-name={name}\n")),
+            ]);
+            std::fs::create_dir(dir.path().join("worlds")).unwrap();
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(config.world.dir, dir.path().join("worlds").join(name));
+        }
+    }
+
+    /// Paper takes the text of a number or a boolean as the folder name.
+    #[test]
+    fn a_container_that_is_a_number_or_a_boolean_names_that_folder() {
+        for (written, folder) in [("5", "5"), ("yes", "true")] {
+            let dir = server_folder(&[("bukkit.yml", &bukkit(written))]);
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+            let config = followed(dir.path(), None).unwrap();
+            assert_eq!(config.world.dir, dir.path().join(folder).join("world"));
+        }
+    }
+
+    #[test]
     fn the_command_line_wins_over_the_container_of_the_files() {
         let dir = server_folder(&[("bukkit.yml", &bukkit("nowhere"))]);
         let mut config = LaunchConfig::load(dir.path()).unwrap();
