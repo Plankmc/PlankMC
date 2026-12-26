@@ -46,7 +46,8 @@ Goals:
 
 ## Download and run
 
-The [release](CHANGELOG.md) has one archive for each system, with checksums in `SHA256SUMS.txt`:
+Each release on the repository's Releases page has one archive for each system, with checksums in
+`SHA256SUMS.txt`:
 
 - `plank-<version>-linux-x86_64.tar.gz` for 64-bit Linux on x86-64 with the GNU C library (its
   `README.txt` names the oldest version that works);
