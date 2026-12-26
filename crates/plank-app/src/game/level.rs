@@ -343,6 +343,7 @@ impl LevelState {
             custom_boss_events: None,
             stopwatches: None,
             random_sequences: None,
+            wandering_trader: None,
             poi_ticket_repair_done: None,
             initialized: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
@@ -377,6 +378,7 @@ impl LevelState {
             custom_boss_events: None,
             stopwatches: None,
             random_sequences: None,
+            wandering_trader: None,
             poi_ticket_repair_done: None,
             initialized: None,
             level,

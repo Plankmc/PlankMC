@@ -47,6 +47,14 @@ const OVERWORLD: &str = "minecraft:overworld";
 const MAX_SPAWN_RADIUS: i32 = 8;
 
 impl SpawnScheduler {
+    /// The scheduler of a world whose `wandering_trader` `data` is `wandering_trader`.
+    pub(crate) fn from_saved(wandering_trader: Option<&plank_nbt::Compound>) -> Self {
+        let mut scheduler = Self::default();
+        scheduler.custom.wandering_trader =
+            crate::game::village::spawners::WanderingTraderSpawner::from_saved(wandering_trader);
+        scheduler
+    }
+
     /// Runs the spawn phase over the spawning chunks: the entity-ticking chunks, in their list
     /// order, whose centre is closer than a non-spectator player's spawn radius (Paper's
     /// `collectSpawningChunks`). Each gains one tick of `InhabitedTime`, then, with
