@@ -189,13 +189,6 @@ fn save_pos(out: &mut Compound, key: &str, pos: Option<BlockPos>) {
 }
 
 /// A block position read from an int array of three.
-fn read_pos(nbt: &Compound, key: &str) -> Option<BlockPos> {
-    match nbt.int_array(key)? {
-        [x, y, z] => Some(BlockPos::new(*x, *y, *z)),
-        _ => None,
-    }
-}
-
 impl BeeData {
     /// `readAdditionalSaveData`'s species part, in source order: the nectar flag (which
     /// resets the no-nectar counter), the stung flag, the counters, the positions, then the
@@ -207,8 +200,10 @@ impl BeeData {
             nbt.int("TicksSincePollination").unwrap_or(0);
         self.stay_out_of_hive_countdown = nbt.int("CannotEnterHiveTicks").unwrap_or(0);
         self.crops_grown_since_pollination = nbt.int("CropsGrownSincePollination").unwrap_or(0);
-        self.hive_pos = read_pos(nbt, "hive_pos");
-        self.flower_pos = read_pos(nbt, "flower_pos");
+        self.hive_pos = nbt.get("hive_pos").and_then(crate::entity::nbt::block_pos);
+        self.flower_pos = nbt
+            .get("flower_pos")
+            .and_then(crate::entity::nbt::block_pos);
         self.anger.load(nbt);
     }
 

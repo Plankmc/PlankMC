@@ -149,11 +149,6 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
 fn read_global_pos(tag: &Tag) -> Option<MemoryValue> {
     let compound = tag.as_compound()?;
     let dimension = compound.string("dimension")?.to_owned();
-    match compound.int_array("pos")? {
-        [x, y, z] => Some(MemoryValue::GlobalPos {
-            dimension,
-            pos: plank_types::BlockPos::new(*x, *y, *z),
-        }),
-        _ => None,
-    }
+    let pos = crate::entity::nbt::block_pos(compound.get("pos")?)?;
+    Some(MemoryValue::GlobalPos { dimension, pos })
 }

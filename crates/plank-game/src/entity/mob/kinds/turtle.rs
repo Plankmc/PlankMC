@@ -81,10 +81,10 @@ impl Default for TurtleData {
 }
 
 impl TurtleData {
-    /// `readAdditionalSaveData`: `home_pos` (the int array) then `has_egg`.
+    /// `readAdditionalSaveData`: `home_pos` (a block position) then `has_egg`.
     pub fn load(&mut self, nbt: &plank_nbt::Compound) {
-        if let Some([x, y, z]) = nbt.int_array("home_pos") {
-            self.home_pos = BlockPos::new(*x, *y, *z);
+        if let Some(pos) = nbt.get("home_pos").and_then(crate::entity::nbt::block_pos) {
+            self.home_pos = pos;
         }
         self.has_egg = nbt.boolean("has_egg").unwrap_or(false);
     }

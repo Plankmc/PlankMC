@@ -1191,6 +1191,23 @@ fn vec3(stored: &Compound, key: &str) -> Option<Vec3> {
     }
 }
 
+/// A stored block position, read like `BlockPos.CODEC`: an int array, or any other numeric
+/// collection of three elements (a command writes `[x,y,z]` as a list).
+pub(crate) fn block_pos(tag: &Tag) -> Option<BlockPos> {
+    #[allow(clippy::cast_possible_truncation, reason = "Java's `(int) long`")]
+    let values: Vec<i32> = match tag {
+        Tag::IntArray(values) => values.clone(),
+        Tag::List(items) => items.iter().map(Tag::to_int).collect::<Option<_>>()?,
+        Tag::LongArray(values) => values.iter().map(|&v| v as i32).collect(),
+        Tag::ByteArray(values) => values.iter().map(|&v| i32::from(v)).collect(),
+        _ => return None,
+    };
+    let [x, y, z] = values[..] else {
+        return None;
+    };
+    Some(BlockPos::new(x, y, z))
+}
+
 fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
     match stored.int_array(key)? {
         parts @ [_, _, _, _] => Some(parts.iter().fold(0u128, |acc, part| {
