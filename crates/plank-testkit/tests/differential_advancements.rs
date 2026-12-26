@@ -27,7 +27,7 @@
 // One linear script.
 #![allow(clippy::too_many_lines)]
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use plank_protocol::ids_26_3::play::clientbound as cb;
@@ -45,6 +45,9 @@ use plank_types::{BlockPos, Vec3};
 
 /// The quiet period of the script (as in `differential_recipes`).
 const QUIET: Duration = Duration::from_millis(300);
+
+/// The ticks a brew is given: its 400, and the tick that starts it.
+const BREW_TICKS: i64 = 410;
 
 /// The longest wait for something the server owes the script: reaching it fails the run.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -438,26 +441,19 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             .click(&blind(w, slot, 0, ClickType::QuickMove))
             .await?;
     }
-    // A brew takes 400 ticks: wait for the stand to hold the result, then take the first
-    // bottle.
-    let deadline = Instant::now() + LIMIT;
-    loop {
-        // The first bottle only: the whole list is too long for one RCON answer.
-        let items = s
-            .quietly("data get block 4 -60 2 Items[0].components")
-            .await?;
-        if items.contains("minecraft:awkward") {
-            break;
-        }
-        if Instant::now() > deadline {
-            let brew_time = s.quietly("data get block 4 -60 2 BrewTime").await?;
-            let fuel = s.quietly("data get block 4 -60 2 Fuel").await?;
-            anyhow::bail!(
-                "brew: nothing brewed within {LIMIT:?} (BrewTime: {brew_time}; Fuel: {fuel}; \
-                 first item: {items})"
-            );
-        }
-    }
+    // A brew takes 400 ticks, in which the open menu reports its progress every tick: it
+    // never falls quiet before the brew has ended, so the ticks are counted without
+    // settling.
+    s.handled("Alpha").await?;
+    s.wait_server_ticks(BREW_TICKS).await?;
+    // The first bottle only: the whole list is too long for one RCON answer.
+    let item = s
+        .quietly("data get block 4 -60 2 Items[0].components")
+        .await?;
+    anyhow::ensure!(
+        item.contains("minecraft:awkward"),
+        "brew: nothing brewed within {BREW_TICKS} ticks (first item: {item})"
+    );
     s.session("Alpha")?
         .click(&blind(w, 0, 0, ClickType::Pickup))
         .await?;
