@@ -126,6 +126,7 @@ pub const KEYS: &[&str] = &["ExplosionPower"];
 
 /// `registerGoals`.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
+    let _ = type_id;
     ai.goals
         .add(5, GoalKind::Ghast(GhastGoal::RandomFloatAround));
     ai.goals.add(7, GoalKind::Ghast(GhastGoal::Look));
@@ -175,7 +176,6 @@ pub fn check_spawn_rules(
     pos: BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = type_id;
     world.context_ref().environment.difficulty != 0
         && l.next_int_bounded(20) == 0
         && super::blaze::mob_spawn_floor(world, type_id, reason, pos)
