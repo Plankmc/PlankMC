@@ -41,7 +41,7 @@ pub(super) const GAME_RULES: &str = "minecraft:game_rules";
 pub(super) const WEATHER: &str = "minecraft:weather";
 /// Scheduled function events (preserved, only copied by the import).
 pub(super) const SCHEDULED_EVENTS: &str = "minecraft:scheduled_events";
-/// The wandering trader's spawn timer (preserved, only copied by the import).
+/// The wandering trader's spawn timer and chance (the overworld's).
 pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
 /// A level's world border.
 pub(super) const WORLD_BORDER: &str = "minecraft:world_border";
