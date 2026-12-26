@@ -136,7 +136,7 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
     // path checks again for library callers.
     match agree_to_eula(&args.dir, args.eula, config.net.bind) {
         Ok(true) => {}
-        Ok(false) => return refused(window),
+        Ok(false) => return Ok(refused(window)),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -187,7 +187,7 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
         }
         // The official server returns from `main` (a normal exit) when the EULA is not
         // accepted; the gate has already logged its message.
-        Err(e) if eula::not_accepted(&e) => return refused(window),
+        Err(e) if eula::not_accepted(&e) => return Ok(refused(window)),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -244,9 +244,9 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
 
 /// The end of a start whose EULA was not accepted: no error, as in the official server, but
 /// a window of its own stays open for the text.
-fn refused(window: &Closing) -> Result<ExitCode> {
+fn refused(window: &Closing) -> ExitCode {
     window.keep_open();
-    Ok(ExitCode::SUCCESS)
+    ExitCode::SUCCESS
 }
 
 /// The configuration of the server folder, with the world folder of the command line.
