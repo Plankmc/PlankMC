@@ -194,6 +194,7 @@ pub fn patrolling_stays(species: &super::super::species::Species, dist_sqr: f64)
 /// floor below). No draws; peaceful is refused where the pillager is created.
 pub fn patrolling_spawn_rule(
     world: &dyn crate::world::BlockWorld,
+    type_id: i32,
     reason: crate::hooks::SpawnReason,
     pos: plank_types::BlockPos,
 ) -> bool {
@@ -205,7 +206,7 @@ pub fn patrolling_spawn_rule(
         return true;
     }
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    super::zombie::valid_spawn_floor(world.state(below))
+    super::zombie::valid_spawn_floor(world.state(below), type_id)
 }
 
 /// `Raider.aiStep`'s own part and the `Raider.updateNoActionTime` that follows it

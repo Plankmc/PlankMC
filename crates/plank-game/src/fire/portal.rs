@@ -339,10 +339,8 @@ pub fn random_tick(
     let Some(type_id) = crate::entity::types::type_id("minecraft:zombified_piglin") else {
         return;
     };
-    // `BlockState.isValidSpawn(level, pos, ZOMBIFIED_PIGLIN)`: the test uses the entity
-    // type, so magma accepts this fire-immune type (official 26.3 and 26.4).
-    let fire_immune = crate::entity::types::info(type_id).is_some_and(|info| info.fire_immune);
-    if !crate::entity::mob::kinds::zombie::valid_spawn_floor_for(world.state(floor), fire_immune) {
+    // `BlockState.isValidSpawn(level, pos, ZOMBIFIED_PIGLIN)`.
+    if !crate::entity::mob::kinds::zombie::valid_spawn_floor(world.state(floor), type_id) {
         return;
     }
     let at = relative(floor, Direction::Up);

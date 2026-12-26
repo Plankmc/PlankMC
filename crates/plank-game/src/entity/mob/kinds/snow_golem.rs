@@ -76,13 +76,13 @@ impl super::d1::Hooks for Hooks {
     fn check_spawn_rules(
         &self,
         world: &dyn BlockWorld,
-        _type_id: i32,
+        type_id: i32,
         reason: SpawnReason,
         pos: plank_types::BlockPos,
         _l: &mut dyn crate::loot::random::RandomSource,
     ) -> bool {
         // `Mob.checkMobSpawnRules`: a spawner, or a valid spawn floor below.
-        super::blaze::mob_spawn_floor(world, reason, pos)
+        super::blaze::mob_spawn_floor(world, type_id, reason, pos)
     }
 
     fn ai_step(&self, cx: &mut MobCtx<'_>) {

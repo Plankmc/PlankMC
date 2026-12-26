@@ -127,8 +127,8 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
-    super::silverfish::any_light_rule(world, reason, pos)
+    let _ = l;
+    super::silverfish::any_light_rule(world, type_id, reason, pos)
 }
 
 /// `customServerAiStep`.

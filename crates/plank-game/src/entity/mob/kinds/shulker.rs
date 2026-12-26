@@ -767,7 +767,7 @@ pub fn check_spawn_rules(
     }
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
     plank_data::blocks::block_of_state(below).is_some_and(|b| b.name == "minecraft:magma_block")
-        || super::zombie::valid_spawn_floor(below)
+        || super::zombie::valid_spawn_floor(below, type_id)
 }
 
 // =============================================================================================

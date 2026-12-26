@@ -261,7 +261,7 @@ fn the_spawn_rule_needs_a_slime_chunk_below_40() {
     }
     let at = |c: ChunkPos, y: i32| BlockPos::new(c.x * 16, y, c.z * 16);
     let rule = |world: &MemoryWorld, pos: BlockPos, reason: SpawnReason| {
-        check_spawn_rules(world, reason, pos, &mut zero_first_ten())
+        check_spawn_rules(world, ty(), reason, pos, &mut zero_first_ten())
     };
     assert!(rule(&world, at(chunk, 10), SpawnReason::Natural));
     assert!(!rule(&world, at(chunk, 50), SpawnReason::Natural));

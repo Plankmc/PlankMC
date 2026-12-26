@@ -18,6 +18,12 @@ const ORACLE: &str = include_str!("../testdata/chunkgen.txt");
 /// The 26.4 official-server creature passes (see the fixture header).
 const ORACLE_26_4: &str = include_str!("../testdata/chunkgen_26_4.txt");
 
+/// The official 26.3 server's creature passes in bamboo jungle (see the fixture header).
+const ORACLE_BAMBOO: &str = include_str!("../testdata/chunkgen_bamboo.txt");
+
+/// The same for the official 26.4 server.
+const ORACLE_BAMBOO_26_4: &str = include_str!("../testdata/chunkgen_bamboo_26_4.txt");
+
 /// The oracle's chunk: fixture x and z 0..15 at world 64..79.
 const CHUNK: ChunkPos = ChunkPos::new(4, 4);
 
@@ -226,7 +232,7 @@ fn m11b_chunk_gen_decoration_seed() {
     );
 }
 
-/// One line of the 26.4 oracle: a generated chunk and the official creature pass over it.
+/// One line of a generated-chunk oracle: a generated chunk and the official creature pass over it.
 struct Line26<'a> {
     dimension: &'a str,
     seed: i64,
@@ -236,8 +242,8 @@ struct Line26<'a> {
     mobs: &'a str,
 }
 
-fn lines_26_4() -> Vec<Line26<'static>> {
-    ORACLE_26_4
+fn lines_of(oracle: &'static str) -> Vec<Line26<'static>> {
+    oracle
         .lines()
         .filter(|line| line.starts_with("G "))
         .map(|line| {
@@ -260,6 +266,8 @@ fn lines_26_4() -> Vec<Line26<'static>> {
         .collect()
 }
 
+/// The name of a generated chunk's biome: chunks hold the ids of the canonical release in
+/// every mode.
 fn biome_name(id: u32) -> &'static str {
     plank_data::registry::synced_registry_for(GameVersion::V26_4, "minecraft:worldgen/biome")
         .unwrap()
@@ -301,36 +309,25 @@ fn describe_compound(compound: &plank_nbt::Compound) -> String {
     format!("{kind}@{x:x},{y:x},{z:x},{yaw:x}|{}", variant_of(compound))
 }
 
-/// M11b C2: the 26.4 chunk-generation creature pass over real generated chunks matches the
-/// official 26.4 server: corner and y-0 biomes, count, kind, position, yaw and variant of
-/// every member, for forest, snowy, swamp, ice caves under the surface, nether, end and
-/// chunks where the pass runs and adds nothing.
-#[test]
-fn m11b_chunk_gen_matches_the_official_26_4_server() {
+/// Generates the chunks of an official-server oracle in `version`, runs the creature pass
+/// over them and requires the corner and y-0 biomes and every member to be the oracle's.
+fn assert_matches_the_official_server(version: GameVersion, lines: &[Line26<'_>]) {
     plank_mojang::testing::install_templates().expect("official server jar");
-    plank_data::game_data::with_version(GameVersion::V26_4, || {
-        let lines = lines_26_4();
-        assert!(lines.len() >= 20, "oracle data is incomplete");
-        let mut generators: HashMap<&str, NoiseChunkGenerator> = HashMap::new();
-        for dimension in [
-            "minecraft:overworld",
-            "minecraft:the_nether",
-            "minecraft:the_end",
-        ] {
-            let spec = match dimension {
-                "minecraft:overworld" => GeneratorSpec::overworld(),
-                "minecraft:the_nether" => GeneratorSpec::nether(),
-                _ => GeneratorSpec::end(),
-            }
-            .unwrap();
-            generators.insert(
-                dimension,
-                NoiseChunkGenerator::new(lines[0].seed, spec).unwrap(),
-            );
-        }
+    plank_data::game_data::with_version(version, || {
+        let mut generators: HashMap<(&str, i64), NoiseChunkGenerator> = HashMap::new();
         let mut failures = Vec::new();
-        for line in &lines {
-            let generator = &generators[line.dimension];
+        for line in lines {
+            let generator = generators
+                .entry((line.dimension, line.seed))
+                .or_insert_with(|| {
+                    let spec = match line.dimension {
+                        "minecraft:overworld" => GeneratorSpec::overworld(),
+                        "minecraft:the_nether" => GeneratorSpec::nether(),
+                        _ => GeneratorSpec::end(),
+                    }
+                    .unwrap();
+                    NoiseChunkGenerator::new(line.seed, spec).unwrap()
+                });
             let dimension = generator.dimension();
             let chunks = generator.decorate_around(line.chunk, dimension, None, "", None);
             let mut lit: HashMap<ChunkPos, Chunk> = HashMap::new();
@@ -388,6 +385,39 @@ fn m11b_chunk_gen_matches_the_official_26_4_server() {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     });
+}
+
+/// M11b C2: the 26.4 chunk-generation creature pass over real generated chunks matches the
+/// official 26.4 server: corner and y-0 biomes, count, kind, position, yaw and variant of
+/// every member, for forest, snowy, swamp, ice caves under the surface, nether, end and
+/// chunks where the pass runs and adds nothing.
+#[test]
+fn m11b_chunk_gen_matches_the_official_26_4_server() {
+    let lines = lines_of(ORACLE_26_4);
+    assert!(lines.len() >= 20, "oracle data is incomplete");
+    assert_matches_the_official_server(GameVersion::V26_4, &lines);
+}
+
+/// The pass in bamboo jungle, where bamboo's offset collision box obstructs placements
+/// (pandas and every other kind without a rule of its own), against the official 26.3 and
+/// 26.4 servers.
+#[test]
+fn m11b_chunk_gen_matches_the_official_servers_in_bamboo_jungle() {
+    for (version, oracle) in [
+        (GameVersion::V26_3, ORACLE_BAMBOO),
+        (GameVersion::V26_4, ORACLE_BAMBOO_26_4),
+    ] {
+        let lines = lines_of(oracle);
+        let pandas = lines
+            .iter()
+            .filter(|line| line.mobs.contains("minecraft:panda@"))
+            .count();
+        assert!(
+            pandas >= 10,
+            "oracle data is incomplete: {pandas} panda chunks"
+        );
+        assert_matches_the_official_server(version, &lines);
+    }
 }
 
 /// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so it keeps the pre-seam
