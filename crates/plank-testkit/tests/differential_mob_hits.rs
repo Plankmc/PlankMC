@@ -151,7 +151,7 @@ fn anvil_mob_hits() {
                 "zombie",
                 "zombie",
                 [16.5, -60.0, 6.5],
-                "{NoAI:1b,ArmorItems:[{},{},{},{id:\"minecraft:iron_helmet\",count:1}]}",
+                "{NoAI:1b,equipment:{head:{id:\"minecraft:iron_helmet\",count:1}}}",
             )
             .await?;
             lab.summon("stand", "armor_stand", [19.5, -60.0, 6.5], "{}")
@@ -159,16 +159,23 @@ fn anvil_mob_hits() {
             lab.summon("cow2", "cow", [22.5, -60.0, 6.5], "{NoAI:1b}")
                 .await?;
             lab.steps("settle", 3).await?;
+            let helmet = lab
+                .cmd("data get entity @e[type=zombie,limit=1] equipment")
+                .await?;
+            anyhow::ensure!(
+                helmet.contains("minecraft:iron_helmet"),
+                "the zombie has no helmet: {helmet}"
+            );
             let from = lab.s.records().len();
             // A 6-block drop on the cow: counted 5, damage 10, the cow dies; the item in
             // the same box is not a living entity and stays.
             lab.cmd("setblock 13 -54 6 minecraft:anvil").await?;
             lab.steps("anvil on the cow", 40).await?;
-            // Two drops on the helmeted zombie, 7 then 10 blocks: it survives the first
-            // (counted 6, damage 12 through its armor) and dies on the second.
+            // Two drops on the helmeted zombie, 7 then 12 blocks: it survives the first
+            // (counted 6, damage 12, less for the helmet and the armor) and dies on the second.
             lab.cmd("setblock 16 -53 6 minecraft:anvil").await?;
             lab.steps("first anvil on the zombie", 40).await?;
-            lab.cmd("setblock 16 -50 6 minecraft:anvil").await?;
+            lab.cmd("setblock 16 -48 6 minecraft:anvil").await?;
             lab.steps("second anvil on the zombie", 40).await?;
             // An 11-block drop on the armor stand: the fall damage type cannot break it.
             lab.cmd("setblock 19 -49 6 minecraft:anvil").await?;

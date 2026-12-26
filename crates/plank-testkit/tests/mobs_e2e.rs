@@ -88,6 +88,12 @@ async fn summon_all(script: &mut TickScript<'_>) -> Result<()> {
             "tp Alpha 0.5 -60 0.5 0 0",
             "difficulty normal",
             "time set 18000",
+            // Walls two blocks high around all three mobs: they stroll, but stay in the four
+            // chunks that `chunks` reads.
+            "fill -12 -60 -12 11 -59 -12 minecraft:stone",
+            "fill -12 -60 11 11 -59 11 minecraft:stone",
+            "fill -12 -60 -11 -12 -59 10 minecraft:stone",
+            "fill 11 -60 -11 11 -59 10 minecraft:stone",
         ])
         .await?;
     script
@@ -194,7 +200,10 @@ fn restart_keeps_a_walking_mob_a_growing_baby_and_brain_memories() {
     }
     // And the mobs run: nobody vanished and the armadillo kept its brain.
     for tag in ["cow", "baby", "arm"] {
-        find(&later, tag).unwrap();
+        let was = pos(find(&loaded, tag).unwrap()).unwrap();
+        find(&later, tag)
+            .with_context(|| format!("{tag} stood at {was:?} after the load"))
+            .unwrap();
     }
     assert!(find(&later, "arm").unwrap().compound("Brain").is_some());
     drop(server.stop());
