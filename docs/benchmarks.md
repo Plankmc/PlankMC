@@ -1303,7 +1303,7 @@ Method (the same as the 2026-12-13 section):
 
 Reproduce: `worldlab bench run --server plank|paper|vanilla` (exploration), `worldlab load`
 (load, on a server the caller started), `worldlab chunkgen chunky|plank-pregen` plus
-`worldlab chunkgen scan` (pregeneration). Raw results: dev-notes/bench/v1-more/raw.
+`worldlab chunkgen scan` (pregeneration). Raw results are kept outside the repository.
 
 New tooling of this round: `worldlab bench` gained `kind explore` (bots walk straight outward
 from a ring instead of pacing a line, the world is only a small spawn square and the rest is
@@ -1905,9 +1905,8 @@ Method (the server-level A/B contract of `chunk-cpu-design.md`):
   three blocks. The noise band is the largest `|duplicate / baseline - 1|` of a metric over
   the blocks; a candidate is kept only if it beats the band in at least one cell, with the
   same direction in every block there, and regresses nothing (CPU, wall, RSS) beyond it.
-- The kit is the server-level A/B kit of `dev-notes/perf/kit` (a copy extended for profile
-  builds and for this tree's chunkgen output). Raw results under
-  `dev-notes/perf/data/build-<candidate>/`.
+- The kit is the server-level A/B kit kept outside the repository (a copy extended for profile
+  builds and for this tree's chunkgen output). Raw results are kept outside the repository.
 
 ### Candidates, each measured alone
 
@@ -2375,7 +2374,7 @@ windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at r
 Between the two profiles the tree gained the aquifer flat grid, the batched section writes,
 fat LTO with one codegen unit, the bounded biome search and the surface-rule program;
 density reuse (A1) was already in place and density culling was measured and dropped. Raw
-folded stacks, logs and the per-cell analysis are under `dev-notes/perf/data/reprofile/`.
+folded stacks, logs and the per-cell analysis are kept outside the repository.
 
 ### Cell cost
 
@@ -2809,7 +2808,7 @@ path.
 
 Code under test: `perf/sections2` (from `integ/perf` at `1d9be33b`), the section/palette write
 path again after the first pass. Where it went, from the folded stacks of the 2026-12-15
-re-profile (`dev-notes/perf/data/reprofile/`): of the 20-22 % block-write share, the surface
+re-profile (kept outside the repository): of the 20-22 % block-write share, the surface
 pass is the largest writer (6-8 % of all samples), then decoration (4-7 %), the terrain fill
 (4 % in the four-worker and view cells) and ore (2-3 %). Inside the surface pass the hot
 leaves were the per-state air/fluid lookups (`is_air` is the whole
@@ -2879,7 +2878,7 @@ Third pass over the section/palette path after the second-batch re-profile ("Chu
 profile after the second batch", rank 1: 21.1 % of chunk CPU at one worker, 23.3 % at four).
 Code under test: `perf/sections3` from `integ/perf` at `5a8cbbc5`, release build, seed
 1234567, structures on, fresh normal worlds. The folded stacks are the re-profile's
-(`dev-notes/perf/data/reprofile2/out/`, pregen r32 at 1 and 4 workers).
+(kept outside the repository, pregen r32 at 1 and 4 workers).
 
 ### Where it goes
 
@@ -3497,8 +3496,8 @@ in-process sampler (pprof-rs, 199 Hz of process CPU time, frame pointers, `SIGUS
 windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at radius 32.
 Since the last profile (`6b70c5b0`) the tree gained the features batch, the surface second
 pass, the section-write second pass, the aquifer second pass, the biome-search second pass
-and libdeflate compression. Raw folded stacks, logs and the per-cell analysis are under
-`dev-notes/perf/data/reprofile2/`.
+and libdeflate compression. Raw folded stacks, logs and the per-cell analysis are kept
+outside the repository.
 
 The cold view cell is missing this round: the job carrying it did not finish inside the
 measurement VM's time limit, so no view profile was written. The two pregen cells below are
