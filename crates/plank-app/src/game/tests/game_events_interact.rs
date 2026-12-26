@@ -553,9 +553,13 @@ fn mining_a_guarded_block_angers_the_piglins() {
         plank_game::world::flags::UpdateFlags::ALL
     ));
     let beside = Vec3::new(scene.feet.x + 2.0, scene.feet.y, scene.feet.z);
+    // No AI: the tick between starting and stopping the dig must not let the
+    // piglin start attacking Alex and leave IDLE, which depends on when its
+    // sensors happen to fire; only idle piglins are angered by the break.
+    let nbt = Compound::new().with("NoAI", Tag::Byte(1));
     let piglin = scene
         .state
-        .summon_entity("minecraft:piglin", beside, None)
+        .summon_entity("minecraft:piglin", beside, Some(&nbt))
         .expect("piglin");
     scene.sees_alex(piglin);
     let dig = |scene: &mut Scene, action, sequence| {
