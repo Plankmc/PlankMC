@@ -16,7 +16,8 @@
 //! 2. **Entities** ([`hurt_entities`]): with a radius of at least 1e-5, every entity in the
 //!    box `centre ± (2r + 1)` (floored) in query order except the source, alive and not
 //!    spectating (Paper); items are skipped when the explosion does not affect block-like
-//!    entities, and block-attached entities also when the direct source is in water. Within `2r` (feet distance): the direction from the centre to the eyes (a
+//!    entities, block-attached entities also when the direct source is in water, and boats
+//!    and minecarts when a mob is behind it while `mob_griefing` is off. Within `2r` (feet distance): the direction from the centre to the eyes (a
 //!    TNT: its position), the exposure ([`seen_percent`]), the damage
 //!    `((1 − d) e)² + (1 − d) e) / 2 × 7 × 2r + 1` ([`damage_amount`]) through the hurt rules
 //!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction.
@@ -801,6 +802,8 @@ struct Victim {
 fn victims(world: &dyn BlockWorld, params: &ExplosionParams, source_wet: bool) -> Vec<Victim> {
     let area = victim_area(params);
     let blocklike = affects_blocklike_entities(world.as_dyn(), params);
+    // `VehicleEntity.ignoreExplosion`: boats and minecarts, against a mob without griefing.
+    let vehicles_ignore = !world.context_ref().rules.mob_griefing && mob_behind(world, params);
     let entities = &world.context_ref().entities;
     let source = params.source.map(EntityRef::id);
     let mut out = Vec::new();
@@ -851,6 +854,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams, source_wet: bool) -
                         eyes(entity)
                     }
                     EntityKind::Item(_) if !blocklike => continue,
+                    EntityKind::Vehicle(_) if vehicles_ignore => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => eyes(entity),
                 };
@@ -871,6 +875,33 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams, source_wet: bool) -
         }
     }
     out
+}
+
+/// Whether the explosion's indirect source is a mob (`getIndirectSourceEntity() instanceof
+/// Mob`): [`indirect_source`]'s answer, and for a projectile whose caller resolved no owner
+/// (a wind charge) the owner it names, if that is a mob.
+fn mob_behind(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
+    let entities = &world.context_ref().entities;
+    let is_mob = |id| {
+        entities
+            .get(id)
+            .is_some_and(|e| matches!(e.kind, EntityKind::Mob(_)))
+    };
+    if let Some(cause) = indirect_source(world, params) {
+        return matches!(cause, EntityRef::Stored(id) if is_mob(id));
+    }
+    let Some(EntityRef::Stored(id)) = params.source else {
+        return false;
+    };
+    let owner = match entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => projectile.common.owner,
+        _ => None,
+    };
+    owner.is_some_and(|uuid| {
+        entities.iter().any(|e| {
+            e.base.uuid == uuid && e.base.is_alive() && matches!(e.kind, EntityKind::Mob(_))
+        })
+    })
 }
 
 /// `getDirectSourceEntity().isInWater()`: what the source's last fluid update found. A player
