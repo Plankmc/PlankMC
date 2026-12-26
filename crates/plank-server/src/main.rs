@@ -1,7 +1,9 @@
 //! The `plank` executable.
 
+mod closing_window;
+
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal};
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ use anyhow::{Context, Result};
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
+use closing_window::Closing;
 use plank_app::{ConsoleInput, start_lines};
 use plank_server::console::{self, Typed};
 use plank_server::start_questions::{self, MissingWorldFlag};
@@ -86,13 +89,37 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy, \
      --missing-world and --eula";
 
-fn main() -> Result<ExitCode> {
-    let args = parse_args();
+fn main() -> ExitCode {
+    let window = Closing::new();
+    let code = match parse_args_from(std::env::args_os()) {
+        // What `run` holds (the server, the terminal, the log file) is gone when it returns.
+        Ok(args) => run(&args, &window).unwrap_or_else(|e| {
+            let _ = writeln!(std::io::stderr(), "Error: {e:?}");
+            window.failed();
+            ExitCode::FAILURE
+        }),
+        // An argument error with its hint, or the text of `--help` and `--version`.
+        Err(error) => {
+            let _ = error.print();
+            let code = u8::try_from(error.exit_code()).unwrap_or(2);
+            if code != 0 {
+                window.failed();
+            }
+            ExitCode::from(code)
+        }
+    };
+    // On Windows a window opened for this program would close with an error's text.
+    window.hold();
+    code
+}
+
+/// The server from its start to its stop.
+fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
     let log_guard = open_server_dir(&args.dir)?;
     // Before the configuration is read, so that its errors are reported below.
     info!("{}", start_lines::system());
 
-    let mut config = load_config(&args)?;
+    let mut config = load_config(args)?;
     // Before anything is created in or beside a world folder.
     let console = at_a_console();
     let missing = logged(start_questions::follow(
@@ -144,10 +171,13 @@ fn main() -> Result<ExitCode> {
     // starting is still queued once the server runs, so it then stops right away.
     let cancel = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<&'static str>();
-    let console = Arc::new(Mutex::new(ConsoleRelay::default()));
+    let console = Arc::new(Mutex::new(ConsoleRelay {
+        window: Some(window.clone()),
+        ..ConsoleRelay::default()
+    }));
     // Dropped when `main` returns, which puts the terminal back.
     let prompt = console_handler(&stop_tx, &cancel, &console, args.nojline)?;
-    ctrlc_handler(stop_tx.clone(), Arc::clone(&cancel))?;
+    ctrlc_handler(stop_tx.clone(), Arc::clone(&cancel), window.clone())?;
 
     let server = match launch_cancellable(config, cancel) {
         Ok(Some(server)) => server,
@@ -205,6 +235,7 @@ fn main() -> Result<ExitCode> {
     }
     if failed.load(Ordering::SeqCst) {
         error!("The server stopped after an internal error");
+        window.failed();
         return Ok(ExitCode::FAILURE);
     }
     info!("Goodbye");
@@ -344,16 +375,8 @@ fn open_server_dir(dir: &Path) -> Result<logging::LogGuard> {
         .with_context(|| format!("opening the log files in {}", shown.join("logs").display()))
 }
 
-/// Parses the command line; an argument error is printed with a hint and exits the process.
-fn parse_args() -> Args {
-    match parse_args_from(std::env::args_os()) {
-        Ok(args) => args,
-        Err(error) => error.exit(),
-    }
-}
-
-/// [`parse_args`] without the process exit, for tests. A bare `nogui` (the vanilla launcher's
-/// spelling) is accepted; any other positional is an unknown argument.
+/// Parses the command line. A bare `nogui` (the vanilla launcher's spelling) is accepted;
+/// any other positional is an unknown argument.
 fn parse_args_from(argv: impl IntoIterator<Item = OsString>) -> Result<Args, clap::Error> {
     let mut args = Args::try_parse_from(normalize_args(argv)).map_err(with_hint)?;
     match args.legacy_nogui.take() {
@@ -429,6 +452,8 @@ fn with_hint(mut error: clap::Error) -> clap::Error {
 struct ConsoleRelay {
     input: Option<ConsoleInput>,
     queued: Vec<String>,
+    /// Takes the lines entered while the window waits to be closed.
+    window: Option<Closing>,
 }
 
 impl ConsoleRelay {
@@ -463,15 +488,25 @@ fn console_handler(
     nojline: bool,
 ) -> Result<Option<console::Console>> {
     let handles = || (stop.clone(), Arc::clone(cancel), Arc::clone(console));
+    let window = console.lock().ok().and_then(|relay| relay.window.clone());
+    // Dropped with the thread that reads the console.
+    let reading = || window.as_ref().map(Closing::reader);
     if console::wanted(nojline) {
         let (stop, cancel, console) = handles();
-        let prompt = console::start(move |typed| match typed {
-            Typed::Line(line) => take_line(line, &stop, &cancel, &console),
-            // What the signal listener does for Ctrl+C without a prompt.
-            Typed::Interrupt => {
-                cancel.store(true, Ordering::SeqCst);
-                let _ = stop.send("interrupt");
-                ControlFlow::Break(())
+        let (reader, interrupted) = (reading(), window.clone());
+        let prompt = console::start(move |typed| {
+            let _held = &reader;
+            match typed {
+                Typed::Line(line) => take_line(line, &stop, &cancel, &console),
+                // What the signal listener does for Ctrl+C without a prompt.
+                Typed::Interrupt => {
+                    if let Some(window) = &interrupted {
+                        window.interrupted();
+                    }
+                    cancel.store(true, Ordering::SeqCst);
+                    let _ = stop.send("interrupt");
+                    ControlFlow::Break(())
+                }
             }
         });
         if prompt.is_some() {
@@ -479,9 +514,13 @@ fn console_handler(
         }
     }
     let (stop, cancel, console) = handles();
+    let reader = reading();
     std::thread::Builder::new()
         .name("Server console handler".into())
-        .spawn(move || read_console(std::io::stdin().lock(), &stop, &cancel, &console))?;
+        .spawn(move || {
+            let _held = reader;
+            read_console(std::io::stdin().lock(), &stop, &cancel, &console);
+        })?;
     Ok(None)
 }
 
@@ -520,6 +559,11 @@ fn take_line(
     cancel: &AtomicBool,
     console: &Mutex<ConsoleRelay>,
 ) -> ControlFlow<()> {
+    if let Ok(relay) = console.lock()
+        && relay.window.as_ref().is_some_and(Closing::line)
+    {
+        return ControlFlow::Continue(());
+    }
     // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
     // mark before the first line.
     let line = line.trim_start_matches('\u{feff}');
@@ -548,7 +592,11 @@ fn take_line(
 /// stop`, `systemctl stop`, a closed SSH session) and console close, Ctrl-Break and system
 /// shutdown on Windows, like the shutdown hook vanilla registers, so the world is saved
 /// instead of the process ending at once.
-fn ctrlc_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Result<()> {
+fn ctrlc_handler(
+    stop: Sender<&'static str>,
+    cancel: Arc<AtomicBool>,
+    window: Closing,
+) -> Result<()> {
     std::thread::Builder::new()
         .name("Signal handler".into())
         .spawn(move || {
@@ -558,6 +606,7 @@ fn ctrlc_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Result<
             if let Ok(runtime) = runtime {
                 runtime.block_on(async {
                     if let Some(reason) = stop_signal().await {
+                        window.interrupted();
                         cancel.store(true, Ordering::SeqCst);
                         let _ = stop.send(reason);
                     }
