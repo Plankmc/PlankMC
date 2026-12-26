@@ -82,7 +82,7 @@ use plank_ports::{
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
-use plank_types::{GameProfile, TextComponent};
+use plank_types::{GameProfile, TextComponent, log_line, log_text};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -156,6 +156,13 @@ pub enum Inbound {
         connection: ConnectionId,
         /// The disconnect reason.
         reason: TextComponent,
+    },
+    /// The connection failed; `reason` is what its "lost connection" line shows.
+    Lost {
+        /// The closed connection.
+        connection: ConnectionId,
+        /// The reason.
+        reason: String,
     },
     /// A connection closed.
     Leave {
@@ -503,7 +510,7 @@ impl Joiner {
                 "refusing {} (connection {}) in configuration: {}",
                 self.profile.name,
                 self.connection,
-                commands::render_english(&reason)
+                log_line(&commands::render_english(&reason))
             );
             let _ = gate.send(SpawnGate::Refused(reason));
         }
@@ -861,6 +868,7 @@ impl ServerState {
                 }
             }
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
+            Inbound::Lost { connection, reason } => self.remove(connection, &reason),
             Inbound::Io(completion) => self.complete(completion, now),
             Inbound::Console { line } => {
                 self.console_command(&line);
@@ -1493,9 +1501,9 @@ impl ServerState {
             self.pending_by_conn.remove(&pending.joiner.connection);
             info!(
                 "Disconnecting {} ({}): {}",
-                pending.joiner.profile.name,
+                log_text(&pending.joiner.profile.name),
                 pending.joiner.address_text(self.settings.log_ips),
-                commands::render_english(&reason)
+                log_line(&commands::render_english(&reason))
             );
             pending.joiner.kick(reason);
         }
@@ -1556,9 +1564,9 @@ impl ServerState {
         {
             info!(
                 "Disconnecting {} ({}): {}",
-                joiner.profile.name,
+                log_text(&joiner.profile.name),
                 joiner.address_text(self.settings.log_ips),
-                commands::render_english(&reason)
+                log_line(&commands::render_english(&reason))
             );
             joiner.kick(reason);
             return;
@@ -1924,7 +1932,13 @@ impl ServerState {
         self.leash_holder_gone(player.uuid());
         // `onTrackingEnd`: the level's sleeping player list loses the player.
         self.update_sleeping_player_list();
-        info!("{} lost connection: {reason}", player.name());
+        // A kick's reason stands: what ends the connection afterwards follows from it.
+        let reason = player.kick_reason().unwrap_or(reason);
+        info!(
+            "{} lost connection: {}",
+            log_text(player.name()),
+            log_text(reason)
+        );
         if let Some(count) = self
             .join_guard
             .left(player.uuid(), player.login_ms(), now_ms())
@@ -2560,6 +2574,15 @@ impl ServerState {
         for player in self.players.values_mut() {
             player.kick(reason.clone());
         }
+        let mut leaving: Vec<&Player> = self.players.values().collect();
+        leaving.sort_by_key(|player| player.entity_id());
+        for player in leaving {
+            info!(
+                "{} lost connection: {}",
+                log_text(player.name()),
+                log_text(player.kick_reason().unwrap_or("Disconnected"))
+            );
+        }
         self.players.clear();
         self.command_players.clear();
         for (_, pending) in self.pending.drain() {
@@ -2814,7 +2837,7 @@ fn kick_request(request: &JoinRequest, reason: TextComponent) {
         "kicking {} (connection {}): {}",
         request.profile.name,
         request.connection,
-        commands::render_english(&reason)
+        log_line(&commands::render_english(&reason))
     );
     match encode_packet(&play::Disconnect { reason }) {
         Ok(packet) => {

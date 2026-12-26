@@ -5,7 +5,13 @@
 //! texts and edge conditions can be tested without a socket.
 
 use plank_ports::ForwardingError;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use plank_types::TextComponent;
+use plank_types::text::{Content, TranslationArg};
 use subtle::ConstantTimeEq;
 
 /// Length of the RSA challenge (vanilla sends four random bytes).
@@ -90,6 +96,81 @@ pub(crate) const BUNGEE_REQUIRED: &str =
 /// `proxies.bungee-cord` table of `plank.toml`, so the text names that instead.
 pub(crate) const BUNGEE_UNKNOWN_DATA: &str =
     "Unknown data in login hostname, did you forget to enable BungeeCord forwarding in plank.toml?";
+
+/// A component as the console shows it: literal text as is, translation keys in the server's
+/// `en_us` English with their arguments, then the children. Every text a disconnect of this
+/// crate carries is made of these.
+pub(crate) fn english(component: &TextComponent) -> String {
+    let mut out = match &component.content {
+        Content::Translatable {
+            key,
+            args,
+            fallback,
+        } => {
+            let args: Vec<String> = args
+                .iter()
+                .map(|arg| match arg {
+                    TranslationArg::Component(component) => english(component),
+                    TranslationArg::Byte(v) => v.to_string(),
+                    TranslationArg::Short(v) => v.to_string(),
+                    TranslationArg::Int(v) => v.to_string(),
+                    TranslationArg::Long(v) => v.to_string(),
+                    TranslationArg::Float(v) => v.to_string(),
+                    TranslationArg::Double(v) => v.to_string(),
+                })
+                .collect();
+            let template = plank_data::lang::get(key)
+                .or(fallback.as_deref())
+                .unwrap_or(key);
+            plank_data::lang::format(template, &args)
+        }
+        _ => TextComponent {
+            content: component.content.clone(),
+            ..TextComponent::default()
+        }
+        .to_plain_string(),
+    };
+    for child in &component.extra {
+        out.push_str(&english(child));
+    }
+    out
+}
+
+/// How often one address may add a line about a refusal that carries no player name.
+const QUIET_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The most addresses remembered for [`QuietLog`].
+const QUIET_ADDRESSES: usize = 1024;
+
+/// Limits the log lines about connections without a name (proxy header faults, throttled
+/// and refused handshakes), so that whoever repeats them cannot fill the log.
+#[derive(Debug, Default)]
+pub(crate) struct QuietLog(Mutex<HashMap<IpAddr, (Instant, u32)>>);
+
+impl QuietLog {
+    /// Whether a line about `ip` may be written at `now`: `Some` with the number of lines
+    /// held back since the last one, `None` to hold this one back too.
+    pub(crate) fn allow(&self, ip: IpAddr, now: Instant) -> Option<u32> {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((last, held)) = seen.get_mut(&ip) {
+            if now.saturating_duration_since(*last) < QUIET_INTERVAL {
+                *held = held.saturating_add(1);
+                return None;
+            }
+            *last = now;
+            return Some(std::mem::take(held));
+        }
+        if seen.len() >= QUIET_ADDRESSES {
+            seen.retain(|_, (last, _)| now.saturating_duration_since(*last) < QUIET_INTERVAL);
+            // Still full: so many addresses at once get no line each.
+            if seen.len() >= QUIET_ADDRESSES {
+                return None;
+            }
+        }
+        seen.insert(ip, (now, 0));
+        Some(0)
+    }
+}
 
 /// Maps a Velocity forwarding failure to Paper's kick.
 ///
@@ -252,6 +333,8 @@ mod tests {
         duplicate_calls: Mutex<Vec<String>>,
         held_gate: Mutex<Option<flume::Sender<()>>>,
         hold_duplicates: std::sync::atomic::AtomicBool,
+        /// The reasons of the connections reported as failed.
+        lost: Mutex<Vec<String>>,
     }
 
     impl TestGame {
@@ -265,6 +348,7 @@ mod tests {
                 duplicate_calls: Mutex::new(Vec::new()),
                 held_gate: Mutex::new(None),
                 hold_duplicates: std::sync::atomic::AtomicBool::new(false),
+                lost: Mutex::new(Vec::new()),
             })
         }
 
@@ -373,6 +457,13 @@ mod tests {
 
         fn leave(&self, _connection: u64) {}
 
+        fn lost(&self, _connection: u64, reason: String) {
+            self.lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(reason);
+        }
+
         fn disconnect_duplicates(&self, profile: &GameProfile, gate: flume::Sender<()>) {
             self.duplicate_calls
                 .lock()
@@ -396,6 +487,7 @@ mod tests {
         online: bool,
         proxy_online: bool,
         attempts: Mutex<Vec<(String, SocketAddr, Option<GameProfile>)>>,
+        reject: bool,
     }
 
     impl TestLogin {
@@ -404,6 +496,7 @@ mod tests {
                 online,
                 proxy_online,
                 attempts: Mutex::new(Vec::new()),
+                reject: false,
             })
         }
 
@@ -440,6 +533,9 @@ mod tests {
                     attempt.address,
                     attempt.profile.clone(),
                 )),
+            }
+            if self.reject {
+                return LoginDecision::Reject(TextComponent::text("Banned for\ngriefing"));
             }
             LoginDecision::Accept(profile)
         }
@@ -2932,6 +3028,323 @@ mod tests {
         client
             .expect_disconnect_containing("Unexpected login acknowledgement packet")
             .await;
+        server.stop();
+    }
+
+    // =========================================================================================
+    // What the log tells
+    // =========================================================================================
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl Logs {
+        /// Captures this thread's info lines and worse, which holds the server's tasks too:
+        /// the test runtime runs them here.
+        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            let logs = Self::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_max_level(tracing::Level::INFO)
+                .with_ansi(false)
+                .without_time()
+                .with_level(false)
+                .with_target(false)
+                .finish();
+            let guard = tracing::subscriber::set_default(subscriber);
+            (logs, guard)
+        }
+
+        /// The lines about connections.
+        fn connection_lines(&self) -> Vec<String> {
+            let bytes = self.0.lock().expect("logs").clone();
+            String::from_utf8(bytes)
+                .expect("UTF-8")
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .filter(|line| {
+                    line.starts_with("Disconnecting ") || line.contains(" lost connection: ")
+                })
+                .collect()
+        }
+
+        /// The connection lines once there is one.
+        async fn wait_for_line(&self) -> Vec<String> {
+            let deadline = tokio::time::Instant::now() + TIMEOUT;
+            loop {
+                let lines = self.connection_lines();
+                if !lines.is_empty() {
+                    return lines;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no line about the connection was logged"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("logs").extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    /// Asserts one line `<start> (127.0.0.1:<port>)<end>`.
+    fn assert_one_line(lines: &[String], start: &str, end: &str) {
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!("{start} (127.0.0.1:")) && lines[0].ends_with(end),
+            "{lines:?}"
+        );
+    }
+
+    async fn plain_server(
+        settings: NetSettings,
+        login: Arc<TestLogin>,
+        forwarding: Arc<TestForwarding>,
+    ) -> TestServer {
+        TestServer::start(
+            settings,
+            login,
+            TestAuth::new(AuthOutcome::Unavailable),
+            forwarding,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_refused_velocity_login_is_logged_with_its_reason() {
+        for (error, reason) in [
+            (ForwardingError::Required, VELOCITY_REQUIRED),
+            (ForwardingError::BadSignature, VELOCITY_BAD_SIGNATURE),
+            (
+                ForwardingError::BadPayload("too many profile properties"),
+                "Internal Exception: too many profile properties",
+            ),
+        ] {
+            let (logs, _guard) = Logs::capture();
+            let server = plain_server(
+                settings(TIMEOUT),
+                TestLogin::new(false, true),
+                TestForwarding::velocity(Err(error)),
+            )
+            .await;
+            let mut client =
+                TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+            let login::Clientbound::CustomQuery(query) = client.read_login().await else {
+                panic!("expected a custom query");
+            };
+            client
+                .send(&login::CustomQueryAnswer {
+                    transaction_id: query.transaction_id,
+                    payload: Some(BoundedRawBytes(b"signature-and-data".to_vec())),
+                })
+                .await;
+            let lines = logs.wait_for_line().await;
+            assert_one_line(&lines, "Disconnecting Alex", &format!("): {reason}"));
+            server.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_the_login_lists_is_one_line() {
+        let (logs, _guard) = Logs::capture();
+        let login = Arc::new(TestLogin {
+            online: false,
+            proxy_online: false,
+            attempts: Mutex::new(Vec::new()),
+            reject: true,
+        });
+        let server = plain_server(settings(TIMEOUT), login, Arc::default()).await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "A\nx").await;
+        client.expect_disconnect_containing("griefing").await;
+        assert_one_line(
+            &logs.wait_for_line().await,
+            "Disconnecting A x",
+            "): Banned for griefing",
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn leaving_during_the_login_is_logged() {
+        let (logs, _guard) = Logs::capture();
+        let server = plain_server(
+            settings(TIMEOUT),
+            TestLogin::new(false, true),
+            TestForwarding::velocity(Err(ForwardingError::Required)),
+        )
+        .await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let _ = client.read_login().await;
+        drop(client);
+        assert_one_line(
+            &logs.wait_for_line().await,
+            "Alex",
+            "lost connection: Disconnected",
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn leaving_during_the_configuration_is_logged() {
+        let (logs, _guard) = Logs::capture();
+        let server = plain_server(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            Arc::default(),
+        )
+        .await;
+        drop(offline_to_configuration(&server).await);
+        let lines = logs.wait_for_line().await;
+        let id = GameProfile::offline("Alex").id;
+        assert_eq!(
+            lines,
+            [format!("Alex ({id}) lost connection: Disconnected")]
+        );
+        server.stop();
+    }
+
+    /// Status pings and connections that never name a player leave the log alone.
+    #[tokio::test]
+    async fn pings_and_port_scans_log_nothing() {
+        let (logs, _guard) = Logs::capture();
+        let server = plain_server(
+            settings(Duration::from_millis(200)),
+            TestLogin::new(false, false),
+            Arc::default(),
+        )
+        .await;
+        drop(TestClient::connect(server.address).await);
+        let mut garbage = TestClient::connect(server.address).await;
+        garbage.write(b"GET / HTTP/1.1\r\n\r\n").await;
+        garbage.expect_eof().await;
+        // A silent one runs into the login deadline.
+        TestClient::connect(server.address).await.expect_eof().await;
+        assert!(
+            logs.connection_lines().is_empty(),
+            "{:?}",
+            logs.connection_lines()
+        );
+        server.stop();
+    }
+
+    /// A refusal before the login start is logged once for one address, however often it
+    /// is repeated.
+    #[tokio::test]
+    async fn refusals_without_a_name_are_limited() {
+        for proxy_protocol in [false, true] {
+            let (logs, _guard) = Logs::capture();
+            let settings = NetSettings {
+                proxy_protocol,
+                ..settings(TIMEOUT)
+            };
+            let server = plain_server(settings, TestLogin::new(false, false), Arc::default()).await;
+            for _ in 0..3 {
+                let mut client = TestClient::connect(server.address).await;
+                if proxy_protocol {
+                    client.write(b"not a proxy header").await;
+                } else {
+                    client
+                        .send(&Intention {
+                            protocol_version: VarInt(GameVersion::default().protocol()),
+                            host: BoundedString::from("localhost"),
+                            port: 25565,
+                            intent: Intent::Transfer,
+                        })
+                        .await;
+                    let _ = client.read_login().await;
+                }
+                client.expect_eof().await;
+            }
+            let lines = logs.connection_lines();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].starts_with("Disconnecting 127.0.0.1:"),
+                "{lines:?}"
+            );
+            if proxy_protocol {
+                assert!(lines[0].contains("malformed PROXY header"), "{lines:?}");
+            }
+            server.stop();
+        }
+    }
+
+    #[test]
+    fn a_held_back_line_is_counted_in_the_next_one() {
+        let quiet = QuietLog::default();
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        let start = Instant::now();
+        assert_eq!(quiet.allow(ip, start), Some(0));
+        assert_eq!(quiet.allow(ip, start + Duration::from_secs(1)), None);
+        assert_eq!(quiet.allow(ip, start + Duration::from_secs(9)), None);
+        assert_eq!(quiet.allow(ip, start + QUIET_INTERVAL), Some(2));
+    }
+
+    #[test]
+    fn many_addresses_at_once_stay_bounded() {
+        let quiet = QuietLog::default();
+        let now = Instant::now();
+        let address = |i: u32| IpAddr::from(i.to_be_bytes());
+        let lines = (0..5000)
+            .filter(|i| quiet.allow(address(*i), now).is_some())
+            .count();
+        assert_eq!(lines, QUIET_ADDRESSES);
+        assert_eq!(quiet.allow(address(9000), now + QUIET_INTERVAL), Some(0));
+    }
+
+    /// A packet that does not decode ends the connection with that reason.
+    #[tokio::test]
+    async fn a_protocol_error_in_play_reaches_the_game_with_its_reason() {
+        let game = TestGame::new(false);
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+        let _ = client.read_packet().await;
+
+        // A keep-alive answer without its number.
+        let mut cut = encode_packet(&play::KeepAliveResponse { id: 77 }).expect("encode");
+        cut.truncate(cut.len() - 4);
+        client.send_packet(&cut).await;
+
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let lost = game.lost.lock().expect("lost").clone();
+            if let Some(reason) = lost.first() {
+                assert!(reason.starts_with("Internal Exception: "), "{reason}");
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no reason arrived");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         server.stop();
     }
 }

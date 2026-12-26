@@ -22,8 +22,8 @@ use std::sync::Arc;
 use plank_brigadier::{CommandSyntaxError, ContextChain, ParseResults, Stage, built_in, java};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{MessageSignature, SystemChat};
-use plank_types::TextComponent;
 use plank_types::text::{ClickEvent, NamedColor, TextColor, TranslationArg};
+use plank_types::{TextComponent, log_text};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -674,7 +674,7 @@ impl ServerState {
                 let message = TextComponent::translatable(failure.component(), vec![]);
                 warn!(
                     "Failed to update secure chat state for {}: '{}'",
-                    player.name(),
+                    log_text(player.name()),
                     crate::game::commands::render_english(&message)
                 );
                 player.send(&SystemChat {

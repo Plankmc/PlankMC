@@ -10,7 +10,7 @@ use std::borrow::Cow;
 const VALUE_CHARS: usize = 256;
 
 /// The characters of a whole rendered message, which may hold several such values.
-const LINE_CHARS: usize = 4096;
+const LINE_CHARS: usize = 32 * 1024;
 
 /// What follows a value that was cut.
 const CUT: &str = "...";
@@ -23,7 +23,7 @@ pub fn log_text(text: &str) -> Cow<'_, str> {
 }
 
 /// A whole message rendered to English that holds texts from outside, cleaned like
-/// [`log_text`], with room for 4096 characters.
+/// [`log_text`], with room for 32768 characters.
 pub fn log_line(text: &str) -> Cow<'_, str> {
     bounded(text, LINE_CHARS)
 }

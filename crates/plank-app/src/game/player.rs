@@ -20,7 +20,9 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, Identifier, TextComponent, Vec3};
+use plank_types::{
+    BlockPos, ChunkPos, GameMode, GameProfile, Identifier, TextComponent, Vec3, log_text,
+};
 use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
@@ -210,6 +212,8 @@ pub(crate) struct Player {
     disconnected: bool,
     /// The server kicked the player (the leave line differs).
     kicked: bool,
+    /// The English reason of the kick that closed the connection.
+    kick_reason: Option<String>,
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
@@ -398,6 +402,7 @@ impl Player {
             loaded: false,
             disconnected: false,
             kicked: false,
+            kick_reason: None,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
             recorded_criteria: super::scoreboard::RecordedCriteria::default(),
@@ -718,6 +723,11 @@ impl Player {
 
     pub fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// The English reason of the kick that closed the connection, if a kick did.
+    pub(in crate::game) fn kick_reason(&self) -> Option<&str> {
+        self.kick_reason.as_deref()
     }
 
     /// Whether the server kicked the player.
@@ -1279,11 +1289,16 @@ impl Player {
 
     /// Sends a disconnect packet and closes the connection.
     pub fn kick(&mut self, reason: TextComponent) {
+        let english = crate::game::commands::render_english(&reason);
         debug!(
             "kicking {}: {}",
-            self.profile.name,
-            crate::game::commands::render_english(&reason)
+            log_text(&self.profile.name),
+            log_text(&english)
         );
+        // The first reason stands: a connection already closed is not kicked again.
+        if !self.disconnected {
+            self.kick_reason = Some(english);
+        }
         self.send(&play::Disconnect { reason });
         let _ = self.sink.send(Outbound::Close);
         self.disconnected = true;

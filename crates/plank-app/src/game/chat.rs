@@ -18,7 +18,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{ClickEvent, Content, HoverEvent, NamedColor, TextColor, TranslationArg};
-use plank_types::{Identifier, TextComponent, Vec3};
+use plank_types::{Identifier, TextComponent, Vec3, log_line, log_text};
 use rustc_hash::FxHashMap;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -312,7 +312,7 @@ pub(crate) fn broadcast_advancement(state: &mut ServerState, message: TextCompon
 /// event (`/random roll`), the message as it is, to every player of every level who accepts
 /// system messages.
 pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextComponent) {
-    info!("System chat: {}", render_english(&message));
+    info!("System chat: {}", log_line(&render_english(&message)));
     state.send_to_everyone_if(
         &SystemChat {
             content: message,
@@ -325,7 +325,7 @@ pub(crate) fn broadcast_announcement(state: &mut ServerState, message: TextCompo
 /// `PlayerList.broadcastSystemMessage(message, false)`: logs `System chat: <text>` and sends
 /// the message to every player that accepts system messages.
 fn broadcast_system(players: &mut FxHashMap<ConnectionId, Player>, message: TextComponent) {
-    info!("System chat: {}", render_english(&message));
+    info!("System chat: {}", log_line(&render_english(&message)));
     let Some(packet) = encode(&SystemChat {
         content: message,
         overlay: false,
@@ -581,7 +581,7 @@ pub(crate) fn handle_chat(
         Err(failure) => {
             warn!(
                 "Failed to update secure chat state for {}: '{}'",
-                player.name(),
+                log_text(player.name()),
                 render_english(&TextComponent::translatable(failure.component(), vec![]))
             );
             player.send(&SystemChat {
@@ -908,7 +908,7 @@ pub(crate) fn broadcast_command_chat(
 ) {
     let decorated =
         TextComponent::translatable(chat_key, vec![chat_type.name.clone(), message.decorated()]);
-    let line = render_english(&decorated);
+    let line = log_line(&render_english(&decorated)).into_owned();
     if message.is_trusted() {
         info!("{line}");
     } else {

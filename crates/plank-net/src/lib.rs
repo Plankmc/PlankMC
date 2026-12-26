@@ -220,6 +220,8 @@ pub struct NetPorts {
 
 /// State shared by every connection.
 pub(crate) struct Shared {
+    /// Limits the lines about refused connections that name no player.
+    pub(crate) unnamed: login::QuietLog,
     pub settings: NetSettings,
     pub ports: NetPorts,
     /// Random id sent in `login_finished`, shared by all connections of this server session.
@@ -273,6 +275,7 @@ impl NetServer {
                 throttle,
                 connections,
                 dropped_packets: Arc::new(AtomicU64::new(0)),
+                unnamed: login::QuietLog::default(),
             }),
             next_id: AtomicU64::new(1),
         })
