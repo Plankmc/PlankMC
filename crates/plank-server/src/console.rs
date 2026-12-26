@@ -42,7 +42,8 @@ static QUEUE: OnceLock<Arc<LogQueue>> = OnceLock::new();
 pub enum Typed<'a> {
     /// A line was entered.
     Line(&'a str),
-    /// Ctrl+C: at the prompt it is a key and no signal.
+    /// Ctrl+C where the console makes it a key and no signal (Windows). Elsewhere the
+    /// signal keys stay signals.
     Interrupt,
 }
 
@@ -91,6 +92,8 @@ pub fn start(
     let closing = Arc::new(AtomicBool::new(false));
     let (ready, started) = mpsc::channel();
     let stop_editing = Arc::clone(&closing);
+    let editing = Arc::new(AtomicBool::new(true));
+    let still_editing = Arc::clone(&editing);
     std::thread::Builder::new()
         .name("Server console handler".into())
         .spawn(move || {
@@ -102,6 +105,7 @@ pub fn start(
                 Ok((editor, printer)) => {
                     if ready.send(Some(printer)).is_ok() {
                         edit_lines(editor, deliver, &stop_editing);
+                        still_editing.store(false, Ordering::SeqCst);
                     }
                 }
                 Err(e) => {
@@ -113,6 +117,8 @@ pub fn start(
         .ok()?;
     let mut printer = started.recv().ok()??;
     let queue = Arc::new(LogQueue::new(QUEUED_LINES));
+    #[cfg(unix)]
+    edit_again_after_a_stop(&saved, &editing, &queue);
     let written = Arc::clone(&queue);
     std::thread::Builder::new()
         .name("Console log writer".into())
@@ -137,6 +143,10 @@ fn editor() -> rustyline::Result<DefaultEditor> {
     let config = Config::builder()
         .max_history_size(HISTORY_LINES)?
         .color_mode(ColorMode::Disabled)
+        // Ctrl+C and Ctrl+Z stay the terminal's signals, with their meaning without a
+        // prompt. The library's own handling of Ctrl+Z sets the editing mode again before
+        // a process of many threads has stopped.
+        .enable_signals(true)
         .build();
     DefaultEditor::with_config(config)
 }
@@ -175,6 +185,41 @@ fn edit_lines(
                 return;
             }
         }
+    }
+}
+
+/// After Ctrl+Z the shell has put its own settings on the terminal, and `fg` leaves them:
+/// each time the process goes on, the editing mode is set again and the prompt drawn.
+#[cfg(unix)]
+fn edit_again_after_a_stop(saved: &Arc<Saved>, editing: &Arc<AtomicBool>, queue: &Arc<LogQueue>) {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let (saved, editing, queue) = (Arc::clone(saved), Arc::clone(editing), Arc::clone(queue));
+    let spawned = std::thread::Builder::new()
+        .name("Console resume".into())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                let kind = SignalKind::from_raw(rustix::process::Signal::CONT.as_raw());
+                let Ok(mut resumed) = signal(kind) else {
+                    return;
+                };
+                while resumed.recv().await.is_some() {
+                    if editing.load(Ordering::SeqCst) {
+                        saved.edit_mode();
+                        // Any line makes the editor draw the prompt below it.
+                        queue.push(b"\n");
+                    }
+                }
+            });
+        });
+    if let Err(e) = spawned {
+        warn!("The prompt will not return after Ctrl+Z: {e}");
     }
 }
 
@@ -397,6 +442,27 @@ impl Saved {
             &self.terminal,
             rustix::termios::OptionalActions::Now,
             &self.settings,
+        );
+    }
+
+    /// Sets what the editor sets: keys arrive one by one and nothing is echoed, and the
+    /// signal keys and the output processing stay.
+    fn edit_mode(&self) {
+        use rustix::termios::{InputModes, LocalModes, SpecialCodeIndex};
+
+        let mut settings = self.settings.clone();
+        settings.input_modes -= InputModes::BRKINT
+            | InputModes::ICRNL
+            | InputModes::INPCK
+            | InputModes::ISTRIP
+            | InputModes::IXON;
+        settings.local_modes -= LocalModes::ECHO | LocalModes::ICANON | LocalModes::IEXTEN;
+        settings.special_codes[SpecialCodeIndex::VMIN] = 1;
+        settings.special_codes[SpecialCodeIndex::VTIME] = 0;
+        let _ = rustix::termios::tcsetattr(
+            &self.terminal,
+            rustix::termios::OptionalActions::Now,
+            &settings,
         );
     }
 

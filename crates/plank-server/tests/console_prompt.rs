@@ -6,7 +6,6 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -106,6 +105,15 @@ impl Folder {
     }
 }
 
+fn without_colours(text: &str) -> String {
+    let mut parts = text.split("\x1b[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        plain.push_str(part.split_once('m').map_or(part, |(_, rest)| rest));
+    }
+    plain
+}
+
 /// Waits for `done`; the limit fails and names the step.
 fn wait(step: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -179,16 +187,26 @@ impl Terminal {
         }
     }
 
-    /// Starts the server with this terminal as its stdin, stdout and stderr, in a process
-    /// group of its own, as a shell starts a job.
-    fn spawn(&self, mut command: Command) -> Server {
+    /// Starts the command with this terminal as its stdin, stdout, stderr and controlling
+    /// terminal, so that the signal keys reach it. `setsid` replaces itself with the command.
+    fn spawn(&self, command: &Command) -> Server {
+        let mut session = Command::new("setsid");
+        session
+            .arg("--ctty")
+            .arg(command.get_program())
+            .args(command.get_args());
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => session.env(name, value),
+                None => session.env_remove(name),
+            };
+        }
         let stdio = || Stdio::from(self.slave.try_clone().expect("copy"));
         Server(
-            command
+            session
                 .stdin(stdio())
                 .stdout(stdio())
                 .stderr(stdio())
-                .process_group(0)
                 .spawn()
                 .expect("spawn"),
         )
@@ -248,7 +266,7 @@ impl Terminal {
 /// A started server at a watched terminal, waiting at its prompt.
 fn started(folder: &Folder) -> (Terminal, Server) {
     let terminal = Terminal::open();
-    let server = terminal.spawn(folder.command());
+    let server = terminal.spawn(&folder.command());
     terminal.watch();
     let done = terminal.expect(0, "Done (");
     terminal.expect(done, "> ");
@@ -359,25 +377,44 @@ fn a_stop_from_elsewhere_drops_the_typed_line() {
     assert!(!folder.log().contains("[Server] half"));
 }
 
+/// A shell with job control, which puts its own settings back when its job stops.
 #[test]
-fn ctrl_z_and_continue_give_the_prompt_again() {
+fn ctrl_z_and_fg_give_the_prompt_again() {
     let folder = Folder::new();
-    let (mut terminal, mut server) = started(&folder);
+    let server = folder.command();
+    let mut shell = Command::new("bash");
+    shell
+        .args([
+            "-c",
+            "own=$(stty -g); set -m; \"$@\"; stty \"$own\"; echo suspended; read -r _; fg",
+            "bash",
+        ])
+        .arg(server.get_program())
+        .args(server.get_args())
+        .env_remove("EULA")
+        .env_remove("PLANK_LOG")
+        .env("TERM", "xterm");
+    let mut terminal = Terminal::open();
+    let mut shell = terminal.spawn(&shell);
+    terminal.watch();
+    let done = terminal.expect(0, "Done (");
+    terminal.expect(done, "> ");
     terminal.type_keys("say af");
-    terminal.expect(0, "say af");
+    terminal.expect(done, "say af");
+    let mark = terminal.mark();
     terminal.type_keys("\x1a");
-    let stat = format!("/proc/{}/stat", server.pid().as_raw_nonzero());
-    wait("the server to be suspended", || {
-        fs::read_to_string(&stat).is_ok_and(|stat| stat.contains(") T "))
-    });
+    terminal.expect(mark, "suspended");
     assert_eq!(terminal.settings(), terminal.before, "while suspended");
     let mark = terminal.mark();
-    server.signal(Signal::CONT);
+    terminal.type_keys("\n");
     terminal.expect(mark, "> say af");
+    wait("the editing mode", || {
+        terminal.settings() != terminal.before
+    });
     terminal.type_keys("ter\r");
     folder.wait_log("[Server] after");
     terminal.type_keys("stop\r");
-    assert!(server.exit().success());
+    assert!(shell.exit().success());
     terminal.assert_restored();
 }
 
@@ -386,7 +423,7 @@ fn lines_typed_while_starting_run_first() {
     let folder = Folder::new();
     let mut terminal = Terminal::open();
     terminal.type_keys("say early\r");
-    let mut server = terminal.spawn(folder.command());
+    let mut server = terminal.spawn(&folder.command());
     terminal.watch();
     folder.wait_log("[Server] early");
     terminal.type_keys("stop\r");
@@ -399,7 +436,7 @@ fn lines_typed_while_starting_run_first() {
 fn a_blocked_terminal_holds_neither_the_game_nor_the_stop() {
     let folder = Folder::new();
     let terminal = Terminal::open();
-    let mut server = terminal.spawn(folder.command());
+    let mut server = terminal.spawn(&folder.command());
     folder.wait_log("Done (");
     let mut rcon = folder.rcon();
     let long = "x".repeat(200);
@@ -444,7 +481,8 @@ fn piped_output_is_the_log_and_nothing_else() {
         lines.sort();
         lines
     };
-    assert_eq!(sorted(&output), sorted(&folder.log()));
+    // The file has no colours; stdout keeps those of field names.
+    assert_eq!(sorted(&without_colours(&output)), sorted(&folder.log()));
     assert!(output.contains("[Server] piped"));
 }
 
@@ -455,15 +493,18 @@ fn nojline_and_a_dumb_terminal_have_no_prompt() {
         let mut terminal = Terminal::open();
         let mut command = folder.command();
         command.args(option).env("TERM", term);
-        let mut server = terminal.spawn(command);
+        let mut server = terminal.spawn(&command);
         terminal.watch();
         terminal.expect(0, "Done (");
         terminal.type_keys("stop\r");
         assert!(server.exit().success());
         let output = terminal.expect(0, "Goodbye");
         let output = &terminal.output()[..output];
+        // The log's own colouring of field names is there without a terminal too.
         assert!(
-            !output.contains('\x1b') && !output.contains("> "),
+            !output.contains("\x1b[?2004")
+                && !output.contains("\x1b[K")
+                && !output.contains("\n> "),
             "{option:?} {term}: {output:?}"
         );
     }

@@ -39,8 +39,8 @@ uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 # The terminal's settings: put back after line editing, and typed-ahead input dropped before
-# the EULA question.
-rustix = { workspace = true, features = ["termios"] }
+# the EULA question. "process": the number of the continue signal.
+rustix = { workspace = true, features = ["termios", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi.workspace = true
