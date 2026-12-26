@@ -66,7 +66,8 @@ The first start writes `eula.txt` in the server directory (the folder with
 [Minecraft EULA](https://www.minecraft.net/eula) must be agreed to. At a console it then shows
 the link and asks `EULA=`: type `true` to accept, which writes `eula=true` to the file and
 starts the server; anything else stops it (a terminal nobody can type into waits at the
-question; `--eula` or `EULA` avoids it). Without a console (a service, a container, a
+question; `--eula` or `EULA` avoids it). On Windows a line typed before the question appears
+counts as the answer; elsewhere it is dropped. Without a console (a service, a container, a
 script) there is no question and the server stops: set `eula=true` in that file, pass
 `--eula true`, or set the environment variable `EULA=true` (each accepts the EULA). The
 option counts, without it the variable; `false` refuses the start. Then add
