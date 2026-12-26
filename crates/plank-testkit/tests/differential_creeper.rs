@@ -191,7 +191,7 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
     // The target is drawn: step until the creeper swells; that tick is tick 0. Now and then
     // it strolls off before it has its target (its own random draw): another one is tried.
     let mut attempt = 0;
-    let (victim, mut dir, waited, creeper) = loop {
+    let (victim, mut dir, waited, creeper, summoned) = loop {
         attempt += 1;
         anyhow::ensure!(attempt <= 6, "no creeper stayed put until it swelled");
         let from = lab.s.records().len();
@@ -203,6 +203,8 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
                 &format!("{{Tags:[\"m{attempt}\"],PersistenceRequired:1b,Rotation:[180f,0f]}}"),
             )
             .await?;
+        // Nothing is stepped by the summon: the creeper's first tick is the next one.
+        let summoned = lab.s.game_time()?;
         let mut dir = direction(lab, from, &victim, -1);
         let mut waited = 0;
         while dir != 1 {
@@ -215,7 +217,7 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
         let creeper = format!("@e[tag=m{attempt},limit=1]");
         let pos = get(lab, &creeper, "Pos").await?.context("the creeper")?;
         if (pos[0] - case.creeper[0]).hypot(pos[2] - case.creeper[1]) < 0.001 {
-            break (victim, dir, waited, creeper);
+            break (victim, dir, waited, creeper, summoned);
         }
         lab.cmd(&format!("tp {creeper} 40 -60 40")).await?;
         lab.cmd(&format!("kill {creeper}")).await?;
@@ -251,8 +253,10 @@ async fn run(lab: &mut Lab<'_>, case: &'static Case) -> Result<()> {
             .collect();
         if !flags.is_empty() {
             let step = waited + tick;
-            lab.out
-                .push(format!("{NOTE}t{tick:02} step {step} {flags:?}"));
+            let time = lab.s.game_time()? - summoned;
+            lab.out.push(format!(
+                "{NOTE}t{tick:02} step {step} game ticks {time} {flags:?}"
+            ));
         }
         let row = format!("t{tick:02} alpha ({:.3}, {:.3})", alpha[0], alpha[2]);
         let Some(pos) = get(lab, creeper, "Pos").await? else {
