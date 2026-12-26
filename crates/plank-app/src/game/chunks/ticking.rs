@@ -844,6 +844,8 @@ mod tests {
 
         let mut chunks = inhabited_fixture();
         let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        // Past the session's first tick, which resets the delay and chance.
+        scheduler.custom.wandering_trader.started = true;
         let trader = &mut scheduler.custom.wandering_trader.data;
         trader.tick_delay = 1;
         trader.spawn_delay = 0;

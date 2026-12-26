@@ -413,7 +413,7 @@ fn create_new_in_place(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     }
 }
 
-fn with_retries(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn with_retries(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut attempt = 1;
     loop {
         match operation() {

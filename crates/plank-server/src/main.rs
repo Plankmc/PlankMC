@@ -2,13 +2,13 @@
 
 use std::ffi::OsString;
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -69,8 +69,7 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
-    std::fs::create_dir_all(&args.dir)?;
-    let _log_guard = logging::init(&args.dir)?;
+    let _log_guard = open_server_dir(&args.dir)?;
 
     let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
         Ok(config) => config,
@@ -98,6 +97,12 @@ fn main() -> Result<ExitCode> {
     // path checks again for library callers.
     if !plank_server::eula::check(&args.dir) {
         return Ok(ExitCode::SUCCESS);
+    }
+
+    // Before a world copy or its question, the longest first start: a busy port.
+    if let Err(e) = plank_server::check_port(config.net.bind) {
+        error!("Failed to start the server: {e:#}");
+        return Err(e);
     }
 
     // Before the console reader starts (it would compete for stdin): refuse a world
@@ -165,6 +170,16 @@ fn main() -> Result<ExitCode> {
     }
     info!("Goodbye");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Creates the server folder and opens its log files. A refused folder is named in the
+/// error: nothing is logged yet, and the system's own message has no path.
+fn open_server_dir(dir: &Path) -> Result<impl Drop + use<>> {
+    let shown = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating the server folder {}", shown.display()))?;
+    logging::init(dir)
+        .with_context(|| format!("opening the log files in {}", shown.join("logs").display()))
 }
 
 /// Parses the command line; an argument error is printed with a hint and exits the process.
@@ -282,32 +297,53 @@ fn console_handler(
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("Server console handler".into())
-        .spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let Ok(line) = line else { break };
-                // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
-                // mark before the first line.
-                let line = line.trim_start_matches('\u{feff}');
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if trimmed.strip_prefix('/').unwrap_or(trimmed) == "stop" {
-                    if let Ok(relay) = console.lock()
-                        && let Some(input) = &relay.input
-                    {
-                        let _ = input.submit(line);
-                    }
-                    cancel.store(true, Ordering::SeqCst);
-                    let _ = stop.send("console");
-                    break;
-                }
-                if let Ok(mut relay) = console.lock() {
-                    relay.submit(line.to_owned());
-                }
-            }
-        })?;
+        .spawn(move || read_console(std::io::stdin().lock(), &stop, &cancel, &console))?;
     Ok(())
+}
+
+/// The console reader's loop, until `stop` or the end of the input. Bytes that are not UTF-8
+/// are replaced, as by the official server's reader, and the line still counts.
+fn read_console(
+    mut input: impl BufRead,
+    stop: &Sender<&'static str>,
+    cancel: &AtomicBool,
+    console: &Mutex<ConsoleRelay>,
+) {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match input.read_until(b'\n', &mut bytes) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                error!("Exception handling console input: {e}");
+                break;
+            }
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        let line = line.strip_suffix('\n').unwrap_or(&line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
+        // mark before the first line.
+        let line = line.trim_start_matches('\u{feff}');
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.strip_prefix('/').unwrap_or(trimmed) == "stop" {
+            if let Ok(relay) = console.lock()
+                && let Some(input) = &relay.input
+            {
+                let _ = input.submit(line.to_owned());
+            }
+            cancel.store(true, Ordering::SeqCst);
+            let _ = stop.send("console");
+            break;
+        }
+        if let Ok(mut relay) = console.lock() {
+            relay.submit(line.to_owned());
+        }
+    }
 }
 
 /// Sets the cancel flag and sends a stop request when the process is asked to stop, using a
@@ -461,6 +497,40 @@ mod tests {
         );
         let error = parse(&["survival"]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    }
+
+    /// Every line until the end of the input reaches the game: one with bad bytes, a very
+    /// long one, one after them, and `stop` without a line end.
+    #[test]
+    fn a_line_with_bad_bytes_does_not_end_the_console() {
+        let long = "x".repeat(1 << 20);
+        let mut bytes = b"say \xf1\r\n".to_vec();
+        bytes.extend_from_slice(long.as_bytes());
+        bytes.extend_from_slice(b"\n\nsay last\n/stop");
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let console = Mutex::new(ConsoleRelay::default());
+        read_console(bytes.as_slice(), &stop, &cancel, &console);
+        assert_eq!(stopped.try_recv(), Ok("console"));
+        assert!(cancel.load(Ordering::SeqCst));
+        let queued = console.lock().expect("console").queued.clone();
+        assert_eq!(queued, ["say \u{fffd}", long.as_str(), "say last"]);
+    }
+
+    #[test]
+    fn a_refused_server_folder_is_named() {
+        let dir = std::env::temp_dir().join(format!("plank-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join("logs"), "a file").expect("file");
+        for refused in [dir.join("logs"), dir.clone()] {
+            let error = open_server_dir(&refused).map(drop).expect_err("refused");
+            let text = format!("{error:#}");
+            assert!(
+                text.contains(&dir.join("logs").display().to_string()),
+                "{text}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     #[test]
