@@ -1,17 +1,25 @@
-//! What the Paper, Spigot and Bukkit files of a server ask for that Plank does not do.
+//! What the files of a server ask for that Plank does not do.
 //!
-//! Nothing here changes how the server runs. Every value of the files is compared with the one
-//! Paper writes by default (`defaults/`), and a setting is listed only when it differs both
-//! from that default and from what Plank does. Keys Paper does not write are not looked at,
-//! except the entries of the sections an administrator fills in.
+//! Nothing here changes how the server runs. Every value of the Paper, Spigot and Bukkit files
+//! is compared with the one Paper writes by default (`defaults/`), and a setting is listed only
+//! when it differs both from that default and from what Plank does. Keys Paper does not write
+//! are not looked at, except the entries of the sections an administrator fills in.
+//!
+//! The report also covers the keys of `server.properties` that have no effect here, the values
+//! there that are read as something else than written, `commands.yml`, `help.yml`, an old
+//! `paper.yml` and the jars of the plugins folder. A file as it is first written says nothing.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use plank_data::game_version::GameVersion;
+use plank_types::{Difficulty, GameMode, log_text};
 
 use crate::yaml::{self, Kind, Node};
-use crate::{NetherCeilingHeight, PlankConfig, paper};
+use crate::{
+    ALLOW_NETHER_KEY, DEFAULTS, NetherCeilingHeight, PlankConfig, Properties, ServerProperties,
+    paper,
+};
 
 /// What the server does for settings it takes from its own files.
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +32,8 @@ pub struct EffectiveSettings {
     pub view_distance: u32,
     /// `simulation-distance` of `server.properties`.
     pub simulation_distance: u32,
+    /// `max-tick-time` of `server.properties`; zero or less switches the hang check off.
+    pub max_tick_time_ms: i64,
 }
 
 /// One setting of a file that Plank does not apply.
@@ -46,20 +56,50 @@ pub struct IgnoredReport {
     pub unread: Vec<String>,
     /// Whether newly generated chunks differ from Paper's because of a listed setting.
     pub new_terrain_differs: bool,
+    /// Further warnings of one line each: values of `server.properties` that are not taken as
+    /// written, the hang check switched off, plugins that are not loaded.
+    pub warnings: Vec<String>,
 }
+
+/// The keys of one file, under what happens instead of each.
+type Groups<'a> = Vec<(&'static str, Vec<&'a str>)>;
+
+/// The most keys named for one file and one thing that happens instead. The rest are counted.
+const KEYS_SHOWN: usize = 20;
 
 impl fmt::Display for IgnoredReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "Plank does not apply these settings of the Paper, Spigot and Bukkit files of this \
-             server:",
-        )?;
+        f.write_str("Plank does not apply these settings of the files of this server:")?;
+        // One line for each file, its keys grouped by what happens instead.
+        let mut files: Vec<(&str, Groups<'_>)> = Vec::new();
         for setting in &self.settings {
-            write!(
-                f,
-                "\n  {}: {}: {}",
-                setting.file, setting.key, setting.effect
-            )?;
+            let at = files.iter().position(|(file, _)| *file == setting.file);
+            let at = at.unwrap_or_else(|| {
+                files.push((&setting.file, Vec::new()));
+                files.len() - 1
+            });
+            let groups = &mut files[at].1;
+            match groups
+                .iter_mut()
+                .find(|(effect, _)| *effect == setting.effect)
+            {
+                Some((_, keys)) => keys.push(&setting.key),
+                None => groups.push((setting.effect, vec![&setting.key])),
+            }
+        }
+        for (file, groups) in files {
+            write!(f, "\n  {}", log_text(file))?;
+            for (index, (effect, keys)) in groups.into_iter().enumerate() {
+                f.write_str(if index == 0 { ": " } else { "; " })?;
+                for (index, key) in keys.iter().take(KEYS_SHOWN).enumerate() {
+                    let comma = if index == 0 { "" } else { ", " };
+                    write!(f, "{comma}{}", log_text(key))?;
+                }
+                if let Some(more @ 1..) = keys.len().checked_sub(KEYS_SHOWN) {
+                    write!(f, " and {more} more")?;
+                }
+                write!(f, ": {effect}")?;
+            }
         }
         if self.new_terrain_differs {
             f.write_str(
@@ -281,6 +321,10 @@ fn followed(key: &str, config: &PlankConfig, ours: &EffectiveSettings) -> Option
         "command-blocks.permissions-level" => {
             number(config.command_blocks.permissions_level.into())
         }
+        // The key of `server.properties` counts here. Paper reads a time of 0 or less as 300.
+        "settings.timeout-time" if ours.max_tick_time_ms > 0 => {
+            number(ours.max_tick_time_ms / 1000)
+        }
         // Paper also writes this seed as "default".
         "entities.spawning.slime-chunk-seed" => number(SLIME_SEED),
         _ => return None,
@@ -339,6 +383,7 @@ fn effect(key: &str) -> (&'static str, bool) {
         "command-blocks.permissions-level" => {
             "set [command-blocks] permissions-level in plank.toml"
         }
+        "settings.timeout-time" => "set max-tick-time in server.properties, the key that counts",
         "environment.max-block-ticks" | "environment.max-fluid-ticks" => {
             "set [ticks] in plank.toml"
         }
@@ -566,6 +611,394 @@ impl Scan<'_> {
             walk.generators(&root);
         }
     }
+
+    fn add(&mut self, file: &str, key: String, effect: &'static str) {
+        self.report.settings.push(IgnoredSetting {
+            file: file.to_owned(),
+            key,
+            effect,
+        });
+    }
+
+    fn properties(&mut self) {
+        let Ok(bytes) = std::fs::read(self.server_dir.join(PROPERTIES_FILE)) else {
+            // Read, or created, before the report: there is nothing to add here.
+            return;
+        };
+        // UTF-8, or else ISO-8859-1, as the file is read at start.
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|e| e.as_bytes().iter().map(|&b| char::from(b)).collect());
+        let props = Properties::parse(text.strip_prefix('\u{feff}').unwrap_or(&text));
+        let v26_4 = self.config.world.game_version == GameVersion::V26_4;
+        for (key, parent, effect) in UNUSED_PROPERTIES {
+            if changed(&props, key) && parent.is_none_or(|parent| changed(&props, parent)) {
+                self.add(PROPERTIES_FILE, key.to_owned(), effect);
+            }
+        }
+        // Only 26.4 has this key.
+        if v26_4 && changed(&props, "key-rotation-period-seconds") {
+            self.add(
+                PROPERTIES_FILE,
+                "key-rotation-period-seconds".to_owned(),
+                NOT_APPLIED,
+            );
+        }
+        if changed(&props, "debug") {
+            self.add(
+                PROPERTIES_FILE,
+                "debug".to_owned(),
+                "set the environment variable PLANK_LOG=debug for more detail",
+            );
+        }
+        // No default: the official server sets the rule at each start when the key is there.
+        if props
+            .get("announce-player-achievements")
+            .is_some_and(|value| !value.eq_ignore_ascii_case("true"))
+        {
+            self.add(
+                PROPERTIES_FILE,
+                "announce-player-achievements".to_owned(),
+                "use /gamerule show_advancement_messages false",
+            );
+        }
+        // The resource pack is left out, so that its own warnings are not said twice.
+        let mut others = props.clone();
+        others.set("resource-pack", "");
+        // A file the server cannot use has stopped the start already.
+        if let Ok(typed) = ServerProperties::from_properties(&others) {
+            let keys = DEFAULTS.iter().map(|(key, _)| *key);
+            for key in keys.chain([ALLOW_NETHER_KEY]) {
+                self.report
+                    .warnings
+                    .extend(taken_otherwise(&props, &typed, key));
+            }
+        }
+    }
+
+    /// `commands.yml`, but for the alias Paper writes into it.
+    fn commands(&mut self) {
+        let Some(root) = self.load(&self.server_dir.join(COMMANDS_FILE)) else {
+            return;
+        };
+        if let Some(Node::Map(aliases)) = root.get("aliases") {
+            for (name, _) in aliases {
+                if name != "icanhasbukkit" {
+                    let key = format!("aliases.{name}");
+                    self.add(COMMANDS_FILE, key, "the alias is an unknown command");
+                }
+            }
+        }
+        if root.get("command-block-overrides").is_some_and(asks) {
+            let key = "command-block-overrides".to_owned();
+            self.add(COMMANDS_FILE, key, NOT_APPLIED);
+        }
+        if root.get("ignore-vanilla-permissions").and_then(Node::truth) == Some(true) {
+            let key = "ignore-vanilla-permissions".to_owned();
+            self.add(COMMANDS_FILE, key, NOT_APPLIED);
+        }
+    }
+
+    fn help(&mut self) {
+        let Some(root) = self.load(&self.server_dir.join(HELP_FILE)) else {
+            return;
+        };
+        let effect = "/help does not use it";
+        for key in [
+            "general-topics",
+            "index-topics",
+            "amended-topics",
+            "ignore-plugins",
+        ] {
+            if root.get(key).is_some_and(asks) {
+                self.add(HELP_FILE, key.to_owned(), effect);
+            }
+        }
+        // Paper's default is true, so only false asks for something.
+        let index = "command-topics-in-master-index";
+        if root.get(index).and_then(Node::truth) == Some(false) {
+            self.add(HELP_FILE, index.to_owned(), effect);
+        }
+    }
+
+    /// The single file of old Paper releases, of which only the proxy keys are read.
+    fn legacy(&mut self) {
+        let Some(root) = self.load(&self.server_dir.join(paper::LEGACY_FILE)) else {
+            return;
+        };
+        if more_than_proxies(&root, &mut Vec::new()) {
+            let key = "every setting but the proxy settings".to_owned();
+            self.add(paper::LEGACY_FILE, key, NOT_APPLIED);
+        }
+    }
+
+    /// The switches of `bukkit.yml` for old plugins, which Paper writes no default for.
+    fn compatibility(&mut self) {
+        // What is wrong with the file is said by the comparison with its defaults.
+        let Ok(Some(root)) = yaml::read(&self.server_dir.join("bukkit.yml")) else {
+            return;
+        };
+        let section = root
+            .get("settings")
+            .and_then(|settings| settings.get("compatibility"));
+        if let Some(Node::Map(entries)) = section {
+            for (name, value) in entries {
+                if asks(value) {
+                    let key = format!("settings.compatibility.{name}");
+                    self.add("bukkit.yml", key, "plugins do not run");
+                }
+            }
+        }
+    }
+
+    fn plugins(&mut self) {
+        let Ok(entries) = std::fs::read_dir(self.server_dir.join("plugins")) else {
+            return;
+        };
+        let jars = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jar") && path.is_file())
+            .count();
+        if jars > 0 {
+            self.report.warnings.push(format!(
+                "Plank runs no plugins yet: {jars} jar file(s) in the plugins folder are not \
+                 loaded"
+            ));
+        }
+    }
+}
+
+const COMMANDS_FILE: &str = "commands.yml";
+const HELP_FILE: &str = "help.yml";
+const PROPERTIES_FILE: &str = "server.properties";
+
+const NOT_APPLIED: &str = "not applied";
+const NO_QUERY: &str = "the server does not answer queries";
+const NO_MANAGEMENT: &str = "there is no management server";
+
+/// Keys of `server.properties` with no effect here: the key, the key that has to be changed
+/// from its default for this one to mean anything, and what happens instead. No value is ever
+/// printed, as some of them are secrets. `management-server-secret` is left out: it has no
+/// default to differ from.
+const UNUSED_PROPERTIES: [(&str, Option<&str>, &str); 17] = {
+    const M: Option<&str> = Some("management-server-enabled");
+    [
+        ("enable-query", None, NO_QUERY),
+        ("query.port", Some("enable-query"), NO_QUERY),
+        ("rate-limit", None, NOT_APPLIED),
+        (
+            "enable-code-of-conduct",
+            None,
+            "no code of conduct is shown",
+        ),
+        (
+            "text-filtering-config",
+            None,
+            "chat and texts are NOT filtered",
+        ),
+        (
+            "text-filtering-version",
+            Some("text-filtering-config"),
+            "chat and texts are NOT filtered",
+        ),
+        ("management-server-enabled", None, NO_MANAGEMENT),
+        ("management-server-host", M, NO_MANAGEMENT),
+        ("management-server-port", M, NO_MANAGEMENT),
+        ("management-server-allowed-origins", M, NO_MANAGEMENT),
+        ("management-server-tls-enabled", M, NO_MANAGEMENT),
+        ("management-server-tls-keystore", M, NO_MANAGEMENT),
+        ("management-server-tls-keystore-password", M, NO_MANAGEMENT),
+        ("status-heartbeat-interval", None, NOT_APPLIED),
+        ("enable-jmx-monitoring", None, NOT_APPLIED),
+        ("initial-enabled-packs", None, NOT_APPLIED),
+        ("initial-disabled-packs", None, NOT_APPLIED),
+    ]
+};
+
+/// The switches of `server.properties` the server reads.
+const SWITCHES: [&str; 18] = [
+    "accepts-transfers",
+    "allow-flight",
+    "allow-nether",
+    "broadcast-console-to-ops",
+    "broadcast-rcon-to-ops",
+    "enable-rcon",
+    "enable-status",
+    "enforce-secure-profile",
+    "enforce-whitelist",
+    "force-gamemode",
+    "generate-structures",
+    "hardcore",
+    "hide-online-players",
+    "log-ips",
+    "online-mode",
+    "prevent-proxy-connections",
+    "require-resource-pack",
+    "white-list",
+];
+
+/// The default of a key as the properties reader sees it.
+fn property_default(key: &str) -> &'static str {
+    // Read but never written, so not among the defaults: absent is on.
+    if key == ALLOW_NETHER_KEY {
+        return "true";
+    }
+    DEFAULTS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map_or("false", |(_, value)| value)
+}
+
+/// Whether the file sets `key` to something else than its default, as Java reads the two.
+fn changed(props: &Properties, key: &str) -> bool {
+    let Some(value) = props.get(key) else {
+        return false;
+    };
+    let default = property_default(key);
+    if default == "true" || default == "false" {
+        value.eq_ignore_ascii_case("true") != (default == "true")
+    } else if let Ok(expected) = default.parse::<i64>() {
+        value.trim().parse::<i64>().unwrap_or(expected) != expected
+    } else {
+        value.trim() != default
+    }
+}
+
+/// What the server takes for the number at `key`, `None` when it reads no number there.
+fn number_used(typed: &ServerProperties, key: &str, written: Option<i64>) -> Option<i64> {
+    // The server keeps both distances within 2 to 32.
+    let distance = |used: u8| written.unwrap_or(used.into()).clamp(2, 32);
+    Some(match key {
+        "server-port" => typed.server_port.into(),
+        "rcon.port" => typed.rcon_port.into(),
+        "view-distance" => distance(typed.view_distance),
+        "simulation-distance" => distance(typed.simulation_distance),
+        "max-players" => typed.max_players.into(),
+        "op-permission-level" => typed.op_permission_level.into(),
+        "network-compression-threshold" => typed.network_compression_threshold.into(),
+        "command-spam-threshold-seconds" => typed.command_spam_threshold_seconds.into(),
+        "chat-spam-threshold-seconds" => typed.chat_spam_threshold_seconds.into(),
+        "spawn-protection" => typed.spawn_protection.into(),
+        "player-idle-timeout" => typed.player_idle_timeout.into(),
+        "max-chained-neighbor-updates" => typed.max_chained_neighbor_updates.into(),
+        "max-world-size" => typed.max_world_size.into(),
+        "max-tick-time" => typed.max_tick_time,
+        "pause-when-empty-seconds" => typed.pause_when_empty_seconds.into(),
+        "entity-broadcast-range-percentage" => typed.entity_broadcast_range_percentage.into(),
+        _ => return None,
+    })
+}
+
+fn is_whole_number(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The warning for a value that is not taken as written.
+fn taken_otherwise(props: &Properties, typed: &ServerProperties, key: &str) -> Option<String> {
+    let value = props.get(key)?;
+    // Never quote what may be a secret: a line that ends in a backslash takes the next one,
+    // with whatever it holds, into its value.
+    let lower = value.to_ascii_lowercase();
+    let secret = props.is_joined(key)
+        || ["password", "secret", "token"]
+            .iter()
+            .any(|word| lower.contains(word));
+    let shown = if secret {
+        "the value".to_owned()
+    } else {
+        format!("\"{}\"", log_text(value))
+    };
+    let line = |what: &str| Some(format!("{PROPERTIES_FILE}: {key}: {shown} {what}"));
+    if SWITCHES.contains(&key) {
+        // `allow-nether` is on only for exactly `true`, the others in any case.
+        let (on, off) = if key == ALLOW_NETHER_KEY {
+            (value == "true", value == "false")
+        } else {
+            (
+                value.eq_ignore_ascii_case("true"),
+                value.eq_ignore_ascii_case("false"),
+            )
+        };
+        let as_default = value.is_empty() && property_default(key) == "false";
+        return if on || off || as_default {
+            None
+        } else {
+            line("is not true or false, so it counts as false")
+        };
+    }
+    let number = value.trim().parse::<i64>().ok();
+    match key {
+        "gamemode" => {
+            let name = value.trim();
+            let known = match name.parse::<i32>() {
+                Ok(id) => u8::try_from(id).is_ok_and(|id| GameMode::from_id(id).is_some()),
+                Err(_) => GameMode::from_name(name).is_some(),
+            };
+            let used = typed.game_mode.name();
+            (!known).then(|| line(&format!("is not a game mode, so {used} is used")))?
+        }
+        "difficulty" => {
+            let name = value.trim();
+            let known = match name.parse::<i32>() {
+                Ok(id) => u8::try_from(id).is_ok_and(|id| Difficulty::from_id(id).is_some()),
+                Err(_) => Difficulty::from_name(name).is_some(),
+            };
+            let used = typed.difficulty.name();
+            (!known).then(|| line(&format!("is not a difficulty, so {used} is used")))?
+        }
+        _ => {
+            let used = number_used(typed, key, number)?;
+            match number {
+                // Digits alone that do not fit 64 bits are still a number.
+                None if !is_whole_number(value.trim()) => {
+                    line(&format!("is not a whole number, so {used} is used"))
+                }
+                None => line(&format!("is out of range, so {used} is used")),
+                Some(written) if written != used => {
+                    line(&format!("is out of range, so {used} is used"))
+                }
+                Some(_) => None,
+            }
+        }
+    }
+}
+
+/// The leaves of an old `paper.yml` other than the proxy keys and its version.
+fn more_than_proxies(node: &Node, path: &mut Vec<String>) -> bool {
+    match node {
+        Node::Map(entries) => entries.iter().any(|(name, value)| {
+            path.push(name.clone());
+            let more = more_than_proxies(value, path);
+            path.pop();
+            more
+        }),
+        Node::Null => false,
+        _ => {
+            let key = path.join(".");
+            let key = key.strip_prefix("settings.").unwrap_or(&key);
+            !matches!(
+                key,
+                "config-version"
+                    | "_version"
+                    | "proxy-protocol"
+                    | "bungee-online-mode"
+                    | "velocity-support.enabled"
+                    | "velocity-support.online-mode"
+                    | "velocity-support.secret"
+            )
+        }
+    }
+}
+
+/// Whether a value of `help.yml` asks for something.
+fn asks(node: &Node) -> bool {
+    match node {
+        Node::Null => false,
+        Node::Map(entries) => !entries.is_empty(),
+        Node::Seq(items) => !items.is_empty(),
+        Node::Scalar { .. } => node.truth() != Some(false),
+    }
 }
 
 /// The folders that may hold a `paper-world.yml`, in the current and the older layout.
@@ -581,8 +1014,8 @@ fn world_folders(world_dir: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// Looks through the Paper, Spigot and Bukkit files in `server_dir` and the world at
-/// `world_dir` for settings the server does not apply.
+/// Looks through the files in `server_dir` and the world at `world_dir` for settings the server
+/// does not apply.
 pub fn ignored_settings(
     server_dir: &Path,
     world_dir: &Path,
@@ -595,6 +1028,7 @@ pub fn ignored_settings(
         ours,
         report: IgnoredReport::default(),
     };
+    scan.properties();
     scan.file(&server_dir.join(paper::GLOBAL_FILE), Source::Global);
     scan.file(
         &server_dir.join("config/paper-world-defaults.yml"),
@@ -609,7 +1043,11 @@ pub fn ignored_settings(
     if !merged {
         scan.file(&server_dir.join(paper::SPIGOT_FILE), Source::Spigot);
         scan.file(&server_dir.join("bukkit.yml"), Source::Bukkit);
+        scan.compatibility();
     }
+    scan.legacy();
+    scan.commands();
+    scan.help();
     let permissions = server_dir.join("permissions.yml");
     if let Some(Node::Map(entries)) = scan.load(&permissions)
         && !entries.is_empty()
@@ -619,6 +1057,14 @@ pub fn ignored_settings(
             key: "(every entry)".to_owned(),
             effect: "these permissions are not applied",
         });
+    }
+    scan.plugins();
+    if ours.max_tick_time_ms <= 0 {
+        scan.report.warnings.push(
+            "max-tick-time is 0 or less: Plank's own check for a hanging tick is off (on Paper \
+             this key does nothing)"
+                .to_owned(),
+        );
     }
     scan.report
 }

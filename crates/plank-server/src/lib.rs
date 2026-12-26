@@ -1061,18 +1061,28 @@ fn connection_throttle(plank: &PlankConfig) -> Duration {
     Duration::from_millis(u64::try_from(plank.network.connection_throttle).unwrap_or(0))
 }
 
-/// Warns, once, about the settings of the server's Paper, Spigot and Bukkit files that are not
-/// applied.
+/// Warns, once, about what the files of the server ask for that is not done.
 fn report_ignored_settings(config: &LaunchConfig) {
     let ours = EffectiveSettings {
         allow_nether: config.world.allow_nether,
         allow_end: config.world.allow_end,
         view_distance: u32::from(config.settings.view_distance),
         simulation_distance: u32::from(config.settings.simulation_distance),
+        max_tick_time_ms: config.settings.max_tick_time_ms,
     };
-    let report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    let mut report = ignored_settings(&config.server_dir, &config.world.dir, &config.plank, &ours);
+    // An unreadable `server-port` is warned about as 25565, which is not so when the command
+    // line names another port.
+    if config.net.bind.port() != 25565 {
+        report
+            .warnings
+            .retain(|line| !line.starts_with("server.properties: server-port:"));
+    }
     if !report.settings.is_empty() {
         warn!("{report}");
+    }
+    for warning in &report.warnings {
+        warn!("{warning}");
     }
     for unread in &report.unread {
         warn!("Could not check {unread}");
@@ -3151,6 +3161,276 @@ mod tests {
             .expect("the server must not start");
         assert!(eula::not_accepted(&error), "{error:#}");
         assert!(!dir.path().join("world").exists(), "the world was opened");
+    }
+
+    /// The log of the warnings about a server folder holding `files`, loaded as a start does.
+    fn ignored_log(files: &[(&str, &str)]) -> String {
+        ignored_log_on(files, None)
+    }
+
+    /// [`ignored_log`] of a start that may name a port on the command line.
+    fn ignored_log_on(files: &[(&str, &str)], port: Option<u16>) -> String {
+        #[derive(Clone, Default)]
+        struct Text(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Text {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        if let Some(port) = port {
+            config.net.bind.set_port(port);
+        }
+        let log = Text::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || report_ignored_settings(&config));
+        let bytes = log.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// New files, and the two that Paper writes and Plank does not, say nothing.
+    #[test]
+    fn a_default_server_folder_warns_about_nothing() {
+        let commands = "command-block-overrides: []\nignore-vanilla-permissions: false\n\
+                        aliases:\n  icanhasbukkit:\n    - \"version $1-\"\n";
+        let help = "# command-topics-in-master-index: true\n# general-topics:\n";
+        assert_eq!(ignored_log(&[]), "");
+        assert_eq!(
+            ignored_log(&[("commands.yml", commands), ("help.yml", help)]),
+            ""
+        );
+        let index = "command-topics-in-master-index: true\n";
+        assert_eq!(ignored_log(&[("help.yml", index)]), "");
+    }
+
+    #[test]
+    fn a_help_index_without_the_command_topics_is_named() {
+        let text = "command-topics-in-master-index: false\n";
+        let log = ignored_log(&[("help.yml", text)]);
+        assert!(
+            log.contains("help.yml: command-topics-in-master-index: /help does not use it"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn an_empty_allow_nether_is_warned_about() {
+        let log = ignored_log(&[("server.properties", "allow-nether=\n")]);
+        assert!(
+            log.contains("allow-nether: \"\" is not true or false, so it counts as false"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_may_be_a_secret_is_not_quoted() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "rcon.port=25575\\\nrcon.password=hunter2\nmax-players=Token-hunter2\n\
+             view-distance=mySECRET-hunter2\n",
+        )]);
+        for key in ["rcon.port", "max-players", "view-distance"] {
+            let line = format!("{key}: the value is not a whole number");
+            assert!(log.contains(&line), "{line}: {log}");
+        }
+        assert!(!log.contains("hunter2"), "{log}");
+    }
+
+    #[test]
+    fn a_port_of_the_command_line_is_not_contradicted() {
+        let files = [("server.properties", "server-port=here\n")];
+        let log = ignored_log(&files);
+        assert!(log.contains("server-port: \"here\""), "{log}");
+        assert_eq!(ignored_log_on(&files, Some(25570)), "");
+    }
+
+    #[test]
+    fn a_number_past_64_bits_is_out_of_range() {
+        let text = "max-players=99999999999999999999\n";
+        let log = ignored_log(&[("server.properties", text)]);
+        assert!(
+            log.contains("\"99999999999999999999\" is out of range, so 20 is used"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn only_the_first_twenty_keys_of_a_file_are_named() {
+        let aliases = (0..23).map(|number| format!("  alias{number}:\n    - \"help\"\n"));
+        let text = format!("aliases:\n{}", aliases.collect::<String>());
+        let log = ignored_log(&[("commands.yml", &text)]);
+        assert!(
+            log.contains("aliases.alias19 and 3 more: the alias is an unknown command"),
+            "{log}"
+        );
+        assert!(!log.contains("alias20"), "{log}");
+    }
+
+    #[test]
+    fn keys_of_server_properties_without_effect_are_named_without_values() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "enable-query=true\nquery.port=25570\nrate-limit=300\n\
+             enable-code-of-conduct=true\ntext-filtering-config=hunter2-config\n\
+             text-filtering-version=1\nmanagement-server-enabled=true\n\
+             management-server-port=8080\nmanagement-server-secret=hunter2-secret\n\
+             management-server-tls-keystore-password=hunter2-password\n\
+             status-heartbeat-interval=5\nenable-jmx-monitoring=true\n\
+             initial-disabled-packs=hunter2-packs\ndebug=true\n\
+             announce-player-achievements=false\n",
+        )]);
+        for key in [
+            "enable-query",
+            "query.port",
+            "rate-limit",
+            "enable-code-of-conduct",
+            "text-filtering-config",
+            "text-filtering-version",
+            "management-server-enabled",
+            "management-server-port",
+            "management-server-tls-keystore-password",
+            "status-heartbeat-interval",
+            "enable-jmx-monitoring",
+            "initial-disabled-packs",
+            "debug",
+            "announce-player-achievements",
+        ] {
+            assert!(log.contains(key), "{key}: {log}");
+        }
+        assert!(log.contains("PLANK_LOG"), "{log}");
+        assert!(!log.contains("hunter2"), "a value was printed: {log}");
+        // One line for the file, after the heading.
+        assert_eq!(log.matches("server.properties").count(), 1, "{log}");
+    }
+
+    /// A key that only matters with another one says nothing while that one is off.
+    #[test]
+    fn keys_of_a_function_that_is_off_say_nothing() {
+        let text = "query.port=25570\nmanagement-server-port=8080\ntext-filtering-version=1\n\
+                    use-native-transport=false\nsync-chunk-writes=false\n\
+                    function-permission-level=4\nenable-legacy-status=false\n";
+        assert_eq!(ignored_log(&[("server.properties", text)]), "");
+    }
+
+    #[test]
+    fn values_of_server_properties_that_are_not_taken_as_written_are_warned_about() {
+        let log = ignored_log(&[(
+            "server.properties",
+            "white-list=yes\nmax-players=5O\nview-distance=64\nsimulation-distance=1\n\
+             op-permission-level=9\ngamemode=creativ\ndifficulty=7\n\
+             motd=unchanged\nallow-nether=TRUE\nspawn-protection=\\u001b[31m\n",
+        )]);
+        for line in [
+            "white-list: \"yes\" is not true or false, so it counts as false",
+            "max-players: \"5O\" is not a whole number, so 20 is used",
+            "view-distance: \"64\" is out of range, so 32 is used",
+            "simulation-distance: \"1\" is out of range, so 2 is used",
+            "op-permission-level: \"9\" is out of range, so 4 is used",
+            "gamemode: \"creativ\" is not a game mode, so survival is used",
+            "difficulty: \"7\" is not a difficulty, so",
+            "allow-nether: \"TRUE\" is not true or false",
+            "spawn-protection: \" [31m\" is not a whole number, so 16 is used",
+        ] {
+            assert!(log.contains(line), "{line}: {log}");
+        }
+        assert!(!log.contains('\u{1b}'), "{log:?}");
+        assert_eq!(log.lines().count(), 9, "{log}");
+    }
+
+    #[test]
+    fn the_other_files_that_are_not_read_are_named() {
+        let log = ignored_log(&[
+            (
+                "commands.yml",
+                "command-block-overrides: [\"*\"]\nignore-vanilla-permissions: true\n\
+                 aliases:\n  spawn:\n    - \"tp $1-\"\n  icanhasbukkit:\n    - \"version $1-\"\n",
+            ),
+            (
+                "help.yml",
+                "general-topics:\n  Rules:\n    shortText: Rules\n",
+            ),
+            (
+                "paper.yml",
+                "config-version: 20\nsettings:\n  unsupported-settings:\n    \
+                 allow-headless-pistons: true\n",
+            ),
+            (
+                "bukkit.yml",
+                "settings:\n  compatibility:\n    enum-compatibility-mode: true\n",
+            ),
+            ("plugins/a.jar", ""),
+            ("plugins/b.jar", ""),
+            ("plugins/readme.txt", ""),
+        ]);
+        for part in [
+            "commands.yml: aliases.spawn: the alias is an unknown command; \
+             command-block-overrides, ignore-vanilla-permissions: not applied",
+            "help.yml: general-topics",
+            "paper.yml: every setting but the proxy settings: not applied",
+            "bukkit.yml: settings.compatibility.enum-compatibility-mode",
+            "Plank runs no plugins yet: 2 jar file(s)",
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+        assert!(!log.contains("icanhasbukkit"), "{log}");
+    }
+
+    /// A hang check switched off, and Paper's key for it.
+    #[test]
+    fn the_hang_check_says_which_key_counts() {
+        let off = ignored_log(&[("server.properties", "max-tick-time=-1\n")]);
+        assert!(off.contains("max-tick-time is 0 or less"), "{off}");
+        let spigot = "settings:\n  timeout-time: 120\n";
+        let changed = ignored_log(&[("spigot.yml", spigot)]);
+        assert!(
+            changed.contains("settings.timeout-time: set max-tick-time in server.properties"),
+            "{changed}"
+        );
+        let followed = ignored_log(&[
+            ("spigot.yml", spigot),
+            ("server.properties", "max-tick-time=120000\n"),
+        ]);
+        assert_eq!(followed, "");
+    }
+
+    /// A server moved from Paper with a tuned `spigot.yml` gets one line for the file.
+    #[test]
+    fn a_tuned_spigot_file_is_one_line() {
+        let log = ignored_log(&[(
+            "spigot.yml",
+            "settings:\n  timeout-time: 120\n  restart-on-crash: false\n  \
+             netty-threads: 8\nworld-settings:\n  default:\n    mob-spawn-range: 6\n    \
+             view-distance: 6\n    merge-radius:\n      item: 4.0\n      exp: 6.0\n    \
+             entity-activation-range:\n      animals: 16\n      monsters: 24\n    \
+             hopper-amount: 3\n",
+        )]);
+        assert_eq!(log.lines().count(), 2, "{log}");
+        let line = "  spigot.yml: \
+                    settings.timeout-time: set max-tick-time in server.properties, the key that \
+                    counts; settings.restart-on-crash, settings.netty-threads, \
+                    world-settings.default.mob-spawn-range, \
+                    world-settings.default.merge-radius.item, \
+                    world-settings.default.merge-radius.exp, \
+                    world-settings.default.entity-activation-range.animals, \
+                    world-settings.default.entity-activation-range.monsters, \
+                    world-settings.default.hopper-amount: not applied; \
+                    world-settings.default.view-distance: every world uses view-distance of \
+                    server.properties";
+        assert_eq!(log.lines().nth(1), Some(line), "{log}");
     }
 
     #[test]
