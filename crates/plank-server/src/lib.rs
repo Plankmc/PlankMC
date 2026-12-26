@@ -3182,8 +3182,24 @@ mod tests {
              entity-activation-range:\n      animals: 16\n      monsters: 24\n    \
              hopper-amount: 3\n",
         )]);
-        println!("{log}");
         assert_eq!(log.lines().count(), 2, "{log}");
+        let line = "  spigot.yml: \
+                    settings.timeout-time: set max-tick-time in server.properties, the key that \
+                    counts; settings.restart-on-crash, settings.netty-threads, \
+                    world-settings.default.mob-spawn-range, \
+                    world-settings.default.merge-radius.item, \
+                    world-settings.default.merge-radius.exp, \
+                    world-settings.default.entity-activation-range.animals, \
+                    world-settings.default.entity-activation-range.monsters, \
+                    world-settings.default.hopper-amount: not applied; \
+                    world-settings.default.view-distance: every world uses view-distance of \
+                    server.properties";
+        // A string that goes on in the next source line drops the leading spaces.
+        assert_eq!(
+            log.lines().nth(1),
+            Some(&*format!("  {}", line.trim_start())),
+            "{log}"
+        );
     }
 
     #[test]
