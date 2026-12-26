@@ -81,6 +81,14 @@ option counts, without it the variable; `false` refuses the start. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
 (26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
 
+Two other things make a start stop and, at a console, ask whether to go on: a folder for the
+worlds that is missing or has no world while the world lies elsewhere (type `create` for a new
+world there), and a ban list, or the whitelist while it is on, that cannot be read (type
+`continue` to run with an empty list; the file is not changed). Only an answer typed after the
+question counts, for that start alone. Anything else stops the server and changes nothing. A
+terminal nobody sits at waits at the question, as for the EULA; `--missing-world` answers the
+first in advance.
+
 At a terminal the console has an input line (`> `) that stays below the log, with the usual
 editing keys and the commands typed earlier in this run on the up and down keys.
 
@@ -99,6 +107,7 @@ Start options (Paper's start-script spellings are accepted where they are named)
 | `--port <port>`, `--server-port <port>`, `-p <port>` | Override `server-port` | `server-port` in `server.properties` |
 | `--game-version <26.3, 26.4 or 26.4.1>` | Override `[world] game-version` from `plank.toml` | `game-version` in `plank.toml` (26.3 when it is not set) |
 | `--world-copy <yes or no>` | What to do when the world needs a copy before it can run: `yes` copies it and starts on the copy, `no` stops | `world-copy-on-incompatible` in `plank.toml` (`ask` by default); a start without an answer acts as `no` |
+| `--missing-world <create or stop>` | What to do when the folder chosen for the worlds is not there, or has no world while another folder does: `create` makes a new world there, `stop` stops. The existing world is not touched. It does nothing together with `--world-dir`. Use it for one start: left in a start script it also answers `create` on the day the disk is not mounted | none (a console is asked; without one the start stops) |
 | `--eula <true or false>` | Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is written to `eula.txt` | none (the `EULA` variable, then an agreed `eula.txt`; an interactive console is asked) |
 | `--nojline` | No input line at a terminal: the console reads plain lines, as it does without a terminal | off |
 | `--nogui`, `-nogui`, `nogui` | Accepted for compatibility with Paper start scripts; Plank never opens a GUI | off |
@@ -106,8 +115,8 @@ Start options (Paper's start-script spellings are accepted where they are named)
 | `-V`, `--version` | Print the Plank version and exit | — |
 
 Paper's single-dash long spellings (`-dir`, `-world-dir`, `-universe`, `-world-container`,
-`-world`, `-level-name`, `-port`, `-server-port`, `-game-version`, `-world-copy`, `-eula`,
-`-nojline`) are
+`-world`, `-level-name`, `-port`, `-server-port`, `-game-version`, `-world-copy`,
+`-missing-world`, `-eula`, `-nojline`) are
 accepted too and read as the `--` forms above.
 
 ## First start

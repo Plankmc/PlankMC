@@ -5,9 +5,9 @@
 use plank_brigadier::{Requirement, argument, literal};
 use plank_types::TextComponent;
 
-use plank_ports::NameAndId;
+use plank_ports::{AdminListKind, NameAndId};
 
-use super::admin_common::{arg, suggest_from, with_game_profiles};
+use super::admin_common::{arg, suggest_from, with_game_profiles, writable};
 use crate::game::commands::arguments::GameProfileArgument;
 use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Exec, command_error_key};
 
@@ -32,6 +32,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 fn pardon(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
+    writable(exec, AdminListKind::BannedPlayers)?;
     let mut count = 0;
     for profile in profiles {
         let now = crate::game::now_ms();

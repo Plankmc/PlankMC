@@ -7,10 +7,10 @@
 //! Nothing banned: `commands.ban.failed`.
 
 use plank_brigadier::{Requirement, argument, literal};
-use plank_ports::{BanInfo, NameAndId};
+use plank_ports::{AdminListKind, BanInfo, NameAndId};
 use plank_types::TextComponent;
 
-use super::admin_common::{apply_kicks, arg, message, online, with_game_profiles};
+use super::admin_common::{apply_kicks, arg, message, online, with_game_profiles, writable};
 use crate::admin::texts;
 use crate::game::commands::arguments::{GameProfileArgument, MessageArgument};
 use crate::game::commands::{
@@ -48,6 +48,7 @@ fn ban_profiles(
     source: &str,
     reason: Option<&TextComponent>,
 ) -> CommandOutcome {
+    writable(exec, AdminListKind::BannedPlayers)?;
     let mut count = 0;
     for profile in profiles {
         let now = crate::game::now_ms();

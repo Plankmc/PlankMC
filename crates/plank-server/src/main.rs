@@ -17,6 +17,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 use plank_app::{ConsoleInput, start_lines};
 use plank_server::console::{self, Typed};
+use plank_server::start_questions::{self, MissingWorldFlag};
 use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
 use plank_server::{LaunchConfig, eula, launch_cancellable, logging};
 use tracing::{error, info};
@@ -56,6 +57,11 @@ struct Args {
     /// the console asks, and a non-interactive start acts as `no`.
     #[arg(long, value_name = "yes|no")]
     world_copy: Option<WorldCopyFlag>,
+    /// What to do when the folder chosen for the worlds is not there, or has no world while
+    /// another folder does: `create` makes a new world there, `stop` stops. Without it the
+    /// console asks, and a start without a console stops.
+    #[arg(long, value_name = "create|stop")]
+    missing_world: Option<MissingWorldFlag>,
     /// Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is
     /// written to `eula.txt`. Overrides the environment variable `EULA`; without either, an
     /// interactive console asks.
@@ -77,7 +83,8 @@ struct Args {
 const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --world-dir/--universe/--world-container/-W <dir> (world container), \
      --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
-     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy and --eula";
+     --nojline, --nogui (also -nogui); plus --dir, --game-version, --world-copy, \
+     --missing-world and --eula";
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
@@ -85,27 +92,14 @@ fn main() -> Result<ExitCode> {
     // Before the configuration is read, so that its errors are reported below.
     info!("{}", start_lines::system());
 
-    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
-        Ok(config) => config,
-        Err(e) => {
-            error!("Failed to load the configuration: {e:#}");
-            return Err(e);
-        }
-    };
-    let release = config.plank.world.game_version.release_name();
-    info!("{}", start_lines::loading(release));
-    // Paper's launcher overrides: a relative world container is resolved against the server
-    // directory, as it is against the working directory there.
-    let container = args.world_dir.map(|dir| {
-        if dir.is_absolute() {
-            dir
-        } else {
-            args.dir.join(dir)
-        }
-    });
-    config.set_world_location(container, args.world);
+    let mut config = load_config(&args)?;
     // Before anything is created in or beside a world folder.
-    logged(config.follow_world_container())?;
+    let console = at_a_console();
+    let missing = logged(start_questions::follow(
+        &mut config,
+        args.missing_world,
+        console,
+    ))?;
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
     }
@@ -125,8 +119,14 @@ fn main() -> Result<ExitCode> {
     // Before a world copy or its question, the longest first start: a busy port.
     logged(plank_server::check_port(config.net.bind))?;
 
-    // Before a world is copied or upgraded.
-    logged(plank_server::check_admin_lists(&config))?;
+    // Before a world is made, copied or upgraded.
+    logged(start_questions::settle(
+        &mut config,
+        missing,
+        args.missing_world,
+        console,
+        &mut confirm_at_console,
+    ))?;
 
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
@@ -211,6 +211,30 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The configuration of the server folder, with the world folder of the command line.
+fn load_config(args: &Args) -> Result<LaunchConfig> {
+    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
+        Ok(config) => config,
+        Err(e) => {
+            error!("Failed to load the configuration: {e:#}");
+            return Err(e);
+        }
+    };
+    let release = config.plank.world.game_version.release_name();
+    info!("{}", start_lines::loading(release));
+    // Paper's launcher overrides: a relative world container is resolved against the server
+    // directory, as it is against the working directory there.
+    let container = args.world_dir.clone().map(|dir| {
+        if dir.is_absolute() {
+            dir
+        } else {
+            args.dir.join(dir)
+        }
+    });
+    config.set_world_location(container, args.world.clone());
+    Ok(config)
+}
+
 /// How long the watchdog's exit waits for the log file.
 const LOG_CLOSE_LIMIT: Duration = Duration::from_millis(1500);
 
@@ -248,7 +272,7 @@ fn parse_eula(value: &str) -> Result<bool, &'static str> {
 fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<bool> {
     let variable = std::env::var_os(eula::VARIABLE);
     let given = eula::given_answer(option, variable.as_deref());
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let interactive = at_a_console();
     check_port_before_question(interactive && given.is_none(), bind)?;
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout());
     let mut discard = discard_typed_input;
@@ -264,6 +288,30 @@ fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<b
     eula::settle(dir, given, console)
 }
 
+/// Whether somebody can be asked: both the input and the output that shows the question are
+/// terminals.
+fn at_a_console() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// A question of the start at this process's console.
+fn confirm_at_console(word: &str, question: &str) -> bool {
+    let next_line = || {
+        let mut line = Vec::new();
+        match std::io::stdin().lock().read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line),
+        }
+    };
+    start_questions::confirm(
+        word,
+        question,
+        next_line,
+        &mut std::io::stdout(),
+        &mut discard_typed_input,
+    )
+}
+
 /// Drops the input the terminal holds that nobody has read yet, such as the rest of a pasted
 /// block of lines. A failure leaves it there.
 #[cfg(unix)]
@@ -271,7 +319,8 @@ fn discard_typed_input() {
     let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
 }
 
-/// Without a safe call for it, what was typed before the question stays and answers it.
+/// Without a safe call for it, what was typed before the EULA question stays and answers it;
+/// the other questions drop it themselves ([`start_questions::confirm`]).
 #[cfg(not(unix))]
 fn discard_typed_input() {}
 
@@ -335,6 +384,7 @@ fn normalize_args(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         "server-port",
         "game-version",
         "world-copy",
+        "missing-world",
         "eula",
         "nogui",
         "nojline",

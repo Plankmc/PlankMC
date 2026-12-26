@@ -455,3 +455,38 @@ fn a_white_list_that_is_off_does_not_stop_the_start() {
     assert_eq!(errors.len(), 1, "{lines:?}");
     assert!(errors[0].contains("whitelist.json"), "{lines:?}");
 }
+
+/// The lists a start was told to go on without are empty, never written, and said so.
+#[test]
+fn a_list_left_out_loads_empty_and_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = ["banned-players.json", "banned-ips.json", "whitelist.json"];
+    for name in names {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let unread: Vec<_> = unreadable_lists(dir.path(), true)
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect();
+    assert_eq!(unread.len(), 3);
+    let lines = logged(|| {
+        let (files, sink) = store(dir.path());
+        let files = files.without(&unread);
+        let lists = files.load_all().unwrap();
+        assert!(lists.banned_players.is_empty() && lists.whitelist.is_empty());
+        for kind in &unread {
+            assert!(files.unreadable(*kind));
+        }
+        files.save(AdminListEntries::BannedPlayers(Vec::new()));
+        files.shutdown();
+        assert!(sink.0.lock().unwrap().is_empty(), "a save was tried");
+    });
+    let warned = |text: &str| {
+        lines
+            .iter()
+            .filter(|line| line.contains("WARN") && line.contains(text))
+            .count()
+    };
+    assert_eq!(warned("do not work in this run"), 2, "{lines:?}");
+    assert_eq!(warned("only operators can join"), 1, "{lines:?}");
+}

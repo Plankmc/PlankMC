@@ -83,6 +83,8 @@ pub struct UserFiles {
     writer: Writer,
     /// Whether the white list is on, so that a start needs `whitelist.json`.
     white_list: bool,
+    /// The lists the server starts without although their file cannot be read.
+    left_out: BTreeSet<AdminListKind>,
     /// The lists whose file could not be read: saves of them are dropped.
     unreadable: Mutex<BTreeSet<AdminListKind>>,
 }
@@ -115,6 +117,7 @@ impl UserFiles {
             zone,
             writer,
             white_list: true,
+            left_out: BTreeSet::new(),
             unreadable: Mutex::default(),
         }
     }
@@ -124,6 +127,14 @@ impl UserFiles {
     #[must_use]
     pub fn white_list(mut self, on: bool) -> Self {
         self.white_list = on;
+        self
+    }
+
+    /// The lists of a server that was told to start without `lists` should their files not
+    /// be readable ([`unreadable_lists`]): they are then empty and never written.
+    #[must_use]
+    pub fn without(mut self, lists: &[AdminListKind]) -> Self {
+        self.left_out = lists.iter().copied().collect();
         self
     }
 
@@ -188,6 +199,7 @@ impl AdminListStore for UserFiles {
         for (kind, file) in &files {
             if let Err(e) = file
                 && needed_to_start(*kind, self.white_list)
+                && !self.left_out.contains(kind)
             {
                 return Err(refusal(&self.path(*kind), e));
             }
@@ -203,6 +215,24 @@ impl AdminListStore for UserFiles {
                         "Failed to load operators list: {} cannot be read ({e}). No player is \
                          an operator, and the file is not changed; correct it and restart the \
                          server",
+                        self.path(kind).display()
+                    );
+                    continue;
+                }
+                Err(e) if self.left_out.contains(&kind) && kind == AdminListKind::Whitelist => {
+                    warn!(
+                        "The white list is on and {} was not read ({e}): only operators can join \
+                         in this run. The file is not changed; correct it and run /whitelist \
+                         reload",
+                        self.path(kind).display()
+                    );
+                    continue;
+                }
+                Err(e) if self.left_out.contains(&kind) => {
+                    warn!(
+                        "The bans in {} do not work in this run: the file was not read ({e}). It \
+                         is not changed, and no ban of this list can be added or lifted; correct \
+                         it and restart the server",
                         self.path(kind).display()
                     );
                     continue;
@@ -281,8 +311,8 @@ fn needed_to_start(kind: AdminListKind, white_list: bool) -> bool {
     }
 }
 
-/// Why the start stops at the list file `path`.
-fn refusal(path: &Path, error: &io::Error) -> StorageError {
+/// Why a start stops at the list file `path`, which cannot be read.
+pub fn refusal(path: &Path, error: &io::Error) -> StorageError {
     StorageError::new(
         StorageErrorKind::Io,
         format!(
@@ -309,19 +339,27 @@ fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Fails, changing nothing, when a list the server in `dir` must not start without cannot be
-/// read ([`UserFiles::white_list`] says which the white list is). For a start to call before
-/// it changes anything else.
+/// The lists the server in `dir` must not start without ([`UserFiles::white_list`] says
+/// which the white list is) and whose file cannot be read, each with why. Nothing is
+/// changed.
+pub fn unreadable_lists(dir: &Path, white_list: bool) -> Vec<(AdminListKind, io::Error)> {
+    KINDS
+        .into_iter()
+        .filter(|kind| needed_to_start(*kind, white_list))
+        .filter_map(|kind| {
+            let path = dir.join(file_name(kind));
+            read_file(&path).err().map(|e| (kind, e))
+        })
+        .collect()
+}
+
+/// Fails, changing nothing, when there is one of [`unreadable_lists`]. For a start to call
+/// before it changes anything else.
 pub fn check_lists(dir: &Path, white_list: bool) -> Result<(), StorageError> {
-    for kind in KINDS {
-        let path = dir.join(file_name(kind));
-        if needed_to_start(kind, white_list)
-            && let Err(e) = read_file(&path)
-        {
-            return Err(refusal(&path, &e));
-        }
+    match unreadable_lists(dir, white_list).into_iter().next() {
+        Some((kind, error)) => Err(refusal(&dir.join(file_name(kind)), &error)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Decodes the bytes of a list file. A missing file is an empty list; a corrupt one is backed
