@@ -240,9 +240,17 @@ fn sleeping_pose_seen(trace: &JoinTrace, mark: usize) -> bool {
 /// `players_sleeping_percentage 1`; the facts are the sleeping pose, the overlay chats,
 /// the `sleep_in_straw_bed` statistic, the skipped night and the head block after waking
 /// (destroyed on leave).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear session script, step by step"
+)]
 async fn straw_bed_facts(addr: SocketAddr, rcon: &mut Rcon) -> anyhow::Result<BTreeSet<String>> {
     let mut setup_answers = Vec::new();
-    for command in ["gamerule players_sleeping_percentage 1", "time set 13000"] {
+    for command in [
+        "gamerule players_sleeping_percentage 1",
+        "time set 13000",
+        "scoreboard objectives add straw minecraft.custom:minecraft.sleep_in_straw_bed",
+    ] {
         setup_answers.push(rcon.command(command)?);
     }
     let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
@@ -336,6 +344,16 @@ async fn straw_bed_facts(addr: SocketAddr, rcon: &mut Rcon) -> anyhow::Result<BT
     facts.insert(format!("head is air after wake: {head_air}"));
     let foot_straw = rcon.command("execute if block 2 -60 0 minecraft:straw_bed")?;
     facts.insert(format!("foot still straw: {foot_straw}"));
+    let statistic = rcon.command("scoreboard players get Alpha straw")?;
+    facts.insert(format!("straw bed statistic: {statistic}"));
+    // The clock was set to 13000 of the first day; a skipped night ends at the next morning.
+    let time = rcon.command("time query time")?;
+    let ticks: i64 = time
+        .split(|c: char| !c.is_ascii_digit())
+        .rfind(|word| !word.is_empty())
+        .and_then(|word| word.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("time query time answered {time:?}"))?;
+    facts.insert(format!("night skipped: {}", ticks >= 24000));
     session.disconnect().await?;
     Ok(facts)
 }
@@ -367,6 +385,16 @@ fn straw_bed_sleep_matches_the_vanilla_26_4_server() {
     assert!(
         plank_facts.contains("slept pose: true"),
         "the player actually slept: {plank_facts:?}"
+    );
+    assert!(
+        plank_facts.contains("night skipped: true"),
+        "the night was skipped: {plank_facts:?}"
+    );
+    assert!(
+        plank_facts
+            .iter()
+            .any(|fact| fact.starts_with("straw bed statistic: Alpha has 1 ")),
+        "the straw bed statistic was counted: {plank_facts:?}"
     );
 }
 
@@ -866,6 +894,36 @@ fn block_update_at(trace: &JoinTrace, from: usize, pos: BlockPos) -> Option<i32>
         .last()
 }
 
+/// The longest a step of [`play_session`] waits for the server's answer.
+const ANSWER: Duration = Duration::from_secs(30);
+
+/// Pumps until `done` holds; fails naming `step` after [`ANSWER`].
+async fn wait_until(session: &mut Session, step: &str, mut done: impl FnMut(&Session) -> bool) {
+    let deadline = std::time::Instant::now() + ANSWER;
+    while !done(session) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{step}: no answer in {ANSWER:?}"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
+}
+
+/// The stack in `slot` of window `id`, as the server sent it so far.
+fn slot_of(session: &Session, id: i32, slot: usize) -> ItemStack {
+    session.menu_view().unwrap().slot(id, slot)
+}
+
+/// The game time, the last number of the `time query gametime` answer.
+fn game_time(rcon: &mut Rcon) -> i64 {
+    let answer = rcon.command("time query gametime").unwrap();
+    answer
+        .split(|c: char| !c.is_ascii_digit())
+        .rfind(|word| !word.is_empty())
+        .and_then(|word| word.parse().ok())
+        .unwrap_or_else(|| panic!("time query gametime answered {answer:?}"))
+}
+
 /// The protocol-778 session every compared step runs in: join, configuration, chunk, a
 /// corrected movement, chat, creative block place and break, a survival inventory click, a
 /// chest click, and death and respawn. Panics with the step name when a server does not do it.
@@ -1027,6 +1085,10 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     // The signed form too (the 26.4 client sends it for commands typed in chat).
     let mark = session.mark();
     session.send_signed_command("list").await.unwrap();
+    wait_until(&mut session, &format!("{who}: signed /list"), |session| {
+        !session.trace().system_chats_since(mark).unwrap().is_empty()
+    })
+    .await;
     session
         .pump_until_quiet(Duration::from_millis(500), Duration::from_secs(10))
         .await
@@ -1049,6 +1111,15 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     let mark = session.mark();
     session
         .move_to(spawn[0] + 11.0, spawn[1] + 60.0, spawn[2])
+        .await
+        .unwrap();
+    session
+        .pump_until(ANSWER, &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:player_position")
+                .next()
+                .is_some()
+        })
         .await
         .unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
@@ -1115,8 +1186,14 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     rcon.command("clear Alpha").unwrap();
     rcon.command("item replace entity Alpha hotbar.0 with minecraft:dirt 5")
         .unwrap();
-    session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let dirt = stacks::stack("dirt", 5).unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: dirt in the hotbar"),
+        |session| slot_of(session, 0, 36) == dirt,
+    )
+    .await;
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
     assert_eq!(
         session.menu_view().unwrap().slot(0, 36),
         dirt,
@@ -1129,6 +1206,11 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         )
         .await
         .unwrap();
+    wait_until(&mut session, &format!("{who}: shift click"), |session| {
+        let slots = &session.menu_view().unwrap().menus[&0].slots;
+        slots[36] == ItemStack::EMPTY && slots.contains(&dirt)
+    })
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let slots = session.menu_view().unwrap().menus[&0].slots.clone();
     let inventory_hotbar_after = slots[36].clone();
@@ -1146,6 +1228,12 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     rcon.command("setblock 3 -60 3 minecraft:chest").unwrap();
     rcon.command("item replace entity Alpha hotbar.0 with minecraft:dirt 5")
         .unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: dirt for the chest"),
+        |session| slot_of(session, 0, 36) == dirt,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let mark = session.mark();
     session
@@ -1157,30 +1245,41 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         )
         .await
         .unwrap();
+    session
+        .pump_until(ANSWER, &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:open_screen")
+                .next()
+                .is_some()
+        })
+        .await
+        .unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let open: OpenScreen = decode(
         session
             .trace()
             .play_since_name(mark, "minecraft:open_screen")
             .next()
-            .expect("the chest opened"),
+            .unwrap_or_else(|| panic!("{who}: the chest did not open")),
     )
     .unwrap();
     // The chest menu holds 27 chest slots, then the main inventory, then the hotbar at 54.
+    wait_until(&mut session, &format!("{who}: chest content"), |session| {
+        slot_of(session, open.container_id.0, 54) == dirt
+    })
+    .await;
     session
         .click(&Click::pickup(open.container_id.0, 54, 0).input(ClickType::QuickMove))
         .await
         .unwrap();
     // Wait for the server's answer itself: a quiet gap is not proof that a loaded
     // server has already handled the click.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while session.menu_view().unwrap().slot(open.container_id.0, 0) != dirt {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the shift click never put the dirt into the chest"
-        );
-        session.pump_for(Duration::from_millis(50)).await.unwrap();
-    }
+    wait_until(
+        &mut session,
+        &format!("{who}: dirt into the chest"),
+        |session| slot_of(session, open.container_id.0, 0) == dirt,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let view = session.menu_view().unwrap();
     let chest_slot = view.slot(open.container_id.0, 0);
@@ -1201,19 +1300,32 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         "summon minecraft:iron_golem 3.5 -60 0.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
     )
     .unwrap();
+    let ice_ball = stacks::stack("ice_ball", 1).unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: ice ball in hand"),
+        |session| slot_of(session, 0, 36) == ice_ball,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     session
         .use_item(InteractionHand::MainHand, -90.0, 10.0)
         .await
         .unwrap();
-    session.pump_for(Duration::from_millis(1500)).await.unwrap();
-    let ice_ball_golem_health = rcon
-        .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
-        .unwrap();
-    assert!(
-        !ice_ball_golem_health.contains("100.0f"),
-        "the ice ball hurt the golem: {ice_ball_golem_health}"
-    );
+    let deadline = std::time::Instant::now() + ANSWER;
+    let ice_ball_golem_health = loop {
+        let health = rcon
+            .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
+            .unwrap();
+        if !health.contains("100.0f") {
+            break health;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{who}: the ice ball never hurt the golem: {health}"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    };
     rcon.command("kill @e[type=minecraft:iron_golem]").unwrap();
 
     // The frostbite spawn egg places a frostbite (full 24 health), and twenty killed
@@ -1224,6 +1336,13 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     rcon.command("setblock 2 -60 2 minecraft:stone").unwrap();
     rcon.command("item replace entity Alpha weapon.mainhand with minecraft:frostbite_spawn_egg")
         .unwrap();
+    let egg = stacks::stack("frostbite_spawn_egg", 1).unwrap();
+    wait_until(
+        &mut session,
+        &format!("{who}: spawn egg in hand"),
+        |session| slot_of(session, 0, 36) == egg,
+    )
+    .await;
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     session
         .use_item_on(
@@ -1234,13 +1353,20 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         )
         .await
         .unwrap();
-    session.pump_until_quiet(QUIET, MAX).await.unwrap();
-    let frostbite_spawn_health = rcon
-        .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
-        .unwrap();
+    let deadline = std::time::Instant::now() + ANSWER;
+    let frostbite_spawn_health = loop {
+        let health = rcon
+            .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
+            .unwrap();
+        // Until the egg's use was handled there is no frostbite to read.
+        if health.contains("24.0f") || std::time::Instant::now() >= deadline {
+            break health;
+        }
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    };
     assert!(
         frostbite_spawn_health.contains("24.0f"),
-        "the spawn egg placed a frostbite: {frostbite_spawn_health}"
+        "{who}: the spawn egg placed no frostbite: {frostbite_spawn_health}"
     );
     rcon.command("kill @e[type=minecraft:item]").unwrap();
     rcon.command("gamerule mob_drops true").unwrap();
@@ -1261,7 +1387,16 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     let killed = rcon
         .command("execute as @e[type=minecraft:frostbite] run damage @s 1000 minecraft:generic")
         .unwrap();
-    session.pump_for(Duration::from_millis(2000)).await.unwrap();
+    // Past the 20 ticks of the death animation every drop is on the ground.
+    let killed_at = game_time(rcon);
+    let deadline = std::time::Instant::now() + ANSWER;
+    while game_time(rcon) < killed_at + 25 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{who}: 25 server ticks after the kill did not pass in {ANSWER:?}"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
     let loot = rcon
         .command("execute as @e[type=minecraft:item] run data get entity @s Item.id")
         .unwrap();
@@ -2183,6 +2318,8 @@ fn fluid_difference_allowed(left: &str, right: &str) -> bool {
 struct Counts {
     chunks: usize,
     blocks: usize,
+    /// Biome entries compared: 4096 for a 26.4 section's `biomes`, 64 otherwise.
+    biomes: usize,
     block_entities: usize,
     entities: usize,
     items: usize,
@@ -2412,6 +2549,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         add_counts(&mut result_totals, result);
     }
     println!("{name}: {sections_dropped} sections outside their dimension dropped");
+    println!("{name}: {} biome entries compared", source_totals.biomes);
     println!(
         "{name}: light total: {} of {} equal-block sections differ, {} without finished light on both sides (example: {:?})",
         light_total.differing, light_total.compared, light_total.unfinished, light_total.example
@@ -2488,6 +2626,7 @@ enum RecordKind {
 fn add_counts(into: &mut Counts, from: Counts) {
     into.chunks += from.chunks;
     into.blocks += from.blocks;
+    into.biomes += from.biomes;
     into.block_entities += from.block_entities;
     into.entities += from.entities;
     into.items += from.items;
@@ -2924,14 +3063,16 @@ fn compare_sections(
     };
     let left_sections = sections(left);
     let right_sections = sections(right);
+    let biomes = (biome_entries(left), biome_entries(right));
+    let mut compared_biomes = 0;
     let mut ys: BTreeSet<i32> = left_sections.keys().copied().collect();
     ys.extend(right_sections.keys().copied());
     for y in ys {
         let empty = Compound::new();
         let left_section = left_sections.get(&y).unwrap_or(&empty);
         let right_section = right_sections.get(&y).unwrap_or(&empty);
-        let blocks_left = Container::read(left_section, "block_states", 4);
-        let blocks_right = Container::read(right_section, "block_states", 4);
+        let blocks_left = Container::read(left_section, "block_states", 4, 4096);
+        let blocks_right = Container::read(right_section, "block_states", 4, 4096);
         compare_container(
             record,
             dimension,
@@ -2946,13 +3087,14 @@ fn compare_sections(
         source.blocks += 4096;
         result.blocks += 4096;
         if allowed.records && proto_pair {
-            compare_proto_section_biomes(
+            compared_biomes += compare_proto_section_biomes(
                 record,
                 dimension,
                 pos,
                 y,
                 left_section,
                 right_section,
+                biomes,
                 differences,
             );
         } else if allowed.records {
@@ -2960,9 +3102,9 @@ fn compare_sections(
             // server writes none (`SerializableChunkData.write`, the noise biome chunk is
             // null for a LevelChunk), so a server's save cannot be compared with a raw
             // upgrade's output there. The exact probe compares it, record by record.
-            let left = Container::read(left_section, "biomes", 1);
-            let right = Container::read(right_section, "biomes", 1);
-            compare_container(
+            let left = Container::read(left_section, "biomes", 1, biomes.0);
+            let right = Container::read(right_section, "biomes", 1, biomes.1);
+            compared_biomes += compare_container(
                 record,
                 dimension,
                 pos,
@@ -2975,9 +3117,9 @@ fn compare_sections(
             );
         } else {
             // The 5116 fix moves the stored biome container to `noise_biomes`.
-            let left = Container::read(left_section, "biomes", 1);
-            let right = Container::read(right_section, "noise_biomes", 1);
-            compare_container(
+            let left = Container::read(left_section, "biomes", 1, biomes.0);
+            let right = Container::read(right_section, "noise_biomes", 1, 64);
+            compared_biomes += compare_container(
                 record,
                 dimension,
                 pos,
@@ -2989,6 +3131,21 @@ fn compare_sections(
                 differences,
             );
         }
+    }
+    source.biomes += compared_biomes;
+    result.biomes += compared_biomes;
+}
+
+/// The entries of a section's `biomes` container in the stored version of `root`: one per
+/// block since the 5116 fix moved the 4x4x4 noise biomes to `noise_biomes`.
+fn biome_entries(root: &Compound) -> usize {
+    if root
+        .int("DataVersion")
+        .is_some_and(|version| version >= 5116)
+    {
+        4096
+    } else {
+        64
     }
 }
 
@@ -3008,15 +3165,17 @@ fn compare_proto_section_biomes(
     y: i32,
     left_section: &Compound,
     right_section: &Compound,
+    biomes: (usize, usize),
     differences: &mut Differences,
-) {
-    let biomes_left = Container::read(left_section, "biomes", 1);
-    let biomes_right = Container::read(right_section, "biomes", 1);
-    let noise_left = Container::read(left_section, "noise_biomes", 1);
-    let noise_right = Container::read(right_section, "noise_biomes", 1);
+) -> usize {
+    let biomes_left = Container::read(left_section, "biomes", 1, biomes.0);
+    let biomes_right = Container::read(right_section, "biomes", 1, biomes.1);
+    let noise_left = Container::read(left_section, "noise_biomes", 1, 64);
+    let noise_right = Container::read(right_section, "noise_biomes", 1, 64);
     let mut shared = false;
+    let mut compared = 0;
     if biomes_left.present && biomes_right.present {
-        compare_container(
+        compared += compare_container(
             record,
             dimension,
             pos,
@@ -3030,7 +3189,7 @@ fn compare_proto_section_biomes(
         shared = true;
     }
     if noise_left.present && noise_right.present {
-        compare_container(
+        compared += compare_container(
             record,
             dimension,
             pos,
@@ -3056,6 +3215,7 @@ fn compare_proto_section_biomes(
             )
         });
     }
+    compared
 }
 
 /// A paletted container read lazily: the palette is resolved once, the value of an index is
@@ -3065,14 +3225,14 @@ struct Container<'a> {
     data: Option<&'a [i64]>,
     bits: usize,
     per_long: usize,
-    /// 4096 entries for a block-state container, 64 for a biome container.
+    /// 4096 entries for block states and 26.4 biomes, 64 for 26.3 and noise biomes.
     size: usize,
     /// Whether the section stores this container at all (an absent one reads as air).
     present: bool,
 }
 
 impl<'a> Container<'a> {
-    fn read(section: &'a Compound, key: &str, min_bits: usize) -> Self {
+    fn read(section: &'a Compound, key: &str, min_bits: usize, size: usize) -> Self {
         let states = section.compound(key);
         let palette: Vec<String> = states
             .and_then(|states| states.list("palette"))
@@ -3098,7 +3258,7 @@ impl<'a> Container<'a> {
             data,
             bits,
             per_long: 64 / bits,
-            size: if min_bits >= 4 { 4096 } else { 64 },
+            size,
             present: states.is_some(),
         }
     }
@@ -3123,6 +3283,61 @@ impl<'a> Container<'a> {
             .get(value)
             .map_or("minecraft:air", String::as_str)
     }
+}
+
+/// Every entry of a 26.4 section's biomes is compared, not only the first 64.
+#[test]
+fn a_biome_difference_anywhere_in_a_26_4_section_is_a_finding() {
+    // Two biomes, one bit per entry; `odd` names the entry that is the second one.
+    let chunk = |version: i32, key: &str, entries: usize, odd: Option<usize>| {
+        let palette =
+            ["minecraft:plains", "minecraft:desert"].map(|name| Tag::String(name.to_owned()));
+        let mut data = vec![0i64; entries / 64];
+        if let Some(index) = odd {
+            data[index / 64] |= 1 << (index % 64);
+        }
+        let container = Compound::new()
+            .with("palette", Tag::List(palette.to_vec()))
+            .with("data", Tag::LongArray(data));
+        let section = Compound::new()
+            .with("Y", 0i8)
+            .with(key, Tag::Compound(container));
+        Compound::new()
+            .with("DataVersion", version)
+            .with("sections", Tag::List(vec![Tag::Compound(section)]))
+    };
+    let compare = |left: &Compound, right: &Compound, records: bool| {
+        let allowed = AllowedDifferences {
+            records,
+            ..AllowedDifferences::NONE
+        };
+        let (mut source, mut result) = (Counts::default(), Counts::default());
+        let mut differences = Differences::default();
+        compare_sections(
+            "chunk",
+            "minecraft:overworld",
+            ChunkPos::new(0, 0),
+            left,
+            right,
+            &allowed,
+            false,
+            &mut source,
+            &mut result,
+            &mut differences,
+        );
+        (source.biomes, differences)
+    };
+    let plain = chunk(5141, "biomes", 4096, None);
+    for index in [100, 4095] {
+        let (compared, differences) =
+            compare(&plain, &chunk(5141, "biomes", 4096, Some(index)), true);
+        assert_eq!(compared, 4096);
+        assert_eq!(differences.count("biome"), 1, "entry {index}");
+    }
+    let old = chunk(4903, "biomes", 64, None);
+    let (compared, differences) = compare(&old, &chunk(5141, "noise_biomes", 64, Some(63)), false);
+    assert_eq!(compared, 64);
+    assert_eq!(differences.count("biome"), 1);
 }
 
 /// The worldgen-only heightmaps: `Heightmap.Types` with `Usage.WORLDGEN`, which
@@ -3230,7 +3445,7 @@ fn without_cleared_heightmaps(mut left: Compound, right: &Compound) -> Compound 
 }
 
 /// Compares one section's container: the palettes and data exactly, or every resolved name
-/// when the palettes differ. No string per block is kept.
+/// when the palettes differ. No string per block is kept. Returns the entries compared.
 #[allow(clippy::too_many_arguments, reason = "one record's place and counter")]
 fn compare_container(
     record: &str,
@@ -3242,9 +3457,27 @@ fn compare_container(
     right: &Container<'_>,
     fluids: bool,
     differences: &mut Differences,
-) {
+) -> usize {
+    let kind = if key == "block_states" {
+        "block"
+    } else {
+        "biome"
+    };
+    if !left.present && !right.present {
+        return 0;
+    }
+    if left.size() != right.size() {
+        differences.add(kind, || {
+            format!(
+                "{record} section {y} {key}: {} entries on the left, {} on the right",
+                left.size(),
+                right.size()
+            )
+        });
+        return 0;
+    }
     if left.palette == right.palette && left.data == right.data {
-        return;
+        return left.size();
     }
     // The palettes or the packed data differ: compare every resolved name. A position where
     // either side is a fluid is run progress (fluids flow while a server runs); every other
@@ -3259,10 +3492,13 @@ fn compare_container(
             flowed += 1;
             continue;
         }
-        differences.add("block", || {
-            let block_x = pos.x * 16 + i32::try_from(index % 16).unwrap();
-            let block_z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
-            let block_y = y * 16 + i32::try_from(index / 256).unwrap();
+        differences.add(kind, || {
+            // Entries are ordered y, z, x; a 64-entry container has one per 4x4x4 cell.
+            let side: usize = if left.size() == 64 { 4 } else { 16 };
+            let at = |cell: usize| i32::try_from(cell * (16 / side)).unwrap();
+            let block_x = pos.x * 16 + at(index % side);
+            let block_z = pos.z * 16 + at(index / side % side);
+            let block_y = y * 16 + at(index / (side * side));
             let missing = |present: bool| if present { "" } else { " (no container)" };
             format!(
                 "{record} section {y} {key} index {index} at [{block_x}, {block_y}, {block_z}]: left {left_name}{} right {right_name}{}",
@@ -3274,6 +3510,7 @@ fn compare_container(
     if flowed > 0 {
         println!("{dimension}: {flowed} fluid positions changed at {pos:?} section {y}");
     }
+    left.size()
 }
 
 /// Compares the block-entity list of one chunk.
@@ -3430,6 +3667,13 @@ fn compare_documents(
                     let data = root.compound_entry("data");
                     for key in ["clear_weather_time", "rain_time", "thunder_time"] {
                         data.insert(key, 0i32);
+                    }
+                }
+                if relative.ends_with("raids.dat") {
+                    // The raid manager's tick counter; the raids and `next_id` are compared.
+                    let data = root.compound_entry("data");
+                    if data.get("tick").is_some() {
+                        data.insert("tick", 0i32);
                     }
                 }
                 if relative.ends_with("world_clocks.dat") {
@@ -3591,8 +3835,8 @@ fn compare_light(
         let Some(right_section) = right_sections.get(y) else {
             continue;
         };
-        let left_states = Container::read(left_section, "block_states", 4);
-        let right_states = Container::read(right_section, "block_states", 4);
+        let left_states = Container::read(left_section, "block_states", 4, 4096);
+        let right_states = Container::read(right_section, "block_states", 4, 4096);
         if left_states.palette != right_states.palette || left_states.data != right_states.data {
             continue;
         }
@@ -6810,7 +7054,10 @@ async fn late_joiner_pairing_26_4(addr: SocketAddr) -> anyhow::Result<LatePairin
     let mut alpha = Session::join_op_login(addr, "Alpha", 4, &login).await?;
     alpha.pump_for(Duration::from_millis(700)).await?;
     let spawn = alpha.position().context("Alpha has no position")?;
-    alpha.run_command("gamemode creative Alpha").await?;
+    // Silent when the saved player is already creative.
+    alpha
+        .run_unanswered_command("gamemode creative Alpha")
+        .await?;
     quiet_world(&mut alpha).await?;
     alpha
         .run_command(&format!(
@@ -7164,8 +7411,62 @@ fn system_chats_since(trace: &JoinTrace, from: usize) -> Vec<String> {
         .collect()
 }
 
+/// Whether an advancement update since `from` adds `id` or sends its progress.
+fn advancement_since(trace: &JoinTrace, from: usize, id: &str) -> bool {
+    trace
+        .play_since_name(from, "minecraft:update_advancements")
+        .filter_map(|packet| decode::<UpdateAdvancements>(packet).ok())
+        .any(|update| {
+            update.added.iter().any(|added| added.id.to_string() == id)
+                || update
+                    .progress
+                    .iter()
+                    .any(|entry| entry.id.to_string() == id)
+        })
+}
+
+/// Runs an advancement command and waits for the update that names `id`.
+async fn advancement_command(
+    rcon: &mut Rcon,
+    session: &mut Session,
+    command: &str,
+    id: &str,
+) -> anyhow::Result<()> {
+    let from = session.mark();
+    rcon.command(command)?;
+    let seen = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            advancement_since(trace, from, id)
+        })
+        .await?;
+    anyhow::ensure!(seen, "{command}: no advancement update named {id} in 30 s");
+    session
+        .pump_until_quiet(Duration::from_millis(300), Duration::from_secs(8))
+        .await?;
+    Ok(())
+}
+
+/// The advancement its every-tick trigger grants to every player.
+const CRAFTING_TABLE_RECIPE: &str = "minecraft:recipes/decorations/crafting_table";
+
+/// Revokes everything and waits until the crafting table recipe, which its every-tick
+/// trigger grants again in a later tick, was sent again: its update belongs to this step.
+async fn revoke_everything(rcon: &mut Rcon, session: &mut Session) -> anyhow::Result<()> {
+    advancement_command(
+        rcon,
+        session,
+        "advancement revoke Adv264 everything",
+        CRAFTING_TABLE_RECIPE,
+    )
+    .await
+}
+
 /// The `/advancement` command rows of one 26.4 server: grant everything's toast flag, a
 /// grant of a done advancement, and the progress entries of newly visible advancements.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear session script, step by step"
+)]
 async fn advancement_command_rows(
     addr: SocketAddr,
     rcon: &mut Rcon,
@@ -7174,11 +7475,28 @@ async fn advancement_command_rows(
     let mut session = Session::join_login(addr, "Adv264", &login).await?;
     session.wait_ready().await?;
     let mut rows: Vec<(String, String)> = Vec::new();
-    rcon_command(rcon, &mut session, "advancement revoke Adv264 everything").await?;
+    // The join's own update names the crafting table recipe too: it must not be taken for
+    // the answer to the first revoke.
+    let joined = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            advancement_since(trace, 0, CRAFTING_TABLE_RECIPE)
+        })
+        .await?;
+    anyhow::ensure!(
+        joined,
+        "the join sent no update naming {CRAFTING_TABLE_RECIPE}"
+    );
+    revoke_everything(rcon, &mut session).await?;
 
     // `grant ... everything` is silent: the mass update carries no toasts.
     let from = session.mark();
-    rcon_command(rcon, &mut session, "advancement grant Adv264 everything").await?;
+    advancement_command(
+        rcon,
+        &mut session,
+        "advancement grant Adv264 everything",
+        "minecraft:story/root",
+    )
+    .await?;
     let toasts = {
         let trace = session.trace();
         trace
@@ -7218,12 +7536,13 @@ async fn advancement_command_rows(
     rows.push(("command: already-done grant".to_owned(), value));
 
     // A newly visible advancement gets its (empty) progress entry in the same packet.
-    rcon_command(rcon, &mut session, "advancement revoke Adv264 everything").await?;
+    revoke_everything(rcon, &mut session).await?;
     let from = session.mark();
-    rcon_command(
+    advancement_command(
         rcon,
         &mut session,
         "advancement grant Adv264 only minecraft:story/root",
+        "minecraft:story/root",
     )
     .await?;
     let value = {

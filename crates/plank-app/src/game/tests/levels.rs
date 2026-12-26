@@ -540,3 +540,169 @@ fn every_level_draws_from_one_sequence_store() {
         );
     }
 }
+
+/// Runs `line` at the console.
+fn at_console(state: &mut ServerState, line: &str) {
+    state.handle(
+        Inbound::Console {
+            line: line.to_owned(),
+        },
+        Instant::now(),
+    );
+}
+
+fn ticks_entities(state: &ServerState, level: LevelId, pos: ChunkPos) -> bool {
+    state
+        .level_world(level)
+        .is_some_and(|world| world.chunks.is_entity_ticking(pos))
+}
+
+/// `/forceload` in a level nobody is in loads and ticks the chunk, and once the last forced
+/// chunk is removed the level holds nothing again.
+#[test]
+fn a_forced_chunk_loads_in_a_level_without_a_player() {
+    let pos = ChunkPos::new(20, 20);
+    for (level, name) in [
+        (LevelId::NETHER, "minecraft:the_nether"),
+        (LevelId::END, "minecraft:the_end"),
+    ] {
+        let (mut state, storage, rx) =
+            state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+        run(&mut state, &storage, &rx, 3);
+        at_console(
+            &mut state,
+            &format!("execute in {name} run forceload add 320 320"),
+        );
+        run(&mut state, &storage, &rx, 20);
+        assert!(ticks_entities(&state, level, pos), "{name} ticks it");
+        at_console(
+            &mut state,
+            &format!("execute in {name} run forceload remove 320 320"),
+        );
+        run(&mut state, &storage, &rx, 400);
+        let world = state.level_world(level).unwrap();
+        assert!(world.is_idle(false), "{name} is idle again");
+    }
+}
+
+/// Stored forced chunks load at the start with nobody there, in every level.
+#[test]
+fn stored_forced_chunks_load_at_the_start() {
+    let pos = ChunkPos::new(20, 20);
+    let mut world = three_levels();
+    world.forced_chunks = vec![pos];
+    for level in &mut world.levels {
+        level.forced_chunks = vec![pos];
+    }
+    let (mut state, storage, rx) = state_with_levels(world, &[LevelId::NETHER, LevelId::END]);
+    run(&mut state, &storage, &rx, 20);
+    for level in [LevelId::OVERWORLD, LevelId::NETHER, LevelId::END] {
+        assert!(ticks_entities(&state, level, pos), "{level:?}");
+    }
+}
+
+/// Runs `command` as RCON and returns the answer.
+fn answer_of(state: &mut ServerState, command: &str) -> String {
+    let (reply, answer) = flume::bounded(1);
+    state.handle(
+        Inbound::Rcon {
+            id: 1,
+            command: command.to_owned(),
+            reply,
+        },
+        Instant::now(),
+    );
+    answer.try_recv().expect("an RCON answer")
+}
+
+/// The conditions of `/execute ... run` read the level of `execute in`, not the overworld.
+#[test]
+fn execute_conditions_read_the_level_of_the_source() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let nether = "execute in minecraft:the_nether";
+    at_console(&mut state, &format!("{nether} run forceload add 320 320"));
+    run(&mut state, &storage, &rx, 20);
+    at_console(
+        &mut state,
+        &format!("{nether} run setblock 320 70 320 minecraft:stone"),
+    );
+    // The test generator fills every chunk with the registry's first biome.
+    let biome = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .and_then(|registry| registry.entry(0))
+        .unwrap();
+    for condition in [
+        "if loaded 320 70 320".to_owned(),
+        "if block 320 70 320 minecraft:stone".to_owned(),
+        format!("if biome 320 70 320 {biome}"),
+    ] {
+        let there = answer_of(&mut state, &format!("{nether} {condition} run seed"));
+        assert!(there.contains("seed"), "nether, {condition}: {there:?}");
+        let here = answer_of(&mut state, &format!("execute {condition} run seed"));
+        assert!(!here.contains("seed"), "overworld, {condition}: {here:?}");
+    }
+}
+
+/// The other modifiers that read a level: `at` an entity elsewhere, `unless`, `on` and a
+/// stored result in a block.
+#[test]
+fn execute_modifiers_read_and_write_the_level_of_the_source() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let nether = "execute in minecraft:the_nether";
+    at_console(&mut state, &format!("{nether} run forceload add 320 320"));
+    run(&mut state, &storage, &rx, 20);
+    for command in [
+        "setblock 320 70 320 minecraft:stone",
+        "summon minecraft:marker 320 70 320",
+    ] {
+        at_console(&mut state, &format!("{nether} run {command}"));
+    }
+    for command in [
+        "execute at @e[type=minecraft:marker,limit=1] if block ~ ~ ~ minecraft:stone run seed",
+        "execute in minecraft:the_nether unless block 320 70 320 minecraft:air run seed",
+    ] {
+        let answer = answer_of(&mut state, command);
+        assert!(answer.contains("seed"), "{command}: {answer:?}");
+    }
+}
+
+/// `on` reads the relation where the entity is, though the source stays in its own level.
+#[test]
+fn execute_on_reads_the_relation_where_the_entity_is() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let nether = "execute in minecraft:the_nether";
+    at_console(&mut state, &format!("{nether} run forceload add 320 320"));
+    run(&mut state, &storage, &rx, 20);
+    at_console(
+        &mut state,
+        &format!(
+            "{nether} run summon minecraft:minecart 322 70 320 {{Passengers:[{{id:\"minecraft:pig\"}}]}}"
+        ),
+    );
+    let answer = answer_of(
+        &mut state,
+        "execute as @e[type=minecraft:minecart,limit=1] on passengers run seed",
+    );
+    assert!(answer.contains("seed"), "{answer:?}");
+}
+
+/// A result stored in a block goes into the block of the stage's level.
+#[test]
+fn execute_store_writes_the_block_of_the_source_level() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let nether = "execute in minecraft:the_nether";
+    at_console(&mut state, &format!("{nether} run forceload add 320 320"));
+    run(&mut state, &storage, &rx, 20);
+    at_console(
+        &mut state,
+        &format!("{nether} run setblock 321 70 320 minecraft:command_block"),
+    );
+    answer_of(
+        &mut state,
+        &format!("{nether} store result block 321 70 320 SuccessCount int 1 run forceload query"),
+    );
+    let stored = answer_of(
+        &mut state,
+        &format!("{nether} if data block 321 70 320 {{SuccessCount:1}} run seed"),
+    );
+    assert!(stored.contains("seed"), "stored in the nether: {stored:?}");
+}

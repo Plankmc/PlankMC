@@ -176,9 +176,11 @@ fn equipment_changed_as_a_second_player_comes_into_range_reaches_both() {
         state.handle_packet(2, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
         let at = feet(&state);
         let pos = Vec3::new(at.x + 2.0, at.y, at.z);
+        // A husk: the sun would wear the helmet out at random, and nothing reads a stack's
+        // components in this test.
         let id = state
             .summon_entity(
-                "minecraft:zombie",
+                "minecraft:husk",
                 pos,
                 Some(&plank_nbt::Compound::new().with("NoAI", true)),
             )
@@ -193,7 +195,7 @@ fn equipment_changed_as_a_second_player_comes_into_range_reaches_both() {
         }
         assert!(
             packets(&bob).iter().any(|(k, _)| *k == cb::REMOVE_ENTITIES),
-            "Bob lost the zombie"
+            "Bob lost the husk"
         );
         state.tick_rate.freeze_command(frozen);
         clear(&alex);

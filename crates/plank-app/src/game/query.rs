@@ -47,7 +47,7 @@ impl ServerState {
                     packet.pos.z,
                 ))
             })
-            .map(|entity| saved_without_metadata(&entity.nbt));
+            .map(|entity| saved_without_metadata(&entity.saved_nbt()));
         self.answer(connection, packet.transaction_id, tag);
     }
 

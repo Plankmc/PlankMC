@@ -360,9 +360,14 @@ fn run_chain(
             for source in sources {
                 let added = match game_modifier {
                     Some(game_modifier) => {
-                        // The modifier reads the game through the stage's source.
+                        // The modifier reads the game through the stage's source, in that
+                        // source's level (`execute in <dimension> if ...`).
                         exec.source = source.clone();
-                        match game_modifier(&modifier.copy_for(source), exec) {
+                        let level = source.level;
+                        let context = modifier.copy_for(source);
+                        match super::level_change::with_level(exec, level, |exec| {
+                            game_modifier(&context, exec)
+                        }) {
                             Ok(more) => more,
                             // A forked stage drops the source it failed for.
                             Err(error) if !forked => return Err(error),
@@ -670,7 +675,7 @@ impl ServerState {
                 warn!(
                     "Failed to update secure chat state for {}: '{}'",
                     player.name(),
-                    message.to_plain_string()
+                    crate::game::commands::render_english(&message)
                 );
                 player.send(&SystemChat {
                     content: message.color(TextColor::Named(NamedColor::Red)),

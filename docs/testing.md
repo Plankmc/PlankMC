@@ -5,7 +5,7 @@
 | Unit | Pure logic: palettes, bit storage, light, chunk tracking, NBT, identifiers | `#[cfg(test)]` in each crate | `cargo nextest run --workspace` |
 | Property | Codec round-trips (VarInt, strings, NBT, positions), "never panics on garbage" | `proptest` in each crate | same |
 | Oracle values | Values computed with real Java (offline UUIDs, `String.hashCode`) and vanilla data (state ids, registry order) | unit tests | same |
-| Vanilla codec oracle | Every recorded clientbound frame decoded (and optionally re-encoded) by the official 26.3 server jar's own protocol codecs; coverage of the clientbound packet ids | `tools/packet-oracle`, `crates/plank-testkit/examples/packet-corpus.rs` | `cargo xtask packet-oracle --reencode` |
+| Vanilla codec oracle | Every recorded clientbound frame decoded (and optionally re-encoded) by the official server jar's own protocol codecs (26.4.1 unless `--version 26.3`); coverage of the clientbound packet ids | `tools/packet-oracle`, `crates/plank-testkit/examples/packet-corpus.rs` | `cargo xtask packet-oracle --reencode --version <version of the frames>` |
 | End-to-end | A headless client joins an in-process Plank: status, login, configuration, play, chunks | `crates/plank-testkit/tests/plank_e2e.rs` | same |
 | Golden | Decoders and encoders against real Paper 26.3 data committed in `tests/fixtures/26.3/` (GP1–GP8 below) | `crates/plank-anvil/tests/*_golden.rs`, `crates/plank-testkit/tests/golden_codec.rs` | `cargo nextest run --workspace` |
 | Storage engine | `AnvilStorage` on temp dirs: coalescing, read-your-writes, refusals, fault injection, dead workers, shutdown | `crates/plank-anvil/tests/{storage_engine,world_open,region}.rs` | same |
@@ -20,17 +20,18 @@
 ## 26.4
 
 v1.0 ships 26.3 and 26.4 in one build (ADR 0030, amendment A1); the game version is a
-configuration setting. The references for 26.4 are selected by version, with 26.3 remaining
-the default everywhere:
+configuration setting. The references for 26.4 are selected by version, with 26.3 the
+default of the server, the compose files and the world lab. The `cargo xtask` commands
+for data and packets default to 26.4.
 
 | Reference | How to select | Pin |
 |---|---|---|
 | Paper 26.4.1 | `PAPER_VERSION=26.4.1 PAPER_BUILD=88 PAPER_HOST_PORT=25570 PAPER_CONTAINER_NAME=plank-paper-26-4-1 PAPER_COMPOSE_PROJECT=plank-reference-26-4-1 PAPER_DATA_VOLUME=plank-reference-26-4-1_paper-data docker compose -f docker/paper/compose.yml up -d` | build 88 (`paper-26.4.1-88.jar`, SHA-256 `063a920abf3c9ee50c1e17dae69cf6b15716790c3bd7c033f799d0e52052c06c`), BETA |
-| Vanilla 26.4.1 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` (or `26.4.1`) downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench and chunkgen scripts take it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
-| World lab | `--version 26.4` on the Paper side (`worldlab run --server paper --version 26.4`); the vanilla side uses `PLANK_VANILLA_JAR` | as above |
+| Vanilla 26.4.1 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` (or `26.4.1`) downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench script takes it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
+| World lab | `cargo run --release -p plank-worldlab -- run --version 26.4` | as above |
 
 Paper 26.4.1 builds are published on Paper's downloads API (`fill.papermc.io/v3`); build 88
-(2026-12-23) is the newest, on the BETA channel. It is pinned because unpinned containers take
+(2026-12-23) is on the BETA channel. It is pinned because unpinned containers take
 the newest build at every start; moving to a newer build is a deliberate step with every 26.4
 suite re-run. The 26.3 pins (Paper build 259, the compose defaults) are unchanged. The 26.4.1
 references have names of their own: containers `plank-paper-26-4-1` (port 25570) and
@@ -72,7 +73,7 @@ server sent (a missing event fails the step), and every difference is reported a
 scripted player is an operator on both. Every registry Paper sends is compared, including
 `block_sound_set` and `dispense_behavior`.
 
-`plank_e2e::wrong_version_clients_get_the_vanilla_disconnect` checks the two wrong-version
+`plank_e2e::wrong_version_clients_get_the_paper_disconnect` checks the two wrong-version
 paths without Docker: a 26.3 client on a 26.4 server and a 26.4 client on a 26.3 server get
 vanilla's `multiplayer.disconnect.incompatible` (naming the server's version) and the
 connection closes, rather than hanging.
@@ -231,23 +232,31 @@ on the 1/16 grid) and any failed check fails the extraction. CI does not run the
 Round-trip tests are symmetric: they encode and decode with the same code, so a field both
 sides get wrong still round-trips. A real client is not so forgiving (the `update_advancements`
 background with a presence byte disconnected every client). The packet oracle closes that gap:
-it bootstraps the official 26.3 server jar's registries, decodes every recorded clientbound
-frame with the game's own clientbound protocol codecs for its state (login, configuration,
-play), and reports decode errors, leftover bytes and (with `--reencode`) bytes that vanilla
-writes differently. It is Plank's own Java program under `tools/packet-oracle/`; only the
-official jar runs, and none of its code is copied into the repository.
+it bootstraps the registries of the official server jar of the chosen version (26.4.1 by
+default, `--version 26.3` for 26.3), decodes every recorded clientbound frame with the game's
+own clientbound protocol codecs for its state (login, configuration, play), and reports
+decode errors, leftover bytes and (with `--reencode`) bytes that vanilla writes differently.
+It is Plank's own Java program under `tools/packet-oracle/`; only the official jar runs, and
+none of its code is copied into the repository.
 
 Frames come from the opt-in tap in `plank-net` (feature `packet-tap`, directory
 `$PLANK_PACKET_TAP`, default `target/packet-tap`), which records every clientbound packet
-before compression and encryption, and from the generated corpus
+before compression and encryption into `<directory>/<version family>/tap-<pid>.frames`
+(`26.3` or `26.4`; the `26.4` folder also holds 26.4.1 clients, whose clientbound bytes are
+written the same), and from the generated corpus
 (`crates/plank-testkit/examples/packet-corpus.rs`) that covers variants and optionals the
-suites rarely reach. See [`tools/packet-oracle/README.md`](../tools/packet-oracle/README.md)
-for the report format and its limits.
+suites rarely reach. The corpus writes into the folder of the version given to it, and
+`packet-oracle` without `--frames` reads the folder of its `--version`, so the two versions
+are decoded separately, one after the other. See
+[`tools/packet-oracle/README.md`](../tools/packet-oracle/README.md) for the report format and
+its limits.
 
 ```sh
-cargo run -p plank-testkit --example packet-corpus --features packet-tap
+cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.3
+cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
 cargo nextest run -p plank-testkit --test inprocess --features plank-testkit/packet-tap
-cargo xtask packet-oracle --reencode
+cargo xtask packet-oracle --reencode --version 26.3
+cargo xtask packet-oracle --reencode --version 26.4
 ```
 
 ### Coverage
@@ -543,7 +552,7 @@ exactly at that delay, not a step before.
 
 | Suite | File | What it checks |
 |---|---|---|
-| Data validation (no Docker) | `plank-data` (`physics`, `providers`), `plank-game` `providers` | The probe's fire odds (planks 5/20, logs 5/5, leaves and wool 30/60, carpet 60/20, TNT 15/100, 0 when waterlogged), `ignited_by_lava`, the weathering chain (copper to oxidized, waxed none); every context provider in `data/26.3/context_providers.json` evaluates; the furnace and smoker fuel tables, compost chances and brewing fuel |
+| Data validation (no Docker) | `plank-data` (`physics`, `providers`), `plank-game` `providers` | The probe's fire odds (planks 5/20, logs 5/5, leaves and wool 30/60, carpet 60/20, TNT 15/100, 0 when waterlogged), `ignited_by_lava`, the weathering chain (copper to oxidized, waxed none); every context provider of the official server jar evaluates; the furnace and smoker fuel tables, compost chances and brewing fuel |
 | Climate (no Docker) | `plank-game` `environment` | The climate cases printed by `xtask/probe/ClimateCases.java` (`tests/fixtures/26.3/m9b/climate_cases.txt`) bit for bit: simplex samples for seeds 1234, 3456 and 2345, height-adjusted temperatures and precipitation per biome at sea levels 63 and −63, the frozen modifier, the fuzzy biome zoom at three seeds; the sky light level, sky darkening and sun angle along the day under clear, rain and thunder (spike S9's 624 sweep readings and the ramp edges), the eyeblossom window, the turtle hatch chance, the fire burnout biomes |
 | Light and weather reads (no Docker) | `plank-game` `world::{light, weather}` | Chunks lit with M8's engine: brightness in every nibble state, raw, max-local and effective sky brightness; where it rains or snows; `should_freeze` and `should_snow` |
 | Domain, tick by tick (no Docker) | `plank-game` unit tests on `MemoryWorld::step` | Every growth, decay, fire, rail, daylight, block-entity and carry-over rule with scripted or seeded randoms; hand tables (growth speed layouts, fire odds by age and difficulty, the weathering chance, rail shapes); Paper's captures replayed in process: the rail position streams of S8, the daylight readings of S9, the hopper chain of S1, the furnace, campfire and brewing timelines of S2–S4, the ticker order at load of S1b, the freeze patterns of S7 |
@@ -589,7 +598,7 @@ later in the same tick); saved random-delay ticks by window; `light_update` by c
 cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all \
     -E 'test(/^differential_growth::/)'
 # The in-process end-to-end suites:
-cargo nextest run -p plank-testkit --test inprocess -E 'test(/^(growth|block_entities|carryover)_e2e::/)'
+cargo nextest run -p plank-testkit --test inprocess -E 'test(/^(growth|block_entities)_e2e::/)'
 # The M9b spikes (one-off):
 cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter \
     --run-ignored only -E 'test(/^paper_m9b\w*::/)'
@@ -1433,14 +1442,15 @@ copied from the fixtures:
 
 Every testkit suite that starts containers is a module of the `docker` test binary (see
 [Test binaries and builds](#test-binaries-and-builds)). `.config/nextest.toml` sorts its tests
-into two test groups:
+into three test groups:
 
 | Group | Tests | At once |
 |---|---|---|
 | `paper-long-lived` | The M2 tests (`differential::`): they join `plank-paper-reference` on its fixed port 25566 with fixed player names behind Paper's 4 s reconnection throttle, and run `docker compose up`. The one-off staging and research runs: `fixture_pull::` flushes and copies both long-lived worlds, `paper_commands::`, `paper_m7::`, the M9 spike files `paper_m9::`, `paper_m9_area::` and `paper_m9_moves::` and the M9b ones `paper_m9b::`, `paper_m9b_world::` and `paper_m9b_redstone::` (all matched as `paper_m9\w*`) always ran one at a time | 1 |
+| `paper-26-4` | The 26.4 tests that share one reference server | 1 |
 | `paper-throwaway` | Everything else: each test runs at most one throwaway Paper at a time (plus in-process Plank servers and JDK containers). `terrain_world_parity` is here although it flushes and copies `plank-paper-terrain`: no other suite touches that container, and its throwaway must count against the slots | 2 |
 
-The two groups run side by side; the M2 tests start no throwaway, so the regular Docker run holds
+The three groups run side by side; the M2 tests start no throwaway, so the regular Docker run holds
 at most two throwaways at a time. A throwaway at `MEMORY=768M` peaks at about 1.1 GiB; two of
 them fit next to the long-lived containers on an 8 GB machine. Concurrent throwaway tests share
 nothing: container names carry the process id, a counter and a random suffix, game and RCON
@@ -1476,9 +1486,8 @@ cargo nextest run -p plank-worldlab --features docker -j 1
 `tests/fixtures/26.3/` holds real Paper 26.3 data (exact region records, small regions, whole
 world folders, LZ4 vectors, block-entity captures, the packet bodies of `m4/`, `m6/`, `m7/` and
 `m9/`, `m9b/` and `m10/x{1,2,3}/`, the JDK hash-order cases of `m9/` and the climate cases of
-`m9b/`), within 578 KiB in total (450 KiB, raised by 64 KiB in M9 for the hash-order cases and
-by 64 KiB in M9b for the climate cases; the 46 M10 bodies left it at 589 788 of 591 872 bytes, so
-later suites keep their scenario data in code). Its `README.md` records where every file comes from and why it was
+`m9b/`), within 642 KiB in total (450 KiB, raised by 64 KiB each in M9, M9b and M10b); at this
+commit 635 229 of 657 408 bytes. Its `README.md` records where every file comes from and why it was
 chosen; `MANIFEST.json` records size, SHA-256, kind and source; `SELECTION.json` records the
 exact coordinates cut from each staging input.
 
@@ -1615,7 +1624,7 @@ Packages run what this prints; the full suite still runs once per batch.
 ## Sharding
 
 nextest splits a run into shards with `--partition`. On one machine this gains little: nextest
-already runs tests on every core (the workspace tests take about 90 s on 12 threads either way).
+already runs tests on every core.
 Shards pay off across machines, above all for the Docker suites, which run two throwaway tests
 at a time per host: each host with its own Docker daemon takes a share.
 
@@ -1671,12 +1680,15 @@ Before tagging a release, on a machine with Docker:
    entity and survival-soak scenarios; see [World lab](#world-lab))
 7. The packet codec oracle, which no other step can replace (round-trip tests are
    symmetric): record the suites and the generated corpus with the tap on, then decode every
-   frame with the real client's codecs and require no decode error.
+   frame with the real client's codecs and require no decode error. The tap keeps each
+   version family's frames in its own folder, so decode 26.3 and 26.4 one after the other:
 
    ```sh
-   cargo run -p plank-testkit --example packet-corpus --features packet-tap
+   cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.3
+   cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
    cargo nextest run --workspace --features plank-testkit/packet-tap
-   cargo xtask packet-oracle --reencode --strict
+   cargo xtask packet-oracle --reencode --strict --version 26.3
+   cargo xtask packet-oracle --reencode --strict --version 26.4
    ```
 
    The command prints the per-id table and the coverage of the clientbound ids; every id
