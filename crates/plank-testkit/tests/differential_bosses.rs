@@ -1776,11 +1776,10 @@ async fn explosives_dragon_body(lab: &mut Lab<'_>) -> Result<()> {
         "{NoAI:1b,PersistenceRequired:1b,Fuse:8s}",
     )
     .await?;
+    // Without AI and without the NBT flag it explodes only if this lights it (the sound of
+    // the lighting goes to everyone but the player who lit it).
     lab.interact("light", &creeper).await?;
     lab.s.run_ticks("lit creeper after", 12).await?;
-    lab.require_lines(from, "the flint and steel was used", |l| {
-        l.starts_with("sound ") && l.contains("flintandsteel.use")
-    })?;
     blast_result(
         lab,
         "creeper lit with flint and steel",
