@@ -59,7 +59,7 @@ use plank_protocol::packets::play::{
     ResetScore, SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
     SetBorderWarningDistance, SetCamera, SetDisplayObjective, SetObjective, SetPassengers,
     SetPlayerTeam, SetScore, ShowDialog, Sound, SoundEventRef, StopSound, SwingAnimation,
-    TickingState, TickingStep, Waypoint, input_flags,
+    TickingState, TickingStep, Waypoint, game_event, input_flags,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -85,18 +85,78 @@ const QUIET: Duration = Duration::from_millis(1500);
 /// Upper bound of one drain (a weather change keeps it busy for 5 s).
 const MAX: Duration = Duration::from_secs(5);
 /// How long a suggestion request may stay unanswered before it counts as "no answer"
-/// (measured answers: Paper within 10 ms, Plank within 50 ms).
-const SUGGEST_WAIT: Duration = Duration::from_secs(1);
+/// (measured answers: Paper within 10 ms, Plank within 50 ms). The wait ends with the
+/// answer, so only a request that is never answered takes this long.
+const SUGGEST_WAIT: Duration = Duration::from_secs(10);
+/// How long the rain may take to stop after a command: it takes about 80 ticks,
+/// which a slow server does not run within [`MAX`].
+const WEATHER_WAIT: Duration = Duration::from_secs(30);
+/// How long the chunk of a player who left it may stay loaded (both servers keep it for
+/// about ten seconds).
+const UNLOAD_WAIT: Duration = Duration::from_secs(60);
+/// How long a forced chunk of the nether may take to load (it may have to be generated).
+const NETHER_WAIT: Duration = Duration::from_secs(60);
 /// How long a profile lookup may stay unanswered (it asks Mojang's service).
 const LOOKUP_WAIT: Duration = Duration::from_secs(30);
+
+/// The lines of the in-process server's log that report a failed profile lookup. Not tied
+/// to a row: a failed answer is cached for ten minutes, so a later row can fail without a
+/// new request and a new line. Each test runs in its own process, and only one looks
+/// profiles up.
+static FAILED_LOOKUPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Prints the log like the test writer does and keeps [`FAILED_LOOKUPS`].
+struct LogTee;
+
+impl std::io::Write for LogTee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        print!("{text}");
+        if text.contains("profile lookup failed") {
+            FAILED_LOOKUPS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(text.into_owned());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
     let _ = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
-        .with_test_writer()
+        .with_writer(|| LogTee)
         .try_init();
+}
+
+/// Whether the log says that the outside service refused Plank's lookup by `kind`, or
+/// could not be reached: status 429, a server error or no connection. A lookup by name
+/// asks for the id and then for the profile, a lookup by id for the profile only.
+fn plank_was_refused(kind: &str, log: &[String]) -> bool {
+    let requests: &[&str] = if kind == "name" {
+        &["name", "profile"]
+    } else {
+        &["profile"]
+    };
+    log.iter().any(|line| {
+        requests.iter().any(|request| {
+            let marker = format!("profile lookup failed ({request}): ");
+            line.split_once(&marker).is_some_and(|(_, reason)| {
+                let reason = reason.trim();
+                reason == "no connection"
+                    || reason == "HTTP status 429"
+                    || reason.strip_prefix("HTTP status ").is_some_and(|status| {
+                        status.parse::<u16>().is_ok_and(|s| (500..600).contains(&s))
+                    })
+            })
+        })
+    })
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -1288,9 +1348,12 @@ enum Filter {
     /// each profile with the time it answered and signs it anew, so those two are masked
     /// ([`mask_answer_time`]). When only Paper's lookup failed, the service refused Paper:
     /// Plank's answer then has to be the signed profile of `id` ([`is_signed_profile`]).
+    /// When only Plank's failed, the same holds the other way round, but only if Plank's
+    /// log says that the service refused it ([`plank_was_refused`]).
     Lookup {
         kind: &'static str,
         id: &'static str,
+        plank_refused: bool,
     },
 }
 
@@ -1422,7 +1485,13 @@ fn is_signed_profile(line: &str, id: &str) -> bool {
 }
 
 /// [`Filter::Lookup`] on the two sides' lines; prints whether the answers were compared.
-fn compare_lookup(kind: &str, id: &str, paper: &mut Vec<String>, plank: &mut Vec<String>) {
+fn compare_lookup(
+    kind: &str,
+    id: &str,
+    plank_refused: bool,
+    paper: &mut Vec<String>,
+    plank: &mut Vec<String>,
+) {
     let success = format!("translate: \"commands.fetchprofile.{kind}.success\"");
     let failure = format!("translate: \"commands.fetchprofile.{kind}.failure\"");
     let count = |lines: &[String], key: &str| lines.iter().filter(|l| l.contains(key)).count();
@@ -1436,6 +1505,17 @@ fn compare_lookup(kind: &str, id: &str, paper: &mut Vec<String>, plank: &mut Vec
         plank.retain(|line| !line.contains(&success));
         println!(
             "fetchprofile {kind}: NOT COMPARED, Mojang's service refused Paper; Plank has the signed profile"
+        );
+    } else if plank_refused
+        && outcomes == ((1, 0), (0, 1))
+        && paper
+            .iter()
+            .any(|line| line.contains(&success) && is_signed_profile(line, id))
+    {
+        paper.retain(|line| !line.contains(&success));
+        plank.retain(|line| !line.contains(&failure));
+        println!(
+            "fetchprofile {kind}: NOT COMPARED, Mojang's service refused Plank (see its log); Paper has the signed profile"
         );
     } else if outcomes == ((1, 0), (1, 0)) {
         println!("fetchprofile {kind}: both lookups succeeded, the profiles are compared");
@@ -1508,7 +1588,11 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
             }
             plank = split_lines(&joined.replacen(in_plank, in_paper, 1));
         }
-        Filter::Lookup { kind, id } => compare_lookup(kind, id, &mut paper, &mut plank),
+        Filter::Lookup {
+            kind,
+            id,
+            plank_refused,
+        } => compare_lookup(kind, id, plank_refused, &mut paper, &mut plank),
         Filter::ArgsOf(key) => {
             for line in paper.iter_mut().chain(plank.iter_mut()) {
                 if line.contains(key)
@@ -1763,6 +1847,34 @@ impl<'a> Script<'a> {
         self.record(&format!("{name}: /{command}"), &marks, false);
     }
 
+    /// [`Script::run`] for a command that stops the rain: the stop event comes only when
+    /// the rain level has fallen far enough, so it is awaited before settling and stays in
+    /// its own row. Only the stop event ends the wait: the start of the rain may still be
+    /// on its way from an earlier command.
+    async fn run_until_rain_stops(&mut self, name: &str, command: &str) {
+        let input = self.server.input(command);
+        let marks = self.marks();
+        let mark = marks[self.index(name)].unwrap();
+        self.session(name).send_command(&input).await.unwrap();
+        let stopped = self
+            .session(name)
+            .pump_until(WEATHER_WAIT, &mut |trace| {
+                trace.packets.iter().skip(mark).any(|packet| {
+                    packet.state == State::Play
+                        && packet.id == cb::GAME_EVENT
+                        && packet.body.first() == Some(&game_event::STOP_RAINING)
+                })
+            })
+            .await
+            .unwrap();
+        assert!(
+            stopped,
+            "{name}: /{command}: no rain stop event in {WEATHER_WAIT:?}"
+        );
+        self.settle().await;
+        self.record(&format!("{name}: /{command}"), &marks, false);
+    }
+
     /// The entity id the session of `name` last saw spawn with `uuid`.
     fn entity_id_by_uuid(&mut self, name: &str, uuid: uuid::Uuid) -> i32 {
         let trace = self.session(name).trace().clone();
@@ -1891,13 +2003,36 @@ impl<'a> Script<'a> {
 
     /// `name` quits cleanly.
     async fn quit(&mut self, name: &str) {
+        self.leave(name).await;
+        self.settle().await;
+    }
+
+    /// [`Script::quit`] that first waits for the leave message to reach `watcher`, so it
+    /// cannot slip into the next row.
+    async fn quit_seen(&mut self, name: &str, watcher: &str) {
+        let mark = self.session(watcher).mark();
+        self.leave(name).await;
+        let seen = self
+            .session(watcher)
+            .pump_until(MAX + MAX, &mut |trace| {
+                trace.packets.iter().skip(mark).any(|packet| {
+                    line(packet, None, &[]).is_some_and(|l| l.contains("multiplayer.player.left"))
+                })
+            })
+            .await
+            .unwrap();
+        assert!(seen, "{watcher} got no leave message after {name} quit");
+        self.settle().await;
+    }
+
+    /// Closes the connection of `name`, when it is online.
+    async fn leave(&mut self, name: &str) {
         let index = self.index(name);
         let player = &mut self.players[index];
         if let (Some(session), true) = (player.session.take(), player.online) {
             session.disconnect().await.unwrap();
         }
         player.online = false;
-        self.settle().await;
     }
 
     /// Requests suggestions for `text` as `name`; records the answer (or its absence).
@@ -2141,7 +2276,11 @@ async fn feedback_script(server: &Server) -> Report {
         "forceload remove 0 0",
         "forceload query 0 0",
     ] {
-        s.run("Alpha", command).await;
+        if command == "weather clear" {
+            s.run_until_rain_stops("Alpha", command).await;
+        } else {
+            s.run("Alpha", command).await;
+        }
     }
     // The clock runs between commands, so the totals are masked.
     for command in [
@@ -2279,6 +2418,7 @@ async fn feedback_script(server: &Server) -> Report {
         "gamemode creative Bravo",
         "setworldspawn 1 64 2",
         "difficulty normal",
+        // The rain stopped above, so this one changes no weather: nothing to wait for.
         "weather clear",
         "whitelist list",
         "help tp",
@@ -3885,30 +4025,34 @@ async fn commands_2_script(server: &Server) -> Report {
     s.finish().await
 }
 
-/// Narrow exceptions of [`commands_2_differential`].
-const RULES_2: &[Rule] = &[
-    Rule {
-        label: "rcon: op Alpha @Alpha",
-        filter: OP_ROW,
-        why: OP_ORDER,
-    },
-    Rule {
-        label: "Alpha: /fetchprofile name Notch @Alpha",
-        filter: Filter::Lookup {
-            kind: "name",
-            id: NOTCH_ID,
+/// Narrow exceptions of [`commands_2_differential`]; `log` is [`FAILED_LOOKUPS`].
+fn rules_2(log: &[String]) -> [Rule; 3] {
+    [
+        Rule {
+            label: "rcon: op Alpha @Alpha",
+            filter: OP_ROW,
+            why: OP_ORDER,
         },
-        why: LOOKUP_TIME,
-    },
-    Rule {
-        label: "Alpha: /fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5 @Alpha",
-        filter: Filter::Lookup {
-            kind: "id",
-            id: NOTCH_ID,
+        Rule {
+            label: "Alpha: /fetchprofile name Notch @Alpha",
+            filter: Filter::Lookup {
+                kind: "name",
+                id: NOTCH_ID,
+                plank_refused: plank_was_refused("name", log),
+            },
+            why: LOOKUP_TIME,
         },
-        why: LOOKUP_TIME,
-    },
-];
+        Rule {
+            label: "Alpha: /fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5 @Alpha",
+            filter: Filter::Lookup {
+                kind: "id",
+                id: NOTCH_ID,
+                plank_refused: plank_was_refused("id", log),
+            },
+            why: LOOKUP_TIME,
+        },
+    ]
+}
 
 /// The profile both lookups ask for, as the session service writes its id.
 const NOTCH_ID: &str = "069a79f444e94726a5befca90e38aaf5";
@@ -3931,7 +4075,11 @@ fn commands_2_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_2_differential", &all, &[], RULES_2);
+    let log = FAILED_LOOKUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    compare("commands_2_differential", &all, &[], &rules_2(&log));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4439,6 +4587,41 @@ fn fillbiome_restart_26_3() {
 // Test 5: the scoreboard and map-maker commands against Paper (package scoreboard-2)
 // ---------------------------------------------------------------------------------------------
 
+const NETHER_SETBLOCK: &str =
+    "execute positioned 72 100 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone";
+
+/// Conditions run from the overworld: each of them answers differently when it is tested in
+/// the overworld instead (nothing is set there, its biomes are not the nether's, and the
+/// chunk at 72 72 is loaded in the nether only).
+const NETHER_CONDITIONS: [&str; 5] = [
+    "execute in minecraft:the_nether if block 9 100 9 minecraft:stone run say scaled-in",
+    "execute in minecraft:the_nether if block 72 100 72 minecraft:stone run say scaled-not",
+    "execute in minecraft:the_nether unless block 9 100 9 minecraft:air run say nether-not-air",
+    "execute in minecraft:the_nether if biome 9 100 9 #minecraft:is_nether run say nether-biome",
+    "execute in minecraft:the_nether if loaded 72 100 72 run say nether-loaded",
+];
+
+/// Sets a block at `pos` in the nether until the server says it did: the forced chunk is
+/// loaded then.
+async fn wait_for_nether_chunk(s: &mut Script<'_>, pos: &str) {
+    let command = format!("execute in minecraft:the_nether run setblock {pos} minecraft:glowstone");
+    let deadline = tokio::time::Instant::now() + NETHER_WAIT;
+    loop {
+        let answer = s.quietly(&command);
+        if answer.contains("Changed the block") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "loading the nether chunk at {pos}: {answer:?} after {NETHER_WAIT:?}"
+        );
+        s.session("Alpha")
+            .pump_for(Duration::from_millis(200))
+            .await
+            .unwrap();
+    }
+}
+
 /// One script for the scoreboard package: selector filters, score holders over every entity,
 /// stored results, trigger, components, criteria, relations, dimension scaling, eye heights
 /// and the failing-modifier store probes. Answers stored through `execute store ... storage`
@@ -4625,11 +4808,30 @@ async fn scoreboard_script(server: &Server) -> Report {
     for command in ["execute as Alpha on attacker run scoreboard players set @s points 6"] {
         s.rcon(command).await;
     }
-    // Dimension scaling and eye heights.
+    // Dimension scaling: the position is scaled into the nether, and the conditions after
+    // `in` are tested there. y = 100 is inside the nether's height.
+    s.quietly("execute in minecraft:the_nether run forceload add 9 9");
+    s.quietly("execute in minecraft:the_nether run forceload add 72 72");
+    // One block in each of the two chunks, away from the positions tested below.
+    for probe in ["10 100 10", "73 100 73"] {
+        wait_for_nether_chunk(&mut s, probe).await;
+    }
+    let answer = s.rcon(NETHER_SETBLOCK).await;
+    assert!(
+        answer.contains("Changed the block"),
+        "setblock in the nether answered {answer:?}"
+    );
+    for command in NETHER_CONDITIONS {
+        s.rcon(command).await;
+    }
+    assert!(
+        s.report.rows.iter().any(|(label, value)| {
+            label.contains("say scaled-in @Alpha") && value.contains("scaled-in")
+        }),
+        "the condition in the nether did not say scaled-in"
+    );
+    // Eye heights.
     for command in [
-        "execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone",
-        "execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in",
-        "execute in minecraft:the_nether if block 72 -59 72 minecraft:stone run say scaled-not",
         "summon minecraft:armor_stand 10 -59.7 10 {Tags:[\"eyes\"]}",
         "execute as @e[tag=eyes] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
         "execute if block 10 -58 10 minecraft:stone run say stand-eyes",
@@ -4757,10 +4959,10 @@ const LATE_ROWS_SB: &[&str] = &[
     "rcon: data get storage test:store r @Bravo #16",
     "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Alpha",
     "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Bravo",
-    "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
-    "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
-    "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Alpha",
-    "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Bravo",
+    "rcon: execute positioned 72 100 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
+    "rcon: execute positioned 72 100 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
+    "rcon: execute in minecraft:the_nether if block 9 100 9 minecraft:stone run say scaled-in @Alpha",
+    "rcon: execute in minecraft:the_nether if block 9 100 9 minecraft:stone run say scaled-in @Bravo",
     "rcon: execute store result score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone @Alpha",
 ];
 
@@ -4889,7 +5091,10 @@ const KNOWN_SB: &[Known] = &[
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn scoreboard_differential() {
     log_to_stdout();
-    let setup = Setup::default();
+    let setup = Setup {
+        dimensions: true,
+        ..Setup::default()
+    };
     let (paper_report, plank_report) = on_both(|kind| {
         let server = Server::start(kind, &setup);
         let mut report = runtime().block_on(scoreboard_script(&server));
@@ -4955,7 +5160,7 @@ async fn team_lines_script(server: &Server, version: GameVersion) -> Report {
             s.settle().await;
 
             let mark = chat_mark(&mut s);
-            s.quit("Bravo").await;
+            s.quit_seen("Bravo", "Alpha").await;
             chat_row(&mut s, format!("{case}: quit"), mark);
             let mark = chat_mark(&mut s);
             s.join("Bravo").await;
@@ -5365,6 +5570,27 @@ fn scoreboard_dat_round_trip() {
 // Test: a tagged pig saved with its chunk is still found by its tag after a reload
 // ---------------------------------------------------------------------------------------------
 
+/// Reads until the pig's chunk neither counts as loaded nor shows the pig to a selector:
+/// only then does the pig that comes back later come from disk.
+async fn wait_until_unloaded(s: &mut Script<'_>) {
+    let deadline = tokio::time::Instant::now() + UNLOAD_WAIT;
+    loop {
+        let loaded = s.quietly("execute if loaded 200 -60 200");
+        let found = s.quietly("execute if entity @e[tag=saved_pig]");
+        if loaded.contains("Test failed") && found.contains("Test failed") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "unloading the pig's chunk: still there after {UNLOAD_WAIT:?}: {loaded:?}, {found:?}"
+        );
+        s.session("Alpha")
+            .pump_for(Duration::from_millis(500))
+            .await
+            .unwrap();
+    }
+}
+
 /// Summons a tagged pig away from spawn, saves it, unloads and reloads its chunk (the player
 /// teleports away and back), then selects it by tag and kills it. Console commands, so the
 /// rows carry no operator packet order; the reload settles before the first query.
@@ -5377,10 +5603,10 @@ async fn pig_reload_script(server: &Server) -> Report {
     s.quietly("summon minecraft:pig 200 -60 200 {Tags:[\"saved_pig\"],NoAI:1b}");
     s.settle().await;
     s.quietly("save-all flush");
-    // The player leaves: the chunk unloads (Plank keeps it for its unload delay).
+    // The player leaves: the chunk unloads (both servers keep it for a while first).
     s.quietly("tp Alpha 0 -60 0");
     s.settle().await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    wait_until_unloaded(&mut s).await;
     // Back: the chunk loads from disk (the entity phase adopts it after the load).
     s.quietly("tp Alpha 200 -60 200");
     s.settle().await;
@@ -5612,7 +5838,11 @@ fn invented_answer(timestamp: u64, url: &str, signature: &str) -> String {
 
 #[test]
 fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
-    let lookup = |id| Filter::Lookup { kind: "name", id };
+    let lookup = |id| Filter::Lookup {
+        kind: "name",
+        id,
+        plank_refused: false,
+    };
     let check = |paper: &str, plank: &str| with_rule(lookup("0a1b"), paper, plank).len();
     let paper = invented_answer(1_000_000, "http://invented/a", "AAAA+/aa==");
     let later = invented_answer(2_000_017, "http://invented/a", "BBBB/+bb==");
@@ -5631,6 +5861,38 @@ fn a_looked_up_profile_differs_only_in_time_and_signature_bytes() {
     assert_eq!(check(failed, failed), 0);
     // Another line of the row is still compared when Paper was refused.
     assert_eq!(check(&format!("{failed} | commands"), &later), 1);
+    // A refused Plank is accepted only with its log saying so, and Paper's answer signed.
+    let refused = Filter::Lookup {
+        kind: "name",
+        id: "0a1b",
+        plank_refused: true,
+    };
+    assert!(with_rule(refused, &paper, failed).is_empty());
+    assert_eq!(with_rule(refused, &unsigned, failed).len(), 1);
+}
+
+#[test]
+fn only_a_refusal_or_no_connection_counts_as_a_refused_lookup() {
+    let line = |request: &str, reason: &str| {
+        vec![format!(
+            "WARN x: profile lookup failed ({request}): {reason}\n"
+        )]
+    };
+    for reason in ["HTTP status 429", "HTTP status 503", "no connection"] {
+        assert!(plank_was_refused("name", &line("name", reason)));
+        assert!(plank_was_refused("name", &line("profile", reason)));
+        assert!(plank_was_refused("id", &line("profile", reason)));
+        assert!(!plank_was_refused("id", &line("name", reason)));
+    }
+    for reason in [
+        "HTTP status 403",
+        "HTTP status 5000",
+        "answer too large",
+        "request failed",
+    ] {
+        assert!(!plank_was_refused("name", &line("name", reason)));
+    }
+    assert!(!plank_was_refused("name", &[]));
 }
 
 #[test]
