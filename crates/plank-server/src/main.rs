@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::builder::StyledStr;
@@ -82,7 +83,7 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
-    let _log_guard = open_server_dir(&args.dir)?;
+    let log_guard = open_server_dir(&args.dir)?;
     // Before the configuration is read, so that its errors are reported below.
     info!("{}", start_lines::system());
 
@@ -169,13 +170,20 @@ fn main() -> Result<ExitCode> {
         relay.connect(server.server().console_input());
     }
     // The watchdog's halt ends the process without dropping anything.
-    if let Some(prompt) = &prompt {
-        let restore = prompt.restorer();
-        server.server().on_watchdog_halt(move || {
-            restore();
-            std::process::exit(1);
-        });
-    }
+    let restore = prompt.as_ref().map(console::Console::restorer);
+    let close_log = Arc::new(log_guard.closer());
+    server.server().on_watchdog_halt(move || {
+        let close_log = Arc::clone(&close_log);
+        halt(
+            || {
+                if let Some(restore) = &restore {
+                    restore();
+                }
+            },
+            move || close_log(),
+            || std::process::exit(1),
+        );
+    });
     let failed = server.server().failure_flag();
     let failure = Arc::clone(&failed);
     server.server().on_stop_request(move || {
@@ -201,6 +209,28 @@ fn main() -> Result<ExitCode> {
     }
     info!("Goodbye");
     Ok(ExitCode::SUCCESS)
+}
+
+/// How long the watchdog's exit waits for the log file.
+const LOG_CLOSE_LIMIT: Duration = Duration::from_millis(1500);
+
+/// The end of the process at the watchdog's halt: the console and then the log file are
+/// written out, then `exit`. The file has a thread of its own and a limit: a writer that
+/// hangs, or a terminal that the appender's own message cannot reach, must not keep the
+/// process from ending. The console's step has its own limits.
+fn halt(restore: impl FnOnce(), close_log: impl FnOnce() + Send + 'static, exit: impl FnOnce()) {
+    restore();
+    let (done, closed) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("Server log closer".into())
+        .spawn(move || {
+            close_log();
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = closed.recv_timeout(LOG_CLOSE_LIMIT);
+    }
+    exit();
 }
 
 /// The value of `--eula`.
@@ -252,7 +282,7 @@ fn check_port_before_question(may_ask: bool, bind: SocketAddr) -> Result<()> {
 
 /// Creates the server folder and opens its log files. A refused folder is named in the
 /// error: nothing is logged yet, and the system's own message has no path.
-fn open_server_dir(dir: &Path) -> Result<impl Drop + use<>> {
+fn open_server_dir(dir: &Path) -> Result<logging::LogGuard> {
     let shown = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating the server folder {}", shown.display()))?;
@@ -608,6 +638,43 @@ mod tests {
         for argv in [vec!["--eula"], vec!["--eula", "yes"], vec!["--eula="]] {
             assert!(parse(&argv).is_err(), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn the_watchdog_halt_writes_the_console_and_the_log_before_it_exits() {
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let step = |name: &'static str| {
+            let steps = Arc::clone(&steps);
+            move || steps.lock().expect("steps").push(name)
+        };
+        halt(step("console"), step("log file"), step("exit"));
+        assert_eq!(
+            *steps.lock().expect("steps"),
+            ["console", "log file", "exit"]
+        );
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_closed_does_not_keep_the_process() {
+        let exited = AtomicBool::new(false);
+        let (_release, released) = std::sync::mpsc::channel::<()>();
+        let start = std::time::Instant::now();
+        halt(
+            || {},
+            move || {
+                let _ = released.recv();
+            },
+            || exited.store(true, Ordering::SeqCst),
+        );
+        assert!(exited.load(Ordering::SeqCst));
+        assert!(start.elapsed() < LOG_CLOSE_LIMIT * 4);
+        let exited = AtomicBool::new(false);
+        halt(
+            || {},
+            || panic!("the terminal is gone"),
+            || exited.store(true, Ordering::SeqCst),
+        );
+        assert!(exited.load(Ordering::SeqCst));
     }
 
     #[test]
