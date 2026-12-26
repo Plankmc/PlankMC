@@ -1157,3 +1157,112 @@ fn the_start_after_an_upgrade_copy_needs_no_choice() {
     let text = starts_as_26_4(dir.path(), &[]);
     assert!(text.contains("Preparing level \"world_v2\""), "{text}");
 }
+
+#[test]
+fn a_resource_pack_warns_once_in_a_start_without_a_choice() {
+    let dir = server_dir();
+    fs::write(
+        dir.path().join("server.properties"),
+        "level-name=world\nonline-mode=false\nresource-pack=https://example.invalid/pack.zip\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    for warning in ["without providing a sha1", "resource-pack-id missing"] {
+        assert_eq!(text.matches(warning).count(), 1, "{warning}: {text}");
+    }
+}
+
+#[test]
+fn a_pre_release_world_is_named_as_one() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5137);
+    let output = run(dir.path(), &["--world-copy=no", "--port", "0"], true);
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("was saved by a Minecraft 26.4.1 pre-release, so the server"),
+        "{text}"
+    );
+    assert!(!text.contains("Minecraft a "), "{text}");
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.3", "--world-copy=no", "--port", "0"],
+        true,
+    );
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("was saved by a Minecraft 26.4.1 pre-release (DataVersion 5137)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_26_3_side_that_cannot_be_read_leaves_the_version_alone() {
+    let dir = server_dir();
+    // Read by nobody: a folder where the level file belongs.
+    fs::create_dir_all(dir.path().join("world/level.dat")).unwrap();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::write(
+        dir.path().join("config/paper-global.yml"),
+        "_version: 32\nmisc:\n  world-container: merged\n",
+    )
+    .unwrap();
+    let merged = dir.path().join("merged");
+    create_world(&merged);
+    set_data_version(&merged.join("world"), 5141);
+    let before = snapshot(&merged.join("world"));
+
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(!text.contains("starts as Minecraft"), "{text}");
+    assert!(text.contains("for Minecraft 26.3"), "{text}");
+    assert_eq!(snapshot(&merged.join("world")), before);
+}
+
+#[test]
+fn a_26_4_world_with_only_its_old_level_file_starts_as_26_4_1() {
+    let dir = server_dir();
+    make_26_4_world(dir.path(), &[]);
+    let world = dir.path().join("world");
+    fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+    starts_as_26_4(dir.path(), &[]);
+}
+
+/// The survey of a 26.4.1 world and the offer of a copy come as with a chosen version.
+#[test]
+fn a_26_4_1_world_with_26_3_chunks_found_by_itself_is_offered_its_copy() {
+    let dir = server_dir();
+    create_world(dir.path());
+    let world = dir.path().join("world");
+    set_data_version(&world, 5141);
+    let region = world.join("dimensions/minecraft/overworld/region");
+    fs::create_dir_all(&region).unwrap();
+    let chunk = plank_nbt::Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("xPos", 3i32)
+        .with("zPos", 3i32)
+        .with("Status", "minecraft:full");
+    plank_anvil::inspect::write_raw_chunk_nbt(
+        &region,
+        plank_types::ChunkPos::new(3, 3),
+        plank_anvil::RegionCompression::Zlib,
+        &chunk,
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["--world-copy=no", "--port", "0"], true);
+    let text = text_of(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(FROM_THE_WORLD), "{text}");
+    assert!(text.contains("chunks 1"), "{text}");
+    assert!(!dir.path().join("world_v2").exists(), "{text}");
+
+    starts_as_26_4(dir.path(), &["--world-copy=yes"]);
+    assert!(dir.path().join("world_v2/level.dat").is_file());
+}
