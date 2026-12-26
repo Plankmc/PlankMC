@@ -47,7 +47,7 @@ use std::fmt;
 
 use plank_brigadier::{CommandSyntaxError, ErrorType, Message, MessageArg, MessageContent};
 use plank_types::Identifier;
-use plank_types::text::{Content, TextComponent};
+use plank_types::text::TextComponent;
 
 use super::{CommandSource, ENTITY_SELECTORS_ATOM, Permission};
 
@@ -160,35 +160,9 @@ impl fmt::Display for ComponentMessage {
     }
 }
 
-/// The plain English text of `component` (vanilla's `getString()` with the English table):
-/// literal text as is, translatable text through `plank_data::lang`, children appended.
+/// The plain English text of `component` ([`super::feedback::render_english`]).
 pub fn english(component: &TextComponent) -> String {
-    let mut out = String::new();
-    write_english(component, &mut out);
-    out
-}
-
-fn write_english(component: &TextComponent, out: &mut String) {
-    match &component.content {
-        Content::Text(text) => out.push_str(text),
-        Content::Translatable {
-            key,
-            args,
-            fallback,
-        } => {
-            let args: Vec<String> = args.iter().map(super::feedback::render_arg).collect();
-            match (plank_data::lang::get(key), fallback) {
-                (Some(_), _) | (None, None) => {
-                    out.push_str(&plank_data::lang::translate(key, &args));
-                }
-                (None, Some(fallback)) => out.push_str(&plank_data::lang::format(fallback, &args)),
-            }
-        }
-        other => other.write_plain(out),
-    }
-    for child in &component.extra {
-        write_english(child, out);
-    }
+    super::feedback::render_english(component)
 }
 
 /// A message holding `translatable(key, args)`.
@@ -331,6 +305,7 @@ mod tests {
     use plank_brigadier::{ArgumentType, ArgumentWire};
 
     use super::*;
+    use plank_types::text::Content;
 
     #[test]
     fn parser_ids_come_from_the_registry() {

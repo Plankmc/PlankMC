@@ -1282,7 +1282,7 @@ impl Player {
         debug!(
             "kicking {}: {}",
             self.profile.name,
-            reason.to_plain_string()
+            crate::game::commands::render_english(&reason)
         );
         self.send(&play::Disconnect { reason });
         let _ = self.sink.send(Outbound::Close);

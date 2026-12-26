@@ -122,7 +122,7 @@ says that it has no pin.
 | Ban dates | JVM default time zone | Local time zone on Linux; UTC on Windows (no tz database) | Intentional |
 | Legacy list files (`ops.txt`, `banned-players.txt`) | Converted once | Ignored with a warning | Intentional |
 | `white-list` default | The official server and Paper write `true` in a new `server.properties` | `false`, in a new file and in an existing file that lacks the key; a written value is kept | Intentional |
-| Console completion | JLine tab completion | None | Later |
+| Console input line | JLine: editing, history kept in a file, tab completion, colours | An input line with editing and the history of this run; no history file, no completion, no colours | Later |
 
 ## Blocks and interaction
 

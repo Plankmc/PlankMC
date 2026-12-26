@@ -155,6 +155,18 @@ async fn throw(lab: &mut Lab<'_>, yaw: f32, pitch: f32) -> Result<()> {
     Ok(())
 }
 
+/// Puts the only `kind` back on `at`, just before it is mounted: a stroll in the settle ticks
+/// moves it on one server only, and mounting sends the rider's exact position. The game is
+/// frozen between steps, so it stays there.
+async fn back_to(lab: &mut Lab<'_>, kind: &str, at: [f64; 3]) -> Result<()> {
+    lab.cmd(&format!(
+        "tp @e[type=minecraft:{kind},limit=1] {} {} {}",
+        at[0], at[1], at[2]
+    ))
+    .await?;
+    Ok(())
+}
+
 // =============================================================================================
 // Pig
 // =============================================================================================
@@ -183,6 +195,7 @@ async fn pig_body(lab: &mut Lab<'_>) -> Result<()> {
         )
         .await?;
     lab.steps("settle", 2).await?;
+    back_to(lab, "pig", [2.5, -60.0, 0.5]).await?;
     let from = lab.s.records().len();
     lab.interact("mount", &pig).await?;
     lab.steps("mounted", 2).await?;
@@ -493,6 +506,7 @@ async fn horse_body(lab: &mut Lab<'_>) -> Result<()> {
         .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
         .await?;
     lab.steps("settle", 2).await?;
+    back_to(lab, "horse", [2.5, -60.0, 0.5]).await?;
     let from = lab.s.records().len();
     lab.interact("mount", &horse).await?;
     lab.steps("mounted", 2).await?;
@@ -570,6 +584,20 @@ fn mount_camel_dash() {
     differential("mounts_camel_dash", |lab| Box::pin(camel_body(lab)));
 }
 
+/// The `LastPoseTick` of a camel that took its pose 60 ticks ago: past both pose transitions
+/// (40 ticks down, 52 up), in which it refuses to move and to dash, and far from the 400 ticks
+/// after which it sits down or stands up by a draw of its own. A world too young for that is
+/// run on first: the servers' game times differ with their start, one below 52 and one above.
+async fn settled_pose_tick(lab: &mut Lab<'_>) -> Result<i64> {
+    let now = lab.s.game_time()?;
+    if now < 100 {
+        lab.s
+            .run_ticks("young world", u32::try_from(100 - now)?)
+            .await?;
+    }
+    Ok(lab.s.game_time()? - 60)
+}
+
 async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
     lab.cmds(&[
@@ -582,12 +610,16 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
     // On grass a camel starts to graze by a draw of each server's own (1 in 300 a tick), and
     // mounting it then resends its flags byte (index 18) on that server alone.
     no_graze_floor(lab, "camel", [2.5, -60.0, 0.5]).await?;
+    let pose = settled_pose_tick(lab).await?;
     let camel = lab
         .summon(
             "camel",
             "camel",
             [2.5, -60.0, 0.5],
-            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:{pose}L,\
+                 equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
+            ),
         )
         .await?;
     lab.steps("settle", 2).await?;
@@ -599,6 +631,10 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("dash", 10).await?;
     lab.input(0).await?;
+    // Two camels that both refuse the dash would agree and prove nothing.
+    lab.require_lines(from, "the camel dashing", |l| {
+        l.starts_with("entity_data ") && l.contains("19=true")
+    })?;
     let kinds = spawned_kinds(lab);
     lab.window("a camel dash charged", from, Style::QUIET, &|l| {
         camel_line(l, &kinds)
@@ -625,12 +661,16 @@ async fn camel_grazing_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     no_graze_floor(lab, "camel", [2.5, -60.0, 0.5]).await?;
+    let pose = settled_pose_tick(lab).await?;
     let camel = lab
         .summon(
             "camel",
             "camel",
             [2.5, -60.0, 0.5],
-            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,EatingHaystack:1b}",
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,EatingHaystack:1b,\
+                 LastPoseTick:{pose}L}}"
+            ),
         )
         .await?;
     lab.steps("settle", 2).await?;
@@ -1582,16 +1622,19 @@ async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
         "difficulty normal",
     ])
     .await?;
+    let pose = settled_pose_tick(lab).await?;
     let camel = lab
         .summon(
             "camel",
             "camel",
             [2.5, -60.0, 0.5],
-            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-1L,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+            &format!(
+                "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-{pose}L,\
+                 equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
+            ),
         )
         .await?;
-    // A `LastPoseTick` of -1 sat down at the world's first tick: past the 40-tick sit-down on
-    // either server, however young its world.
+    // A negative `LastPoseTick` is a sitting camel: it sat down long enough ago.
     lab.steps("settle", 50).await?;
     let from = lab.s.records().len();
     lab.interact("mount", &camel).await?;

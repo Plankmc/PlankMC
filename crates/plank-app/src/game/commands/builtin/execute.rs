@@ -291,6 +291,9 @@ enum StoreTarget {
         value: bool,
     },
     Data {
+        /// The level of the stage's source: a block target is read and written there
+        /// (vanilla holds the block entity itself).
+        level: LevelId,
         target: Target,
         path: NbtPath,
         kind: StoreKind,
@@ -375,20 +378,29 @@ impl StoreTarget {
                 state.custom_bossbars.insert(id.clone(), bar);
             }
             Self::Data {
+                level,
                 target,
                 path,
                 kind,
                 scale,
             } => {
-                let Ok(mut data) = target.get_data(state) else {
-                    return;
+                let write = |state: &mut crate::game::ServerState| {
+                    let Ok(data) = target.get_data(state) else {
+                        return;
+                    };
+                    let mut root = Tag::Compound(data);
+                    if path.set(&mut root, &kind.tag(value, *scale)).is_err() {
+                        return;
+                    }
+                    if let Tag::Compound(data) = root {
+                        let _ = target.set_data(state, data);
+                    }
                 };
-                let mut root = Tag::Compound(std::mem::take(&mut data));
-                if path.set(&mut root, &kind.tag(value, *scale)).is_err() {
-                    return;
-                }
-                if let Tag::Compound(data) = root {
-                    let _ = target.set_data(state, data);
+                // A block is in the level of the stage; an entity is found in its own.
+                if matches!(target, Target::Block(_)) {
+                    let _ = state.in_level(*level, false, write);
+                } else {
+                    write(state);
                 }
             }
         }
@@ -565,6 +577,7 @@ fn store_data_node(
                     let scale = get_double(context, "scale")?;
                     let store = Store {
                         target: StoreTarget::Data {
+                            level: context.source().level,
                             target,
                             path,
                             kind,
@@ -673,6 +686,22 @@ impl Relation {
             Self::Target => "target",
             Self::Vehicle => "vehicle",
         }
+    }
+}
+
+/// The level the source's entity is in.
+fn level_of_source_entity(
+    source: &CommandSource,
+    state: &mut crate::game::ServerState,
+) -> Option<LevelId> {
+    match (source.entity, source.store_entity) {
+        (Some(connection), _) => state.player_level(connection),
+        (None, Some(id)) => state
+            .command_entities()
+            .into_iter()
+            .find(|entity| entity.id == id)
+            .map(|entity| entity.level),
+        _ => None,
     }
 }
 
@@ -864,28 +893,32 @@ fn relation_node(
         let Some(id) = source_entity_id(&source, exec.state()) else {
             return Ok(Vec::new());
         };
-        let ids = related_entity_ids(exec.state(), id, relation, source.entity);
-        let targets: Vec<SelectorTarget> = ids
-            .into_iter()
-            .filter_map(|id| target_by_entity_id(exec.state(), id))
-            .collect();
-        // Vanilla's unpackers drop removed entities (and the dead are cleared from the
-        // last-attacker memory by the tick): only living related entities continue.
-        let targets: Vec<SelectorTarget> = targets
-            .into_iter()
-            .filter(|target| match target {
-                SelectorTarget::Player(player) => exec
-                    .state()
-                    .players
-                    .get(&player.connection)
-                    .is_some_and(|p| !p.is_dead()),
-                SelectorTarget::Entity(entity) => entity.alive,
-            })
-            .collect();
-        Ok(targets
-            .iter()
-            .map(|target| with_entity(&source, target))
-            .collect())
+        // The relation is the entity's own, whatever level the source is in.
+        let level = level_of_source_entity(&source, exec.state()).unwrap_or(source.level);
+        super::super::level_change::with_level(exec, level, |exec| {
+            let ids = related_entity_ids(exec.state(), id, relation, source.entity);
+            let targets: Vec<SelectorTarget> = ids
+                .into_iter()
+                .filter_map(|id| target_by_entity_id(exec.state(), id))
+                .collect();
+            // Vanilla's unpackers drop removed entities (and the dead are cleared from the
+            // last-attacker memory by the tick): only living related entities continue.
+            let targets: Vec<SelectorTarget> = targets
+                .into_iter()
+                .filter(|target| match target {
+                    SelectorTarget::Player(player) => exec
+                        .state()
+                        .players
+                        .get(&player.connection)
+                        .is_some_and(|p| !p.is_dead()),
+                    SelectorTarget::Entity(entity) => entity.alive,
+                })
+                .collect();
+            Ok(targets
+                .iter()
+                .map(|target| with_entity(&source, target))
+                .collect())
+        })
     })
 }
 
@@ -1202,6 +1235,16 @@ fn source_block_pos(source: &CommandSource) -> BlockPos {
 /// The command source's entity as loot facts (`THIS_ENTITY`), when it has one, read live
 /// from the entity itself: `positioned` moves the loot origin, not the entity.
 fn source_facts(
+    source: &CommandSource,
+    state: &mut crate::game::ServerState,
+) -> Option<EntityFacts> {
+    // Read where the entity is, which `execute in` may have left.
+    let level = level_of_source_entity(source, state)?;
+    state.in_level(level, false, |state| source_facts_here(source, state))?
+}
+
+/// [`source_facts`] in the level worked on, the entity's.
+fn source_facts_here(
     source: &CommandSource,
     state: &mut crate::game::ServerState,
 ) -> Option<EntityFacts> {

@@ -727,3 +727,43 @@ fn a_player_without_gravity_is_not_kicked_for_floating() {
     }
     assert!(p.online());
 }
+
+/// A respawn far from the place of death: the moves that come back before the next tick are
+/// measured from the respawn position (`resetPosition`), so none is "too quick".
+#[test]
+fn a_move_right_after_a_far_respawn_is_measured_from_the_respawn() {
+    let mut p = Joined::new(ServerSettings::default());
+    let far = p.offset(200.0, 0.0, 0.0);
+    p.state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .command_teleport(far, 0.0, 0.0, 0);
+    p.confirm(2, far);
+    p.tick();
+    p.state.console_command("kill Alex");
+    p.tick();
+    assert!(p.state.players[&1].is_dead());
+    p.send(play::Serverbound::ClientCommand(
+        plank_protocol::packets::play::ClientCommand {
+            action: plank_protocol::packets::play::ClientCommandAction::PerformRespawn,
+        },
+    ));
+    let teleports = p.positions();
+    assert_eq!(teleports.len(), 3, "the respawn answers at once");
+    let at = p.pos();
+    assert!(at.distance_squared(far) > 100.0 * 100.0, "{at:?}");
+    // No tick: the client's answers are handled right behind the respawn.
+    p.confirm(teleports[2].teleport_id.0, at);
+    p.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+    p.send(play::Serverbound::MovePlayerPosRot(MovePlayerPosRot {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+        yaw: 0.0,
+        pitch: 0.0,
+        flags: play::move_flags::ON_GROUND,
+    }));
+    assert_eq!(p.positions().len(), 3, "no teleport back");
+    assert_eq!(p.pos(), at);
+}

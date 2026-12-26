@@ -575,6 +575,9 @@ impl Player {
             data_to_keep: u8::from(keep_all),
         });
         self.teleport_to(destination.pos, destination.yaw, destination.pitch);
+        // `resetPosition` (Paper in `PlayerList.respawn`, the listener after it): a move
+        // that arrives before the next tick is measured from here, not from the death.
+        self.reset_position();
         self.send(&level.spawn_packet());
         self.send(&ChangeDifficulty {
             difficulty: VarInt(i32::from(level.difficulty().id())),

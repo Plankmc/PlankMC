@@ -27,6 +27,7 @@
 // One linear script.
 #![allow(clippy::too_many_lines)]
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -88,12 +89,30 @@ async fn spawned(
     Ok(spawned_ids(s.session("Alpha")?.trace(), from, type_name))
 }
 
+/// What the in-process server has logged in this test process.
+static PLANK_LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Writes to the test output and keeps a copy in [`PLANK_LOG`].
+struct KeptLog;
+
+impl std::io::Write for KeptLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        PLANK_LOG.lock().unwrap().extend_from_slice(buf);
+        print!("{}", String::from_utf8_lossy(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
     let _ = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
-        .with_test_writer()
+        .with_writer(|| KeptLog)
         .try_init();
 }
 
@@ -678,4 +697,82 @@ fn advancement_commands() {
         },
     );
     assert_rows("advancement_commands", &rows(&paper, &plank), &[]);
+}
+
+/// The broadcast lines of a server's log since `Alpha` joined, without time and thread. The
+/// rolled number is random, so it is masked.
+fn broadcast_lines(log: &str) -> Vec<String> {
+    log.lines()
+        .filter_map(|line| line.find("System chat: ").map(|at| &line[at..]))
+        .skip_while(|line| *line != "System chat: Alpha joined the game")
+        .map(|line| {
+            line.replace("rolled 5 (", "rolled N (")
+                .replace("rolled 6 (", "rolled N (")
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The last broadcast line of the console script.
+const LAST_LINE: &str = "System chat: Alpha was killed";
+
+async fn console_report(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"], OPTIONS)
+        .unwrap()
+        .with_quiet(QUIET);
+    s.join("Alpha").await.unwrap();
+    for command in [
+        "advancement revoke Alpha everything",
+        "advancement grant Alpha only minecraft:story/mine_stone",
+        "random roll 5..6",
+        // Names that the answers carry as translations of their own.
+        "effect give Alpha minecraft:speed 60",
+        "item replace entity Alpha weapon.mainhand with minecraft:diamond_sword",
+        "enchant Alpha minecraft:sharpness 3",
+        "attribute Alpha minecraft:max_health base get",
+        "kill Alpha",
+    ] {
+        s.quietly(command).await.unwrap();
+    }
+    // Paper writes its log from another thread: read it until the last line is there.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let lines = loop {
+        let log = match server {
+            Server::Paper(paper) => paper.log().unwrap(),
+            Server::Plank(_) => String::from_utf8(PLANK_LOG.lock().unwrap().clone()).unwrap(),
+        };
+        let lines = broadcast_lines(&log);
+        if lines.iter().any(|line| line == LAST_LINE) {
+            break lines;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "waiting for {LAST_LINE:?} in the server log, got {lines:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    s.put("console: broadcast lines", lines.join("\n"));
+    s.finish().await.unwrap()
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn advancement_console_lines() {
+    log_to_stdout();
+    let (paper, plank) = side_by_side(
+        |started| {
+            let world = tempfile::tempdir().unwrap();
+            let server = Server::paper(&world.path().join("new")).unwrap();
+            started.now();
+            server.prepare().unwrap();
+            runtime().block_on(console_report(&server))
+        },
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            runtime().block_on(console_report(&server))
+        },
+    );
+    assert_rows("advancement_console_lines", &rows(&paper, &plank), &[]);
 }
