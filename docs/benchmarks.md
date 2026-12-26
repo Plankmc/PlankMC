@@ -6066,7 +6066,8 @@ after `Done`: 3.67 to 0.46 s and 3.59 to 0.38 s (the stored ring positions).
 ## 2026-12-26 - v1.0.0 against the head of 2026-12-22
 
 The last measurement before the release: `d0e35eabd` against `bf971188b`, the head of
-2026-12-22, and at the end the released `c551883cd` against `d0e35eabd`. 6-vCPU cloud VMs,
+2026-12-22, and at the end the frozen `c551883cd`, whose program is the released one, against
+`d0e35eabd`. 6-vCPU cloud VMs,
 server pinned to 4 CPUs, cold release builds. Every comparison is made inside one VM, in
 rotated order, with the older build run twice; three blocks, medians over the blocks with the
 lowest and the highest in brackets. "Noise" is the largest difference between the two runs of
@@ -6117,10 +6118,11 @@ price of serving both versions from one canonical engine plus the behaviour adde
 
 100 villagers that sit in minecarts and boats in one-block cells with a workstation each, 100
 beds, 4 bots near, 26.3, average tick over three times of day: mobs in vehicles plan paths
-since `f17341e03`, so these villagers now find their workstations, and the tick rose from 3.4 to
-3.6 ms to 5.1 to 5.4 ms (three blocks). The path searches were 0.5 % of it. A lookup of the
+since `f17341e03`, so these villagers now find their workstations, and the tick rose from between
+3.4 and 3.6 ms to between 5.1 and 5.4 ms (three blocks). The path searches were 0.5 % of it. A lookup of the
 villager's entity type by name, for every neighbour in the workstation check, was 20 %. Looked
-up once per check (`d0b564081`): 4.9 to 5.1 ms down to 4.0 to 4.2 ms, 17 % less (two blocks).
+up once per check (`d0b564081`), the tick fell from between 4.9 and 5.1 ms to between 4.0 and
+4.2 ms, 17 % less (two blocks).
 
 `c551883cd` against `d0e35eabd`: saved world idle -0.19 MiB [-0.24..+0.77] in 26.3 and
 -0.03 MiB [-0.85..+0.14] in 26.4, start times within 0.01 s (three blocks), average tick with
