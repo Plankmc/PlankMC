@@ -56,7 +56,7 @@ use plank_protocol::packets::play::InteractionHand;
 use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::pos_text;
 use plank_testkit::interaction::face_centre;
-use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
+use plank_testkit::inventory_cases::{Known, Report, clip, compare_subset, rows, side_by_side};
 use plank_testkit::tick_cases::{
     Kind, RenderOptions, TickScript, TickServer, TickSetup, chunks_of, histogram_text,
     saved_states, saved_tick_entries,
@@ -140,6 +140,7 @@ fn known_rows(test: &str) -> Vec<Known> {
 /// pins). `(stats)` rows are printed but not compared.
 fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
     let all = rows(paper, plank);
+    let empty = all.is_empty();
     let mut compared = Vec::new();
     for row in all {
         let mark = if row.paper == row.plank { " " } else { "!" };
@@ -154,7 +155,11 @@ fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
         }
     }
     let known = known_rows(test);
-    let mut failures = compare(&compared, &known);
+    // A scene of `(stats)` rows only compares none of them.
+    let mut failures = compare_subset(&compared, &known);
+    if empty {
+        failures.push("NO ROWS: the scene recorded nothing".to_owned());
+    }
     for row in compared.iter().filter(|r| r.label.starts_with(CHECK)) {
         if known.iter().any(|k| k.label == row.label) {
             continue;
@@ -274,6 +279,7 @@ async fn use_on(s: &mut TickScript<'_>, label: &str, pos: BlockPos, face: u8) ->
     s.session("Alpha")?
         .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
         .await?;
+    s.handled("Alpha").await?;
     s.end(label, &marks).await?;
     Ok(())
 }
@@ -737,6 +743,7 @@ async fn portals_phase(s: &mut TickScript<'_>) -> Result<()> {
                 face_centre(direction::UP),
             )
             .await?;
+        s.handled("Alpha").await?;
         let record = s
             .end(&format!("{RAW}{}", frame.label), &marks)
             .await?
@@ -778,6 +785,7 @@ async fn break_phase(s: &mut TickScript<'_>) -> Result<()> {
     s.session("Alpha")?
         .start_dig(p(2, -60, 3), direction::UP)
         .await?;
+    s.handled("Alpha").await?;
     s.end("Alpha breaks the fire", &marks).await?;
     s.steps("after the break", 1).await?;
     Ok(())

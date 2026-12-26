@@ -203,7 +203,7 @@ impl PandaPanicGoal {
     /// `new PandaPanicGoal(panda, speed)`.
     pub fn new(speed: f64) -> Self {
         Self {
-            inner: PanicGoal::new(speed),
+            inner: PanicGoal::new(speed).environmental(),
         }
     }
 

@@ -128,6 +128,9 @@ async fn channeling_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.command_step("trident", "summon minecraft:trident 3.5 -57 0.5 {Motion:[0.0d,-1.0d,0.0d],item:{id:\"minecraft:trident\",count:1,components:{\"minecraft:enchantments\":{\"minecraft:channeling\":1}}}}")
         .await?;
     lab.steps("throw", 12).await?;
+    lab.require_lines(from, "the channeled bolt", |l| {
+        l.starts_with("add_entity") && l.contains(" lightning_bolt at ")
+    })?;
     lab.window("channeling", from, Style::QUIET, &|l| {
         // The bolt's removal tick is a random roll (see `bolt_line`).
         (l.starts_with("add_entity") || l.starts_with("sound"))

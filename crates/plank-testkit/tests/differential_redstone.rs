@@ -136,6 +136,9 @@ const fn p(x: i32, y: i32, z: i32) -> BlockPos {
     BlockPos::new(x, y, z)
 }
 
+/// The label of a record that only lets ticks pass: none of it is compared.
+const UNCOMPARED: &str = "(uncompared)";
+
 /// What a script observed on one server.
 #[derive(Debug, Default)]
 struct Outcome {
@@ -148,10 +151,13 @@ struct Outcome {
 impl Outcome {
     /// The outcome of `script` so far.
     fn of(script: &TickScript<'_>) -> Self {
-        Self {
-            report: script.report_with(debug_trace::without_updates),
-            traces: debug_trace::per_record(script.records(), "Alpha"),
-        }
+        let mut report = script.report_with(debug_trace::without_updates);
+        report
+            .rows
+            .retain(|(label, _)| !label.starts_with(UNCOMPARED));
+        let mut traces = debug_trace::per_record(script.records(), "Alpha");
+        traces.retain(|(label, _)| label != UNCOMPARED);
+        Self { report, traces }
     }
 }
 
@@ -686,8 +692,7 @@ async fn wires_script(server: &TickServer) -> Result<Outcome> {
     s.steps("burnt out", 3).await?;
     // 150 more ticks at once (not compared), then one at a time to the restart (160 after the
     // eighth turn-off).
-    s.command("tick step 150").await?;
-    s.wait(Duration::from_secs(10)).await?;
+    s.run_ticks(UNCOMPARED, 150).await?;
     s.steps("burnout restart", 9).await?;
 
     saved_rows(&mut s, &SPAWN_CHUNKS).await?;

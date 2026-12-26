@@ -23,7 +23,7 @@
 //! target, the persistent anger update, the stand animation and the warning sound timer.
 //!
 //! Known differences: the water slowdown (0.98) and the standing box scaling are client
-//! behaviour, not modelled; the panic goal has no baby/environmental cause split.
+//! behaviour, not modelled.
 
 use plank_nbt::Compound;
 use plank_types::Vec3;
@@ -268,7 +268,9 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         1,
         GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::PolarBear, 1.25, true)),
     );
-    goals.add(1, GoalKind::Panic(PanicGoal::new(2.0)));
+    let mut panic = PanicGoal::new(2.0).environmental();
+    panic.young_flee_from_all = true;
+    goals.add(1, GoalKind::Panic(panic));
     goals.add(4, GoalKind::FollowParent(FollowParentGoal::new(1.25)));
     goals.add(5, GoalKind::RandomStroll(RandomStrollGoal::new(1.0)));
     goals.add(
