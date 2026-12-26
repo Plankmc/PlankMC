@@ -331,10 +331,8 @@ async fn follow(lab: &mut Lab<'_>, case: &Case, creeper: &Swelling) -> Result<Op
                 "execute as {selector} on target if entity @s[name=Alpha]"
             ))
             .await?;
-        row += &format!(
-            " target {}",
-            targets.to_ascii_lowercase().contains("passed")
-        );
+        let targets = targets.to_ascii_lowercase().contains("passed");
+        row = format!("{row} target {targets}");
         // What the goals of this tick measured: the creeper before it moved, Alpha after.
         let distance = (before[0] - alpha[0])
             .hypot(before[1] - alpha[1])
