@@ -188,7 +188,6 @@ fn save_pos(out: &mut Compound, key: &str, pos: Option<BlockPos>) {
     }
 }
 
-/// A block position read from an int array of three.
 impl BeeData {
     /// `readAdditionalSaveData`'s species part, in source order: the nectar flag (which
     /// resets the no-nectar counter), the stung flag, the counters, the positions, then the
