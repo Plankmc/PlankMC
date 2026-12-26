@@ -188,7 +188,10 @@ pub fn world_containers(dir: &Path, version: GameVersion) -> Result<WorldContain
         Ok(found) => found,
         Err(problem) => {
             return Err(ConfigError::WorldContainer {
-                path: dir.join(file).display().to_string(),
+                path: std::path::absolute(dir.join(file))
+                    .unwrap_or_else(|_| dir.join(file))
+                    .display()
+                    .to_string(),
                 problem,
             });
         }

@@ -517,10 +517,6 @@ impl Walk<'_> {
                     .map(|value| value.max(0.0))
                     .is_some_and(|value| value != THROTTLE_MS && value != ours);
         }
-        // From 26.4 the server follows this folder itself (`world_container`).
-        if key == "misc.world-container" && self.config.world.game_version == GameVersion::V26_4 {
-            return false;
-        }
         if same(node, default) || spells_default(key, node) {
             return false;
         }
@@ -1040,6 +1036,21 @@ pub fn ignored_settings(
     // 26.4 stops reading these two once paper-global.yml holds their settings.
     let merged =
         config.world.game_version == GameVersion::V26_4 && paper::merged_format(server_dir);
+    // From 26.4 the server follows the world container of a file in that format
+    // (`world_containers`); before, `bukkit.yml` still holds it.
+    if merged {
+        scan.report
+            .settings
+            .retain(|setting| setting.key != "misc.world-container");
+    } else if config.world.game_version == GameVersion::V26_4 {
+        for setting in &mut scan.report.settings {
+            if setting.key == "misc.world-container" {
+                setting.effect = "not applied while paper-global.yml is not in the 26.4 format; \
+                                  the worlds are where bukkit.yml or --world-dir say, else in \
+                                  the server folder";
+            }
+        }
+    }
     if !merged {
         scan.file(&server_dir.join(paper::SPIGOT_FILE), Source::Spigot);
         scan.file(&server_dir.join("bukkit.yml"), Source::Bukkit);

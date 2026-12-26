@@ -17,18 +17,31 @@ const BIN: &str = env!("CARGO_BIN_EXE_plank");
 /// A server folder that starts offline (the auth discovery points nowhere).
 fn server_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
+    write_server_files(dir.path());
+    dir
+}
+
+fn write_server_files(dir: &Path) {
     fs::write(
-        dir.path().join("server.properties"),
+        dir.join("server.properties"),
         "level-name=world\nonline-mode=false\n",
     )
     .unwrap();
     fs::write(
-        dir.path().join("plank.toml"),
+        dir.join("plank.toml"),
         "[auth]\ndiscovery-url = \"http://127.0.0.1:1/minecraft/client\"\n",
     )
     .unwrap();
-    fs::write(dir.path().join("eula.txt"), "eula=true\n").unwrap();
-    dir
+    fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+}
+
+/// Names `value` as the world container in `bukkit.yml`.
+fn name_container(dir: &Path, value: &str) {
+    fs::write(
+        dir.join("bukkit.yml"),
+        format!("settings:\n  world-container: '{value}'\n"),
+    )
+    .unwrap();
 }
 
 /// Creates a real flat world with Plank's own opener (and releases its lock).
@@ -715,4 +728,98 @@ fn an_unreadable_ban_list_stops_before_the_world_copy() {
     assert!(!output.status.success(), "{text}");
     assert!(text.contains("banned-players.json"), "{text}");
     assert!(!dir.path().join("world_v2").exists(), "{text}");
+}
+
+/// What the stop advises is followed to the letter, with a relative `--dir`: the old world is
+/// opened, not a new one beside it.
+#[test]
+fn the_advice_of_the_stop_opens_the_old_world_with_a_relative_server_folder() {
+    let parent = tempfile::tempdir().unwrap();
+    let server = parent.path().join("myserver");
+    fs::create_dir(&server).unwrap();
+    write_server_files(&server);
+    create_world(&server);
+    name_container(&server, "worlds");
+    fs::create_dir(server.join("worlds")).unwrap();
+    let start = |args: &[&str]| run_from(parent.path(), Path::new("myserver"), args, true);
+
+    let refused = start(&["--port", "0"]);
+    let text = text_of(&refused);
+    assert!(!refused.status.success(), "{text}");
+    let advised = text
+        .split_once("). Give ")
+        .and_then(|(_, rest)| rest.split_once(" with --world-dir, or set "))
+        .map(|(folder, _)| folder.to_owned())
+        .unwrap_or_else(|| panic!("no advice: {text}"));
+    let opens_the_old_world = |output: Output| {
+        let text = text_of(&output);
+        assert!(output.status.success(), "{text}");
+        assert!(!text.contains("Created a new world"), "{text}");
+        assert!(!server.join("myserver").exists(), "{text}");
+        assert!(!server.join("worlds/world").exists(), "{text}");
+    };
+
+    opens_the_old_world(start(&["--world-dir", &advised, "--port", "0"]));
+    name_container(&server, &advised);
+    opens_the_old_world(start(&["--port", "0"]));
+}
+
+#[test]
+fn the_command_line_wins_over_the_container_in_the_program() {
+    let dir = server_dir();
+    name_container(dir.path(), "nowhere");
+    let output = run(dir.path(), &["--world-dir", "maps", "--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(dir.path().join("maps/world/level.dat").is_file(), "{text}");
+    assert!(!dir.path().join("nowhere").exists(), "{text}");
+}
+
+#[test]
+fn a_level_name_of_the_command_line_is_looked_for_in_the_container() {
+    let dir = server_dir();
+    name_container(dir.path(), "worlds");
+    fs::create_dir(dir.path().join("worlds")).unwrap();
+    let output = run(dir.path(), &["--world", "lobby", "--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        dir.path().join("worlds/lobby/level.dat").is_file(),
+        "{text}"
+    );
+    assert!(!dir.path().join("lobby").exists(), "{text}");
+}
+
+#[test]
+fn a_world_in_the_container_upgrades_on_a_copy_there() {
+    let dir = server_dir();
+    name_container(dir.path(), "worlds");
+    let worlds = dir.path().join("worlds");
+    fs::create_dir(&worlds).unwrap();
+    create_world(&worlds);
+    let before = snapshot(&worlds.join("world"));
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(snapshot(&worlds.join("world")), before);
+    assert_eq!(stored_data_version(&worlds.join("world_v2")), Some(5141));
+    assert!(!dir.path().join("world_v2").exists(), "{text}");
+}
+
+/// A link to nothing is a `bukkit.yml` the system refuses, for any user.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_bukkit_yml_beside_a_world_is_warned_about_once() {
+    let dir = server_dir();
+    create_world(dir.path());
+    std::os::unix::fs::symlink("gone", dir.path().join("bukkit.yml")).unwrap();
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    let warnings = text
+        .matches("may name another folder for the worlds")
+        .count();
+    assert_eq!(warnings, 1, "{text}");
 }
