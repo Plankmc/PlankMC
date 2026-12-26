@@ -1,12 +1,14 @@
 //! M8 light parity against a real Docker daemon (feature `docker`): `relight-disk` on a small
-//! Paper noise square and the light edits script.
+//! Paper noise square, against the light a second Paper server gives the same saved blocks, and
+//! the light edits script.
 //!
 //! ```sh
 //! cargo nextest run -p plank-worldlab --features docker --test docker_relight -j 1
 //! ```
 //!
-//! Small sizes keep these quick (one throwaway Paper container each); the full runs (radius
-//! 12, interior 10; view distance 6) are the world lab's milestone close. Each test writes its
+//! Small sizes keep these quick (throwaway Paper containers: two for the noise square, one for
+//! the edits script); the full runs
+//! (radius 12, interior 10; view distance 6) are the world lab's milestone close. Each test writes its
 //! report under the temporary directory and prints the summary, so a failing comparison can
 //! be read there.
 
@@ -17,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use plank_worldlab::diff::{Category, Scope, Verdict, diff_worlds};
+use plank_worldlab::diff::{Category, DiffReport, Scope, Verdict, diff_worlds};
 use plank_worldlab::edits::{self, EditsOptions};
 use plank_worldlab::known::KnownDifferences;
 use plank_worldlab::model::ChunkCoord;
@@ -50,9 +52,12 @@ fn write(report: &RunReport, dir: &std::path::Path) {
     println!("report: {}", paths.markdown.display());
 }
 
-/// The light levels of the interior of radius `interior` that differ between two saves of one
-/// world (block light, sky light).
-fn light_changes(first: &Path, second: &Path, square: &WorldSpec, interior: u32) -> (u64, u64) {
+/// Compares the chunks of radius `radius` of two saves of one world.
+fn compare_saves(first: &Path, second: &Path, square: &WorldSpec, radius: u32) -> DiffReport {
+    let spec = WorldSpec {
+        radius,
+        ..square.clone()
+    };
     let read = |dir: &Path| {
         let mut world = disk::read_world(
             dir,
@@ -61,31 +66,26 @@ fn light_changes(first: &Path, second: &Path, square: &WorldSpec, interior: u32)
             disk::PAPER_LABEL,
         )
         .expect("reading a saved world");
-        world.retain_square(&WorldSpec {
-            radius: interior,
-            ..square.clone()
-        });
+        world.retain_square(&spec);
         world
     };
-    let diff = diff_worlds(
+    diff_worlds(
         &read(first),
         &read(second),
         Scope::Disk,
         "Paper's first save against its own relight",
         &DiffOptions::default(),
         &KnownDifferences::default(),
-    );
-    let count = |category| {
-        diff.categories
-            .iter()
-            .filter(|c| c.category == category)
-            .map(|c| c.count)
-            .sum()
-    };
-    (
-        count(Category::BlockLightLevel),
-        count(Category::SkyLightLevel),
     )
+}
+
+/// The number of differences of `category` in `diff`.
+fn count(diff: &DiffReport, category: Category) -> u64 {
+    diff.categories
+        .iter()
+        .filter(|c| c.category == category)
+        .map(|c| c.count)
+        .sum()
 }
 
 /// Paper pregenerates noise terrain of radius 4 and lights the saved blocks once more; Plank
@@ -126,8 +126,21 @@ fn relight_noise_interior_matches_paper() {
     )
     .unwrap();
     let interior = relight::default_interior(square.radius);
-    let (block, sky) = light_changes(&generated.world_dir, &reference, &square, interior);
-    println!("Paper's second light differs from its first in {block} block and {sky} sky levels");
+    // The second light counts only if it is of the same blocks.
+    let blocks = compare_saves(&generated.world_dir, &reference, &square, square.radius);
+    assert_eq!(blocks.chunks_compared, 81);
+    assert_eq!(
+        count(&blocks, Category::BlockState),
+        0,
+        "{:#?}",
+        blocks.categories
+    );
+    let light = compare_saves(&generated.world_dir, &reference, &square, interior);
+    println!(
+        "Paper's second light differs from its first in {} block and {} sky levels",
+        count(&light, Category::BlockLightLevel),
+        count(&light, Category::SkyLightLevel)
+    );
     let mut report = RunReport::new("relight-disk (docker)");
     report.spec = Some(square.clone());
     for order in [RelightOrder::Load, RelightOrder::Fixlight] {

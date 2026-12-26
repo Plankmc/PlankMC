@@ -779,17 +779,6 @@ pub fn relight_by_paper(
     plan.add_tree(&unlit, "world", &|_| true)?;
     plan.copy_into(&container.id, DATA_DIR)
         .context("copying the unlit world into the container")?;
-    docker_ok(["start", container.id.as_str()])?;
-    // The log still holds the first start's `Done` line: wait for the console to answer.
-    let started = Instant::now();
-    while let Err(e) = container.command("tick freeze") {
-        ensure!(
-            started.elapsed() < options.startup_timeout,
-            "{} did not answer `tick freeze` after its restart: {e:#}",
-            container.name
-        );
-        thread::sleep(POLL);
-    }
     let mut chunks = Vec::new();
     let radius = i32::try_from(square.radius).context("the square's radius")?;
     for x in square.center.x - radius..=square.center.x + radius {
@@ -797,6 +786,22 @@ pub fn relight_by_paper(
             chunks.push(ChunkCoord::new(x, z));
         }
     }
+    // Read back from the stopped server: a copy that did not take effect would leave the
+    // first light to be compared again.
+    let staged = container.copy_region_dir(dimension, &out.join("staged"))?;
+    ensure_unlit(&staged, &chunks)?;
+    docker_ok(["start", container.id.as_str()])?;
+    // The log still holds the first start's `Done` line: wait for the console to answer.
+    let started = Instant::now();
+    while let Err(e) = container.command("list") {
+        ensure!(
+            started.elapsed() < options.startup_timeout,
+            "{} did not answer `list` after its restart: {e:#}",
+            container.name
+        );
+        thread::sleep(POLL);
+    }
+    pregen::expect_reply(&container, "tick freeze", &["The game is frozen"])?;
     pregen::forceload_until_lit(&container, dimension, &chunks, &out.join(".scratch"))?;
     fs::remove_dir_all(out.join(".scratch")).ok();
     container.save_all()?;
@@ -819,6 +824,32 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
                 .with_context(|| format!("copying {}", entry.path().display()))?;
         }
     }
+    Ok(())
+}
+
+/// Fails unless the region files in `dir` hold every chunk of `chunks` and no chunk in them
+/// has a light version or light flag left.
+fn ensure_unlit(dir: &Path, chunks: &[ChunkCoord]) -> Result<()> {
+    let mut present = BTreeSet::new();
+    for (_, path) in anvil::region_files(dir)? {
+        let file = RegionFile::open(&path)?;
+        for pos in file.chunks() {
+            if let Some(root) = file.read_chunk(pos)? {
+                ensure!(
+                    !root.contains_key("starlight.light_version")
+                        && !root.contains_key("isLightOn"),
+                    "chunk {pos} of the world to be lit again still has light"
+                );
+                present.insert(pos);
+            }
+        }
+    }
+    let missing = chunks.iter().filter(|c| !present.contains(c)).count();
+    ensure!(
+        missing == 0,
+        "{missing} of {} chunks are missing from the world to be lit again",
+        chunks.len()
+    );
     Ok(())
 }
 

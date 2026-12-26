@@ -500,7 +500,11 @@ fn remove_old_copies(scratch: &Path) {
 }
 
 /// Runs a command and requires one of `accepted` in the reply.
-fn expect_reply(container: &PaperContainer, command: &str, accepted: &[&str]) -> Result<String> {
+pub(super) fn expect_reply(
+    container: &PaperContainer,
+    command: &str,
+    accepted: &[&str],
+) -> Result<String> {
     let reply = container.command(command)?;
     ensure!(
         accepted.iter().any(|a| reply.contains(a)),
