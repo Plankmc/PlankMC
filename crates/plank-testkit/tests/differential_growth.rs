@@ -2358,7 +2358,9 @@ fn ice_mechanics_26_4() {
             .await?;
             let full = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
             let mut hurt_from = None;
-            for _ in 0..40 {
+            // The first hit ends the wait. When it comes is a matter of chance (the target search,
+            // strolling, the spread of the shots), on Paper once later than after 200 ticks.
+            for _ in 0..120 {
                 s.run_ticks(&format!("{RAW}frostbite_attack"), 5).await?;
                 // Tagged: the converted zombie of step 5 is a frostbite too and still there.
                 let frostbite = s.query(
