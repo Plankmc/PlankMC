@@ -1092,7 +1092,7 @@ pub(crate) fn finish_pending_trade(
         crate::game::advancements::TriggerEvent::VillagerTrade,
     );
     // `MerchantMenu.playTradeSound` of a quick move is `Level.playLocalSound`, which does
-    // nothing on a server: the client plays it for itself.
+    // nothing on a server, and is asked only there: nobody hears it.
     if level_up {
         refresh_menu_data(state, connection, session.merchant);
         send_offers(state, connection);
