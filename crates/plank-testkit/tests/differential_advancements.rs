@@ -29,7 +29,7 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, PlayerActionKind,
@@ -45,6 +45,48 @@ use plank_types::{BlockPos, Vec3};
 
 /// The quiet period of the script (as in `differential_recipes`).
 const QUIET: Duration = Duration::from_millis(300);
+
+/// The ticks a brew is given: its 400, and the tick that starts it.
+const BREW_TICKS: i64 = 410;
+
+/// The longest wait for something the server owes the script: reaching it fails the run.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// Reads Alpha until `done` holds for its trace, then settles. `what` names the step.
+pub(crate) async fn read_until(
+    s: &mut Script<'_>,
+    what: &str,
+    mut done: impl FnMut(&JoinTrace) -> bool,
+) -> Result<()> {
+    let arrived = s.session("Alpha")?.pump_until(LIMIT, &mut done).await?;
+    anyhow::ensure!(arrived, "{what}: not received within {LIMIT:?}");
+    s.settle().await
+}
+
+/// Reads Alpha until a container was opened since `from`; returns its id.
+async fn opened(s: &mut Script<'_>, what: &str, from: usize) -> Result<i32> {
+    read_until(s, what, |t| {
+        t.play_since_name(from, "minecraft:open_screen")
+            .next()
+            .is_some()
+    })
+    .await?;
+    s.open_menu("Alpha")
+}
+
+/// Reads Alpha until `count` entities of `type_name` spawned since `from`; returns their ids.
+async fn spawned(
+    s: &mut Script<'_>,
+    from: usize,
+    type_name: &str,
+    count: usize,
+) -> Result<Vec<i32>> {
+    read_until(s, type_name, |t| {
+        spawned_ids(t, from, type_name).len() >= count
+    })
+    .await?;
+    Ok(spawned_ids(s.session("Alpha")?.trace(), from, type_name))
+}
 
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
@@ -129,13 +171,13 @@ fn mask_uuid(line: &str) -> String {
     )
 }
 
-/// Puts the scenario's rows (and proves it fired on this server: the row set is non-empty).
-fn put_scenario(s: &mut Script<'_>, name: &str, from: usize, target: &str) -> Result<()> {
+/// Waits for the scenario's completion (proof that it fired on this server), then puts its rows.
+async fn put_scenario(s: &mut Script<'_>, name: &str, from: usize, target: &str) -> Result<()> {
+    read_until(s, &format!("{name}: {target} never completed"), |t| {
+        !scenario_rows(t, from, target).is_empty()
+    })
+    .await?;
     let found = scenario_rows(s.session("Alpha")?.trace(), from, target);
-    anyhow::ensure!(
-        !found.is_empty(),
-        "{name}: {target} never completed on this server"
-    );
     s.put(name, found.join(" | "));
     Ok(())
 }
@@ -172,18 +214,14 @@ async fn interact(s: &mut Script<'_>, id: i32) -> Result<()> {
     Ok(())
 }
 
-/// Charging `what` is held in the main hand: Alpha starts using it, waits `hold`, releases.
-async fn charge_and_release(
-    s: &mut Script<'_>,
-    yaw: f32,
-    pitch: f32,
-    hold: Duration,
-) -> Result<()> {
+/// Charging `what` is held in the main hand: Alpha starts using it, waits `hold` server
+/// ticks, releases.
+async fn charge_and_release(s: &mut Script<'_>, yaw: f32, pitch: f32, hold: i64) -> Result<()> {
     let session = s.session("Alpha")?;
     session
         .use_item(InteractionHand::MainHand, yaw, pitch)
         .await?;
-    s.wait(hold).await?;
+    s.wait_server_ticks(hold).await?;
     s.session("Alpha")?
         .player_action(
             PlayerActionKind::ReleaseUseItem,
@@ -211,9 +249,10 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("summon minecraft:cow 1.5 -60 0.5").await?;
     s.quietly("summon minecraft:cow 2.5 -60 0.5").await?;
     s.session("Alpha")?.set_carried_item(0).await?;
-    let cows = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:cow");
-    anyhow::ensure!(cows.len() >= 2, "breed: cows spawned: {cows:?}");
-    for _ in 0..6 {
+    let cows = spawned(s, from, "minecraft:cow", 2).await?;
+    // The calf is due 58 to 59 ticks after the goal starts; the loop leaves at the first
+    // success.
+    for _ in 0..30 {
         interact(s, cows[0]).await?;
         interact(s, cows[1]).await?;
         s.wait(Duration::from_millis(200)).await?;
@@ -227,7 +266,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             break;
         }
     }
-    put_scenario(s, "breed", from, "minecraft:husbandry/breed_an_animal")?;
+    put_scenario(s, "breed", from, "minecraft:husbandry/breed_an_animal").await?;
     s.quietly("kill @e[type=minecraft:cow]").await?;
 
     // ---- tame -----------------------------------------------------------------------------
@@ -237,8 +276,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("summon minecraft:wolf 1.5 -60 0.5 {NoAI:1b}")
         .await?;
     s.session("Alpha")?.set_carried_item(0).await?;
-    let wolves = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:wolf");
-    anyhow::ensure!(!wolves.is_empty(), "tame: wolf spawned");
+    let wolves = spawned(s, from, "minecraft:wolf", 1).await?;
     for _ in 0..24 {
         interact(s, wolves[0]).await?;
         s.wait(Duration::from_millis(150)).await?;
@@ -252,7 +290,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             break;
         }
     }
-    put_scenario(s, "tame", from, "minecraft:husbandry/tame_an_animal")?;
+    put_scenario(s, "tame", from, "minecraft:husbandry/tame_an_animal").await?;
     s.quietly("kill @e[type=minecraft:wolf]").await?;
 
     // ---- cure -----------------------------------------------------------------------------
@@ -268,16 +306,11 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         .quietly("execute at Alpha run effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
         .await?;
     s.session("Alpha")?.set_carried_item(0).await?;
-    let patient = spawned_ids(
-        s.session("Alpha")?.trace(),
-        from,
-        "minecraft:zombie_villager",
-    );
-    anyhow::ensure!(!patient.is_empty(), "cure: zombie villager spawned");
+    let patient = spawned(s, from, "minecraft:zombie_villager", 1).await?;
     interact(s, patient[0]).await?;
-    // Let the conversion register its starter before hurrying it: modifying the time
-    // first would finish the cure with nobody credited.
-    s.wait(Duration::from_millis(1500)).await?;
+    // The server must have registered the conversion's starter before the time is hurried:
+    // modifying it first would finish the cure with nobody credited.
+    s.handled("Alpha").await?;
     let mut modify_answer = String::new();
     for _ in 0..8 {
         modify_answer = s
@@ -300,17 +333,14 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         .quietly("execute at Alpha run data get entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime")
         .await
         .unwrap_or_default();
-    anyhow::ensure!(
-        !scenario_rows(
-            s.session("Alpha")?.trace(),
-            from,
-            "minecraft:story/cure_zombie_villager",
-        )
-        .is_empty(),
-        "cure: never completed (effect: {effect_answer}; modify: {modify_answer}; \
-         conversion_time: {conversion_time})"
-    );
-    put_scenario(s, "cure", from, "minecraft:story/cure_zombie_villager")?;
+    put_scenario(s, "cure", from, "minecraft:story/cure_zombie_villager")
+        .await
+        .with_context(|| {
+            format!(
+                "effect: {effect_answer}; modify: {modify_answer}; \
+                 conversion_time: {conversion_time}"
+            )
+        })?;
     s.quietly("time set day").await?;
     s.quietly("kill @e[type=minecraft:zombie_villager]").await?;
     s.quietly("kill @e[type=minecraft:villager]").await?;
@@ -336,7 +366,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         )
         .await?;
     s.wait(Duration::from_millis(600)).await?;
-    put_scenario(s, "golem", from, "minecraft:adventure/summon_iron_golem")?;
+    put_scenario(s, "golem", from, "minecraft:adventure/summon_iron_golem").await?;
     s.quietly("kill @e[type=minecraft:iron_golem]").await?;
     s.quietly("tp Alpha 0.5 -60 0.5 0 0").await?;
 
@@ -365,10 +395,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
-    s.wait(Duration::from_millis(400)).await?;
-    let w = s
-        .open_menu("Alpha")
-        .map_err(|e| anyhow::anyhow!("enchant: {e:#}"))?;
+    let w = opened(s, "enchant: the table's menu", from).await?;
     s.session("Alpha")?
         .click(&blind(w, 29, 0, ClickType::QuickMove))
         .await?;
@@ -383,8 +410,11 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         })
         .await?;
     s.wait(Duration::from_millis(600)).await?;
-    put_scenario(s, "enchant", from, "minecraft:story/enchant_item")?;
+    put_scenario(s, "enchant", from, "minecraft:story/enchant_item").await?;
     s.session("Alpha")?.close(w).await?;
+    // The server must have closed the menu, which returns what it holds, before the next
+    // step clears the inventory.
+    s.handled("Alpha").await?;
 
     // ---- brew -----------------------------------------------------------------------------
     s.quietly("clear Alpha").await?;
@@ -404,50 +434,34 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
-    s.wait(Duration::from_millis(400)).await?;
-    let w = s
-        .open_menu("Alpha")
-        .map_err(|e| anyhow::anyhow!("brew: {e:#}"))?;
-    s.session("Alpha")?
-        .click(&blind(w, 32, 0, ClickType::QuickMove))
+    let w = opened(s, "brew: the stand's menu", from).await?;
+    // The three bottles, the nether wart and the blaze powder, from the hotbar.
+    for slot in 32..=36 {
+        s.session("Alpha")?
+            .click(&blind(w, slot, 0, ClickType::QuickMove))
+            .await?;
+    }
+    // A brew takes 400 ticks, in which the open menu reports its progress every tick: it
+    // never falls quiet before the brew has ended, so the ticks are counted without
+    // settling.
+    s.handled("Alpha").await?;
+    s.wait_server_ticks(BREW_TICKS).await?;
+    // The first bottle only: the whole list is too long for one RCON answer.
+    let item = s
+        .quietly("data get block 4 -60 2 Items[0].components")
         .await?;
-    s.session("Alpha")?
-        .click(&blind(w, 33, 0, ClickType::QuickMove))
-        .await?;
-    s.session("Alpha")?
-        .click(&blind(w, 34, 0, ClickType::QuickMove))
-        .await?;
-    // A brew takes 400 ticks; wait it out, then take the first bottle.
-    s.wait(Duration::from_secs(25)).await?;
+    anyhow::ensure!(
+        item.contains("minecraft:awkward"),
+        "brew: nothing brewed within {BREW_TICKS} ticks (first item: {item})"
+    );
     s.session("Alpha")?
         .click(&blind(w, 0, 0, ClickType::Pickup))
         .await?;
-    s.wait(Duration::from_millis(600)).await?;
-    if scenario_rows(
-        s.session("Alpha")?.trace(),
-        from,
-        "minecraft:nether/brew_potion",
-    )
-    .is_empty()
-    {
-        let brew_time = s
-            .quietly("data get block 4 -60 2 BrewTime")
-            .await
-            .unwrap_or_default();
-        let fuel = s
-            .quietly("data get block 4 -60 2 Fuel")
-            .await
-            .unwrap_or_default();
-        let items = s
-            .quietly("data get block 4 -60 2 Items")
-            .await
-            .unwrap_or_default();
-        anyhow::bail!(
-            "brew: never completed (BrewTime: {brew_time}; Fuel: {fuel}; Items: {items})"
-        );
-    }
-    put_scenario(s, "brew", from, "minecraft:nether/brew_potion")?;
+    put_scenario(s, "brew", from, "minecraft:nether/brew_potion").await?;
     s.session("Alpha")?.close(w).await?;
+    // The server must have closed the menu, which returns what it holds, before the next
+    // step clears the inventory.
+    s.handled("Alpha").await?;
 
     // ---- arrow (crossbow) -----------------------------------------------------------------
     s.quietly("clear Alpha").await?;
@@ -458,8 +472,9 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.session("Alpha")?.set_carried_item(0).await?;
     s.session("Alpha")?.look(-90.0, 0.0).await?;
     for _ in 0..3 {
-        charge_and_release(s, -90.0, -20.0, Duration::from_millis(1800)).await?;
-        s.wait(Duration::from_millis(600)).await?;
+        // A full charge takes 25 ticks.
+        charge_and_release(s, -90.0, -20.0, 35).await?;
+        s.wait_server_ticks(10).await?;
         if !scenario_rows(
             s.session("Alpha")?.trace(),
             from,
@@ -471,12 +486,8 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         }
         s.session("Alpha")?.set_carried_item(0).await?;
     }
-    let arrows = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:arrow").len();
-    anyhow::ensure!(
-        arrows > 0,
-        "arrow: no arrow ever spawned (spawns: {arrows})"
-    );
-    put_scenario(s, "arrow", from, "minecraft:adventure/ol_betsy")?;
+    spawned(s, from, "minecraft:arrow", 1).await?;
+    put_scenario(s, "arrow", from, "minecraft:adventure/ol_betsy").await?;
 
     // ---- trident --------------------------------------------------------------------------
     s.quietly("clear Alpha").await?;
@@ -490,8 +501,9 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     for _ in 0..3 {
         s.quietly("give Alpha minecraft:trident").await?;
         s.session("Alpha")?.set_carried_item(0).await?;
-        charge_and_release(s, -90.0, 17.0, Duration::from_millis(800)).await?;
-        s.wait(Duration::from_millis(800)).await?;
+        // A throw needs 10 ticks.
+        charge_and_release(s, -90.0, 17.0, 20).await?;
+        s.wait_server_ticks(20).await?;
         if !scenario_rows(
             s.session("Alpha")?.trace(),
             from,
@@ -502,7 +514,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             break;
         }
     }
-    put_scenario(s, "trident", from, "minecraft:adventure/throw_trident")?;
+    put_scenario(s, "trident", from, "minecraft:adventure/throw_trident").await?;
     s.quietly("kill @e[type=minecraft:cow]").await?;
 
     // ---- totem ----------------------------------------------------------------------------
@@ -513,17 +525,9 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     let from = s.session("Alpha")?.mark();
     s.wait(Duration::from_millis(600)).await?;
     let damage_answer = s.quietly("damage Alpha 9999").await?;
-    s.wait(Duration::from_millis(800)).await?;
-    anyhow::ensure!(
-        !scenario_rows(
-            s.session("Alpha")?.trace(),
-            from,
-            "minecraft:adventure/totem_of_undying",
-        )
-        .is_empty(),
-        "totem: never completed (damage: {damage_answer})"
-    );
-    put_scenario(s, "totem", from, "minecraft:adventure/totem_of_undying")?;
+    put_scenario(s, "totem", from, "minecraft:adventure/totem_of_undying")
+        .await
+        .with_context(|| format!("damage: {damage_answer}"))?;
 
     Ok(())
 }
