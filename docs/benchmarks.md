@@ -58,8 +58,8 @@ Notes:
 
 ## 2026-11-18 — M8 light engine (`plank-world/benches/light.rs`)
 
-- Machine: the Linux QA host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7 GB RAM, Linux 6.6),
-  nothing else running (the QA lock held); rustc 1.100.0.
+- Machine: the Linux host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7 GB RAM, Linux 6.6),
+  nothing else running; rustc 1.100.0.
 - Command: `cargo bench -p plank-world --bench light` (bench profile: release, `lto = "thin"`).
   A `harness = false` binary timed with `std::time::Instant`: warm-up iterations, then N
   timed ones; median and 90th percentile. Only the light work is timed (gather, engine call,
@@ -103,9 +103,9 @@ game does not do yet (one light pass per tick, D35).
 
 ## T1 baseline (2026-11-19)
 
-- Machine: the Linux QA host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7.2 GB RAM, 12.6 GB
+- Machine: the Linux host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7.2 GB RAM, 12.6 GB
   swap, NVMe 84 % full, Linux 6.6); rustc 1.100.0, cargo-nextest 0.9.152, image
-  `itzg/minecraft-server:java25`, Paper 26.3-256. Commit c65a827, the QA lock held,
+  `itzg/minecraft-server:java25`, Paper 26.3-256. Commit c65a827,
   `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6`.
 - Always running: `plank-paper-reference` (0.6–1.2 GiB resident), `plank-paper-terrain`
   (0.8–0.95 GiB) and a desktop session. With no throwaway the host had about 4.0 GB used,
@@ -271,7 +271,7 @@ long-lived containers up and no throwaway: 3.2 GB.
 
 ## T1 results (2026-11-19)
 
-Same QA host and settings as the baseline, at the end of T1 (the five T1 changes integrated:
+Same host and settings as the baseline, at the end of T1 (the five T1 changes integrated:
 line-table debug info and two testkit test binaries, one build for gates and Docker, two
 throwaway slots, cheaper Paper starts, filtered and concurrent settles). One full batch run,
 every stage after `rm -rf target/debug`:
@@ -5011,7 +5011,7 @@ workers' rows stay as they are.
 ## 2026-12-17 - Section biome containers, 26.3 (64 cells) against 26.4 (4096 blocks)
 
 `crates/plank-world/tests/biome_cost.rs` (run with `nextest run --release -p plank-world
---test biome_cost --run-ignored all`), on a boat sandbox: 24 sections of an overworld chunk,
+--test biome_cost --run-ignored all`), on a sandbox VM: 24 sections of an overworld chunk,
 each filled with 16 distinct biomes, then every entry read back; 100 rounds. Heap is the
 packed longs plus the indirect palette's capacity. The 26.3 row is the same test at the base
 commit `de681a55` (before) and on this branch (after).
@@ -5030,7 +5030,7 @@ commit `de681a55` (before) and on this branch (after).
 
 ## 2026-12-17 - The 26.4 biomes step (`biome_step_cost`)
 
-`crates/plank-worldgen/tests/biome_step_cost.rs`, debug test profile, nine overworld chunks around (0, 0), seed 1234567890, on a boat sandbox: the base commit `de681a55` (no upscale; sections keep the 64 noise biomes) against this branch (each section upscaled to 4096 block biomes).
+`crates/plank-worldgen/tests/biome_step_cost.rs`, debug test profile, nine overworld chunks around (0, 0), seed 1234567890, on a sandbox VM: the base commit `de681a55` (no upscale; sections keep the 64 noise biomes) against this branch (each section upscaled to 4096 block biomes).
 
 | Variant | Seconds for 9 chunks | Per chunk |
 |---|---:|---:|
