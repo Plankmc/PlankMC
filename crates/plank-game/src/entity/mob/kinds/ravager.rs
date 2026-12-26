@@ -25,9 +25,10 @@
 //!   illager, and is thrown back unless it is a player; then entity event 69.
 //! - **NBT**: `AttackTick`, `StunTick`, `RoarTick`. It never leads a patrol; 20 experience.
 //!
-//! Known differences: the ravager's control flags while a non-raider mob rides it
-//! (`updateControlFlags`) are not modelled (no mob rides it outside raids), nor is the game
-//! event of the roar.
+//! A raider on its back leaves it its goals; any other mob that controls it takes them
+//! (`updateControlFlags`, see the mob tick).
+//!
+//! Known difference: the game event of the roar is not modelled.
 
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;

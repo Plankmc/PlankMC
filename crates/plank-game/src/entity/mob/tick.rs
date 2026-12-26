@@ -26,7 +26,7 @@
 //!    ([`super::push::push_entities`]); then `Mob.aiStep`: sunburn ([`sunburn`], design D10),
 //!    pickup (ZS), [`super::kinds::ai_step`] and [`super::breeding::ai_step`] (GL);
 //! 3. the body rotation (`tickHeadTurn` → `BodyRotationControl`), and every 5 ticks
-//!    `updateControlFlags` (no mob rides or carries one in M11a: MOVE, JUMP and LOOK on).
+//!    `updateControlFlags` (a controlling mob passenger or a boat takes goal flags).
 //!
 //! `serverAiStep`: `noActionTime + 1`; nothing more for an unaware mob (Paper); the sensing
 //! cache cleared; the target then goal selectors (full ticks or the alternate every-tick goals,
@@ -57,8 +57,8 @@ use super::kinds::villager;
 use super::species::Species;
 use super::state::AiNote;
 use crate::entity::ai::control::body_moved;
-use crate::entity::ai::goal::selector::{inactive_tick_selectors, tick_selectors};
-use crate::entity::ai::goal::{JUMP, LOOK, MOVE};
+use crate::entity::ai::goal::selector::{GoalSelector, inactive_tick_selectors, tick_selectors};
+use crate::entity::ai::goal::{JUMP, LOOK, MOVE, TARGET};
 use crate::entity::ai::{MobAi, Navigator};
 use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
@@ -448,14 +448,40 @@ fn run(
             // `Armadillo.tick` after the living tick: the head back on the body while scared.
             super::kinds::armadillo::clamp_head_rotation_to_body(mob);
         }
-        // `Mob.tick`'s tail: `updateControlFlags` (M11b: a mob passenger controls it; no
-        // boat).
+        // `Mob.tick`'s tail.
         if tick_count % 5 == 0 {
-            let free = world.context_ref().entities.get(id).is_none_or(|entity| {
-                !crate::entity::mount::controlled_by_mob(world.as_dyn(), entity)
-            });
-            ai.goals.set_flag(MOVE | JUMP | LOOK, free);
+            update_control_flags(world.as_dyn(), id, &mut ai.goals);
         }
+    }
+}
+
+/// `updateControlFlags` of the stored mob `id`: a mob passenger that controls it takes its move,
+/// jump and look goals, a boat it sits in its jump goals. `Ravager`'s own excepts a raider on
+/// its back and sets the target flag too.
+fn update_control_flags(world: &dyn BlockWorld, id: i32, goals: &mut GoalSelector) {
+    let entities = &world.context_ref().entities;
+    let Some(entity) = entities.get(id) else {
+        return;
+    };
+    let ravager = matches!(
+        &entity.kind,
+        EntityKind::Mob(mob) if matches!(mob.species, Species::Ravager(_))
+    );
+    let raider_rides = || {
+        let rider = entity.base.passenger_ids.first();
+        rider
+            .and_then(|rider| entities.get(*rider))
+            .is_some_and(|rider| type_tagged(rider.base.type_id, "minecraft:raiders"))
+    };
+    let free = !crate::entity::mount::controlled_by_mob(world, entity) || ravager && raider_rides();
+    let in_boat = entity
+        .base
+        .vehicle
+        .is_some_and(|vehicle| crate::entity::vehicle::boat::is_boat(world, vehicle));
+    goals.set_flag(MOVE | LOOK, free);
+    goals.set_flag(JUMP, free && !in_boat);
+    if ravager {
+        goals.set_flag(TARGET, free);
     }
 }
 
