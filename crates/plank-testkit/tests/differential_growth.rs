@@ -2222,21 +2222,53 @@ fn ice_mechanics_26_4() {
             let mut s = start(server).await?;
             // Midnight: no zombie burns in the open.
             cmd(&mut s, "time set 18000").await?;
-            // 1. A zombie standing on brittle ice cracks it once per 24 ticks.
+            // 1. A zombie standing on brittle ice cracks it, then again after the 24-tick
+            // cooldown. The zombie stands ON the ice (feet at 65 over the block at 64; at 64
+            // it is inside it) and must have its AI: a NoAI zombie never travels, never
+            // lands and never counts as on the ground, so it never steps on the ice. A
+            // stone shell around the ice column keeps the walking zombie on it, and Alpha
+            // stands beside the shell so the crack updates are in the chunk he receives.
             build(
                 &mut s,
                 &[
                     set(p(8, 63, 8), "stone"),
+                    fill(p(7, 64, 7), p(9, 66, 9), "stone"),
                     set(p(8, 64, 8), "brittle_ice"),
-                    "summon minecraft:zombie 8.5 64.0 8.5 {NoAI:1b,PersistenceRequired:1b}"
-                        .to_owned(),
+                    set(p(8, 65, 8), "air"),
+                    set(p(8, 66, 8), "air"),
+                    set(p(8, 64, 11), "stone"),
+                    "tp Alpha 8.5 65.0 11.5".to_owned(),
+                    "summon minecraft:zombie 8.5 65.0 8.5 {PersistenceRequired:1b}".to_owned(),
                 ],
             )
             .await?;
-            let record = s.run_ticks(&format!("{RAW}brittle"), 26).await?.clone();
+            // 40 ticks: the first crack on landing, the second after the 24-tick cooldown
+            // (by about tick 26), and no third before tick 49.
+            let record = s.run_ticks(&format!("{RAW}brittle"), 40).await?.clone();
             let changes = s.changes(&record, "Alpha");
-            s.put("brittle ice changes", changes_at(&changes, p(8, 64, 8)));
+            let brittle = changes_at(&changes, p(8, 64, 8));
+            s.put("brittle ice changes", &brittle);
+            let answer = s.query("execute if block 8 64 8 minecraft:brittle_ice[age=2]")?;
+            s.put("brittle ice age after 40 ticks", &answer);
+            // The zombie must actually crack the ice on this server, in what Alpha receives
+            // and in the block itself, or the rows prove nothing.
+            let cracked = changes_of(&changes, p(8, 64, 8))
+                .last()
+                .is_some_and(|state| {
+                    block_of(state) == "brittle_ice"
+                        && prop(state, "age").is_some_and(|age| age != "0")
+                });
+            if !cracked || !answer.contains("passed") {
+                bail!(
+                    "{:?}: brittle ice: the zombie standing on it did not crack it twice in \
+                     40 ticks: changes at the ice are {brittle:?}, age query {answer:?}",
+                    s.kind()
+                );
+            }
+            s.put("check: brittle ice cracked", "true");
             cmd(&mut s, "kill @e[type=minecraft:zombie]").await?;
+            // Alpha back at the spawn for the steps after this one, as the script had him.
+            cmd(&mut s, "tp Alpha 0.5 -60.0 0.5").await?;
             // 2. Water beside blue ice turns into brittle ice.
             build(
                 &mut s,

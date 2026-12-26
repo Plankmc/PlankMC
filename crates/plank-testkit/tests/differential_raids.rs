@@ -17,6 +17,8 @@
 //!   the deaths.
 //! * [`raid_survives_a_restart`]: a raid saved and loaded again, Paper's world also opened by
 //!   Plank and back.
+//! * [`ridden_ravager_attacks`] and its 26.4 run: a ravager with a pillager on its back walks
+//!   to an iron golem in a pen and hits it.
 //! * [`zombie_breaks_a_door`]: the crack stages and the break of a zombie with
 //!   `CanBreakDoors`.
 //!
@@ -742,6 +744,78 @@ async fn zombie_door_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.out.push(format!("broken at +{after}"));
     let air = passed(lab, "execute if block 40 -60 0 minecraft:air").await?;
     lab.out.push(format!("door gone: {air}"));
+    show(lab);
+    Ok(())
+}
+
+// =============================================================================================
+// A ridden ravager
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ridden_ravager_attacks() {
+    differential("raids_ridden_ravager", |lab| {
+        Box::pin(ridden_ravager_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn ridden_ravager_attacks_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "raids_ridden_ravager_26_4", |lab| {
+        Box::pin(ridden_ravager_body(lab))
+    });
+}
+
+/// A ravager with its goals carries a pillager (without AI: it steers nothing) in a walled pen
+/// whose only other mob is an iron golem without AI, ten blocks away. The ravager has to walk
+/// there and hit it. Where and when differ: its paths are random.
+async fn ridden_ravager_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 2 -60 -4 18 -57 -4 minecraft:stone",
+        "fill 2 -60 4 18 -57 4 minecraft:stone",
+        "fill 2 -60 -4 2 -57 4 minecraft:stone",
+        "fill 18 -60 -4 18 -57 4 minecraft:stone",
+        "summon minecraft:iron_golem 15.5 -60 0.5 {Tags:[\"target\"],NoAI:1b,Silent:1b}",
+        "summon minecraft:ravager 5.5 -60 0.5 {Tags:[\"probe\"],PersistenceRequired:1b,Silent:1b,\
+         Passengers:[{id:\"minecraft:pillager\",Tags:[\"rider\"],PersistenceRequired:1b,NoAI:1b,\
+         Silent:1b}]}",
+    ])
+    .await?;
+    let rider = "execute as @e[tag=probe] on passengers if entity @s[tag=rider]";
+    anyhow::ensure!(
+        passed(lab, rider).await?,
+        "the pillager is not on the ravager"
+    );
+    let mut hit = false;
+    for stretch in 0..60 {
+        lab.s.run_ticks(&format!("hunt {stretch}"), 10).await?;
+        if !passed(lab, "execute if entity @e[tag=target,nbt={Health:100.0f}]").await? {
+            hit = true;
+            break;
+        }
+    }
+    anyhow::ensure!(hit, "the ravager never hit the golem in 600 ticks");
+    anyhow::ensure!(
+        passed(lab, "execute if entity @e[tag=target]").await?,
+        "the golem is gone, so its health says nothing of a hit"
+    );
+    for (what, command) in [
+        ("rider still on", rider),
+        (
+            "ravager left its end of the pen",
+            "execute if entity @e[tag=probe,x=10,y=-61,z=-4,dx=8,dy=5,dz=8]",
+        ),
+    ] {
+        let state = passed(lab, command).await?;
+        lab.out.push(format!("{what}: {state}"));
+    }
     show(lab);
     Ok(())
 }
