@@ -20,8 +20,9 @@
 //! damage), fire immune, and has an `xpReward` of 10. A snowball deals 3 to it
 //! ([`crate::entity::projectile`]); a mob's fireball sets fire only with `mob_griefing`.
 //!
-//! Known difference: `isOnFire` answering the charged flag (a charged blaze renders as
-//! burning on the client in vanilla through the entity flag only) is not modelled.
+//! Known difference: `isOnFire` answering the charged flag is not modelled, so a charged
+//! blaze does not break powder snow or lower a cauldron; the charge flag is sent, so it
+//! looks the same.
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
