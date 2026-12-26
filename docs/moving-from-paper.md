@@ -26,7 +26,8 @@ For each key, the first of these that states it wins:
 
 1. `plank.toml` (an empty `secret` there counts as not written),
 2. the Paper files,
-3. the default, which is everything off.
+3. the default: PROXY protocol and both forwardings off, and `online-mode` on for each
+   forwarding.
 
 `PAPER_VELOCITY_SECRET`, when set and not empty, replaces the secret from any file, as on Paper.
 As on Paper, Velocity without a secret is switched off, with an error in the log.
@@ -56,7 +57,8 @@ settings in `plank.toml`.
 
 Two more cases stop the start: on 26.3, a `paper.yml` next to a `config/paper-global.yml` with
 different proxy settings (Paper would overwrite the second with the first); and a secret written
-without quotes that reads as a number or a date.
+without quotes that YAML would change: a date, a decimal number, or a number with leading
+zeros such as 0012.
 
 ## Settings that are not applied
 
