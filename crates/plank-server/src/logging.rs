@@ -716,7 +716,6 @@ mod tests {
             }
         });
         let _ = std::panic::take_hook();
-        eprintln!("{file}");
         assert_eq!(console, "", "the terminal has the standard handler's text");
         assert_eq!(file.matches("panicked at").count(), 1, "{file}");
         assert!(file.contains(" ERROR]: Thread \""), "{file}");
