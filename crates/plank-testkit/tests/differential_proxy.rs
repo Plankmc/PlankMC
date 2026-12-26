@@ -839,13 +839,27 @@ fn the_files_a_fresh_paper_writes_report_only_the_throttle() {
         (
             GameVersion::V26_3,
             REFERENCE_CONTAINER,
-            &["config", "spigot.yml", "bukkit.yml", world][..],
+            &[
+                "config",
+                "spigot.yml",
+                "bukkit.yml",
+                "server.properties",
+                "commands.yml",
+                "help.yml",
+                world,
+            ][..],
             ("bukkit.yml", "settings.connection-throttle"),
         ),
         (
             GameVersion::V26_4,
             PAPER_26_4_CONTAINER,
-            &["config", world][..],
+            &[
+                "config",
+                "server.properties",
+                "commands.yml",
+                "help.yml",
+                world,
+            ][..],
             ("config/paper-global.yml", "misc.connection-throttle"),
         ),
     ] {
@@ -866,8 +880,10 @@ fn the_files_a_fresh_paper_writes_report_only_the_throttle() {
                 allow_end: true,
                 view_distance: 10,
                 simulation_distance: 10,
+                max_tick_time_ms: 60_000,
             },
         );
+        assert_eq!(report.warnings, Vec::<String>::new(), "{version:?}");
         assert!(report.unread.is_empty(), "{:?}", report.unread);
         let listed: Vec<(String, &str)> = report
             .settings
