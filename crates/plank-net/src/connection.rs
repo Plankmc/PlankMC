@@ -443,6 +443,47 @@ fn protocol_mismatch(
     })
 }
 
+/// The client's address: with `proxies.proxy-protocol` the one the header every connection
+/// then starts with forwards, else the socket peer.
+async fn proxied_peer(
+    id: ConnectionId,
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    deadline: TokioInstant,
+) -> Result<SocketAddr> {
+    if !shared.settings.proxy_protocol {
+        return Ok(peer);
+    }
+    let (header, rest) = match crate::proxy::read(&mut conn.reader, deadline).await {
+        Ok(read) => read,
+        Err(error) => {
+            // A check that connects and leaves, or sends nothing, is not a fault.
+            if !matches!(
+                error,
+                crate::proxy::Error::Io(_)
+                    | crate::proxy::Error::Timeout
+                    | crate::proxy::Error::Closed
+            ) {
+                log_unnamed_refusal(shared, peer, &error.to_string());
+            }
+            return Err(error.into());
+        }
+    };
+    if !rest.is_empty() {
+        conn.decoder.queue(&rest);
+    }
+    Ok(match header {
+        crate::proxy::Header::Forwarded(address) => {
+            let shown = shared.settings.loggable_address(address);
+            let socket = shared.settings.loggable_address(peer);
+            debug!("connection {id}: PROXY protocol address {shown} (socket {socket})");
+            address
+        }
+        crate::proxy::Header::Local => peer,
+    })
+}
+
 /// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
@@ -456,40 +497,7 @@ pub(crate) async fn handle(
     let mut conn = Conn::new(stream, adapter);
     conn.set_deadline(Some(deadline));
 
-    // With `proxies.proxy-protocol`, every connection starts with a header; the forwarded
-    // address replaces the socket peer everywhere below (login, bans, logs, forwarding).
-    let peer = if shared.settings.proxy_protocol {
-        let (header, rest) = match crate::proxy::read(&mut conn.reader, deadline).await {
-            Ok(read) => read,
-            Err(error) => {
-                // A check that connects and leaves, or sends nothing, is not a fault.
-                if !matches!(
-                    error,
-                    crate::proxy::Error::Io(_)
-                        | crate::proxy::Error::Timeout
-                        | crate::proxy::Error::Closed
-                ) {
-                    log_unnamed_refusal(&shared, peer, &error.to_string());
-                }
-                return Err(error.into());
-            }
-        };
-        if !rest.is_empty() {
-            conn.decoder.queue(&rest);
-        }
-        match header {
-            crate::proxy::Header::Forwarded(address) => {
-                let shown = shared.settings.loggable_address(address);
-                let socket = shared.settings.loggable_address(peer);
-                debug!("connection {id}: PROXY protocol address {shown} (socket {socket})");
-                address
-            }
-            crate::proxy::Header::Local => peer,
-        }
-    } else {
-        peer
-    };
-
+    let peer = proxied_peer(id, &mut conn, &shared, peer, deadline).await?;
     conn.address = shared.settings.loggable_address(peer);
 
     let packet = conn.read_packet().await?;
