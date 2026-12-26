@@ -23,12 +23,13 @@ use uuid::Uuid;
 
 use crate::storage::now_ms;
 use crate::{
-    AdminListEntries, AdminListStore, AdminLists, AuthOutcome, Authenticator, ChunkKey,
-    ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer, ForwardingError,
-    IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
-    PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, PoiSectionSave, ProfileKeyAuthority,
-    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, SideFiles, StorageBacklog,
-    StorageError, StorageErrorKind, StoredEntities, StoredPlayer, UserCache, WorldStorage,
+    AdminListEntries, AdminListKind, AdminListStore, AdminLists, AuthOutcome, Authenticator,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer,
+    ForwardingError, IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest,
+    PlayerLoadResult, PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, PoiSectionSave,
+    ProfileKeyAuthority, ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, SideFiles,
+    StorageBacklog, StorageError, StorageErrorKind, StoredEntities, StoredPlayer, UserCache,
+    WorldStorage,
 };
 
 /// An authenticator that never confirms an account (offline-mode tests).
@@ -948,6 +949,7 @@ struct AdminState {
     lists: AdminLists,
     saves: Vec<AdminListEntries>,
     fail: bool,
+    unreadable: Vec<AdminListKind>,
     shut_down: bool,
 }
 
@@ -976,6 +978,11 @@ impl MemoryAdminLists {
     /// Makes later saves fail (`true`) or succeed again (`false`).
     pub fn fail_saves(&self, fail: bool) {
         lock(&self.state).fail = fail;
+    }
+
+    /// Makes the file of `kind` unreadable.
+    pub fn make_unreadable(&self, kind: AdminListKind) {
+        lock(&self.state).unreadable.push(kind);
     }
 
     /// Whether [`AdminListStore::shutdown`] was called.
@@ -1021,6 +1028,23 @@ impl AdminListStore for MemoryAdminLists {
                 error: injected(StorageErrorKind::Io),
             });
         }
+    }
+
+    fn load(&self, kind: AdminListKind) -> Result<AdminListEntries, StorageError> {
+        if self.unreadable(kind) {
+            return Err(injected(StorageErrorKind::Io));
+        }
+        let lists = self.lists();
+        Ok(match kind {
+            AdminListKind::Ops => AdminListEntries::Ops(lists.ops),
+            AdminListKind::Whitelist => AdminListEntries::Whitelist(lists.whitelist),
+            AdminListKind::BannedPlayers => AdminListEntries::BannedPlayers(lists.banned_players),
+            AdminListKind::BannedIps => AdminListEntries::BannedIps(lists.banned_ips),
+        })
+    }
+
+    fn unreadable(&self, kind: AdminListKind) -> bool {
+        lock(&self.state).unreadable.contains(&kind)
     }
 
     fn shutdown(&self) {

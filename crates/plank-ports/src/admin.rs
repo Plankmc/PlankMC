@@ -174,7 +174,7 @@ pub struct AdminLists {
 /// * `load_all` is synchronous and called once at startup, before the network binds. A list
 ///   whose file is missing loads empty; a corrupt file is the adapter's to recover (Paper
 ///   backs it up and starts empty) and is reported as an error only when the server must not
-///   start.
+///   start. A list whose file cannot be read is never written over.
 /// * `save` is a non-blocking hand-off of a list's complete contents. Saves of one list are
 ///   written in submission order; a later save replaces an earlier one still waiting. Only
 ///   failures complete, with [`IoCompletion::AdminListSaveFailed`](crate::IoCompletion).
@@ -198,6 +198,12 @@ pub trait AdminListStore: Send + Sync {
             AdminListKind::BannedPlayers => AdminListEntries::BannedPlayers(lists.banned_players),
             AdminListKind::BannedIps => AdminListEntries::BannedIps(lists.banned_ips),
         })
+    }
+
+    /// Whether the file of `kind` could not be read, so that saves of it are dropped and a
+    /// command changing it is refused.
+    fn unreadable(&self, _kind: AdminListKind) -> bool {
+        false
     }
 
     /// Drains pending saves. Idempotent.

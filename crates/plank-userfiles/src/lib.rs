@@ -16,6 +16,9 @@
 //! * bans that have already expired are dropped when a file is read;
 //! * a file that cannot be read is renamed to `<name>.backup` and the list starts from the
 //!   entries read before the problem (Paper's `Unable to read file ...` recovery);
+//! * a file that cannot be opened or read (no access, a disk error) is never written: a ban
+//!   list or the white list then stops the start (or keeps the list in force at a reload), and
+//!   `ops.json` leaves the server without operators;
 //! * at startup, as vanilla, the ban lists and `ops.json` are written back (normalised) and
 //!   `whitelist.json` is created if it does not exist.
 //!
@@ -31,15 +34,18 @@ mod dates;
 mod gson;
 mod worker;
 
+use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use jiff::tz::TimeZone;
 use plank_ports::{
     AdminListEntries, AdminListKind, AdminListStore, AdminLists, IoCompletionSink, StorageError,
+    StorageErrorKind,
 };
-use tracing::warn;
+use tracing::{error, warn};
 
 use worker::Writer;
 
@@ -74,6 +80,8 @@ pub struct UserFiles {
     dir: PathBuf,
     zone: TimeZone,
     writer: Writer,
+    /// The lists whose file could not be read: saves of them are dropped.
+    unreadable: Mutex<BTreeSet<AdminListKind>>,
 }
 
 impl std::fmt::Debug for UserFiles {
@@ -99,7 +107,12 @@ impl UserFiles {
     ) -> Self {
         let dir = dir.into();
         let writer = Writer::start(dir.clone(), zone.clone(), sink);
-        Self { dir, zone, writer }
+        Self {
+            dir,
+            zone,
+            writer,
+            unreadable: Mutex::default(),
+        }
     }
 
     /// The server folder.
@@ -117,9 +130,22 @@ impl UserFiles {
         self.dir.join(file_name(kind))
     }
 
-    /// Reads one list (backing a corrupt file up), at `now_ms`.
-    fn read(&self, kind: AdminListKind, now_ms: i64) -> AdminListEntries {
-        read_list(&self.path(kind), kind, now_ms)
+    /// Reads one list (backing a corrupt file up), at `now_ms`, and remembers whether its
+    /// file could be read.
+    fn read(&self, kind: AdminListKind, now_ms: i64) -> io::Result<AdminListEntries> {
+        let read = read_list(&self.path(kind), kind, now_ms);
+        if read.is_ok() {
+            self.blocked().remove(&kind);
+        } else {
+            self.blocked().insert(kind);
+        }
+        read
+    }
+
+    fn blocked(&self) -> MutexGuard<'_, BTreeSet<AdminListKind>> {
+        self.unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -142,7 +168,33 @@ impl AdminListStore for UserFiles {
         let now = now_ms();
         let mut lists = AdminLists::default();
         for kind in KINDS {
-            match self.read(kind, now) {
+            let entries = match self.read(kind, now) {
+                Ok(entries) => entries,
+                // No operators is the safe side: the server runs and nobody gets rights.
+                Err(e) if kind == AdminListKind::Ops => {
+                    error!(
+                        "Failed to load operators list: {} cannot be read ({e}). No player is \
+                         an operator, and the file is not changed; correct it and restart the \
+                         server",
+                        self.path(kind).display()
+                    );
+                    continue;
+                }
+                // Without its bans or its white list the server would let in the players
+                // they keep out.
+                Err(e) => {
+                    return Err(StorageError::new(
+                        StorageErrorKind::Io,
+                        format!(
+                            "{} cannot be read ({e}). Plank does not start without it: give \
+                             the server read access to the file, or move it away to start with \
+                             an empty list",
+                            self.path(kind).display()
+                        ),
+                    ));
+                }
+            };
+            match entries {
                 AdminListEntries::Ops(entries) => lists.ops = entries,
                 AdminListEntries::Whitelist(entries) => lists.whitelist = entries,
                 AdminListEntries::BannedPlayers(entries) => lists.banned_players = entries,
@@ -163,12 +215,24 @@ impl AdminListStore for UserFiles {
     }
 
     fn save(&self, entries: AdminListEntries) {
-        self.writer.submit(entries);
+        // An unreadable file holds entries the server never saw.
+        if !self.blocked().contains(&entries.kind()) {
+            self.writer.submit(entries);
+        }
+    }
+
+    fn unreadable(&self, kind: AdminListKind) -> bool {
+        self.blocked().contains(&kind)
     }
 
     fn load(&self, kind: AdminListKind) -> Result<AdminListEntries, StorageError> {
         self.writer.wait_idle(kind);
-        Ok(self.read(kind, now_ms()))
+        self.read(kind, now_ms()).map_err(|e| {
+            StorageError::new(
+                StorageErrorKind::Io,
+                format!("{} cannot be read ({e})", self.path(kind).display()),
+            )
+        })
     }
 
     fn shutdown(&self) {
@@ -182,16 +246,13 @@ impl Drop for UserFiles {
     }
 }
 
-/// Reads and decodes a list file. A missing file is an empty list; an unreadable one is
-/// warned about and read as empty; a corrupt one is backed up (Paper).
-fn read_list(path: &Path, kind: AdminListKind, now_ms: i64) -> AdminListEntries {
+/// Reads and decodes a list file. A missing file is an empty list; one that cannot be read
+/// is an error; a corrupt one is backed up (Paper).
+fn read_list(path: &Path, kind: AdminListKind, now_ms: i64) -> io::Result<AdminListEntries> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return codec::empty(kind),
-        Err(e) => {
-            warn!("Failed to load {}: {e}", path.display());
-            return codec::empty(kind);
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(codec::empty(kind)),
+        Err(e) => return Err(e),
     };
     let text = String::from_utf8_lossy(&bytes);
     let decoded = codec::decode(kind, &text, now_ms);
@@ -208,7 +269,7 @@ fn read_list(path: &Path, kind: AdminListKind, now_ms: i64) -> AdminListEntries 
         }
         let _ = std::fs::remove_file(path);
     }
-    decoded.entries
+    Ok(decoded.entries)
 }
 
 /// `<file>.backup` next to the file.

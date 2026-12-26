@@ -275,3 +275,115 @@ fn failed_saves_are_reported() {
         "{completions:?}"
     );
 }
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs `body` and returns the lines it logged.
+fn logged(body: impl FnOnce()) -> Vec<String> {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, body);
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    text.lines().map(|line| line.trim().to_owned()).collect()
+}
+
+/// A folder under a list's name cannot be read as a file, by any user.
+#[test]
+fn a_ban_or_white_list_that_cannot_be_read_stops_the_load() {
+    for name in ["banned-players.json", "banned-ips.json", "whitelist.json"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        let (files, sink) = store(dir.path());
+        let error = files.load_all().unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+        assert!(error.contains("Plank does not start without it"), "{error}");
+        files.shutdown();
+        assert!(sink.0.lock().unwrap().is_empty());
+        assert!(!dir.path().join("ops.json").exists());
+    }
+}
+
+#[test]
+fn an_operator_list_that_cannot_be_read_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("ops.json")).unwrap();
+    let lines = logged(|| {
+        let (files, sink) = store(dir.path());
+        assert!(files.load_all().unwrap().ops.is_empty());
+        assert!(files.unreadable(AdminListKind::Ops));
+        assert!(!files.unreadable(AdminListKind::BannedPlayers));
+        files.save(AdminListEntries::Ops(Vec::new()));
+        files.shutdown();
+        assert!(sink.0.lock().unwrap().is_empty(), "a save was tried");
+    });
+    let errors: Vec<_> = lines.iter().filter(|line| line.contains("ERROR")).collect();
+    assert_eq!(errors.len(), 1, "{lines:?}");
+    assert!(
+        errors[0].contains("Failed to load operators list") && errors[0].contains("ops.json"),
+        "{lines:?}"
+    );
+    assert!(!dir.path().join("ops.json.tmp").exists());
+}
+
+/// A file without read access, in a folder that may be written: replacing it would work.
+/// The system lets the administrator read it anyway, so there the test has nothing to show.
+#[cfg(unix)]
+#[test]
+fn an_operator_file_without_read_access_keeps_its_entries() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "ops.json", OPS);
+    let path = dir.path().join("ops.json");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    let (files, _) = store(dir.path());
+    files.load_all().unwrap();
+    files.save(AdminListEntries::Ops(Vec::new()));
+    files.shutdown();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(read(dir.path(), "ops.json"), OPS);
+}
+
+#[test]
+fn a_reload_that_cannot_read_blocks_saves_until_one_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("whitelist.json");
+    let (files, sink) = store(dir.path());
+    files.load_all().unwrap();
+    files.load(AdminListKind::Whitelist).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(files.load(AdminListKind::Whitelist).is_err());
+    assert!(files.unreadable(AdminListKind::Whitelist));
+    std::fs::remove_dir(&path).unwrap();
+    write(dir.path(), "whitelist.json", WHITELIST);
+    files.save(AdminListEntries::Whitelist(Vec::new()));
+    files.load(AdminListKind::Whitelist).unwrap();
+    assert!(!files.unreadable(AdminListKind::Whitelist));
+    assert_eq!(read(dir.path(), "whitelist.json"), WHITELIST);
+    files.save(AdminListEntries::Whitelist(Vec::new()));
+    files.shutdown();
+    assert_eq!(read(dir.path(), "whitelist.json"), "[]");
+    assert!(sink.0.lock().unwrap().is_empty());
+}

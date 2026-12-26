@@ -5,7 +5,11 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use plank_ports::{IoCompletionSink, NameAndId, ProfileResolver, ServerPropertiesStore};
+use plank_ports::testing::MemoryAdminLists;
+use plank_ports::{
+    AdminListKind, AdminListStore, AdminLists, IoCompletion, IoCompletionSink, NameAndId,
+    ProfileResolver, ServerPropertiesStore,
+};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::command::{
     ChatCommand, CommandNodeKind, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
@@ -144,6 +148,20 @@ fn kick_reason(recorder: &Recorder) -> Option<TextComponent> {
         .rev()
         .find(|(id, _)| *id == cb::DISCONNECT)
         .map(|(_, body)| Disconnect::decode(&mut body.as_slice()).unwrap().reason)
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Records `server.properties` updates.
@@ -816,6 +834,56 @@ fn deop_kicks_unlisted_players_when_the_whitelist_is_enforced() {
 // ---------------------------------------------------------------------------------------------
 // whitelist
 // ---------------------------------------------------------------------------------------------
+
+struct NoSink;
+
+impl IoCompletionSink for NoSink {
+    fn complete(&self, _completion: IoCompletion) {}
+}
+
+#[test]
+fn a_list_that_could_not_be_read_is_not_changed_by_commands() {
+    let (mut state, _storage, _rx) = state(2);
+    let store = Arc::new(MemoryAdminLists::new(AdminLists::default(), Arc::new(NoSink)));
+    store.make_unreadable(AdminListKind::Ops);
+    store.make_unreadable(AdminListKind::Whitelist);
+    state.admin = AdminState::new(
+        &ServerSettings::default(),
+        Arc::clone(&state.shared),
+        AdminSetup {
+            store: Arc::clone(&store) as Arc<dyn AdminListStore>,
+            ..AdminSetup::default()
+        },
+    );
+    let ops = "ops.json could not be read, so nothing was changed. Correct the file and \
+               restart the server";
+    assert_eq!(rcon(&mut state, "op Alex"), ops);
+    assert_eq!(rcon(&mut state, "deop Alex"), ops);
+    let listed = "whitelist.json could not be read, so nothing was changed. Correct the file \
+                  and run /whitelist reload";
+    assert_eq!(rcon(&mut state, "whitelist add Alex"), listed);
+    assert_eq!(rcon(&mut state, "whitelist remove Alex"), listed);
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .finish();
+    let answer = super::with_subscriber(subscriber, || rcon(&mut state, "whitelist reload"));
+    assert_eq!(
+        answer,
+        "whitelist.json could not be read; the list in force stays and the file is not changed \
+         (see the log)"
+    );
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("ERROR Failed to load white-list: "),
+        "{text}"
+    );
+    assert!(store.saves().is_empty());
+}
 
 #[test]
 fn whitelist_switch_persists_and_kicks_with_paper_text() {

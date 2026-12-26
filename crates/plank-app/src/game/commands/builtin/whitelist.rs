@@ -11,7 +11,8 @@
 //!   success` (name) broadcast; none → `commands.whitelist.add|remove.failed`. `remove` then
 //!   kicks unlisted players. Only `whitelist.json` counts (operators are not considered).
 //!   `add` suggests online players who are not listed, `remove` the listed names.
-//! * `reload`: reads `whitelist.json` again (a read error keeps the list and is logged),
+//! * `reload`: reads `whitelist.json` again (a read error keeps the list, is logged and
+//!   fails the command; `add` and `remove` are refused until a reload succeeds), else
 //!   broadcasts `commands.whitelist.reloaded`, then kicks unlisted players.
 //!
 //! Kicks use Paper's rules and text ([`AdminState::kick_unlisted`]).
@@ -20,14 +21,17 @@
 
 use plank_brigadier::{Requirement, argument, literal};
 use plank_types::TextComponent;
-use tracing::warn;
+use tracing::error;
 
-use plank_ports::NameAndId;
+use plank_ports::{AdminListKind, NameAndId};
 
-use super::admin_common::{apply_kicks, arg, online, suggest_from, tr, with_game_profiles};
+use super::admin_common::{
+    apply_kicks, arg, online, suggest_from, tr, with_game_profiles, writable,
+};
 use crate::game::commands::arguments::GameProfileArgument;
 use crate::game::commands::{
-    BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Context, Exec, command_error_key,
+    BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Context, Exec, command_error,
+    command_error_key,
 };
 
 /// `Commands.LEVEL_ADMINS`.
@@ -49,7 +53,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     let remove_targets = argument("targets", GameProfileArgument)
         .suggests_shared(suggest_from(|data| data.admin.whitelist_names()))
         .runs(registry, remove);
-    let reload = literal("reload").runs(registry, |_, exec| Ok(reload(exec)));
+    let reload = literal("reload").runs(registry, |_, exec| reload(exec));
     let node = literal("whitelist")
         .requires(Requirement::Level(LEVEL))
         .then(on)
@@ -105,6 +109,7 @@ fn add(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn add_profiles(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
+    writable(exec, AdminListKind::Whitelist)?;
     let mut count = 0;
     for profile in profiles {
         let name = profile.name.clone();
@@ -128,6 +133,7 @@ fn remove(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn remove_profiles(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
+    writable(exec, AdminListKind::Whitelist)?;
     let mut count = 0;
     for profile in profiles {
         // Kicks are decided once, after every change (below).
@@ -155,17 +161,22 @@ fn remove_profiles(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutc
     Ok(count.into())
 }
 
-fn reload(exec: &mut Exec<'_>) -> CommandResult {
+fn reload(exec: &mut Exec<'_>) -> CommandOutcome {
     let state = exec.state();
     let players = online(state);
     let kicks = match state.admin.reload_whitelist(&players) {
         Ok(kicks) => kicks,
         Err(e) => {
-            warn!("Failed to load white-list: {e}");
-            state.admin.kick_unlisted(&players)
+            error!("Failed to load white-list: {e}");
+            let kicks = state.admin.kick_unlisted(&players);
+            apply_kicks(state, kicks);
+            return Err(command_error(TextComponent::text(
+                "whitelist.json could not be read; the list in force stays and the file is not \
+                 changed (see the log)",
+            )));
         }
     };
     exec.success(tr("commands.whitelist.reloaded"), true);
     apply_kicks(exec.state(), kicks);
-    1.into()
+    Ok(1.into())
 }
