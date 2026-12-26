@@ -305,7 +305,8 @@ impl GameLoop {
             }),
         );
         loop {
-            watchdog.publish(next_tick, self.state.tick_rate.period());
+            let frozen = self.state.tick_rate.is_frozen();
+            watchdog.publish(next_tick, self.state.tick_rate.period(), frozen);
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`).
             // Past the deadline the messages already waiting are still handled, up to what
             // the network may have queued: vanilla drains its packet queue before every tick
@@ -2718,13 +2719,14 @@ impl ServerState {
     }
 }
 
-/// The text of a panic payload.
+/// The text of a panic payload as a log line carries it.
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
+    let text = payload
         .downcast_ref::<&str>()
-        .map(|s| (*s).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic".to_owned())
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown panic");
+    plank_types::log_text(text).into_owned()
 }
 
 /// The server clock in milliseconds since the Unix epoch (chat timestamps).

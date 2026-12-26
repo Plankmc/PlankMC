@@ -386,6 +386,7 @@ fn report(folder: &Folder, version: GameVersion) -> IgnoredReport {
             allow_end: true,
             view_distance: 10,
             simulation_distance: 10,
+            max_tick_time_ms: 60_000,
         },
     )
 }
