@@ -83,7 +83,7 @@ impl Side {
     /// can be answered by the reference from an unloaded one (measured once: a nether join at
     /// y 1), so the places compared are always read from loaded terrain.
     fn load(&mut self, level: &str, from: (i32, i32), to: (i32, i32)) {
-        self.run(&format!(
+        let marked = self.run(&format!(
             "execute in {level} run forceload add {} {} {} {}",
             from.0, from.1, to.0, to.1
         ));
@@ -95,10 +95,11 @@ impl Side {
                     x * 16,
                     z * 16
                 );
-                while !self.run(&probe).contains("Seed") {
+                // Not through `run`: a probe every 200 ms would bury the log.
+                while !self.rcon.command(&probe).unwrap().contains("Seed") {
                     assert!(
                         std::time::Instant::now() < deadline,
-                        "{}: chunk {x} {z} of {level} was not loaded in time",
+                        "{}: chunk {x} {z} of {level} was not loaded in time after: {marked}",
                         self.who
                     );
                     std::thread::sleep(Duration::from_millis(200));
