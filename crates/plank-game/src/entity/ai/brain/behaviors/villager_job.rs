@@ -1325,7 +1325,7 @@ impl WorkAtPoi {
             && closer_to_center_than(pos, cx.mob.base().pos, WORK_DISTANCE)
     }
 
-    /// `start` ([`start_work`]): a plain work site has nothing to use.
+    /// `start` (`start_work`): a plain work site has nothing to use.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         start_work(cx, memories, time, |_, _| {});
     }
