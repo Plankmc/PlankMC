@@ -7,14 +7,15 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use plank_ports::AdminListKind;
 use plank_types::log_line;
 use tracing::warn;
 
-use crate::{LaunchConfig, check_admin_lists, shown, unread_lists};
+use crate::{LaunchConfig, UnreadList, check_admin_lists, shown, unread_lists};
 
 /// The word that makes a new world.
 const CREATE: &str = "create";
@@ -112,16 +113,22 @@ pub fn settle(
     let unread = unread_lists(config);
     if console && !unread.is_empty() {
         for list in &unread {
-            warn!("{}", log_line(&list.reason));
+            warn!(
+                "{} cannot be read ({}). Give the server read access to the file, or move it \
+                 away to start with an empty list",
+                shown(&list.path),
+                log_line(&list.error.to_string())
+            );
         }
         let names: Vec<&str> = unread
             .iter()
             .map(|list| plank_userfiles::file_name(list.kind))
             .collect();
         let question = format!(
-            "Type {CONTINUE} to start with an empty list for {}: what is in the file does not \
-             count in this run, and the file is not changed; anything else stops the server.",
-            names.join(", ")
+            "Type {CONTINUE} to start with an empty list for {}: {}. The files are not changed; \
+             anything else stops the server.",
+            names.join(", "),
+            price(&unread)
         );
         if !ask(CONTINUE, &question) {
             bail!("not confirmed at the console: nothing was created or changed");
@@ -135,6 +142,18 @@ pub fn settle(
     Ok(())
 }
 
+/// What going on without `unread` costs.
+fn price(unread: &[UnreadList]) -> &'static str {
+    let white_list = |list: &UnreadList| list.kind == AdminListKind::Whitelist;
+    if !unread.iter().any(white_list) {
+        "banned players can then join"
+    } else if unread.iter().all(white_list) {
+        "only operators can then join"
+    } else {
+        "only operators can then join, banned ones too"
+    }
+}
+
 /// Shows `question` and returns whether `word` was then typed, in any case. Everything the
 /// input held before the question is dropped, and nothing after the answer is read.
 ///
@@ -145,7 +164,24 @@ pub fn settle(
 pub fn confirm(
     word: &str,
     question: &str,
-    mut read_line: impl FnMut() -> Option<Vec<u8>> + Send + 'static,
+    read_line: impl FnMut() -> Option<Vec<u8>> + Send + 'static,
+    output: &mut dyn Write,
+    discard_typed: &mut dyn FnMut(),
+) -> bool {
+    let waiting = |lines: &Receiver<Line>| lines.recv_timeout(QUIET);
+    confirm_when_silent(word, question, read_line, waiting, output, discard_typed)
+}
+
+/// A line of the input, `None` at its end.
+type Line = Option<Vec<u8>>;
+
+/// [`confirm`], with `waiting` giving the next line that is already there, or
+/// [`RecvTimeoutError::Timeout`] once there is none.
+fn confirm_when_silent(
+    word: &str,
+    question: &str,
+    mut read_line: impl FnMut() -> Line + Send + 'static,
+    mut waiting: impl FnMut(&Receiver<Line>) -> std::result::Result<Line, RecvTimeoutError>,
     output: &mut dyn Write,
     discard_typed: &mut dyn FnMut(),
 ) -> bool {
@@ -170,7 +206,7 @@ pub fn confirm(
     let started = Instant::now();
     let mut ended = false;
     loop {
-        match lines.recv_timeout(QUIET) {
+        match waiting(&lines) {
             Ok(Some(_)) => {
                 if started.elapsed() > DRAIN_LIMIT || more.send(()).is_err() {
                     return false;
@@ -207,13 +243,43 @@ pub fn confirm(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Sender, TryRecvError};
 
     use super::*;
 
-    /// An input fed through a channel; `None` once the sender is gone.
-    fn input(lines: Receiver<&'static str>) -> impl FnMut() -> Option<Vec<u8>> + Send + 'static {
-        move || lines.recv().ok().map(|line| line.as_bytes().to_vec())
+    /// An input fed through a channel, which sets `idle` when it has to wait for more.
+    fn input(
+        typed: Receiver<&'static str>,
+        idle: Arc<AtomicBool>,
+    ) -> impl FnMut() -> Line + Send + 'static {
+        move || {
+            let line = match typed.try_recv() {
+                Ok(line) => Some(line),
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => {
+                    idle.store(true, Ordering::SeqCst);
+                    typed.recv().ok()
+                }
+            };
+            line.map(|line| line.as_bytes().to_vec())
+        }
+    }
+
+    /// Silence as a fact, however slow the machine: the reader has nothing left and waits.
+    fn until_idle(
+        idle: Arc<AtomicBool>,
+    ) -> impl FnMut(&Receiver<Line>) -> std::result::Result<Line, RecvTimeoutError> {
+        move |lines| loop {
+            match lines.recv_timeout(Duration::from_millis(1)) {
+                Err(RecvTimeoutError::Timeout) if !idle.load(Ordering::SeqCst) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    break lines.try_recv().map_err(|_| RecvTimeoutError::Timeout);
+                }
+                line => break line,
+            }
+        }
     }
 
     /// Types `answer` when the question is shown.
@@ -241,7 +307,7 @@ mod tests {
 
     /// Asks with `before` already waiting and `answer` typed at the question.
     fn asked(before: &[&'static str], answer: Option<&'static str>) -> (bool, String) {
-        let (typist, lines) = channel();
+        let (typist, typed) = channel();
         for line in before {
             typist.send(*line).expect("typed");
         }
@@ -250,7 +316,15 @@ mod tests {
             typist: Some(typist),
             answer,
         };
-        let yes = confirm(CREATE, "Q", input(lines), &mut screen, &mut || {});
+        let idle = Arc::new(AtomicBool::new(false));
+        let yes = confirm_when_silent(
+            CREATE,
+            "Q",
+            input(typed, Arc::clone(&idle)),
+            until_idle(idle),
+            &mut screen,
+            &mut || {},
+        );
         (yes, String::from_utf8(screen.shown).expect("text"))
     }
 
@@ -273,9 +347,10 @@ mod tests {
 
     #[test]
     fn the_line_after_the_answer_is_left_to_be_read() {
-        let (typist, lines) = channel();
+        let (typist, typed) = channel();
         let (left, after) = channel();
-        let mut read = input(lines);
+        let idle = Arc::new(AtomicBool::new(false));
+        let mut read = input(typed, Arc::clone(&idle));
         let mut screen = Screen {
             shown: Vec::new(),
             typist: Some(typist.clone()),
@@ -286,7 +361,15 @@ mod tests {
             left.send(line.clone()).expect("counted");
             line
         };
-        assert!(confirm(CREATE, "Q", counted, &mut screen, &mut || {}));
+        let waiting = until_idle(idle);
+        assert!(confirm_when_silent(
+            CREATE,
+            "Q",
+            counted,
+            waiting,
+            &mut screen,
+            &mut || {}
+        ));
         typist.send("say hello\n").expect("typed");
         assert_eq!(after.recv(), Ok(Some(b"create\n".to_vec())));
         // The reader ends without taking the next line, and drops its end.

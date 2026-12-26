@@ -311,8 +311,8 @@ fn needed_to_start(kind: AdminListKind, white_list: bool) -> bool {
     }
 }
 
-/// Why the start stops at the list file `path`.
-fn refusal(path: &Path, error: &io::Error) -> StorageError {
+/// Why a start stops at the list file `path`, which cannot be read.
+pub fn refusal(path: &Path, error: &io::Error) -> StorageError {
     StorageError::new(
         StorageErrorKind::Io,
         format!(
@@ -340,15 +340,15 @@ fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// The lists the server in `dir` must not start without ([`UserFiles::white_list`] says
-/// which the white list is) and whose file cannot be read, each with why and how to repair
-/// it. Nothing is changed.
-pub fn unreadable_lists(dir: &Path, white_list: bool) -> Vec<(AdminListKind, StorageError)> {
+/// which the white list is) and whose file cannot be read, each with why. Nothing is
+/// changed.
+pub fn unreadable_lists(dir: &Path, white_list: bool) -> Vec<(AdminListKind, io::Error)> {
     KINDS
         .into_iter()
         .filter(|kind| needed_to_start(*kind, white_list))
         .filter_map(|kind| {
             let path = dir.join(file_name(kind));
-            read_file(&path).err().map(|e| (kind, refusal(&path, &e)))
+            read_file(&path).err().map(|e| (kind, e))
         })
         .collect()
 }
@@ -357,7 +357,7 @@ pub fn unreadable_lists(dir: &Path, white_list: bool) -> Vec<(AdminListKind, Sto
 /// before it changes anything else.
 pub fn check_lists(dir: &Path, white_list: bool) -> Result<(), StorageError> {
     match unreadable_lists(dir, white_list).into_iter().next() {
-        Some((_, error)) => Err(error),
+        Some((kind, error)) => Err(refusal(&dir.join(file_name(kind)), &error)),
         None => Ok(()),
     }
 }

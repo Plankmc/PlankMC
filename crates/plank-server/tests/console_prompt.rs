@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use plank_testkit::client::Session;
 use plank_testkit::rcon::{Rcon, RconTarget};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -759,4 +760,67 @@ fn a_start_with_nothing_wrong_asks_nothing() {
     }
     terminal.type_keys("stop\r");
     assert!(server.exit().success());
+}
+
+#[test]
+fn a_folder_that_holds_files_is_not_asked_about() {
+    let folder = Folder::with_missing_container();
+    let world = folder.dir.path().join("worlds/world");
+    fs::create_dir_all(world.join("region")).unwrap();
+    fs::write(world.join("region/r.0.0.mca"), b"old chunks").unwrap();
+    let terminal = Terminal::open();
+    let mut server = terminal.spawn(&folder.command());
+    terminal.watch();
+    assert_eq!(server.exit().code(), Some(1));
+    let shown = terminal.output();
+    assert!(!shown.contains(ANSWER), "{shown}");
+    assert!(
+        shown.contains("is not empty and has no level.dat"),
+        "{shown}"
+    );
+    assert_eq!(
+        fs::read(world.join("region/r.0.0.mca")).unwrap(),
+        b"old chunks"
+    );
+    assert_eq!(fs::read_dir(&world).unwrap().count(), 1);
+    folder.assert_old_world_untouched();
+}
+
+#[test]
+fn create_then_continue_in_one_start() {
+    let folder = Folder::with_missing_container();
+    let list = folder.dir.path().join("banned-players.json");
+    std::os::unix::fs::symlink("gone", &list).unwrap();
+    let (mut terminal, mut server) = asked(&folder);
+    let mark = terminal.mark();
+    terminal.type_keys("create\r");
+    let question = terminal.expect(mark, ANSWER);
+    let worlds = folder.dir.path().join("worlds");
+    assert!(!worlds.exists(), "made before the last answer");
+    assert!(terminal.output().contains("banned players can then join"));
+    terminal.type_keys("continue\r");
+    terminal.expect(question, "> ");
+    folder.wait_log("Done (");
+    assert!(worlds.join("world/level.dat").is_file());
+
+    // A login while the ban list is unread gets in, and the log has said so.
+    folder.wait_log("do not work in this run");
+    let log = folder.log();
+    let address = log
+        .lines()
+        .find_map(|line| line.split("Listening on ").nth(1))
+        .expect("address");
+    let address: std::net::SocketAddr = address.trim().parse().expect("address");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(async { Session::join(address, "Alex").await?.disconnect().await })
+        .expect("joined");
+
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    assert_eq!(fs::read_link(&list).unwrap(), Path::new("gone"));
+    folder.assert_old_world_untouched();
 }

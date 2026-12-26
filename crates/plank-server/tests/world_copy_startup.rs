@@ -1272,3 +1272,48 @@ fn a_26_4_1_world_with_26_3_chunks_found_by_itself_is_offered_its_copy() {
     starts_as_26_4(dir.path(), &["--world-copy=yes"]);
     assert!(dir.path().join("world_v2/level.dat").is_file());
 }
+
+/// A folder with region files and no `level.dat` may be a damaged world: nothing is made in
+/// it, with the option as at a console.
+#[test]
+fn a_folder_that_holds_files_gets_no_new_world() {
+    for container_exists in [true, false] {
+        let dir = server_dir();
+        create_world(dir.path());
+        name_container(dir.path(), "worlds");
+        let world = if container_exists {
+            dir.path().join("worlds/world")
+        } else {
+            // An absolute level name keeps its folder outside the missing container.
+            let world = dir.path().join("damaged");
+            fs::write(
+                dir.path().join("server.properties"),
+                format!("level-name={}\nonline-mode=false\n", world.display()),
+            )
+            .unwrap();
+            world
+        };
+        fs::create_dir_all(world.join("region")).unwrap();
+        fs::write(world.join("region/r.0.0.mca"), b"old chunks").unwrap();
+        let before = snapshot(&world);
+        let output = run(
+            dir.path(),
+            &["--missing-world", "create", "--port", "0"],
+            true,
+        );
+        let text = text_of(&output);
+        assert!(!output.status.success(), "{text}");
+        assert!(text.contains(&world.display().to_string()), "{text}");
+        assert_eq!(snapshot(&world), before, "{text}");
+    }
+}
+
+#[test]
+fn a_wrong_value_of_the_missing_world_option_is_refused() {
+    let dir = missing_container();
+    let output = run_piped(dir.path(), &["--missing-world", "maybe"], "");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    assert!(text.contains("create") && text.contains("stop"), "{text}");
+    assert!(!dir.path().join("worlds").exists(), "{text}");
+}
