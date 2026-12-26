@@ -98,10 +98,9 @@ impl TraderState {
         self.offers = MerchantOffers::from_nbt(nbt);
         self.inventory.load(nbt);
         self.despawn_delay = nbt.int("DespawnDelay").unwrap_or(0);
-        self.wander_target = match nbt.int_array("wander_target") {
-            Some([x, y, z]) => Some(BlockPos::new(*x, *y, *z)),
-            _ => None,
-        };
+        self.wander_target = nbt
+            .get("wander_target")
+            .and_then(crate::entity::nbt::block_pos);
     }
 
     /// `addAdditionalSaveData` in vanilla's order.

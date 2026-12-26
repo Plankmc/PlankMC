@@ -1941,12 +1941,9 @@ impl RaiderData {
 
     /// `readAdditionalSaveData` of `PatrollingMonster` then `Raider`.
     pub fn load(&mut self, nbt: &Compound) {
-        self.patrol_target = match nbt.get("patrol_target") {
-            Some(Tag::IntArray(xyz)) if xyz.len() == 3 => {
-                Some(plank_types::BlockPos::new(xyz[0], xyz[1], xyz[2]))
-            }
-            _ => None,
-        };
+        self.patrol_target = nbt
+            .get("patrol_target")
+            .and_then(crate::entity::nbt::block_pos);
         self.patrol_leader = nbt.boolean("PatrolLeader").unwrap_or(false);
         self.patrolling = nbt.boolean("Patrolling").unwrap_or(false);
         self.wave = nbt.int("Wave").unwrap_or(0);

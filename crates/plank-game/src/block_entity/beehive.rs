@@ -191,7 +191,7 @@ impl BeehiveLive {
     pub fn decode(nbt: &Compound) -> Self {
         Self {
             stored: Occupant::list_from(nbt),
-            saved_flower_pos: block_pos(nbt.int_array(FLOWER_POS)),
+            saved_flower_pos: nbt.get(FLOWER_POS).and_then(crate::entity::nbt::block_pos),
             max_bees: nbt.int(MAX_ENTITIES).unwrap_or(DEFAULT_MAX_BEES),
         }
     }
@@ -223,14 +223,6 @@ impl BeehiveLive {
     /// Whether another bee fits (`addOccupant`).
     pub fn has_room(&self) -> bool {
         i64::try_from(self.stored.len()).is_ok_and(|count| count < i64::from(self.max_bees))
-    }
-}
-
-/// An int array of three as a block position.
-fn block_pos(values: Option<&[i32]>) -> Option<BlockPos> {
-    match values? {
-        [x, y, z] => Some(BlockPos::new(*x, *y, *z)),
-        _ => None,
     }
 }
 

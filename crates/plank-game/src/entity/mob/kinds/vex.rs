@@ -62,12 +62,7 @@ pub struct VexData {
 impl VexData {
     /// `readAdditionalSaveData`'s species part.
     pub fn load(&mut self, nbt: &Compound) {
-        self.bound_origin = match nbt.get("bound_pos") {
-            Some(Tag::IntArray(xyz)) if xyz.len() == 3 => {
-                Some(BlockPos::new(xyz[0], xyz[1], xyz[2]))
-            }
-            _ => None,
-        };
+        self.bound_origin = nbt.get("bound_pos").and_then(crate::entity::nbt::block_pos);
         self.limited_life = nbt.int("life_ticks");
         self.owner = match nbt.int_array("owner") {
             Some(parts @ [_, _, _, _]) => Some(parts.iter().fold(0u128, |acc, part| {

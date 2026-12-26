@@ -1062,7 +1062,11 @@ fn actually_hurt_paper(
     base: f32,
     mods: &PaperMods,
 ) -> (f32, bool, f32, f32) {
-    if hit.helmet {
+    // Only the player, the horse and the wolf wear equipment out by being hurt: the base
+    // entity's helmet and armour wear do nothing (26.3 and 26.4).
+    let player = ctx.is_player();
+    let victim = ctx.entity_id();
+    if hit.helmet && player {
         // `originalDamage + INVULNERABILITY_REDUCTION + BLOCKING + FREEZING`.
         let mut helmet_damage = base;
         helmet_damage += mods.invulnerability;
@@ -1078,16 +1082,7 @@ fn actually_hurt_paper(
         armor_damage += mods.blocking;
         armor_damage += mods.freezing;
         armor_damage += mods.hard_hat;
-        let slots: &[EquipmentSlot] = if ctx.entity_type() == "minecraft:horse" {
-            &crate::entity::mob::kinds::horse::HURT_ARMOR_SLOTS
-        } else {
-            &[
-                EquipmentSlot::Feet,
-                EquipmentSlot::Legs,
-                EquipmentSlot::Chest,
-                EquipmentSlot::Head,
-            ]
-        };
+        let slots = worn_slots(ctx, source);
         hurt_equipment(ctx, source, armor_damage, slots);
     }
     let broke = mods.blocking < 0.0
@@ -1099,8 +1094,6 @@ fn actually_hurt_paper(
             base,
             -mods.blocking,
         );
-    let player = ctx.is_player();
-    let victim = ctx.entity_id();
     if !player
         && crate::entity::mob::kinds::wolf::absorbs_hurt(
             ctx.world(),
@@ -1422,6 +1415,31 @@ fn protection_step(ctx: &mut dyn LivingCtx, source: &DamageSource, damage: f32) 
         return damage * (1.0 - protection.clamp(0.0, 20.0) / 25.0);
     }
     damage
+}
+
+/// The slots `hurtArmor` wears: the player's four, a horse's body, and a wolf's body when
+/// its armour does not take the hit whole (that branch wears it itself).
+fn worn_slots(ctx: &mut dyn LivingCtx, source: &DamageSource) -> &'static [EquipmentSlot] {
+    if ctx.is_player() {
+        return &[
+            EquipmentSlot::Feet,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Head,
+        ];
+    }
+    match ctx.entity_type() {
+        "minecraft:horse" => &crate::entity::mob::kinds::horse::HURT_ARMOR_SLOTS,
+        "minecraft:wolf" => {
+            let victim = ctx.entity_id();
+            if crate::entity::mob::kinds::wolf::armor_takes(ctx.world(), victim, source) {
+                &[]
+            } else {
+                &[EquipmentSlot::Body]
+            }
+        }
+        _ => &[],
+    }
 }
 
 /// `doHurtEquipment`: each slot's equippable, damage-on-hurt, damageable item the source can
@@ -2435,6 +2453,70 @@ mod tests {
         hurt(&mut state, &mut ctx, &melee(), 4.0);
         assert!(ctx.slot(EquipmentSlot::Head).is_empty());
         assert!(ctx.take().contains(&LivingEvent::EntityEvent(49)));
+    }
+
+    /// Only the player, the horse (body) and the wolf (body) wear equipment out by being
+    /// hurt (26.3 and 26.4: the base entity's armour and helmet wear do nothing). The
+    /// player's side is `armor_durability_quarter`.
+    #[test]
+    fn mobs_armour_does_not_wear_from_hurts() {
+        use crate::entity::EntityKind;
+        fn worn(
+            entity_type: &str,
+            pieces: &[(EquipmentSlot, &str)],
+            kind: &str,
+            amount: f32,
+        ) -> Vec<i32> {
+            let mut world = MemoryWorld::new();
+            world.context().environment.difficulty = 2;
+            let id = world.add_mob(entity_type, Vec3::new(0.5, 64.0, 0.5));
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("a mob");
+            };
+            for (slot, name) in pieces {
+                mob.mob.equipment.set(*slot, item(name));
+            }
+            let source = DamageSource::of(kind);
+            let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, amount);
+            assert!(outcome.hurt, "{entity_type}: {outcome:?}");
+            let entity = world.context_ref().entities.get(id).unwrap();
+            let EntityKind::Mob(mob) = &entity.kind else {
+                panic!("a mob");
+            };
+            pieces
+                .iter()
+                .map(|(slot, _)| mob.mob.equipment.get(*slot).damage())
+                .collect()
+        }
+        let full = [
+            (EquipmentSlot::Feet, "minecraft:iron_boots"),
+            (EquipmentSlot::Legs, "minecraft:iron_leggings"),
+            (EquipmentSlot::Chest, "minecraft:iron_chestplate"),
+            (EquipmentSlot::Head, "minecraft:iron_helmet"),
+        ];
+        // Body armour and, under an anvil, the helmet.
+        for kind in ["minecraft:mob_attack", "minecraft:falling_anvil"] {
+            assert_eq!(worn("minecraft:zombie", &full, kind, 8.0), [0; 4], "{kind}");
+        }
+        // A horse wears its body slot only (the wolf armour stands in for a damageable
+        // body item), nothing on its head.
+        let horse = [
+            (EquipmentSlot::Body, "minecraft:wolf_armor"),
+            (EquipmentSlot::Head, "minecraft:iron_helmet"),
+        ];
+        assert_eq!(
+            worn("minecraft:horse", &horse, "minecraft:falling_anvil", 8.0),
+            [1, 0]
+        );
+        // A wolf's armour takes a hit it absorbs whole, once; a hit that bypasses it but
+        // not armour (thorns) wears it as armour.
+        let wolf = [(EquipmentSlot::Body, "minecraft:wolf_armor")];
+        assert_eq!(
+            worn("minecraft:wolf", &wolf, "minecraft:mob_attack", 5.0),
+            [5]
+        );
+        assert_eq!(worn("minecraft:wolf", &wolf, "minecraft:thorns", 5.0), [1]);
     }
 
     /// D23 (Paper): the helmet's own durability is taken inside `actually_hurt_paper` from the
