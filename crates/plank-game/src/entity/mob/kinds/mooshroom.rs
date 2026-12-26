@@ -348,10 +348,12 @@ pub fn stew_stack(entity: &crate::entity::Entity) -> Option<plank_items::ItemSta
     }
 }
 
-/// `spawnAtLocation`-style sound at the mob: `Entity.playSound` uses the position and the
-/// neutral source, heard by everyone.
+/// `Entity.playSound` at the mob: its position and the neutral source, heard by everyone;
+/// nothing for a silent mob.
 fn play_at_self(cx: &mut MobCtx<'_>, sound: &str, volume: f32) {
-    if let Some(sound) = sound_id(sound) {
+    if !cx.base().silent
+        && let Some(sound) = sound_id(sound)
+    {
         let base = cx.base().pos;
         cx.world.context().events.entities.push(EntityEvent::Sound {
             sound,

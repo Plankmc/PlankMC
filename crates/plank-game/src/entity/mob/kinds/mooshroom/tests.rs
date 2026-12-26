@@ -456,6 +456,29 @@ fn m11d_dm_mooshroom_lightning_toggles_once_per_bolt() {
     assert_eq!(sounds_played(&h), vec![convert.unwrap(); 2]);
 }
 
+/// All three of the mooshroom's own sounds (milking, eating a flower, the lightning
+/// conversion) are `Entity.playSound`: nothing for a silent one (26.3 and 26.4).
+#[test]
+fn a_silent_mooshroom_plays_none_of_its_own_sounds() {
+    let mut h = harness();
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .silent = true;
+    give(&mut h, "minecraft:bowl");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let bolt = h.world.add_mob("minecraft:cow", Vec3::new(3.0, 64.0, 0.5));
+    h.mob(|cx| thunder_hit(cx, bolt));
+    assert_eq!(variant_of_world(&h), MooshroomVariant::Brown);
+    give(&mut h, "minecraft:poppy");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    assert!(stew_effects_of(&h).is_some(), "the flower was eaten");
+    assert_eq!(sounds_played(&h), Vec::<u32>::new());
+}
+
 fn variant_of_world(h: &Harness) -> MooshroomVariant {
     match &h.world.context_ref().entities.get(h.id).unwrap().kind {
         crate::entity::EntityKind::Mob(mob) => match &mob.species {
