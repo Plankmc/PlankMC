@@ -19,7 +19,7 @@ use plank_app::{ConsoleInput, start_lines};
 use plank_server::console::{self, Typed};
 use plank_server::start_questions::{self, MissingWorldFlag};
 use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
-use plank_server::{LaunchConfig, eula, launch_cancellable, logging};
+use plank_server::{LaunchConfig, eula, launch_cancellable, logging, version_from_world};
 use tracing::{error, info};
 
 /// Plank: a Minecraft: Java Edition server written in Rust.
@@ -49,7 +49,8 @@ struct Args {
     /// Override `server-port` (Paper: --port, --server-port or -p).
     #[arg(long, short = 'p', visible_alias = "server-port")]
     port: Option<u16>,
-    /// Override `[world] game-version` from `plank.toml` (26.3, 26.4 or 26.4.1).
+    /// Override `[world] game-version` from `plank.toml` (26.3, 26.4 or 26.4.1). Without
+    /// either, a world saved by 26.4 or 26.4.1 starts as 26.4.1, anything else as 26.3.
     #[arg(long, value_name = "26.3|26.4|26.4.1")]
     game_version: Option<plank_data::GameVersion>,
     /// What to do when the world needs a copy before it can run (v1.0: it uses data packs):
@@ -213,15 +214,6 @@ fn main() -> Result<ExitCode> {
 
 /// The configuration of the server folder, with the world folder of the command line.
 fn load_config(args: &Args) -> Result<LaunchConfig> {
-    let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
-        Ok(config) => config,
-        Err(e) => {
-            error!("Failed to load the configuration: {e:#}");
-            return Err(e);
-        }
-    };
-    let release = config.plank.world.game_version.release_name();
-    info!("{}", start_lines::loading(release));
     // Paper's launcher overrides: a relative world container is resolved against the server
     // directory, as it is against the working directory there.
     let container = args.world_dir.clone().map(|dir| {
@@ -231,6 +223,22 @@ fn load_config(args: &Args) -> Result<LaunchConfig> {
             args.dir.join(dir)
         }
     });
+    // Before the configuration: the release decides how the Paper files are read.
+    let version = logged(version_from_world::settle(
+        &args.dir,
+        args.game_version,
+        container.as_deref(),
+        args.world.as_deref(),
+    ))?;
+    let mut config = match LaunchConfig::load_for(&args.dir, version) {
+        Ok(config) => config,
+        Err(e) => {
+            error!("Failed to load the configuration: {e:#}");
+            return Err(e);
+        }
+    };
+    let release = config.plank.world.game_version.release_name();
+    info!("{}", start_lines::loading(release));
     config.set_world_location(container, args.world.clone());
     Ok(config)
 }

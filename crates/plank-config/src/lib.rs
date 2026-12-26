@@ -559,6 +559,24 @@ fn parse_difficulty(raw: &str) -> Difficulty {
 }
 
 impl ServerProperties {
+    /// The `level-name` a start would read from `path`, without creating or changing the
+    /// file; `None` when it cannot be read.
+    pub fn stored_level_name(path: &Path) -> Option<String> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return None,
+        };
+        let bytes = bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&bytes);
+        let text = std::str::from_utf8(bytes).map_or_else(
+            |_| bytes.iter().map(|&b| char::from(b)).collect(),
+            str::to_owned,
+        );
+        Self::from_properties(&Properties::parse(&text))
+            .ok()
+            .map(|props| props.level_name)
+    }
+
     /// Loads `path`, creating it with vanilla defaults if it does not exist, and adding any
     /// missing keys Plank knows about.
     pub fn load_or_create(path: &Path) -> Result<Self, ConfigError> {
@@ -775,6 +793,25 @@ pub fn java_string_hash(text: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_level_name_is_read_without_touching_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.properties");
+        let read = || ServerProperties::stored_level_name(&path);
+        assert_eq!(read().as_deref(), Some("world"));
+        assert!(!path.exists());
+        for (bytes, name) in [
+            (b"motd=x\n".as_slice(), "world"),
+            (b"\xef\xbb\xbflevel-name=maps\n", "maps"),
+            // ISO-8859-1, as the start reads a file that is not UTF-8.
+            (b"level-name=m\xfcnze\n", "m\u{fc}nze"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read().as_deref(), Some(name));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn defaults_match_vanilla() {

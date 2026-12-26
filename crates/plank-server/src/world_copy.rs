@@ -366,10 +366,12 @@ fn guard_game_version(
         (Some(_), Some(to))
             if to == GameVersion::V26_4 && upgrade::is_upgradable(version.stored) => {}
         (Some(from), Some(to)) if from > to => {
+            let way = from.release_name();
             return Err(anyhow!(
                 "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
                  {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
-                 was not modified",
+                 was not modified. To run it, start with --game-version {way}, or set \
+                 game-version = \"{way}\" under [world] in plank.toml",
                 config.world.level_name,
                 stored_release.unwrap_or("a newer version"),
                 version.stored,

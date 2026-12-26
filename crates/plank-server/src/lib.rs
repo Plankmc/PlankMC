@@ -34,6 +34,7 @@ pub mod eula;
 pub mod logging;
 mod ring_file;
 pub mod start_questions;
+pub mod version_from_world;
 pub mod world_copy;
 
 use std::any::Any;
