@@ -203,6 +203,10 @@ pub const IMMUNE_RESISTANCE: f32 = 3_600_000.0;
 /// The damage calculator of an explosion (M10b B28: `ExplosionDamageCalculator` or
 /// `SimpleExplosionDamageCalculator`'s settings).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the calculators"
+)]
 pub struct ExplosionDamage {
     /// Entities are damaged (wind charges and Wind Burst: no).
     pub damages_entities: bool,

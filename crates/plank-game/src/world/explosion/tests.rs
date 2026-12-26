@@ -1925,7 +1925,7 @@ fn attached(world: &mut MemoryWorld, id: &str, at: BlockPos) -> i32 {
     let pos = [at.x, at.y, at.z].map(|v| plank_nbt::Tag::Double(f64::from(v) + 0.5));
     let raw = plank_nbt::Compound::new()
         .with("id", format!("minecraft:{id}").as_str())
-        .with("Pos", plank_nbt::Tag::List(pos.to_vec().into()))
+        .with("Pos", plank_nbt::Tag::List(pos.to_vec()))
         .with(
             "block_pos",
             plank_nbt::Tag::IntArray(vec![at.x, at.y, at.z]),
@@ -2070,7 +2070,7 @@ fn charge(world: &mut MemoryWorld, owner: Option<u128>) -> i32 {
     let base = crate::entity::EntityBase::new(
         id,
         u128::from(id.cast_unsigned()) + 7_000,
-        i32::from(type_id),
+        type_id,
         C,
         0.3,
         0.3,
