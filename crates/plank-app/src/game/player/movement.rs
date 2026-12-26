@@ -1839,7 +1839,7 @@ impl Player {
     }
 
     /// `resetPosition`.
-    fn reset_position(&mut self) {
+    pub(super) fn reset_position(&mut self) {
         self.movement.first_good = self.pos;
         self.movement.last_good = self.pos;
     }
