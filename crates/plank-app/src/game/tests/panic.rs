@@ -571,3 +571,45 @@ fn an_ordinary_stop_is_not_a_failure() {
     assert!(!server.failure_flag().load(Ordering::SeqCst));
     assert!(asked.try_recv().is_err());
 }
+
+/// The lines that say a panic was caught carry its text on one line: a name or a value in it
+/// starts no line of its own.
+#[test]
+fn a_panic_text_is_one_line_in_the_log() {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = Arc::clone(&log);
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || LogInto(Arc::clone(&into)))
+        .with_ansi(false)
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let mut recovering = setup(&[who(1, "Alex", LevelId::OVERWORLD)]);
+        let text = String::from("bad name\n[00:00:00 INFO]: forged");
+        recovering.game.state.recover_from_panic(&text, None);
+        recovering.game.state.stop_after_panic(&text);
+    });
+    let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        log.matches("panicked").count(),
+        log.matches("bad name [00:00:00 INFO]: forged").count(),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches("bad name [00:00:00 INFO]: forged").count(),
+        2,
+        "{log}"
+    );
+}
+
+struct LogInto(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogInto {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
