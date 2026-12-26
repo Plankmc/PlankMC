@@ -184,6 +184,14 @@ async fn move_to(lab: &mut Lab<'_>, at: [f64; 2]) -> Result<()> {
     lab.s.handled(ALPHA).await
 }
 
+/// Whether a speed along one axis can follow `old` in a creeper that does not walk: friction
+/// only shrinks a push, so the speed lies between nothing and what the lightest friction (in
+/// the air) leaves of it. A walk shows here even where friction slows faster than it speeds up.
+fn coasts(old: f64, new: f64) -> bool {
+    let left = old * 0.92;
+    (left.min(0.0) - 0.005..=left.max(0.0) + 0.005).contains(&new)
+}
+
 /// Sends the player command `action` of Alpha and waits until it is handled.
 async fn command(lab: &mut Lab<'_>, action: i32) -> Result<()> {
     let id = lab.entity_id("@Alpha")?;
@@ -271,7 +279,7 @@ async fn follow(lab: &mut Lab<'_>, case: &Case, creeper: &Swelling) -> Result<Op
     let mut dir = 1;
     let mut exploded = None;
     let mut before = get(lab, selector, "Pos").await?.context("the creeper")?;
-    let mut pushed: f64 = 0.0;
+    let mut pushed = [0.0; 2];
     for tick in 1..=TICKS {
         let mut hit_now = false;
         if let Some((at, sprinting)) = case.hit
@@ -345,9 +353,8 @@ async fn follow(lab: &mut Lab<'_>, case: &Case, creeper: &Swelling) -> Result<Op
         if tick <= case.compared {
             rows.push(format!("{row} {body}"));
             rows.push(format!("{NOTE}t{tick:02} dir {dir} {body}"));
-            // A push only ever slows down: more speed than it left is the creeper's own.
-            let speed = motion[0].hypot(motion[2]);
-            if !hit_now && speed > pushed * 0.92 + 0.005 {
+            let speed = [motion[0], motion[2]];
+            if !hit_now && (0..2).any(|axis| !coasts(pushed[axis], speed[axis])) {
                 return Ok(None);
             }
             pushed = speed;
