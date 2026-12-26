@@ -330,9 +330,10 @@ async fn settle_light(s: &mut TickScript<'_>) -> Result<()> {
     Ok(())
 }
 
-/// The longest `tick step` of a bulk run: each piece waits at most its ticks at 20 per second
-/// plus `tick_cases::RUN_TICKS_MARGIN`, so a slow server (Plank's unoptimised test build at
-/// speed 4096 under rain runs well below 20 ticks per second) still finishes.
+/// The longest `tick step` of a bulk run. A piece has no time limit of its own: it fails only
+/// when the game time stands still for `tick_cases::RUN_TICKS_STANDSTILL`, so a slow server
+/// (Plank's unoptimised test build at speed 4096 under rain runs well below 20 ticks per
+/// second) still finishes. Each piece's block changes are collected as it ends.
 const BULK_PIECE: u32 = 100;
 
 /// Runs `n` game ticks at `random_tick_speed` `speed` (then back to 0) in pieces of at most
@@ -2351,16 +2352,20 @@ fn ice_mechanics_26_4() {
                     set(p(26, 63, 36), "stone"),
                     set(p(38, 63, 36), "stone"),
                     "summon minecraft:iron_golem 38.5 64.0 36.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}".to_owned(),
-                    "summon minecraft:frostbite 26.5 64.0 36.5 {PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
+                    "summon minecraft:frostbite 26.5 64.0 36.5 {Tags:[\"shooter\"],PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
                 ],
             )
             .await?;
             let full = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
             let mut hurt_from = None;
-            for _ in 0..40 {
+            // The first hit ends the wait. When it comes is a matter of chance (the target search,
+            // strolling, the spread of the shots), on Paper once later than after 200 ticks.
+            for _ in 0..120 {
                 s.run_ticks(&format!("{RAW}frostbite_attack"), 5).await?;
-                let frostbite =
-                    s.query("data get entity @e[type=minecraft:frostbite,limit=1] Pos")?;
+                // Tagged: the converted zombie of step 5 is a frostbite too and still there.
+                let frostbite = s.query(
+                    "data get entity @e[type=minecraft:frostbite,tag=shooter,limit=1] Pos",
+                )?;
                 let health =
                     s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
                 if health != full {

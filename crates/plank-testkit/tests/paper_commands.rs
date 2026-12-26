@@ -642,7 +642,7 @@ fn command_spikes() {
                 .collect::<Vec<_>>()
         ));
         let mark = alpha.mark();
-        let messages = alpha.run_command("me waves").await.unwrap();
+        let messages = alpha.run_unanswered_command("me waves").await.unwrap();
         let names: Vec<&str> = alpha.trace().packets[mark..]
             .iter()
             .map(plank_testkit::client::Captured::name)

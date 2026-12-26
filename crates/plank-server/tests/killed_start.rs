@@ -61,6 +61,8 @@ struct Server {
 impl Server {
     fn start(dir: &Path, version: plank_data::GameVersion) -> Self {
         let mut child = Command::new(BIN)
+            // A developer's own variable must not decide the EULA for a test.
+            .env_remove("EULA")
             .args(["--nogui", "--game-version", version.family(), "--dir"])
             .arg(dir)
             .current_dir(dir)

@@ -446,3 +446,64 @@ fn random_sequences_continue_across_servers() {
         assert_eq!(drawn, expected, "{version:?}");
     }
 }
+
+// =============================================================================================
+// The wandering trader's saved data
+// =============================================================================================
+
+/// Both servers open the same `wandering_trader.dat`, with a delay and a chance away from the
+/// defaults, run one 1200-tick step of the spawner with a player in the overworld and save.
+/// Paper puts the configured defaults back at the spawner's first tick, so the document holds
+/// one step off the default delay and no chance; no spawn attempt is due.
+#[test]
+#[ignore = "Docker: Paper and Plank in both versions, a stored wandering_trader.dat"]
+fn wandering_trader_document_over_one_step() {
+    const FILE: &str = "dimensions/minecraft/overworld/data/minecraft/wandering_trader.dat";
+    let rt = runtime();
+    ensure_paper_26_4();
+    let mut rows = Vec::new();
+    for version in [
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    ] {
+        let base = tick_setup(version);
+        // One world made by Paper, with the document put into it, for both servers.
+        let world = TickServer::start(Kind::Paper, &base)
+            .unwrap()
+            .stop()
+            .unwrap();
+        let weather = world.path().join(FILE).with_file_name("weather.dat");
+        let data_version = read_nbt(&weather)
+            .int("DataVersion")
+            .expect("a DataVersion");
+        let stored = Compound::new().with("DataVersion", data_version).with(
+            "data",
+            Compound::new()
+                .with("spawn_delay", 12000i32)
+                .with("spawn_chance", 50i32),
+        );
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&stored).unwrap();
+        std::fs::write(world.path().join(FILE), bytes).unwrap();
+
+        for kind in [Kind::Paper, Kind::Plank] {
+            let server = TickServer::start(kind, &base.clone().with_world(world.path())).unwrap();
+            rt.block_on(async {
+                let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+                script
+                    .commands(&["gamerule spawn_mobs true"])
+                    .await
+                    .unwrap();
+                script.run_ticks("one step", 1300).await.unwrap();
+                script.finish().await.unwrap();
+            });
+            let after = server.stop().unwrap();
+            let data = read_nbt(&after.path().join(FILE)).compound("data").cloned();
+            println!("{kind:?} {version:?}: {data:?}");
+            rows.push((format!("{kind:?} {version:?}"), data));
+        }
+    }
+    let expected = Some(Compound::new().with("spawn_delay", 22800i32));
+    for (label, data) in &rows {
+        assert_eq!(data, &expected, "{label}: all rows {rows:?}");
+    }
+}

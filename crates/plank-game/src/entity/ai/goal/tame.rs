@@ -11,6 +11,7 @@ use crate::entity::ai::goal::target::{TargetBase, dist_sqr};
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts};
 use crate::entity::data::DataValue;
+use crate::entity::mob::kinds::abstract_horse::{HorseData, with_horse};
 use crate::entity::mob::species::Species;
 use crate::entity::mob::tame::TameData;
 use crate::entity::mob::{Mob, MobCtx};
@@ -201,8 +202,8 @@ impl SitWhenOrderedToGoal {
     }
 
     /// `canUse`: ordered to sit (or tame with no loaded owner), not in water, on the ground.
-    /// The owner's last-hurt memory is not carried by the player port, so it reads as none
-    /// (the source then answers the ordered flag).
+    /// An ordered pet stays up while its player owner is within 12 blocks and was recently
+    /// hurt by something.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let Some(data) = tame_data(cx.mob.mob()) else {
             return false;
@@ -214,10 +215,14 @@ impl SitWhenOrderedToGoal {
         if cx.mob.base().physics.in_water || !cx.mob.base().on_ground {
             return false;
         }
-        if owner_of(cx.mob).is_none() {
+        let Some(owner) = owner_of(cx.mob) else {
             return true;
-        }
-        ordered
+        };
+        let pos = cx.mob.base().pos;
+        let guards_owner = owner_living(cx, owner).is_some_and(|living| {
+            living.last_hurt_by.is_some() && dist_sqr(pos, living.feet) < 144.0
+        });
+        ordered && !guards_owner
     }
 
     /// `canContinueToUse`: still ordered to sit.
@@ -629,8 +634,8 @@ impl OwnerHurtTargetGoal {
     }
 }
 
-/// `TamableAnimal.wantsToAttack(target, owner)` of the wolf (the only pet with goals): never a
-/// creeper, ghast or armor stand; another wolf only when untamed or owned by someone else; a
+/// `TamableAnimal.wantsToAttack(target, owner)` of the wolf (the only pet with these goals):
+/// never a creeper, ghast or armor stand; another wolf only when untamed or owned by someone else; a
 /// player only when the owner is a player and may harm it (teams are not modelled, so always);
 /// never a tamed horse or a tamed tamable animal.
 fn wants_to_attack(cx: &MobCtx<'_>, target: &LivingFacts, owner: EntityRef) -> bool {
@@ -659,17 +664,21 @@ fn wants_to_attack(cx: &MobCtx<'_>, target: &LivingFacts, owner: EntityRef) -> b
         Species::Wolf(wolf) => {
             !wolf.tame.tame || wolf.tame.owner != crate::entity::mob::anger::uuid_of(cx, owner)
         }
-        // A tamed tamable animal is never attacked (the tamed horse is a later package).
-        species => tame_of(species).is_none_or(|data| !data.tame),
+        _ => !is_tamed(mob),
     }
 }
 
-/// The tame state a species embeds, if any (the wolf for now).
-fn tame_of(species: &Species) -> Option<&TameData> {
-    match species {
-        Species::Wolf(wolf) => Some(&wolf.tame),
-        _ => None,
+/// A tamed tamable animal or a tamed mount of the horse family; a camel always counts as
+/// tamed.
+fn is_tamed(mob: &Mob) -> bool {
+    if let Some(data) = tame_data(mob) {
+        return data.tame;
     }
+    if let Some(base) = mob.species.nautilus_base() {
+        return base.tame.tame;
+    }
+    matches!(mob.species, Species::Camel(_) | Species::CamelHusk(_))
+        || with_horse(mob, HorseData::is_tamed) == Some(true)
 }
 
 /// `NonTameRandomTargetGoal`: a random target only while the pet is not tamed.
@@ -736,5 +745,70 @@ impl NonTameRandomTargetGoal {
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::EntityKind;
+    use crate::entity::mob::kinds::abstract_horse::with_horse_mut;
+    use crate::entity::players::NoPlayers;
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
+
+    /// Whether a wolf of player 7 wants to attack a mob of type `type_name`, tamed or not.
+    fn wolf_wants(type_name: &str, tamed: bool) -> bool {
+        let mut world = MemoryWorld::new();
+        let wolf = world.add_mob("minecraft:wolf", Vec3::new(0.5, 64.0, 0.5));
+        let target = world.add_mob(type_name, Vec3::new(2.5, 64.0, 0.5));
+        if let Some(entity) = world.context().entities.get_mut(target)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            if let Some(data) = tame_data_mut(mob) {
+                data.tame = tamed;
+            }
+            if let Some(base) = mob.species.nautilus_base_mut() {
+                base.tame.tame = tamed;
+            }
+            with_horse_mut(mob, |horse| horse.set_tamed(tamed));
+        }
+        let mut players = NoPlayers;
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: wolf,
+        };
+        let facts = cx
+            .living(EntityRef::Stored(target))
+            .expect("a living target");
+        wants_to_attack(&cx, &facts, EntityRef::Player(7))
+    }
+
+    #[test]
+    fn a_wolf_leaves_every_tamed_animal_alone() {
+        for type_name in [
+            "minecraft:cat",
+            "minecraft:parrot",
+            "minecraft:nautilus",
+            "minecraft:zombie_nautilus",
+            "minecraft:horse",
+            "minecraft:donkey",
+            "minecraft:mule",
+            "minecraft:skeleton_horse",
+            "minecraft:zombie_horse",
+            "minecraft:llama",
+            "minecraft:trader_llama",
+        ] {
+            assert!(!wolf_wants(type_name, true), "tamed {type_name}");
+            assert!(wolf_wants(type_name, false), "untamed {type_name}");
+        }
+        // A camel counts as tamed from its spawn.
+        for type_name in ["minecraft:camel", "minecraft:camel_husk"] {
+            assert!(!wolf_wants(type_name, false), "{type_name}");
+        }
+        assert!(wolf_wants("minecraft:cow", false));
     }
 }
