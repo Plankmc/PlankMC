@@ -20,6 +20,9 @@
 //!    TNT: its position), the exposure ([`seen_percent`]), the damage
 //!    `((1 − d) e)² + (1 − d) e) / 2 × 7 × 2r + 1` ([`damage_amount`]) through the hurt rules
 //!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction.
+//!    The ender dragon follows Paper: no hit of its own; within its reach each of its parts
+//!    in the box takes one, from the part's distance and the dragon's exposure (no reach
+//!    check per part), and the dragon is pushed once.
 //!    26.3 pushes every victim (players: [`EntityEvent::PlayerPush`]; records: their motion
 //!    and `needs_sync`) and records a player's knockback for the packet when it is neither
 //!    spectating nor flying in creative. 26.4 pushes only what `isPushedByExplosions`
@@ -772,16 +775,7 @@ struct Victim {
 /// The victims of the explosion, in query order (step 2 of the module documentation).
 #[allow(clippy::too_many_lines, reason = "one arm per kind of victim")]
 fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
-    let reach = f64::from(params.radius * 2.0);
-    let c = params.center;
-    let area = [
-        f64::from(floor(c.x - reach - 1.0)),
-        f64::from(floor(c.y - reach - 1.0)),
-        f64::from(floor(c.z - reach - 1.0)),
-        f64::from(floor(c.x + reach + 1.0)),
-        f64::from(floor(c.y + reach + 1.0)),
-        f64::from(floor(c.z + reach + 1.0)),
-    ];
+    let area = victim_area(params);
     let blocklike = affects_blocklike_entities(world.as_dyn(), params);
     let entities = &world.context_ref().entities;
     let source = params.source.map(EntityRef::id);
@@ -851,39 +845,49 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
             }
         }
     }
-    // M11c2 MP: vanilla's `getEntities` also returns the multipart parts (`dragonParts`),
-    // after the records. A part is a victim of its own: its box and position are the part's,
-    // and its hurt routes to the parent.
-    for part in entities.parts_in(&area) {
-        if Some(part.parent) == source {
-            continue;
-        }
-        let Some(entity) = entities.get(part.parent) else {
-            continue;
-        };
-        // A part is not a living entity: its `isAlive` is only "not removed", also while its
-        // dragon is dying.
-        if !entity.base.is_alive() {
-            continue;
-        }
-        // `Entity.getEyeHeight`: the dimensions' height times 0.85.
-        let eye = (part.bounds[4] - part.bounds[1]) * 0.85;
-        out.push(Victim {
-            entity: EntityRef::Stored(part.id),
-            feet: part.pos,
-            aim: Vec3::new(part.pos.x, part.pos.y + eye, part.pos.z),
-            bounding_box: part.bounds,
-            context: CollisionContext {
-                entity: Some(EntityRef::Stored(part.id)),
-                entity_bottom: part.pos.y,
-                descending: false,
-                ..CollisionContext::empty()
-            },
-            recorded: false,
-            flying: false,
-        });
-    }
     out
+}
+
+/// The box victims are looked for in: `centre ± (2r + 1)`, floored.
+fn victim_area(params: &ExplosionParams) -> [f64; 6] {
+    let reach = f64::from(params.radius * 2.0);
+    let c = params.center;
+    [
+        f64::from(floor(c.x - reach - 1.0)),
+        f64::from(floor(c.y - reach - 1.0)),
+        f64::from(floor(c.z - reach - 1.0)),
+        f64::from(floor(c.x + reach + 1.0)),
+        f64::from(floor(c.y + reach + 1.0)),
+        f64::from(floor(c.z + reach + 1.0)),
+    ]
+}
+
+/// Paper's hurt of a multipart victim (the ender dragon): the dragon takes no hit of its own.
+/// Each of its parts inside the box takes one, in part order, with the amount from the
+/// part's own distance and the dragon's exposure `seen`. A part has no reach check: the
+/// amount of a far one can be below 0.01, which the dragon's hurt refuses. The parts are
+/// never victims themselves, and the push is the dragon's, once.
+fn hurt_parts(
+    world: &mut dyn BlockWorld,
+    parent: i32,
+    params: &ExplosionParams,
+    seen: f32,
+    source: &DamageSource,
+) {
+    let hits: Vec<(i32, f32)> = world
+        .context_ref()
+        .entities
+        .parts_in(&victim_area(params))
+        .into_iter()
+        .filter(|part| part.parent == parent)
+        .map(|part| {
+            let distance = part.pos.distance_squared(params.center).sqrt();
+            (part.id, damage_amount(params.radius, distance, seen))
+        })
+        .collect();
+    for (part, amount) in hits {
+        hurt_stored(world, part, source, amount);
+    }
 }
 
 /// `Entity.getEyePosition`, which the push of every victim but primed TNT aims at.
@@ -1025,8 +1029,8 @@ fn push_victim(
 }
 
 /// `LivingEntity.getAttributeValue(Attributes.EXPLOSION_KNOCKBACK_RESISTANCE)` of a
-/// victim: a player's snapshot value (Blast Protection included), a stored mob's own
-/// (its parent's for a multipart part), 0 for anything else.
+/// victim: a player's snapshot value (Blast Protection included), a stored mob's own,
+/// 0 for anything else.
 fn explosion_knockback_resistance(world: &dyn BlockWorld, entity: EntityRef) -> f64 {
     match entity {
         EntityRef::Player(id) => world
@@ -1036,13 +1040,12 @@ fn explosion_knockback_resistance(world: &dyn BlockWorld, entity: EntityRef) -> 
             .map_or(0.0, |facts| facts.explosion_knockback_resistance),
         EntityRef::Stored(id) => {
             let store = &world.context_ref().entities;
-            let record = store.resolve(id).unwrap_or(id);
-            match store.get(record).map(|entity| &entity.kind) {
+            match store.get(id).map(|entity| &entity.kind) {
                 Some(EntityKind::Mob(mob)) => mob
                     .living
                     .attributes
                     .value("minecraft:explosion_knockback_resistance"),
-                _ => store.get(record).map_or(0.0, |entity| {
+                _ => store.get(id).map_or(0.0, |entity| {
                     armor_stand::resistance(entity, "minecraft:explosion_knockback_resistance")
                 }),
             }
@@ -1117,6 +1120,9 @@ pub fn hurt_entities(
                             source: source.clone(),
                             amount,
                         });
+                }
+                EntityRef::Stored(id) if !world.context_ref().entities.part_ids(id).is_empty() => {
+                    hurt_parts(world, id, params, seen, &source);
                 }
                 EntityRef::Stored(id) => hurt_stored(world, id, &source, amount),
             }
