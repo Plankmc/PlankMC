@@ -462,6 +462,9 @@ async fn overworld_map_in_nether(server: &TickServer) -> Result<Vec<String>> {
             "gamemode survival Alpha",
             "gamemode creative Bravo",
             "tp Alpha 0.5 4 0.5 0 0",
+            // Paper keeps one set of rules per level: left on, magma cubes spawn around Bravo
+            // and their moves never stop.
+            "execute in minecraft:the_nether run gamerule spawn_mobs false",
             "execute in minecraft:the_nether run tp Bravo 0.5 4 0.5 0 0",
             "time set 6000",
             "difficulty peaceful",
