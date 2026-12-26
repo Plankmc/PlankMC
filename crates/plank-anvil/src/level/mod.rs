@@ -52,7 +52,7 @@ use crate::nbt_file;
 use saved_data::{
     CHUNK_TICKETS, CUSTOM_BOSS_EVENTS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES,
     LEVEL_OVERRIDES, MAPS, MAPS_INDEX, METADATA, RAIDS, RANDOM_SEQUENCES, SCOREBOARD, STOPWATCHES,
-    SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    SavedDoc, WANDERING_TRADER, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -98,6 +98,8 @@ pub(crate) struct LevelDocuments {
     border: BorderDocument,
     /// The overworld's `raids` document (M11e).
     raids: RaidsDocument,
+    /// The overworld's `wandering_trader` document.
+    wandering_trader: GlobalDocument,
     /// The root `scoreboard` document.
     scoreboard: GlobalDocument,
     /// The root `custom_boss_events` document (the custom boss bars).
@@ -239,7 +241,7 @@ struct RaidsDocument {
     saved: bool,
 }
 
-/// A server-wide saved-data document (`scoreboard.dat` at the world root): written once a
+/// A saved-data document the overworld's save carries (`scoreboard.dat`): written once a
 /// save carried its `data` compound (`None` inside: refused or unreadable, never written).
 #[derive(Debug, Clone, PartialEq)]
 struct GlobalDocument {
@@ -867,6 +869,8 @@ impl LevelDocuments {
         self.chunk_tickets.apply_save(save);
         self.border.apply_save(save);
         self.raids.apply_save(save);
+        self.wandering_trader
+            .apply_save(save.wandering_trader.as_deref());
         self.scoreboard.apply_save(save.scoreboard.as_deref());
         self.apply_global_saves(save);
         if let Some(changes) = &save.command_storage {
@@ -1030,6 +1034,7 @@ impl LevelDocuments {
         record(self.chunk_tickets.write());
         record(self.border.write());
         record(self.raids.write());
+        record(self.wandering_trader.write());
         record(self.scoreboard.write());
         record(self.custom_boss_events.write());
         record(self.stopwatches.write());
@@ -1357,6 +1362,14 @@ pub(crate) fn read_level(
     let (chunk_tickets, portal_tickets, forced_chunks) =
         TicketsDocument::read(paths, LevelId::OVERWORLD)?;
     let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
+    // A vanilla-layout root copy is read for its values, saved per dimension.
+    let (_, trader) = lookup(paths, WANDERING_TRADER, fallback)?;
+    let stored_trader = trader.data().cloned();
+    let wandering_trader = GlobalDocument {
+        document: writable(trader),
+        path: saved_data::overworld_file(paths, WANDERING_TRADER)?,
+        saved: false,
+    };
     let (scoreboard, stored_scoreboard) = GlobalDocument::read(paths, SCOREBOARD)?;
     let (custom_boss_events, stored_boss_events) = GlobalDocument::read(paths, CUSTOM_BOSS_EVENTS)?;
     let (stopwatches, stored_stopwatches) = GlobalDocument::read(paths, STOPWATCHES)?;
@@ -1409,6 +1422,7 @@ pub(crate) fn read_level(
         portal_tickets,
         forced_chunks,
         raids: stored_raids,
+        wandering_trader: stored_trader,
         scoreboard: stored_scoreboard,
         command_storage: command_storage.contents(),
         maps: stored_maps,
@@ -1437,6 +1451,7 @@ pub(crate) fn read_level(
         chunk_tickets,
         border,
         raids,
+        wandering_trader,
         scoreboard,
         custom_boss_events,
         stopwatches,

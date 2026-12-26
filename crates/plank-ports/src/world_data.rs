@@ -62,6 +62,9 @@ pub struct WorldInfo {
     /// The overworld's stored `minecraft:raids` data compound (M11e), when the file exists and
     /// was readable. A refused or unreadable file reads as `None` and is never written.
     pub raids: Option<plank_nbt::Compound>,
+    /// The overworld's `minecraft:wandering_trader` data compound, when the file exists and
+    /// was readable. A refused or unreadable file reads as `None` and is never written.
+    pub wandering_trader: Option<plank_nbt::Compound>,
     /// The root `minecraft:scoreboard` data compound, when the file exists and was readable.
     /// A refused or unreadable file reads as `None` and is never written.
     pub scoreboard: Option<plank_nbt::Compound>,
@@ -137,6 +140,7 @@ impl WorldInfo {
             portal_tickets: Vec::new(),
             forced_chunks: Vec::new(),
             raids: None,
+            wandering_trader: None,
             scoreboard: None,
             command_storage: Vec::new(),
             maps: Vec::new(),
@@ -693,6 +697,9 @@ pub struct LevelSave {
     /// changed (only a save of the overworld writes it); `None` leaves the stored data
     /// untouched.
     pub random_sequences: Option<Box<plank_nbt::Compound>>,
+    /// The overworld's `minecraft:wandering_trader` data compound, written when it changed
+    /// (only a save of the overworld writes it); `None` leaves the stored data untouched.
+    pub wandering_trader: Option<Box<plank_nbt::Compound>>,
     /// Whether the one-time repair of saved POI tickets ran in this session: `Some(true)`
     /// records it in `level.dat` (under a key the official server does not read) so the
     /// repair never runs twice on one world; `None` leaves the record untouched.
@@ -736,6 +743,7 @@ impl LevelSave {
             custom_boss_events: None,
             stopwatches: None,
             random_sequences: None,
+            wandering_trader: None,
             poi_ticket_repair_done: None,
             initialized: None,
         }
