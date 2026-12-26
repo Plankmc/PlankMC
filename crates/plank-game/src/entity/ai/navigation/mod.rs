@@ -637,13 +637,18 @@ impl PathNavigation {
 
     /// `canUpdatePath`.
     fn can_update_path(&self, mob: &MobCtx<'_>) -> bool {
+        let passenger = mob.base().vehicle.is_some();
         match self.kind {
-            // Mobs do not ride yet: never a passenger.
             NavKind::Ground { .. } | NavKind::WallClimber { .. } => {
-                mob.base().on_ground || Self::in_liquid(mob)
+                mob.base().on_ground || Self::in_liquid(mob) || passenger
             }
             NavKind::Water => self.allow_breaching || Self::in_liquid(mob),
-            NavKind::Fly | NavKind::Amphibious => true,
+            // Vanilla also lets a flying passenger path when it can float and is in a
+            // liquid.
+            NavKind::Fly => {
+                (self.evaluator.flags().can_float && Self::in_liquid(mob)) || !passenger
+            }
+            NavKind::Amphibious => true,
         }
     }
 
