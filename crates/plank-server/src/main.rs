@@ -1,5 +1,7 @@
 //! The `plank` executable.
 
+mod start_lines;
+
 use std::ffi::OsString;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ use tracing::{error, info};
 
 /// Plank: a Minecraft: Java Edition server written in Rust.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(version = start_lines::version(), display_name = "Plank", about)]
 struct Args {
     /// Server directory (holds server.properties, logs/ and worlds).
     #[arg(long, default_value = ".")]
@@ -70,6 +72,8 @@ const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
 fn main() -> Result<ExitCode> {
     let args = parse_args();
     let _log_guard = open_server_dir(&args.dir)?;
+    // Before the configuration is read, so that its errors are reported below.
+    info!("{}", start_lines::system());
 
     let mut config = match LaunchConfig::load_for(&args.dir, args.game_version) {
         Ok(config) => config,
@@ -78,6 +82,8 @@ fn main() -> Result<ExitCode> {
             return Err(e);
         }
     };
+    let release = config.plank.world.game_version.release_name();
+    info!("{}", start_lines::loading(release));
     // Paper's launcher overrides: a relative world container is resolved against the server
     // directory, as it is against the working directory there.
     let container = args.world_dir.map(|dir| {
@@ -531,6 +537,12 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn the_version_option_names_the_product_as_the_start_does() {
+        let shown = Args::command().render_version();
+        assert_eq!(shown, format!("Plank {}\n", start_lines::version()));
     }
 
     #[test]

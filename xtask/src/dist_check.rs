@@ -1,6 +1,7 @@
 //! `cargo xtask dist-check`: unpacks a release archive and starts the program in it, as a new
 //! user does: the start that stops at the EULA, the start that accepts it, `stop` on the
-//! console, and one more start on the folder the first one made.
+//! console, and one more start on the folder the first one made. The program has to name the
+//! version and the commit of this checkout, in `--version` and in the first lines of a start.
 //!
 //! The second start downloads Mojang's server jar and accepts the Minecraft EULA in the
 //! unpacked folder.
@@ -15,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::util;
+use crate::{dist, util};
 
 /// The download of the jar and a new world.
 const START_LIMIT: Duration = Duration::from_mins(15);
 const STOP_LIMIT: Duration = Duration::from_mins(5);
 
-/// Unpacks `archive` into `target/dist-check` and starts the program three times.
+/// Unpacks `archive` into `target/dist-check` and starts the program.
 pub fn run(archive: &Path) -> Result<()> {
     let work = util::workspace_root().join("target").join("dist-check");
     if work.exists() {
@@ -33,9 +34,20 @@ pub fn run(archive: &Path) -> Result<()> {
     let program = folder.join(if cfg!(windows) { "plank.exe" } else { "plank" });
     ensure!(program.is_file(), "no {} in the archive", program.display());
 
+    let product = product(dist::source_commit(&util::workspace_root())?.as_deref());
+    let shown = util::output(Command::new(&program).arg("--version"))?;
+    ensure!(
+        shown.trim_end() == product,
+        "--version says `{shown}`, not `{product}`"
+    );
+
     println!("== First start: the EULA is not accepted");
     let mut server = Server::start(&program, &folder, &[])?;
-    server.wait_exit(STOP_LIMIT)?;
+    let console = server.wait_exit(STOP_LIMIT)?;
+    check_start_lines(&console, &product).context("on the console")?;
+    let log = fs::read_to_string(folder.join("logs").join("latest.log")).context("no log")?;
+    let log: Vec<String> = log.lines().map(str::to_owned).collect();
+    check_start_lines(&log, &product).context("in logs/latest.log")?;
     let eula = fs::read_to_string(folder.join("eula.txt")).context("no eula.txt was written")?;
     ensure!(eula.contains("eula=false"), "eula.txt: {eula}");
     ensure!(
@@ -56,6 +68,36 @@ pub fn run(archive: &Path) -> Result<()> {
         server.wait_exit(STOP_LIMIT)?;
     }
     println!("The program in {} starts and stops", archive.display());
+    Ok(())
+}
+
+/// How the program names itself; `xtask` and the program share the workspace's version.
+fn product(commit: Option<&str>) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match commit {
+        Some(commit) => format!("Plank {version} ({commit})"),
+        None => format!("Plank {version}"),
+    }
+}
+
+/// The first line of a start names the system, the second the product.
+fn check_start_lines(lines: &[String], product: &str) -> Result<()> {
+    let message = |at: usize| {
+        lines
+            .get(at)
+            .and_then(|line| line.split_once("]: "))
+            .map_or("", |(_, message)| message)
+    };
+    ensure!(
+        message(0).starts_with("Running on "),
+        "the first line does not name the system: {:?}",
+        lines.first()
+    );
+    ensure!(
+        message(1).starts_with(&format!("Loading {product} for Minecraft ")),
+        "the second line does not name {product}: {:?}",
+        lines.get(1)
+    );
     Ok(())
 }
 
@@ -139,15 +181,18 @@ impl Server {
         Ok(())
     }
 
-    /// Waits for a successful exit.
-    fn wait_exit(&mut self, limit: Duration) -> Result<()> {
+    /// Waits for a successful exit; the output lines nothing has waited for yet.
+    fn wait_exit(&mut self, limit: Duration) -> Result<Vec<String>> {
         let deadline = Instant::now() + limit;
         loop {
             if let Some(status) = self.child.try_wait()? {
                 // The readers end with the pipes; what they still print belongs to this start.
-                while self.lines.recv_timeout(Duration::from_secs(5)).is_ok() {}
+                let mut rest = Vec::new();
+                while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
+                    rest.push(line);
+                }
                 ensure!(status.success(), "the program ended with {status}");
-                return Ok(());
+                return Ok(rest);
             }
             ensure!(
                 Instant::now() < deadline,
@@ -163,5 +208,33 @@ impl Drop for Server {
         // Both fail only when the program has already ended.
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_two_lines_must_name_the_system_and_the_product() {
+        let lines = |texts: &[&str]| -> Vec<String> {
+            texts
+                .iter()
+                .map(|text| format!("[10:00:00 INFO]: {text}"))
+                .collect()
+        };
+        let product = product(Some("abc123def"));
+        let loading = format!("Loading {product} for Minecraft 26.3");
+        check_start_lines(&lines(&["Running on Linux (x86_64)", &loading]), &product).unwrap();
+        for wrong in [
+            lines(&[&loading, "Running on Linux (x86_64)"]),
+            lines(&["Running on Linux (x86_64)"]),
+            lines(&[
+                "Running on Linux (x86_64)",
+                "Loading Plank 0 for Minecraft 26.3",
+            ]),
+        ] {
+            assert!(check_start_lines(&wrong, &product).is_err(), "{wrong:?}");
+        }
     }
 }
