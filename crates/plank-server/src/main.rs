@@ -104,6 +104,8 @@ fn main() -> Result<ExitCode> {
         }
     });
     config.set_world_location(container, args.world);
+    // Before anything is created in or beside a world folder.
+    logged(config.follow_world_container())?;
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
     }
@@ -121,10 +123,10 @@ fn main() -> Result<ExitCode> {
     }
 
     // Before a world copy or its question, the longest first start: a busy port.
-    if let Err(e) = plank_server::check_port(config.net.bind) {
-        error!("Failed to start the server: {e:#}");
-        return Err(e);
-    }
+    logged(plank_server::check_port(config.net.bind))?;
+
+    // Before a world is copied or upgraded.
+    logged(plank_server::check_admin_lists(&config))?;
 
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
@@ -229,6 +231,11 @@ fn halt(restore: impl FnOnce(), close_log: impl FnOnce() + Send + 'static, exit:
         let _ = closed.recv_timeout(LOG_CLOSE_LIMIT);
     }
     exit();
+}
+
+/// Logs why a step of the start failed, before the process ends with it.
+fn logged<T>(step: Result<T>) -> Result<T> {
+    step.inspect_err(|e| error!("Failed to start the server: {e:#}"))
 }
 
 /// The value of `--eula`.

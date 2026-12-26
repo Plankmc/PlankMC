@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use plank_brigadier::{CommandSyntaxError, SuggestionProvider};
-use plank_ports::{ConnectionId, IoCompletion, NameAndId, ResolvedProfile};
+use plank_ports::{AdminListKind, ConnectionId, IoCompletion, NameAndId, ResolvedProfile};
 use plank_types::TextComponent;
 use uuid::Uuid;
 
@@ -27,8 +27,27 @@ use crate::game::commands::arguments::{
     EntitySelector, GameProfileTarget, ParsedMessage, suggest_strings, unknown_player,
 };
 use crate::game::commands::world_impl::StateWorld;
-use crate::game::commands::{CommandOutcome, CommandResult, CommandSource, Context, Exec};
+use crate::game::commands::{
+    CommandOutcome, CommandResult, CommandSource, Context, Exec, command_error,
+};
 use crate::game::entities::EntityTargetView;
+
+/// Refuses a change of a list whose file could not be read: the change could not be saved,
+/// and a save would lose the entries the server never saw.
+pub(super) fn writable(exec: &mut Exec<'_>, kind: AdminListKind) -> Result<(), CommandSyntaxError> {
+    if !exec.state().admin.unreadable(kind) {
+        return Ok(());
+    }
+    let (file, then) = match kind {
+        AdminListKind::Whitelist => ("whitelist.json", "run /whitelist reload"),
+        AdminListKind::Ops => ("ops.json", "restart the server"),
+        AdminListKind::BannedPlayers => ("banned-players.json", "restart the server"),
+        AdminListKind::BannedIps => ("banned-ips.json", "restart the server"),
+    };
+    Err(command_error(TextComponent::text(format!(
+        "{file} could not be read, so nothing was changed. Correct the file and {then}"
+    ))))
+}
 
 /// What custom suggestion providers may read: the online players (name and UUID, in join
 /// order), the admin lists and the time for ban expiry checks.

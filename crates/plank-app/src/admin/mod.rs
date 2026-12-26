@@ -163,6 +163,11 @@ impl AdminState {
         state
     }
 
+    /// Whether the file of `kind` could not be read; commands then leave the list alone.
+    pub fn unreadable(&self, kind: AdminListKind) -> bool {
+        self.store.unreadable(kind)
+    }
+
     /// The current lists.
     pub fn snapshot(&self) -> &Arc<AdminSnapshot> {
         &self.current

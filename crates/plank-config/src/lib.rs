@@ -40,6 +40,7 @@ use plank_types::{Difficulty, GameMode};
 use tracing::{info, warn};
 
 pub use ignored::{EffectiveSettings, IgnoredReport, IgnoredSetting, ignored_settings};
+pub use paper::{NamedContainer, WorldContainer, WorldContainers, world_containers};
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
     DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,
@@ -71,7 +72,7 @@ pub enum ConfigError {
     ///
     /// Only the path, a safe location and a category are kept. The raw
     /// [`toml::de::Error`] renders the offending source line, which may contain a secret.
-    #[error("{path}: {location}: {kind}")]
+    #[error("{path}: {location}: {kind}{detail}")]
     Toml {
         /// The file.
         path: String,
@@ -79,6 +80,9 @@ pub enum ConfigError {
         location: String,
         /// The safe error category.
         kind: TomlErrorKind,
+        /// The key and what it may hold, ready to follow the category; empty when the file
+        /// is not valid TOML. It holds no value of the file but a wrong release name.
+        detail: String,
     },
     /// A file of a Paper server that decides who may connect cannot be read or understood.
     ///
@@ -88,6 +92,17 @@ pub enum ConfigError {
          the file or move it away"
     )]
     PaperFile {
+        /// The file.
+        path: String,
+        /// What is wrong with it.
+        problem: String,
+    },
+    /// A file that names the folder of the worlds cannot be understood.
+    #[error(
+        "{path}: {problem}. Plank does not start without knowing where the worlds are: \
+         correct the file or move it away"
+    )]
+    WorldContainer {
         /// The file.
         path: String,
         /// What is wrong with it.

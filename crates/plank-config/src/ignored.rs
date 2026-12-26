@@ -370,6 +370,10 @@ fn effect(key: &str) -> (&'static str, bool) {
             return (GENERATOR, true);
         }
         "misc.enable-nether" => "the nether is loaded; set allow-nether in server.properties",
+        "misc.world-container" => {
+            "not applied in 26.3 mode; the worlds are where bukkit.yml or --world-dir say, else \
+             in the server folder"
+        }
         "misc.enable-end" | "settings.allow-end" => {
             "the end is loaded; set [levels] allow-end in plank.toml"
         }
@@ -1032,6 +1036,21 @@ pub fn ignored_settings(
     // 26.4 stops reading these two once paper-global.yml holds their settings.
     let merged =
         config.world.game_version == GameVersion::V26_4 && paper::merged_format(server_dir);
+    // From 26.4 the server follows the world container of a file in that format
+    // (`world_containers`); before, `bukkit.yml` still holds it.
+    if merged {
+        scan.report
+            .settings
+            .retain(|setting| setting.key != "misc.world-container");
+    } else if config.world.game_version == GameVersion::V26_4 {
+        for setting in &mut scan.report.settings {
+            if setting.key == "misc.world-container" {
+                setting.effect = "not applied while paper-global.yml is not in the 26.4 format; \
+                                  the worlds are where bukkit.yml or --world-dir say, else in \
+                                  the server folder";
+            }
+        }
+    }
     if !merged {
         scan.file(&server_dir.join(paper::SPIGOT_FILE), Source::Spigot);
         scan.file(&server_dir.join("bukkit.yml"), Source::Bukkit);

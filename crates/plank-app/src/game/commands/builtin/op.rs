@@ -6,10 +6,10 @@
 //! Nobody changed: `commands.op.failed`. Suggests online players who are not operators.
 
 use plank_brigadier::{Requirement, argument, literal};
-use plank_ports::NameAndId;
+use plank_ports::{AdminListKind, NameAndId};
 use plank_types::TextComponent;
 
-use super::admin_common::{arg, refresh_permissions, suggest_from, with_game_profiles};
+use super::admin_common::{arg, refresh_permissions, suggest_from, with_game_profiles, writable};
 use crate::game::commands::arguments::GameProfileArgument;
 use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Exec, command_error_key};
 
@@ -35,6 +35,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 fn op(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
+    writable(exec, AdminListKind::Ops)?;
     let mut count = 0;
     for profile in profiles {
         let (id, name) = (profile.id, profile.name.clone());

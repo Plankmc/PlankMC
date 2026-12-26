@@ -563,12 +563,29 @@ fn a_setting_the_server_already_follows_is_not_listed() {
     assert_eq!(listed(&report(&folder, GameVersion::V26_3)), []);
 }
 
+/// Not yet in the 26.4 format, `paper-global.yml` does not name the folder of the worlds.
+#[test]
+fn a_world_container_of_an_unmerged_paper_global_is_reported_in_26_4() {
+    let folder = Folder::with(&[(
+        "config/paper-global.yml",
+        "_version: 31\nmisc:\n  world-container: worlds\n",
+    )]);
+    let report = report(&folder, GameVersion::V26_4);
+    assert_eq!(
+        listed(&report),
+        [(
+            "config/paper-global.yml".to_owned(),
+            "misc.world-container".to_owned()
+        )]
+    );
+}
+
 #[test]
 fn a_26_4_folder_is_checked_where_26_4_keeps_the_settings() {
     let folder = Folder::with(&[
         (
             "config/paper-global.yml",
-            "_version: 32\nmisc:\n  enable-end: false\n",
+            "_version: 32\nmisc:\n  enable-end: false\n  world-container: worlds\n",
         ),
         (
             "config/paper-world-defaults.yml",
