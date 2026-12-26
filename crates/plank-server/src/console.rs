@@ -1,0 +1,595 @@
+//! The input line of an interactive console: a `> ` prompt that stays below the log, line
+//! editing and the commands typed earlier in this run.
+//!
+//! It runs only when both the input and the output are terminals ([`wanted`]). Without it the
+//! log is written to stdout by the thread that logs, and nothing here changes a byte of it.
+//!
+//! With it, one thread edits the line and a second one writes the log above it. The log waits
+//! for the second thread in a queue of fixed size, so a terminal that takes no output holds no
+//! other thread: the lines that do not fit are counted, and one line says how many once the
+//! terminal goes on. The log file is not touched by any of this.
+
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind, IsTerminal, Write};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use rustyline::config::{ColorMode, Config};
+use rustyline::error::ReadlineError;
+use rustyline::{DefaultEditor, ExternalPrinter};
+use tracing::{error, warn};
+use tracing_subscriber::fmt::MakeWriter;
+
+/// The prompt.
+const PROMPT: &str = "> ";
+/// The most log lines that wait for the terminal.
+const QUEUED_LINES: usize = 8192;
+/// About the most text written to the terminal at once; the prompt is drawn once per write.
+const BATCH_BYTES: usize = 16 * 1024;
+/// How long the end of the run waits for the queued lines to be written.
+const FLUSH_LIMIT: Duration = Duration::from_secs(2);
+/// The commands kept for the up and down keys.
+const HISTORY_LINES: usize = 100;
+
+/// Where the log goes once a console with a prompt runs.
+static QUEUE: OnceLock<Arc<LogQueue>> = OnceLock::new();
+
+/// What the operator did at the prompt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Typed<'a> {
+    /// A line was entered.
+    Line(&'a str),
+    /// Ctrl+C: at the prompt it is a key and no signal.
+    Interrupt,
+}
+
+/// Whether to show a prompt: not switched off, a terminal on both ends and one that can move
+/// its cursor.
+pub fn wanted(switched_off: bool) -> bool {
+    !switched_off
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+}
+
+/// The running console. Dropping it writes the queued log lines and puts the terminal back.
+pub struct Console {
+    saved: Arc<Saved>,
+    closing: Arc<AtomicBool>,
+    queue: Arc<LogQueue>,
+}
+
+impl Console {
+    /// Puts the terminal back, for an exit that drops nothing.
+    pub fn restorer(&self) -> impl Fn() + Send + 'static {
+        let saved = Arc::clone(&self.saved);
+        move || saved.restore_and_clear_line()
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::SeqCst);
+        if self.queue.close(FLUSH_LIMIT) {
+            // The editor thread draws the last lines it was handed.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.saved.restore_and_clear_line();
+    }
+}
+
+/// Starts the prompt: every line entered there goes to `deliver`, until it breaks, the input
+/// ends or Ctrl+C is pressed. Returns `None`, with the terminal as before, when this terminal
+/// cannot be edited on; the caller then reads plain lines.
+pub fn start(
+    deliver: impl FnMut(Typed<'_>) -> ControlFlow<()> + Send + 'static,
+) -> Option<Console> {
+    let saved = Arc::new(Saved::capture()?);
+    let closing = Arc::new(AtomicBool::new(false));
+    let (ready, started) = mpsc::channel();
+    let stop_editing = Arc::clone(&closing);
+    std::thread::Builder::new()
+        .name("Server console handler".into())
+        .spawn(move || {
+            let created = editor().and_then(|mut editor| {
+                let printer = editor.create_external_printer()?;
+                Ok((editor, printer))
+            });
+            match created {
+                Ok((editor, printer)) => {
+                    if ready.send(Some(printer)).is_ok() {
+                        edit_lines(editor, deliver, &stop_editing);
+                    }
+                }
+                Err(e) => {
+                    warn!("This terminal has no line editing: {e}");
+                    let _ = ready.send(None);
+                }
+            }
+        })
+        .ok()?;
+    let mut printer = started.recv().ok()??;
+    let queue = Arc::new(LogQueue::new(QUEUED_LINES));
+    let written = Arc::clone(&queue);
+    std::thread::Builder::new()
+        .name("Console log writer".into())
+        .spawn(move || {
+            written.write_all_lines(|text| {
+                if printer.print(text.clone()).is_err() {
+                    write_stdout(text.as_bytes());
+                }
+            });
+        })
+        .ok()?;
+    let _ = QUEUE.set(Arc::clone(&queue));
+    restore_before_panic_text(&saved);
+    Some(Console {
+        saved,
+        closing,
+        queue,
+    })
+}
+
+fn editor() -> rustyline::Result<DefaultEditor> {
+    let config = Config::builder()
+        .max_history_size(HISTORY_LINES)?
+        .color_mode(ColorMode::Disabled)
+        .build();
+    DefaultEditor::with_config(config)
+}
+
+/// The editor thread's loop.
+fn edit_lines(
+    mut editor: DefaultEditor,
+    mut deliver: impl FnMut(Typed<'_>) -> ControlFlow<()>,
+    closing: &AtomicBool,
+) {
+    while !closing.load(Ordering::SeqCst) {
+        match editor.readline(PROMPT) {
+            // A pasted block arrives as one entry: each of its lines is a command.
+            Ok(entry) => {
+                for line in entry.split(['\n', '\r']) {
+                    if !line.trim().is_empty() {
+                        let _ = editor.add_history_entry(line);
+                    }
+                    if deliver(Typed::Line(line)).is_break() {
+                        return;
+                    }
+                }
+            }
+            Err(ReadlineError::Interrupted) => {
+                let _ = deliver(Typed::Interrupt);
+                return;
+            }
+            Err(ReadlineError::Eof) => return,
+            // A new window size.
+            Err(ReadlineError::Signal(_)) => {}
+            Err(ReadlineError::Io(e)) if e.kind() == ErrorKind::InvalidData => {
+                warn!("Dropped a console line that is not UTF-8");
+            }
+            Err(e) => {
+                error!("Exception handling console input: {e}");
+                return;
+            }
+        }
+    }
+}
+
+/// A panic's text is printed on the terminal as it was before the editor, at the start of a
+/// line. A panic that the server survives leaves the editor as it was.
+fn restore_before_panic_text(saved: &Arc<Saved>) {
+    let saved = Arc::clone(saved);
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let editing = saved.now();
+        saved.restore_and_clear_line();
+        print(info);
+        if let Some(editing) = editing {
+            editing.restore();
+        }
+    }));
+}
+
+fn write_stdout(bytes: &[u8]) {
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
+}
+
+/// The log's way to the console: stdout, or the queue above the prompt.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LogOutput;
+
+/// One write of the log layer.
+pub(crate) enum LogWriter {
+    Direct(io::Stdout),
+    Queued(Arc<LogQueue>),
+}
+
+impl<'a> MakeWriter<'a> for LogOutput {
+    type Writer = LogWriter;
+
+    fn make_writer(&'a self) -> LogWriter {
+        match QUEUE.get() {
+            Some(queue) => LogWriter::Queued(Arc::clone(queue)),
+            None => LogWriter::Direct(io::stdout()),
+        }
+    }
+}
+
+impl Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Direct(stdout) => stdout.write(bytes),
+            Self::Queued(queue) => {
+                queue.push(bytes);
+                Ok(bytes.len())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(stdout) => stdout.flush(),
+            Self::Queued(_) => Ok(()),
+        }
+    }
+}
+
+/// The log lines that wait for the terminal.
+pub(crate) struct LogQueue {
+    state: Mutex<Waiting>,
+    changed: Condvar,
+    capacity: usize,
+}
+
+#[derive(Default)]
+struct Waiting {
+    lines: VecDeque<String>,
+    /// Lines that did not fit since the last one that did.
+    dropped: u64,
+    /// The writer holds lines it has not written yet.
+    writing: bool,
+    /// The console is closing or closed.
+    closed: bool,
+    /// The queue was written out when it closed: later lines go to stdout directly.
+    direct: bool,
+}
+
+impl LogQueue {
+    fn new(capacity: usize) -> Self {
+        Self {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            capacity,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues one line, or counts it when the queue is full. Never waits for the terminal
+    /// while the console runs.
+    fn push(&self, line: &[u8]) {
+        let mut state = self.lock();
+        if state.closed {
+            if state.direct {
+                drop(state);
+                write_stdout(line);
+            }
+            return;
+        }
+        if state.lines.len() >= self.capacity {
+            state.dropped += 1;
+            return;
+        }
+        if let Some(note) = dropped_note(&mut state) {
+            state.lines.push_back(note);
+        }
+        state
+            .lines
+            .push_back(String::from_utf8_lossy(line).into_owned());
+        self.changed.notify_all();
+    }
+
+    /// The next text to write, in the order it was logged; waits for one. `None` once the
+    /// queue is closed and empty.
+    fn next(&self) -> Option<String> {
+        let mut state = self.lock();
+        state.writing = false;
+        self.changed.notify_all();
+        loop {
+            let mut text = String::new();
+            while text.len() < BATCH_BYTES
+                && let Some(line) = state.lines.pop_front()
+            {
+                text.push_str(&line);
+            }
+            if text.is_empty() {
+                text = dropped_note(&mut state).unwrap_or_default();
+            }
+            if !text.is_empty() {
+                state.writing = true;
+                return Some(text);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// The writer thread's loop.
+    fn write_all_lines(&self, mut write: impl FnMut(String)) {
+        while let Some(text) = self.next() {
+            write(text);
+        }
+    }
+
+    /// Waits up to `limit` for everything queued to be written and takes no more lines into
+    /// the queue. Returns whether it was all written.
+    fn close(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut state = self.lock();
+        while !state.lines.is_empty() || state.dropped > 0 || state.writing {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        let written = state.lines.is_empty() && state.dropped == 0 && !state.writing;
+        state.closed = true;
+        state.direct = written;
+        self.changed.notify_all();
+        written
+    }
+}
+
+/// The line that says how many lines are missing here, if any are.
+fn dropped_note(state: &mut Waiting) -> Option<String> {
+    let dropped = std::mem::take(&mut state.dropped);
+    (dropped > 0).then(|| {
+        format!(
+            "[{} WARN]: {dropped} log lines are not shown here: the terminal took no output \
+             (logs/latest.log has them)\n",
+            crate::logging::clock()
+        )
+    })
+}
+
+/// The terminal's settings at one moment.
+#[cfg(unix)]
+struct Saved {
+    terminal: std::os::fd::OwnedFd,
+    settings: rustix::termios::Termios,
+}
+
+#[cfg(unix)]
+impl Saved {
+    fn capture() -> Option<Self> {
+        use std::os::fd::AsFd;
+        Self::of(io::stdin().as_fd().try_clone_to_owned().ok()?)
+    }
+
+    fn of(terminal: std::os::fd::OwnedFd) -> Option<Self> {
+        let settings = rustix::termios::tcgetattr(&terminal).ok()?;
+        Some(Self { terminal, settings })
+    }
+
+    /// The same terminal as it is now.
+    fn now(&self) -> Option<Self> {
+        Self::of(self.terminal.try_clone().ok()?)
+    }
+
+    fn restore(&self) {
+        // `Now`: waiting for queued output could hang on a terminal that takes none.
+        let _ = rustix::termios::tcsetattr(
+            &self.terminal,
+            rustix::termios::OptionalActions::Now,
+            &self.settings,
+        );
+    }
+
+    /// Empties the line of the prompt and ends the marking of pasted text.
+    const CLEAR: &'static str = "\r\x1b[K\x1b[?2004l";
+}
+
+#[cfg(windows)]
+struct Saved {
+    input: Option<u32>,
+    output: Option<u32>,
+}
+
+#[cfg(windows)]
+impl Saved {
+    fn capture() -> Option<Self> {
+        use crossterm_winapi::{ConsoleMode, Handle};
+        let mode = |handle: io::Result<Handle>| ConsoleMode::from(handle.ok()?).mode().ok();
+        let saved = Self {
+            input: mode(Handle::current_in_handle()),
+            output: mode(Handle::current_out_handle()),
+        };
+        saved.input.is_some().then_some(saved)
+    }
+
+    /// The console as it is now.
+    fn now(&self) -> Option<Self> {
+        Self::capture()
+    }
+
+    fn restore(&self) {
+        use crossterm_winapi::{ConsoleMode, Handle};
+        let set = |handle: io::Result<Handle>, mode: Option<u32>| {
+            if let (Ok(handle), Some(mode)) = (handle, mode) {
+                let _ = ConsoleMode::from(handle).set_mode(mode);
+            }
+        };
+        set(Handle::current_in_handle(), self.input);
+        set(Handle::current_out_handle(), self.output);
+    }
+
+    /// Empties the line of the prompt; a console may not know escape sequences.
+    const CLEAR: &'static str =
+        "\r                                                                              \r";
+}
+
+#[cfg(not(any(unix, windows)))]
+struct Saved;
+
+#[cfg(not(any(unix, windows)))]
+impl Saved {
+    fn capture() -> Option<Self> {
+        None
+    }
+
+    fn now(&self) -> Option<Self> {
+        None
+    }
+
+    fn restore(&self) {}
+
+    const CLEAR: &'static str = "";
+}
+
+impl Saved {
+    fn restore_and_clear_line(&self) {
+        self.restore();
+        // On a thread of its own: a terminal that takes no output must not hold the exit.
+        let (done, written) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("Console reset".into())
+            .spawn(move || {
+                write_stdout(Self::CLEAR.as_bytes());
+                let _ = done.send(());
+            });
+        if spawned.is_ok() {
+            let _ = written.recv_timeout(Duration::from_millis(200));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(queue: &LogQueue) -> String {
+        queue.next().expect("text")
+    }
+
+    #[test]
+    fn queued_lines_are_written_in_order_and_a_gap_is_counted_in_its_place() {
+        let queue = LogQueue::new(2);
+        for line in ["a\n", "b\n", "c\n", "d\n"] {
+            queue.push(line.as_bytes());
+        }
+        assert_eq!(written(&queue), "a\nb\n");
+        queue.push(b"e\n");
+        let text = written(&queue);
+        let (note, last) = text.split_once('\n').expect("two lines");
+        assert!(note.contains(" WARN]: 2 log lines are not shown"), "{note}");
+        assert_eq!(last, "e\n");
+    }
+
+    #[test]
+    fn a_gap_is_said_without_a_later_line() {
+        let queue = LogQueue::new(1);
+        queue.push(b"a\n");
+        queue.push(b"b\n");
+        assert_eq!(written(&queue), "a\n");
+        assert!(written(&queue).contains(" 1 log lines are not shown"));
+    }
+
+    /// A writer that hangs holds neither the threads that log nor, past the limit, the exit.
+    #[test]
+    fn a_stuck_terminal_holds_nothing() {
+        let queue = Arc::new(LogQueue::new(4));
+        let written = Arc::clone(&queue);
+        let (hung, hanging) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let writer = std::thread::spawn(move || {
+            written.write_all_lines(|_| {
+                let _ = hung.send(());
+                let _ = released.recv();
+            });
+        });
+        queue.push(b"first\n");
+        hanging.recv().expect("the writer took the line");
+        for _ in 0..10_000 {
+            queue.push(b"more\n");
+        }
+        assert!(!queue.close(Duration::from_millis(50)));
+        drop(release);
+        writer.join().expect("writer");
+    }
+
+    /// The panic text is printed on the terminal as it was, and a panic the server survives
+    /// leaves the editor's settings.
+    #[cfg(unix)]
+    #[test]
+    fn a_panic_text_is_printed_on_the_restored_terminal() {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("pty");
+        grantpt(&master).expect("grant");
+        unlockpt(&master).expect("unlock");
+        let name = ptsname(&master, Vec::new()).expect("name");
+        let slave = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(name.to_str().expect("path"))
+            .expect("slave");
+        let settings = |file: &std::fs::File| format!("{:?}", tcgetattr(file).expect("settings"));
+        let before = settings(&slave);
+        let saved = Saved::of(slave.try_clone().expect("copy").into()).expect("saved");
+        let mut raw = tcgetattr(&slave).expect("settings");
+        raw.make_raw();
+        tcsetattr(&slave, OptionalActions::Now, &raw).expect("raw");
+        let editing = settings(&slave);
+        assert_ne!(before, editing);
+
+        let seen = Arc::new(Mutex::new(String::new()));
+        let (at_print, terminal) = (Arc::clone(&seen), slave.try_clone().expect("copy"));
+        let original = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |_| {
+            *at_print.lock().expect("seen") =
+                format!("{:?}", tcgetattr(&terminal).expect("settings"));
+        }));
+        restore_before_panic_text(&Arc::new(saved));
+        let panicked = std::thread::spawn(|| panic!("on purpose")).join();
+        std::panic::set_hook(original);
+
+        assert!(panicked.is_err());
+        assert_eq!(*seen.lock().expect("seen"), before);
+        assert_eq!(settings(&slave), editing);
+    }
+
+    #[test]
+    fn closing_waits_for_the_queued_lines() {
+        let queue = Arc::new(LogQueue::new(100));
+        for _ in 0..50 {
+            queue.push(b"line\n");
+        }
+        let shown = Arc::new(Mutex::new(String::new()));
+        let (written, into) = (Arc::clone(&queue), Arc::clone(&shown));
+        let writer = std::thread::spawn(move || {
+            written.write_all_lines(|text| {
+                std::thread::sleep(Duration::from_millis(20));
+                into.lock().expect("shown").push_str(&text);
+            });
+        });
+        assert!(queue.close(Duration::from_secs(10)));
+        assert_eq!(shown.lock().expect("shown").lines().count(), 50);
+        writer.join().expect("writer");
+    }
+}

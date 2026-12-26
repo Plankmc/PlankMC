@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod console;
 pub mod eula;
 pub mod logging;
 mod ring_file;

@@ -1,0 +1,464 @@
+//! The real `plank` binary at a pseudo terminal: the prompt, the log above it, the ways a
+//! server ends while something is typed, and the output without a terminal.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test setup fails loudly
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use plank_testkit::rcon::{Rcon, RconTarget};
+use rustix::process::{Pid, Signal, kill_process};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{Winsize, tcgetattr, tcsetwinsize};
+
+const BIN: &str = env!("CARGO_BIN_EXE_plank");
+const PASSWORD: &str = "console";
+/// Ends the line of the prompt and the marking of pasted text.
+const RESET: &str = "\r\x1b[K\x1b[?2004l";
+
+fn copy_cache(source: &Path, dest: &Path) {
+    if !source.is_dir() {
+        return;
+    }
+    fs::create_dir_all(dest).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let target = dest.join(entry.file_name());
+        if path.is_dir() {
+            copy_cache(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+struct Folder {
+    dir: tempfile::TempDir,
+    rcon: u16,
+}
+
+impl Folder {
+    fn new() -> Self {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let rcon = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        fs::write(
+            dir.path().join("server.properties"),
+            format!(
+                "server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\n\
+                 level-type=minecraft:flat\nlevel-name=world\nview-distance=2\n\
+                 simulation-distance=2\nenable-rcon=true\nrcon.port={rcon}\n\
+                 rcon.password={PASSWORD}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.path().join("eula.txt"), "eula=true\n").unwrap();
+        let _ = plank_mojang::testing::assets();
+        copy_cache(
+            &plank_mojang::testing::cache_dir(),
+            &dir.path().join("cache"),
+        );
+        Self { dir, rcon }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .env_remove("EULA")
+            .env_remove("PLANK_LOG")
+            .env("TERM", "xterm")
+            .arg("--dir")
+            .arg(self.dir.path())
+            .args(["--port", "0"]);
+        command
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.path().join("logs").join("latest.log")
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.log_path()).unwrap_or_default()
+    }
+
+    fn wait_log(&self, text: &str) {
+        wait(&format!("{text:?} in the log"), || {
+            self.log().contains(text)
+        });
+    }
+
+    fn rcon(&self) -> Rcon {
+        let addr = format!("127.0.0.1:{}", self.rcon).parse().unwrap();
+        RconTarget::new(addr, PASSWORD)
+            .wait_ready(Duration::from_secs(120))
+            .expect("rcon")
+    }
+}
+
+/// Waits for `done`; the limit fails and names the step.
+fn wait(step: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !done() {
+        assert!(Instant::now() < deadline, "waiting for {step}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The server process; killed if a test fails.
+struct Server(Child);
+
+impl Server {
+    fn exit(&mut self) -> ExitStatus {
+        let mut status = None;
+        wait("the server to exit", || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
+    }
+
+    fn pid(&self) -> Pid {
+        Pid::from_child(&self.0)
+    }
+
+    fn signal(&self, signal: Signal) {
+        kill_process(self.pid(), signal).expect("signal");
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Terminal {
+    master: File,
+    slave: File,
+    screen: Arc<Mutex<Vec<u8>>>,
+    before: String,
+}
+
+impl Terminal {
+    fn open() -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("pty");
+        grantpt(&master).expect("grant");
+        unlockpt(&master).expect("unlock");
+        let name = ptsname(&master, Vec::new()).expect("name");
+        let slave = File::options()
+            .read(true)
+            .write(true)
+            .open(name.to_str().expect("path"))
+            .expect("slave");
+        // Wide enough that no line of these tests wraps.
+        let size = Winsize {
+            ws_row: 50,
+            ws_col: 250,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&slave, size).expect("size");
+        let before = format!("{:?}", tcgetattr(&slave).expect("settings"));
+        Self {
+            master: File::from(master),
+            slave,
+            screen: Arc::default(),
+            before,
+        }
+    }
+
+    /// Starts the server with this terminal as its stdin, stdout and stderr, in a process
+    /// group of its own, as a shell starts a job.
+    fn spawn(&self, mut command: Command) -> Server {
+        let stdio = || Stdio::from(self.slave.try_clone().expect("copy"));
+        Server(
+            command
+                .stdin(stdio())
+                .stdout(stdio())
+                .stderr(stdio())
+                .process_group(0)
+                .spawn()
+                .expect("spawn"),
+        )
+    }
+
+    /// Reads the terminal from now on; until then the server's output stays in it.
+    fn watch(&self) {
+        let mut master = self.master.try_clone().expect("copy");
+        let screen = Arc::clone(&self.screen);
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(n @ 1..) = master.read(&mut bytes) {
+                screen
+                    .lock()
+                    .expect("screen")
+                    .extend_from_slice(&bytes[..n]);
+            }
+        });
+    }
+
+    fn output(&self) -> String {
+        String::from_utf8_lossy(&self.screen.lock().expect("screen")).into_owned()
+    }
+
+    fn mark(&self) -> usize {
+        self.output().len()
+    }
+
+    /// Waits for `text` in the output after `from` and returns where it ends.
+    fn expect(&self, from: usize, text: &str) -> usize {
+        let mut end = None;
+        wait(&format!("{text:?} on the terminal"), || {
+            let output = self.output();
+            end = output
+                .get(from..)
+                .and_then(|new| new.find(text))
+                .map(|at| from + at + text.len());
+            end.is_some()
+        });
+        end.unwrap()
+    }
+
+    fn type_keys(&mut self, keys: &str) {
+        self.master.write_all(keys.as_bytes()).expect("typed");
+    }
+
+    fn settings(&self) -> String {
+        format!("{:?}", tcgetattr(&self.slave).expect("settings"))
+    }
+
+    fn assert_restored(&self) {
+        assert_eq!(self.settings(), self.before, "the terminal's settings");
+        self.expect(0, RESET);
+    }
+}
+
+/// A started server at a watched terminal, waiting at its prompt.
+fn started(folder: &Folder) -> (Terminal, Server) {
+    let terminal = Terminal::open();
+    let server = terminal.spawn(folder.command());
+    terminal.watch();
+    let done = terminal.expect(0, "Done (");
+    terminal.expect(done, "> ");
+    (terminal, server)
+}
+
+#[test]
+fn the_log_goes_above_the_typed_text_and_the_keys_edit_it() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    let mut rcon = folder.rcon();
+
+    let mark = terminal.mark();
+    terminal.type_keys("say par");
+    terminal.expect(mark, "say par");
+    let mark = terminal.mark();
+    rcon.run("say between").expect("say");
+    let shown = terminal.expect(mark, "between");
+    terminal.expect(shown, "> say par");
+    terminal.type_keys("tial\r");
+    folder.wait_log("[Server] partial");
+
+    // Up: the command before. Left and Backspace edit it.
+    terminal.type_keys("\x1b[A\x1b[D\x7f\r");
+    folder.wait_log("[Server] partil");
+
+    // A pasted block is one entry, and each of its lines a command.
+    terminal.type_keys("\x1b[200~say first\nsay second\x1b[201~\r");
+    folder.wait_log("[Server] second");
+    assert!(folder.log().contains("[Server] first"));
+
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    terminal.assert_restored();
+    terminal.expect(0, "Goodbye");
+    let log = folder.log();
+    assert!(!log.contains('\x1b') && !log.contains("\n> "), "{log}");
+}
+
+#[test]
+fn ctrl_c_with_text_typed_saves_and_restores() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    let mark = terminal.mark();
+    terminal.type_keys("say half");
+    terminal.expect(mark, "say half");
+    terminal.type_keys("\x03");
+    assert!(server.exit().success());
+    let log = folder.log();
+    assert!(log.contains("Stopping the server (interrupt)"), "{log}");
+    assert!(log.contains("Goodbye") && !log.contains("[Server] half"));
+    terminal.assert_restored();
+}
+
+#[test]
+fn a_signal_with_text_typed_saves_and_restores() {
+    for (signal, reason) in [
+        (Signal::INT, "interrupt"),
+        (Signal::TERM, "terminate"),
+        (Signal::HUP, "hangup"),
+    ] {
+        let folder = Folder::new();
+        let (mut terminal, mut server) = started(&folder);
+        let mark = terminal.mark();
+        terminal.type_keys("say half");
+        terminal.expect(mark, "say half");
+        server.signal(signal);
+        assert!(server.exit().success(), "{reason}");
+        let log = folder.log();
+        assert!(
+            log.contains(&format!("Stopping the server ({reason})")),
+            "{log}"
+        );
+        terminal.expect(0, "Goodbye");
+        terminal.assert_restored();
+    }
+}
+
+/// Without a prompt the end of the input only ends the reader; so here.
+#[test]
+fn end_of_input_leaves_the_server_running() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    terminal.type_keys("\x04");
+    wait("the terminal as before", || {
+        terminal.settings() == terminal.before
+    });
+    let mut rcon = folder.rcon();
+    rcon.run("say still here").expect("say");
+    terminal.expect(0, "still here");
+    assert!(server.0.try_wait().unwrap().is_none());
+    rcon.run("stop").expect("stop");
+    assert!(server.exit().success());
+    terminal.assert_restored();
+}
+
+#[test]
+fn a_stop_from_elsewhere_drops_the_typed_line() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    let mark = terminal.mark();
+    terminal.type_keys("say half");
+    terminal.expect(mark, "say half");
+    folder.rcon().run("stop").expect("stop");
+    assert!(server.exit().success());
+    terminal.expect(0, "Goodbye");
+    terminal.assert_restored();
+    assert!(!folder.log().contains("[Server] half"));
+}
+
+#[test]
+fn ctrl_z_and_continue_give_the_prompt_again() {
+    let folder = Folder::new();
+    let (mut terminal, mut server) = started(&folder);
+    terminal.type_keys("say af");
+    terminal.expect(0, "say af");
+    terminal.type_keys("\x1a");
+    let stat = format!("/proc/{}/stat", server.pid().as_raw_nonzero());
+    wait("the server to be suspended", || {
+        fs::read_to_string(&stat).is_ok_and(|stat| stat.contains(") T "))
+    });
+    assert_eq!(terminal.settings(), terminal.before, "while suspended");
+    let mark = terminal.mark();
+    server.signal(Signal::CONT);
+    terminal.expect(mark, "> say af");
+    terminal.type_keys("ter\r");
+    folder.wait_log("[Server] after");
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    terminal.assert_restored();
+}
+
+#[test]
+fn lines_typed_while_starting_run_first() {
+    let folder = Folder::new();
+    let mut terminal = Terminal::open();
+    terminal.type_keys("say early\r");
+    let mut server = terminal.spawn(folder.command());
+    terminal.watch();
+    folder.wait_log("[Server] early");
+    terminal.type_keys("stop\r");
+    assert!(server.exit().success());
+    terminal.assert_restored();
+}
+
+/// Nobody reads the terminal: the game still answers, and the server still ends.
+#[test]
+fn a_blocked_terminal_holds_neither_the_game_nor_the_stop() {
+    let folder = Folder::new();
+    let terminal = Terminal::open();
+    let mut server = terminal.spawn(folder.command());
+    folder.wait_log("Done (");
+    let mut rcon = folder.rcon();
+    let long = "x".repeat(200);
+    // Far more than a pseudo terminal holds.
+    for n in 0..1000 {
+        rcon.run(&format!("say {n} {long}")).expect("say");
+    }
+    folder.wait_log("[Rcon] 999 ");
+    rcon.run("stop").expect("stop");
+    assert!(server.exit().success());
+    assert!(folder.log().contains("Goodbye"));
+    assert_eq!(terminal.settings(), terminal.before);
+}
+
+/// Without a terminal stdout is the log, byte for byte.
+#[test]
+fn piped_output_is_the_log_and_nothing_else() {
+    let folder = Folder::new();
+    let mut server = Server(
+        folder
+            .command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn"),
+    );
+    let mut stdout = server.0.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    folder.wait_log("Done (");
+    let mut stdin = server.0.stdin.take().unwrap();
+    stdin.write_all(b"say piped\nstop\n").unwrap();
+    assert!(server.exit().success());
+    let output = String::from_utf8(reader.join().unwrap()).unwrap();
+    assert_eq!(output, folder.log());
+    assert!(output.contains("[Server] piped"));
+}
+
+#[test]
+fn nojline_and_a_dumb_terminal_have_no_prompt() {
+    for (option, term) in [(Some("--nojline"), "xterm"), (None, "dumb")] {
+        let folder = Folder::new();
+        let mut terminal = Terminal::open();
+        let mut command = folder.command();
+        command.args(option).env("TERM", term);
+        let mut server = terminal.spawn(command);
+        terminal.watch();
+        terminal.expect(0, "Done (");
+        terminal.type_keys("stop\r");
+        assert!(server.exit().success());
+        let output = terminal.expect(0, "Goodbye");
+        let output = &terminal.output()[..output];
+        assert!(
+            !output.contains('\x1b') && !output.contains("> "),
+            "{option:?} {term}: {output:?}"
+        );
+    }
+}

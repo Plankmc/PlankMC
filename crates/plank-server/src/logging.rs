@@ -133,6 +133,14 @@ impl Write for RollingWriter {
     }
 }
 
+/// The time of day as `HH:MM:SS`, in local time (UTC when the local offset is unavailable).
+pub(crate) fn clock() -> String {
+    OffsetDateTime::now_local()
+        .unwrap_or_else(|_| OffsetDateTime::now_utc())
+        .format(format_description!("[hour]:[minute]:[second]"))
+        .unwrap_or_default()
+}
+
 /// Formats events like Paper's console.
 struct PaperFormat;
 
@@ -147,10 +155,7 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
-        let clock = now
-            .format(format_description!("[hour]:[minute]:[second]"))
-            .unwrap_or_default();
+        let clock = clock();
         write!(writer, "[{clock} {}]: ", event.metadata().level())?;
         ctx.field_format().format_fields(writer.by_ref(), event)?;
         writeln!(writer)
@@ -171,7 +176,11 @@ pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::Worke
     let filter = EnvFilter::try_from_env("PLANK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().event_format(PaperFormat))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .event_format(PaperFormat)
+                .with_writer(crate::console::LogOutput),
+        )
         .with(
             tracing_subscriber::fmt::layer()
                 .event_format(PaperFormat)
