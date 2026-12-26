@@ -17,11 +17,11 @@ use anyhow::{Context, Result};
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
-use closing_window::Closing;
+use closing_window::{Closing, in_service_session};
 use plank_app::{ConsoleInput, start_lines};
 use plank_server::console::{self, Typed};
 use plank_server::start_questions::{self, MissingWorldFlag};
-use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
+use plank_server::world_copy::{self, PromptAnswer, StdinPrompt, WorldCopyFlag, WorldCopyPrompt};
 use plank_server::{LaunchConfig, eula, launch_cancellable, logging};
 use tracing::{error, info};
 
@@ -158,7 +158,7 @@ fn run(args: &Args, window: &Closing) -> Result<ExitCode> {
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
     let records_marker =
-        match world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
+        match world_copy::guard_before_start(&mut config, args.world_copy, &mut ConsolePrompt) {
             Ok(world) => world,
             Err(e) => {
                 error!("{e:#}");
@@ -327,9 +327,23 @@ fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<b
 }
 
 /// Whether somebody can be asked: both the input and the output that shows the question are
-/// terminals.
+/// terminals, and this is not the services' session.
 fn at_a_console() -> bool {
-    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    !in_service_session() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// The world copy question's console: [`StdinPrompt`], but nobody is asked in the services'
+/// session.
+struct ConsolePrompt;
+
+impl WorldCopyPrompt for ConsolePrompt {
+    fn ask(&mut self, message: &str) -> PromptAnswer {
+        if in_service_session() {
+            PromptAnswer::NoInput
+        } else {
+            StdinPrompt.ask(message)
+        }
+    }
 }
 
 /// A question of the start at this process's console.

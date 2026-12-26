@@ -248,10 +248,10 @@ fn alone_in_console() -> bool {
 }
 
 /// Whether this process runs in session 0, the services' own. A session that cannot be told
-/// counts as that one.
+/// counts as that one. A console there is one that nobody sees.
 #[cfg(windows)]
 #[allow(unsafe_code)] // one read-only system call that no dependency wraps
-fn in_service_session() -> bool {
+pub fn in_service_session() -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn ProcessIdToSessionId(process_id: u32, session_id: *mut u32) -> i32;
@@ -263,7 +263,7 @@ fn in_service_session() -> bool {
 }
 
 #[cfg(not(windows))]
-fn in_service_session() -> bool {
+pub fn in_service_session() -> bool {
     false
 }
 
