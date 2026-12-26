@@ -753,8 +753,10 @@ pub fn paper_gen(options: &PaperGenOptions) -> Result<PaperGenOutcome> {
 }
 
 /// Paper's own light for the blocks of the world in `world_dir`: a copy without any light is
-/// given to a new server, which lights every chunk of `square` again with its ticks frozen
-/// (no block changes under the light), and the saved result is copied to `<out>/world`.
+/// given to a new server, which lights every chunk of `square` again with its ticks frozen, and
+/// the saved result is copied to `<out>/world`. Loading a chunk still finishes what its
+/// generation left to do (water flows one step, bubble columns form), so a few blocks can
+/// differ from the first save: compare light with the blocks of the returned world.
 ///
 /// Paper can save a freshly generated chunk with light that its next relight corrects, so a
 /// comparison of light takes this world as Paper's side.
@@ -790,6 +792,7 @@ pub fn relight_by_paper(
     // first light to be compared again.
     let staged = container.copy_region_dir(dimension, &out.join("staged"))?;
     ensure_unlit(&staged, &chunks)?;
+    ensure_same_files(&anvil::region_dir(&unlit, dimension), &staged)?;
     docker_ok(["start", container.id.as_str()])?;
     // The log still holds the first start's `Done` line: wait for the console to answer.
     let started = Instant::now();
@@ -850,6 +853,21 @@ fn ensure_unlit(dir: &Path, chunks: &[ChunkCoord]) -> Result<()> {
         "{missing} of {} chunks are missing from the world to be lit again",
         chunks.len()
     );
+    Ok(())
+}
+
+/// Fails unless every region file in `wanted` is in `found` with the same bytes.
+fn ensure_same_files(wanted: &Path, found: &Path) -> Result<()> {
+    for (_, path) in anvil::region_files(wanted)? {
+        let name = path.file_name().context("a region file has no name")?;
+        let read =
+            |path: &Path| fs::read(path).with_context(|| format!("reading {}", path.display()));
+        ensure!(
+            read(&path)? == read(&found.join(name))?,
+            "the server holds another {} than the one written for it",
+            name.display()
+        );
+    }
     Ok(())
 }
 
