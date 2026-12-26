@@ -12,7 +12,9 @@
 
 [world]
 # The Minecraft release the server speaks: "26.3", "26.4", or "26.4.1".
-# The last two names select the same mode. --game-version wins over this key.
+# The last two names select the same mode. Without this key and --game-version, a world
+# saved by 26.4 or 26.4.1 starts as 26.4.1, anything else as 26.3. --game-version wins
+# over this key.
 #game-version = "26.3"
 
 [proxies]

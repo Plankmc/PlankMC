@@ -6,9 +6,10 @@ Java Edition server in Rust.
 Goals:
 
 - **Vanilla clients join unmodified.** Plank speaks the Java Edition protocol of one Minecraft
-  version per start, like Paper. One build serves **26.3**, **26.4** and **26.4.1**; the
-  version is chosen with `game-version` in the `[world]` table of `plank.toml` or with
-  `--game-version` (26.3 by default). `26.4` and `26.4.1` name one mode, whose canonical release
+  version per start, like Paper. One build serves **26.3**, **26.4** and **26.4.1**. Without a
+  choice the world decides: one saved by 26.4 or 26.4.1 starts as 26.4.1, anything else, and an
+  empty folder, as 26.3. `game-version` in the `[world]` table of `plank.toml` or `--game-version`
+  chooses the version and always wins. `26.4` and `26.4.1` name one mode, whose canonical release
   is 26.4.1: clients of both releases join the same server.
 - **Behaves like Paper.** Plank is compared with a real Paper server by *differential tests*:
   the same scripted client drives both (in Docker) and the results are compared. The
@@ -79,7 +80,7 @@ script) there is no question and the server stops: set `eula=true` in that file,
 `--eula true`, or set the environment variable `EULA=true` (each accepts the EULA). The
 option counts, without it the variable; `false` refuses the start. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
-(26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
+(26.3, or 26.4.1 for a world saved by 26.4 or 26.4.1, unless you chose the version).
 
 Two other things make a start stop and, at a console, ask whether to go on: a folder for the
 worlds that is missing or has no world while the world lies elsewhere (type `create` for a new
@@ -105,7 +106,7 @@ Start options (Paper's start-script spellings are accepted where they are named)
 | `--world-dir <DIR>`, `--universe <DIR>`, `--world-container <DIR>`, `-W <DIR>` | World container: the folder `level-name` is relative to; a relative path is resolved against the server directory | the folder Paper's files name (see [moving a Paper server](docs/moving-from-paper.md)), else the server directory |
 | `--world <NAME>`, `--level-name <NAME>`, `-w <NAME>` | World name, overriding `level-name` | `level-name` in `server.properties` |
 | `--port <port>`, `--server-port <port>`, `-p <port>` | Override `server-port` | `server-port` in `server.properties` |
-| `--game-version <26.3, 26.4 or 26.4.1>` | Override `[world] game-version` from `plank.toml` | `game-version` in `plank.toml` (26.3 when it is not set) |
+| `--game-version <26.3, 26.4 or 26.4.1>` | Override `[world] game-version` from `plank.toml` | `game-version` in `plank.toml`; without it the version of the world (26.4 and 26.4.1 start as 26.4.1, anything else as 26.3) |
 | `--world-copy <yes or no>` | What to do when the world needs a copy before it can run: `yes` copies it and starts on the copy, `no` stops | `world-copy-on-incompatible` in `plank.toml` (`ask` by default); a start without an answer acts as `no` |
 | `--missing-world <create or stop>` | What to do when the folder chosen for the worlds is not there, or has no world while another folder does: `create` makes a new world there, `stop` stops. The existing world is not touched. It does nothing together with `--world-dir`. Use it for one start: left in a start script it also answers `create` on the day the disk is not mounted | none (a console is asked; without one the start stops) |
 | `--eula <true or false>` | Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is written to `eula.txt` | none (the `EULA` variable, then an agreed `eula.txt`; an interactive console is asked) |
@@ -247,7 +248,9 @@ and otherwise acts as `N`, so an incompatible world never blocks forever.
 
 One build serves Minecraft 26.3, 26.4 and 26.4.1. The version is configured in `plank.toml`
 (`game-version = "26.3"`, `"26.4"` or `"26.4.1"` in the `[world]` table) or with
-`--game-version`; the command-line flag wins. `26.4` and `26.4.1` are one mode: it writes
+`--game-version`; the command-line flag wins. When neither is there, Plank takes the version from the
+world it would open. If 26.3 and 26.4 would each open a world of their own in different folders, the
+start stops and names both. A chosen version is never overruled. `26.4` and `26.4.1` are one mode: it writes
 26.4.1 worlds (DataVersion 5141) and accepts players on protocol 778 (26.4) and 779 (26.4.1).
 A world stores its own `DataVersion`, and Plank compares it with the configured version before
 the world opens:
@@ -265,8 +268,8 @@ the world opens:
   files of 26.4 (5136 to 5140) are read in place (the stored form is the same; a chunk's stored
   final heightmaps are ignored and recomputed) and saving writes 5141. If anything is still
   stored by 26.3, Plank says how much and offers the same numbered copy and upgrade, or stops.
-* **26.4 or 26.4.1 world on a 26.3 server**: refused, with a message saying so; Plank never
-  downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a
+* **26.4 or 26.4.1 world on a 26.3 server**: refused when 26.3 was chosen, with a message that
+  names the way out; Plank never downgrades. A world opened by the 26.4 mode is in 26.4.1 format and cannot go back to a
   server of the original 26.4 release; vanilla and Paper 26.4.1 can open it.
 * **Any other version**: refused too (newer than 26.4.1 included). The upgrade is only for
   26.3 and 26.4; open a world from an older release once in vanilla or Paper of the target

@@ -8,8 +8,8 @@ The first release of Plank, a Java Edition server written from scratch in Rust a
 like Paper. Automated tests compare it with a real Paper server; the differences we know of are listed
 in [docs/known-differences.md](docs/known-differences.md).
 
-- One program for 26.3 (the default) and for 26.4 with 26.4.1, chosen at start. Clients of 26.4
-  and 26.4.1 join the same server.
+- One program for 26.3 (the default) and for 26.4 with 26.4.1. An existing world decides which
+  one starts, unless you choose. Clients of 26.4 and 26.4.1 join the same server.
 - The Overworld, the Nether and the End with their structures, generated from the seed or read
   from Paper and vanilla worlds.
 - Survival play: blocks, crafting, redstone, farming, combat, mobs, villagers and trades, raids,
