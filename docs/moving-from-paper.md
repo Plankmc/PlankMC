@@ -2,8 +2,12 @@
 
 Plank reads an existing server folder: `server.properties`, the world, `eula.txt`, the operator,
 whitelist and ban lists. Of Paper's, Spigot's and Bukkit's own configuration files it applies
-only the proxy settings; the rest is reported at start. Plank never writes any of these files,
-and never creates a `plank.toml`.
+the proxy settings and the world container; the rest is reported at start. Plank never writes any
+of these files, and never creates a `plank.toml`.
+
+The `plugins/` folder is not loaded: nothing in it runs, and its protections are gone from the
+first start (claims, permissions, login checks and anti-cheat plugins included). Jars left in it
+are ignored.
 
 Back up the folder before the first start, and keep the server port firewalled so that only your
 proxy can reach it, as with Paper.
@@ -70,8 +74,18 @@ default and from what Plank does, with the file, the key and the effect:
 
 Every key that Paper 26.3 and 26.4 write in these files is compared, with the entries you add to
 its open sections (structure and feature seeds, packet limiter overrides, attribute overrides,
-world generators and the like). A key Paper does not write is not looked at, and of the old
-`paper.yml` only the proxy settings are read.
+world generators and the like). A key Paper does not write is not looked at for this warning, and
+of the old `paper.yml` only the proxy settings are read.
+
+The warning also names the keys of `server.properties` that have no effect, when they are switched
+on or changed from their default. It reports the files that Plank does not apply at all as well:
+`commands.yml` (its aliases, command-block overrides and vanilla-permissions switch), `help.yml`
+(its help topics) and the rest of the old `paper.yml` beyond the proxy keys above; no entry of
+`permissions.yml` is applied either.
+
+`settings.world-container` in `bukkit.yml` (on 26.4, `misc.world-container` in
+`config/paper-global.yml`) is followed when the command line names no world container:
+`level-name` is taken relative to it, and `--world-dir` and its spellings win when given.
 
 **Custom seeds and generators matter for the world.** Chunks that already exist stay as they
 are, but Plank generates new chunks with the vanilla seeds, so structures and features there

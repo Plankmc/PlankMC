@@ -107,7 +107,7 @@ says that it has no pin.
 | Parse errors | One red message (error, newline, context with `<--[HERE]`) | The same | Equivalent (vanilla sends two messages) |
 | Signed command arguments | The `message` arguments of a signed command (`/msg`, `/teammsg`, `/me`, `/say`, and the reasons of `/kick`, `/ban`, `/ban-ip`) are verified on the chat chain; chat ones are relayed signed | The same | Equivalent |
 | Unsigned commands that need signing | Refused under `enforce-secure-profile` | The same | Equivalent |
-| `/save-off` | Stops all world saving | Stops chunk autosave; chunks unloaded meanwhile are still saved | Intentional (never lose data) |
+| `/save-off` | Does not stop all saving: the chunk system still saves chunks as they unload and in its own autosave, without asking whether saving is off; only the full save honours the switch, and a forced save still writes. The official server holds back unloads while saving is off, so Paper saves more than it does | Stops the autosave of loaded chunks, but saving does not stop: chunks unloaded meanwhile are still saved, and player saves, the level data autosave, `/save-all` and the shutdown save still run. `save-off` alone therefore leaves the files changing: to copy a running server, run `/save-all flush` and copy from a filesystem snapshot taken after it, or stop the server and copy then | Intentional (never lose data) |
 | `/save-all flush` | Blocks the main thread until the flush ends | Answers when the storage reports the flush done; the game keeps ticking | Intentional |
 | `/gamerule` literal order | Hash order of the rule map (varies) | Registry order | Equivalent (unordered in Paper) |
 | `facing` in `/tp` | Vanilla's `atan2` lookup table | Exact `atan2` | Equivalent within rounding |
