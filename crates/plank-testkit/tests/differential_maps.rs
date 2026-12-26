@@ -21,6 +21,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, ensure};
 use plank_protocol::packets::play::{Interact, InteractionHand, UseItem};
 use plank_protocol::types::{LpVec3, VarInt};
@@ -326,6 +328,45 @@ fn trace_lines(
     lines
 }
 
+/// The packets received since `mark`, counted by name and the most frequent first: what kept
+/// a drain from getting quiet.
+fn noisy(session: &Session, mark: usize) -> String {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for packet in &session.trace().packets[mark..] {
+        *counts.entry(packet.name()).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    format!("{counts:?}")
+}
+
+/// Reads both players until quiet for [`QUIET`]; fails, naming the calling line, when either
+/// is not within [`DRAIN_MAX`].
+#[track_caller]
+fn drain<'a>(
+    alpha: &'a mut Session,
+    bravo: &'a mut Session,
+) -> impl Future<Output = Result<()>> + 'a {
+    let step = std::panic::Location::caller();
+    async move {
+        let marks = (alpha.mark(), bravo.mark());
+        let (a, b) = tokio::join!(
+            alpha.pump_until_quiet(QUIET, DRAIN_MAX),
+            bravo.pump_until_quiet(QUIET, DRAIN_MAX)
+        );
+        for (name, quiet, session, mark) in
+            [(ALPHA, a?, alpha, marks.0), (BRAVO, b?, bravo, marks.1)]
+        {
+            assert!(
+                quiet,
+                "{step}: {name} not quiet within {DRAIN_MAX:?}: {}",
+                noisy(session, mark)
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Both players joined on a running (unfrozen) server, the setup commands sent, and both
 /// traces drained until quiet.
 async fn joined_pair(
@@ -340,12 +381,7 @@ async fn joined_pair(
     for command in setup_commands {
         rcon.command(command)?;
     }
-    let (a, b) = tokio::join!(
-        alpha.pump_until_quiet(QUIET, DRAIN_MAX),
-        bravo.pump_until_quiet(QUIET, DRAIN_MAX)
-    );
-    a?;
-    b?;
+    drain(&mut alpha, &mut bravo).await?;
     Ok((alpha, bravo, rcon))
 }
 
@@ -379,12 +415,7 @@ async fn overworld_map_in_nether(server: &TickServer) -> Result<Vec<String>> {
         ],
     )
     .await?;
-    let (a, b) = tokio::join!(
-        alpha.pump_until_quiet(QUIET, DRAIN_MAX),
-        bravo.pump_until_quiet(QUIET, DRAIN_MAX)
-    );
-    a?;
-    b?;
+    drain(&mut alpha, &mut bravo).await?;
     rcon.command("give Alpha minecraft:map 1")?;
     alpha
         .pump_for(std::time::Duration::from_millis(400))
@@ -404,12 +435,7 @@ async fn overworld_map_in_nether(server: &TickServer) -> Result<Vec<String>> {
     );
     a?;
     b?;
-    let (a, b) = tokio::join!(
-        alpha.pump_until_quiet(QUIET, DRAIN_MAX),
-        bravo.pump_until_quiet(QUIET, DRAIN_MAX)
-    );
-    a?;
-    b?;
+    drain(&mut alpha, &mut bravo).await?;
     // Bravo gets a copy of Alpha's actual stack (whatever id the server handed out); the
     // mark comes first because his first map packet follows within a tick of the copy.
     let mark = bravo.mark();
