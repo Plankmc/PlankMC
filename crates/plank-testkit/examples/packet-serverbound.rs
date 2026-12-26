@@ -190,7 +190,7 @@ fn crypto(dir: &Path) -> Result<()> {
 /// Writes the largest command tree of the recorded sessions (the operator's) in the form of the
 /// oracle's `commands-vanilla.tsv`, one line per node.
 fn command_tree(dir: &Path) -> Result<()> {
-    let frames = dir.join("../packet-tap");
+    let frames = dir.join("../packet-tap").join(GameVersion::V26_4.family());
     let mut best: Option<Commands> = None;
     for entry in std::fs::read_dir(&frames).context("packet-tap folder")? {
         let path = entry?.path();
