@@ -505,6 +505,35 @@ fn m11b_trial_spawner_spawn_sight_uses_visual_shapes() {
 }
 
 #[test]
+fn m11b_trial_spawner_sight_passes_blocks_without_a_visual_shape() {
+    let config = Compound::new().with("normal_config", small_config());
+    // A wall between the spawner and the only player.
+    for (wall, expected) in [
+        ("minecraft:copper_grate", TrialState::Active),
+        ("minecraft:torch", TrialState::Active),
+        ("minecraft:stone", TrialState::WaitingForPlayers),
+    ] {
+        let mut world = world_with(TrialState::WaitingForPlayers, false, config.clone());
+        let block = plank_data::blocks::default_state(wall).unwrap();
+        for y in 64..=67 {
+            for z in -2..=2 {
+                world.put(BlockPos::new(3, y, z), block);
+            }
+        }
+        world.set_players(vec![PlayerFacts::standing(1, Vec3::new(5.5, 64.0, 0.5))]);
+        assert_eq!(tick_at(&mut world, SCAN), expected, "{wall}");
+    }
+
+    // The same between the spawner and its spawn place.
+    let mut world = world_with(TrialState::WaitingForPlayers, false, config);
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let grate = plank_data::blocks::default_state("minecraft:copper_grate").unwrap();
+    world.put(BlockPos::new(1, 64, 0), grate);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    assert_eq!(mob_ids(&world).len(), 1);
+}
+
+#[test]
 fn m11b_trial_spawner_small_range_stays_next_to_the_spawner() {
     // spawn_range 1: every drawn position is within one block of the spawner (x and z in
     // [−1, 1] around its centre, y within one). The pig draws y −1..1 around the spawner;

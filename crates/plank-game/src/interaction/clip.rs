@@ -893,7 +893,7 @@ mod tests {
 
     /// `ClipContext.Block.VISUAL`: the glass family's visual shape is empty, so sight passes
     /// through it, while the collider mode still stops (glass has a full collision shape);
-    /// every other block uses its outline.
+    /// stone stops both.
     #[test]
     fn visual_clip_sees_through_glass() {
         let mut world = MemoryWorld::new();
@@ -927,6 +927,69 @@ mod tests {
         let (from, to) = (v(0.3, 1.5, 3.5), v(1.3, 0.3, 3.5));
         let hit = clip_visual(&world, from, to).unwrap();
         assert_eq!((hit.pos, hit.face), (p(0, 0, 3), Direction::Up));
+    }
+
+    /// Whether a visual ray along z at height `y` of the cell stops at `state`.
+    fn stops_sight(state: u16, y: f64) -> bool {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 1), state);
+        clip_visual(&world, v(0.5, y, -1.5), v(0.5, y, 3.5)).is_some()
+    }
+
+    #[test]
+    fn visual_shape_is_empty_for_transparent_blocks_bars_and_powder_snow() {
+        let mut names = vec![
+            "glass".to_owned(),
+            "white_stained_glass".to_owned(),
+            "tinted_glass".to_owned(),
+            "glass_pane".to_owned(),
+            "red_stained_glass_pane".to_owned(),
+            "iron_bars".to_owned(),
+            "powder_snow".to_owned(),
+        ];
+        for waxed in ["", "waxed_"] {
+            for age in ["", "exposed_", "weathered_", "oxidized_"] {
+                names.push(format!("{waxed}{age}copper_grate"));
+                names.push(format!("{waxed}{age}copper_bars"));
+            }
+        }
+        let seen: Vec<_> = names
+            .iter()
+            .filter(|name| stops_sight(s(name), 0.5))
+            .collect();
+        assert!(seen.is_empty(), "stop the ray: {seen:?}");
+    }
+
+    #[test]
+    fn visual_shape_is_empty_without_collision() {
+        let seen: Vec<_> = [
+            (s("torch"), "torch"),
+            (s("cobweb"), "cobweb"),
+            (s("short_grass"), "short_grass"),
+            (s("rail"), "rail"),
+            (s("oak_sign"), "oak_sign"),
+            (sw("oak_fence_gate", &[("open", "true")]), "open gate"),
+        ]
+        .into_iter()
+        .filter(|&(state, _)| stops_sight(state, 0.0625))
+        .map(|(_, name)| name)
+        .collect();
+        assert!(seen.is_empty(), "stop the ray: {seen:?}");
+    }
+
+    #[test]
+    fn visual_shape_is_the_collision_shape_or_the_blocks_own() {
+        for name in ["stone", "oak_slab", "oak_fence", "oak_fence_gate"] {
+            assert!(stops_sight(s(name), 0.25), "{name}");
+        }
+        assert!(!stops_sight(s("oak_slab"), 0.75));
+        // A full cube, though the collision shape is lower.
+        assert!(stops_sight(s("soul_sand"), 0.9375));
+        assert!(stops_sight(s("mud"), 0.9375));
+        // Snow: the height of its layers, one layer more than it collides with.
+        assert!(stops_sight(s("snow"), 0.0625));
+        assert!(!stops_sight(s("snow"), 0.1875));
+        assert!(stops_sight(sw("snow", &[("layers", "2")]), 0.1875));
     }
 
     /// M10b B12, B13: `clipIncludingBorder`: a segment from inside the world border to outside
