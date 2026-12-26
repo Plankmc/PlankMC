@@ -201,8 +201,8 @@ impl SitWhenOrderedToGoal {
     }
 
     /// `canUse`: ordered to sit (or tame with no loaded owner), not in water, on the ground.
-    /// The owner's last-hurt memory is not carried by the player port, so it reads as none
-    /// (the source then answers the ordered flag).
+    /// An ordered pet stays up while its player owner is within 12 blocks and was recently
+    /// hurt by something.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let Some(data) = tame_data(cx.mob.mob()) else {
             return false;
@@ -214,10 +214,14 @@ impl SitWhenOrderedToGoal {
         if cx.mob.base().physics.in_water || !cx.mob.base().on_ground {
             return false;
         }
-        if owner_of(cx.mob).is_none() {
+        let Some(owner) = owner_of(cx.mob) else {
             return true;
-        }
-        ordered
+        };
+        let pos = cx.mob.base().pos;
+        let guards_owner = owner_living(cx, owner).is_some_and(|living| {
+            living.last_hurt_by.is_some() && dist_sqr(pos, living.feet) < 144.0
+        });
+        ordered && !guards_owner
     }
 
     /// `canContinueToUse`: still ordered to sit.

@@ -62,15 +62,20 @@ cargo run --release -p plank-server
 ```
 
 The first start writes `eula.txt` in the server directory (the folder with
-`server.properties`: `.` unless `--dir` says otherwise), logs that the EULA must be agreed to,
-and stops. Set `eula=true` in that file (this accepts the
-[Minecraft EULA](https://www.minecraft.net/eula)) and run the command again. Then add
+`server.properties`: `.` unless `--dir` says otherwise) and logs that the
+[Minecraft EULA](https://www.minecraft.net/eula) must be agreed to. At a console it then shows
+the link and asks `EULA=`: type `true` to accept, which writes `eula=true` to the file and
+starts the server; anything else stops it (a terminal nobody can type into waits at the
+question; `--eula` or `EULA` avoids it). Without a console (a service, a container, a
+script) there is no question and the server stops: set `eula=true` in that file, pass
+`--eula true`, or set the environment variable `EULA=true` (each accepts the EULA). The
+option counts, without it the variable; `false` refuses the start. Then add
 `localhost:25565` to the server list of a Minecraft client of the configured version
 (26.3 unless `game-version` or `--game-version` says 26.4 or 26.4.1).
 
 ## First start
 
-Once `eula.txt` says `eula=true`, the first start downloads Minecraft's official server jar
+Once the EULA is accepted, the first start downloads Minecraft's official server jar
 (about 60 MB) from Mojang into `cache/mojang_<version>.jar` next to the server, verifies its
 SHA-1 against the checksum pinned for the release, and reads the two things Plank may not
 redistribute from it: the English translations and the structure templates. The jar is
@@ -89,6 +94,14 @@ startup stops before the world opens with a message naming the expected checksum
 `server.jar` downloads are logged once, with their URL.
 
 ## Releasing
+
+`cargo xtask dist` builds `plank` for the system it runs on (Linux or Windows) and writes the
+release archive and `SHA256SUMS.txt` into `target/dist`. The archive holds the program, the
+licences and a first-start `README.txt` (from `packaging/`). The command fails when the program
+names a directory of the build machine or a linked crate has no licence text.
+`cargo xtask dist-check <archive>` unpacks the archive and starts the program in it (it accepts
+the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `Cargo.toml` makes
+`.github/workflows/release.yml` build both archives and a draft release.
 
 The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
 protocol gate before tagging is the vanilla codec oracle: record the suites with the packet

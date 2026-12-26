@@ -108,6 +108,8 @@ fn run_from(cwd: &Path, dir: &Path, args: &[&str], stop: bool) -> Output {
     copy_jar_cache(&server, game_version(args));
     let mut child = Command::new(BIN)
         .current_dir(cwd)
+        // A developer's own variable must not accept the EULA for a test.
+        .env_remove("EULA")
         .arg("--dir")
         .arg(dir)
         .args(args)
@@ -288,6 +290,69 @@ fn an_unaccepted_eula_stops_before_the_world_copy() {
     );
     let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
     assert!(props.contains("level-name=world\n"), "{props}");
+}
+
+/// Runs the binary up to the EULA gate, with `variable` as `EULA` and `true` already
+/// waiting on a piped stdin, which is no console and so must not count as an answer.
+fn run_gate(dir: &Path, args: &[&str], variable: Option<&str>) -> Output {
+    let mut command = Command::new(BIN);
+    command.arg("--dir").arg(dir).args(args).env_remove("EULA");
+    if let Some(value) = variable {
+        command.env("EULA", value);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The server may have stopped already.
+    let _ = child.stdin.take().unwrap().write_all(b"true\n");
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn an_unattended_start_never_asks() {
+    let dir = server_dir();
+    let eula = dir.path().join("eula.txt");
+    fs::remove_file(&eula).unwrap();
+
+    let output = run_gate(dir.path(), &[], None);
+    assert!(output.status.success(), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(shown.contains("You need to agree to the EULA"), "{shown}");
+    assert!(!shown.contains("EULA="), "{shown}");
+    let text = fs::read_to_string(&eula).unwrap();
+    assert!(text.contains("eula=false"), "{text}");
+}
+
+#[test]
+fn a_refusal_stops_a_start_whose_file_says_true() {
+    let dir = server_dir();
+    for (args, variable) in [
+        (&["--eula", "false"][..], None),
+        (&["--eula=false"][..], Some("true")),
+        (&[][..], Some("FALSE")),
+    ] {
+        let output = run_gate(dir.path(), args, variable);
+        assert!(output.status.success(), "{args:?} {variable:?}: {output:?}");
+        assert!(!dir.path().join("world").exists(), "{args:?} {variable:?}");
+        let text = fs::read_to_string(dir.path().join("eula.txt")).unwrap();
+        assert_eq!(text, "eula=true\n");
+    }
+}
+
+#[test]
+fn the_eula_option_accepts_and_the_start_goes_on() {
+    let dir = server_dir();
+    let eula = dir.path().join("eula.txt");
+    fs::remove_file(&eula).unwrap();
+
+    let output = run(dir.path(), &["--eula", "true", "--port", "0"], true);
+    assert!(output.status.success(), "{output:?}");
+    assert!(dir.path().join("world").is_dir(), "{output:?}");
+    let text = fs::read_to_string(&eula).unwrap();
+    assert!(text.ends_with("\neula=true\n"), "{text}");
 }
 
 #[test]
