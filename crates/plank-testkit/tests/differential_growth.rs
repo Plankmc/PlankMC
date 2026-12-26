@@ -2228,14 +2228,31 @@ fn ice_mechanics_26_4() {
                 &[
                     set(p(8, 63, 8), "stone"),
                     set(p(8, 64, 8), "brittle_ice"),
-                    "summon minecraft:zombie 8.5 64.0 8.5 {NoAI:1b,PersistenceRequired:1b}"
+                    // Feet at 65, on top of the ice block at 64: at 64 the zombie is inside it.
+                    "summon minecraft:zombie 8.5 65.0 8.5 {NoAI:1b,PersistenceRequired:1b}"
                         .to_owned(),
                 ],
             )
             .await?;
             let record = s.run_ticks(&format!("{RAW}brittle"), 26).await?.clone();
             let changes = s.changes(&record, "Alpha");
-            s.put("brittle ice changes", changes_at(&changes, p(8, 64, 8)));
+            let brittle = changes_at(&changes, p(8, 64, 8));
+            s.put("brittle ice changes", &brittle);
+            // The zombie must actually crack the ice on this server, or the row proves nothing.
+            let cracked = changes_of(&changes, p(8, 64, 8))
+                .last()
+                .is_some_and(|state| {
+                    block_of(state) == "brittle_ice"
+                        && prop(state, "age").is_some_and(|age| age != "0")
+                });
+            if !cracked {
+                bail!(
+                    "{:?}: brittle ice: the zombie standing on it cracked nothing in 26 ticks: \
+                     changes at the ice are {brittle:?}",
+                    s.kind()
+                );
+            }
+            s.put("check: brittle ice cracked", "true");
             cmd(&mut s, "kill @e[type=minecraft:zombie]").await?;
             // 2. Water beside blue ice turns into brittle ice.
             build(
