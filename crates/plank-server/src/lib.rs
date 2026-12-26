@@ -4713,7 +4713,11 @@ permissions-level = 1
         for name in ["a/b", &absolute.display().to_string()] {
             let dir = server_folder(&[
                 ("bukkit.yml", &bukkit("worlds")),
-                ("server.properties", &format!("level-name={name}\n")),
+                // A backslash escapes there.
+                (
+                    "server.properties",
+                    &format!("level-name={}\n", name.replace('\\', "\\\\")),
+                ),
             ]);
             std::fs::create_dir(dir.path().join("worlds")).unwrap();
             let config = followed(dir.path(), None).unwrap();

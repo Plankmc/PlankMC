@@ -1282,13 +1282,16 @@ fn a_folder_that_holds_files_gets_no_new_world() {
         create_world(dir.path());
         name_container(dir.path(), "worlds");
         let world = if container_exists {
-            dir.path().join("worlds/world")
+            dir.path().join("worlds").join("world")
         } else {
             // An absolute level name keeps its folder outside the missing container.
             let world = dir.path().join("damaged");
             fs::write(
                 dir.path().join("server.properties"),
-                format!("level-name={}\nonline-mode=false\n", world.display()),
+                format!(
+                    "level-name={}\nonline-mode=false\n",
+                    world.display().to_string().replace('\\', "\\\\") // a backslash escapes there
+                ),
             )
             .unwrap();
             world
