@@ -175,7 +175,10 @@ impl Banner {
     fn to_nbt(&self) -> Compound {
         let mut out = Compound::new();
         out.insert("pos", int_array(self.pos));
-        out.insert("color", Tag::String(self.color.name().to_owned()));
+        // Optional in the codec, white when absent.
+        if self.color != DyeColor::White {
+            out.insert("color", Tag::String(self.color.name().to_owned()));
+        }
         if let Some(name) = &self.name
             && let Ok(tag) = name.encode(&plank_items::ops::NbtOps)
         {
