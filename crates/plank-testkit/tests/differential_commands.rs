@@ -94,6 +94,8 @@ const WEATHER_WAIT: Duration = Duration::from_secs(30);
 /// How long the chunk of a player who left it may stay loaded (both servers keep it for
 /// about ten seconds).
 const UNLOAD_WAIT: Duration = Duration::from_secs(60);
+/// How long a forced chunk of the nether may take to load (it may have to be generated).
+const NETHER_WAIT: Duration = Duration::from_secs(60);
 /// How long a profile lookup may stay unanswered (it asks Mojang's service).
 const LOOKUP_WAIT: Duration = Duration::from_secs(30);
 
@@ -4585,6 +4587,41 @@ fn fillbiome_restart_26_3() {
 // Test 5: the scoreboard and map-maker commands against Paper (package scoreboard-2)
 // ---------------------------------------------------------------------------------------------
 
+const NETHER_SETBLOCK: &str =
+    "execute positioned 72 100 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone";
+
+/// Conditions run from the overworld: each of them answers differently when it is tested in
+/// the overworld instead (nothing is set there, its biomes are not the nether's, and the
+/// chunk at 72 72 is loaded in the nether only).
+const NETHER_CONDITIONS: [&str; 5] = [
+    "execute in minecraft:the_nether if block 9 100 9 minecraft:stone run say scaled-in",
+    "execute in minecraft:the_nether if block 72 100 72 minecraft:stone run say scaled-not",
+    "execute in minecraft:the_nether unless block 9 100 9 minecraft:air run say nether-not-air",
+    "execute in minecraft:the_nether if biome 9 100 9 #minecraft:is_nether run say nether-biome",
+    "execute in minecraft:the_nether if loaded 72 100 72 run say nether-loaded",
+];
+
+/// Sets a block at `pos` in the nether until the server says it did: the forced chunk is
+/// loaded then.
+async fn wait_for_nether_chunk(s: &mut Script<'_>, pos: &str) {
+    let command = format!("execute in minecraft:the_nether run setblock {pos} minecraft:glowstone");
+    let deadline = tokio::time::Instant::now() + NETHER_WAIT;
+    loop {
+        let answer = s.quietly(&command);
+        if answer.contains("Changed the block") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "loading the nether chunk at {pos}: {answer:?} after {NETHER_WAIT:?}"
+        );
+        s.session("Alpha")
+            .pump_for(Duration::from_millis(200))
+            .await
+            .unwrap();
+    }
+}
+
 /// One script for the scoreboard package: selector filters, score holders over every entity,
 /// stored results, trigger, components, criteria, relations, dimension scaling, eye heights
 /// and the failing-modifier store probes. Answers stored through `execute store ... storage`
@@ -4771,11 +4808,30 @@ async fn scoreboard_script(server: &Server) -> Report {
     for command in ["execute as Alpha on attacker run scoreboard players set @s points 6"] {
         s.rcon(command).await;
     }
-    // Dimension scaling and eye heights.
+    // Dimension scaling: the position is scaled into the nether, and the conditions after
+    // `in` are tested there. y = 100 is inside the nether's height.
+    s.quietly("execute in minecraft:the_nether run forceload add 9 9");
+    s.quietly("execute in minecraft:the_nether run forceload add 72 72");
+    // One block in each of the two chunks, away from the positions tested below.
+    for probe in ["10 100 10", "73 100 73"] {
+        wait_for_nether_chunk(&mut s, probe).await;
+    }
+    let answer = s.rcon(NETHER_SETBLOCK).await;
+    assert!(
+        answer.contains("Changed the block"),
+        "setblock in the nether answered {answer:?}"
+    );
+    for command in NETHER_CONDITIONS {
+        s.rcon(command).await;
+    }
+    assert!(
+        s.report.rows.iter().any(|(label, value)| {
+            label.contains("say scaled-in @Alpha") && value.contains("scaled-in")
+        }),
+        "the condition in the nether did not say scaled-in"
+    );
+    // Eye heights.
     for command in [
-        "execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone",
-        "execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in",
-        "execute in minecraft:the_nether if block 72 -59 72 minecraft:stone run say scaled-not",
         "summon minecraft:armor_stand 10 -59.7 10 {Tags:[\"eyes\"]}",
         "execute as @e[tag=eyes] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
         "execute if block 10 -58 10 minecraft:stone run say stand-eyes",
@@ -4903,10 +4959,10 @@ const LATE_ROWS_SB: &[&str] = &[
     "rcon: data get storage test:store r @Bravo #16",
     "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Alpha",
     "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Bravo",
-    "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
-    "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
-    "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Alpha",
-    "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Bravo",
+    "rcon: execute positioned 72 100 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
+    "rcon: execute positioned 72 100 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
+    "rcon: execute in minecraft:the_nether if block 9 100 9 minecraft:stone run say scaled-in @Alpha",
+    "rcon: execute in minecraft:the_nether if block 9 100 9 minecraft:stone run say scaled-in @Bravo",
     "rcon: execute store result score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone @Alpha",
 ];
 
@@ -5035,7 +5091,10 @@ const KNOWN_SB: &[Known] = &[
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn scoreboard_differential() {
     log_to_stdout();
-    let setup = Setup::default();
+    let setup = Setup {
+        dimensions: true,
+        ..Setup::default()
+    };
     let (paper_report, plank_report) = on_both(|kind| {
         let server = Server::start(kind, &setup);
         let mut report = runtime().block_on(scoreboard_script(&server));
