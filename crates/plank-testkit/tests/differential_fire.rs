@@ -279,6 +279,7 @@ async fn use_on(s: &mut TickScript<'_>, label: &str, pos: BlockPos, face: u8) ->
     s.session("Alpha")?
         .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
         .await?;
+    s.handled("Alpha").await?;
     s.end(label, &marks).await?;
     Ok(())
 }
@@ -742,6 +743,7 @@ async fn portals_phase(s: &mut TickScript<'_>) -> Result<()> {
                 face_centre(direction::UP),
             )
             .await?;
+        s.handled("Alpha").await?;
         let record = s
             .end(&format!("{RAW}{}", frame.label), &marks)
             .await?
@@ -783,6 +785,7 @@ async fn break_phase(s: &mut TickScript<'_>) -> Result<()> {
     s.session("Alpha")?
         .start_dig(p(2, -60, 3), direction::UP)
         .await?;
+    s.handled("Alpha").await?;
     s.end("Alpha breaks the fire", &marks).await?;
     s.steps("after the break", 1).await?;
     Ok(())
