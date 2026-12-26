@@ -6,11 +6,12 @@
 //! packet-oracle` (or directly):
 //!
 //! ```text
-//! cargo run -p plank-testkit --example packet-corpus --features packet-tap
-//! cargo xtask packet-oracle --reencode
+//! cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
+//! cargo xtask packet-oracle --reencode --version 26.4
 //! ```
 //!
-//! The output directory is `$PLANK_PACKET_TAP` (default `target/packet-tap`).
+//! The output directory is `$PLANK_PACKET_TAP` (default `target/packet-tap`), under the
+//! subfolder of the version written for (`26.3` or `26.4`).
 //!
 //! The packets are written for the version the engine is compiled for, or for the one given as
 //! the first argument (`-- 26.3`), through the same boundary (`VersionAdapter`) a session of that
@@ -158,7 +159,7 @@ mod corpus {
             "the game data is not that of {version}"
         );
         eprintln!("packet corpus: session version and game data {version}");
-        let dir = plank_net::tap::directory();
+        let dir = plank_net::tap::directory().join(version.family());
         let path = std::path::Path::new(&dir).join("corpus.frames");
         let mut corpus = Corpus {
             writer: FrameWriter::create(&path)?,
