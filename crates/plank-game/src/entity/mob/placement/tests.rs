@@ -750,6 +750,19 @@ fn spawn_floors_ask_the_entity_type() {
                     }
                 }
             }
+            // 26.4 gave honey a predicate of its own; before, its full support shape
+            // makes it a floor like any other.
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, -1, 0), state("honey_block"));
+            let got = check_position(
+                &world,
+                ty("pig"),
+                Placement::OnGround,
+                BlockPos::new(0, 0, 0),
+            );
+            if got != (version == GameVersion::V26_3) {
+                wrong.push(format!("{version:?} pig on honey_block: {got}"));
+            }
         });
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
