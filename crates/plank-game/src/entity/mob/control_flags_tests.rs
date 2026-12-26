@@ -125,8 +125,10 @@ fn golem_health_beside_a_ridden_ravager(rider: &str) -> f32 {
     let ravager = world.add_mob("minecraft:ravager", AT);
     let rider = world.add_mob(rider, AT);
     assert!(mount(&mut world, rider, ravager));
-    let golem = world.add_mob("minecraft:iron_golem", Vec3::new(11.0, 64.0, 8.5));
-    for _ in 0..200 {
+    let golem = world.add_mob("minecraft:iron_golem", Vec3::new(10.5, 64.0, 8.5));
+    // `MeleeAttackGoal` asks again only 20 game ticks after its last check.
+    for game_time in 1..=200 {
+        world.set_game_time(game_time);
         tick(&mut world, ravager);
     }
     let EntityKind::Mob(mob) = &world.context_ref().entities.get(golem).unwrap().kind else {
