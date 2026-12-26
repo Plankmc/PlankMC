@@ -110,7 +110,7 @@ same — only the serverbound `set_game_rule` form differs between protocols 778
 before compression and encryption:
 
 * 4 bytes `PKTF`, one version byte (`1`);
-* per record: one state byte (`0` login, `1` configuration, `2` play), a big-endian `u32`
+* per record: one state byte (`0` login, `1` configuration, `2` play, `3` status), a big-endian `u32`
   length, then the packet (`VarInt` id followed by the body).
 
 A frame is a whole packet as the client's decoder sees it, so the oracle feeds it to the

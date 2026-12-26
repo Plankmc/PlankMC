@@ -114,7 +114,7 @@ says that it has no pin.
 | `/save-all flush` | Blocks the main thread until the flush ends | Answers when the storage reports the flush done; the game keeps ticking | Intentional |
 | `/save-all flush` when a write failed | Answers `Saved the game`; the failure is only in the log | Tries what failed once more, then answers with an error and the number of writes that are not on disk | Intentional (never report a save that did not happen) |
 | `/version` | Bukkit's own command with the aliases `ver` and `about` | Vanilla's command, after a first line that names Plank; no `ver` or `about` | Later |
-| Low disk space | A warning in the log below 64 MiB free, when the level is saved or a chunk fails to save | The same on Linux, at most once in five minutes; no check on Windows | Later (Windows) |
+| Low disk space | Below 64 MiB free, when the level is saved or a chunk fails to save: a warning in the log, and players with the admin operator level see one on their screen | The line in the log on Linux, at most once in five minutes; nothing on the screen, and no check on Windows | Later |
 | `/gamerule` literal order | Hash order of the rule map (varies) | Registry order | Equivalent (unordered in Paper) |
 | `facing` in `/tp` | Vanilla's `atan2` lookup table | Exact `atan2` | Equivalent within rounding |
 | `/give` pickup animation | A stack that fits completely also spawns a fake item entity that plays the pickup animation and is removed | No fake item; the pickup sound, the inventory changes and the feedback are the same | Later |
