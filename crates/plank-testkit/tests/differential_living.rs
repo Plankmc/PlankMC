@@ -281,6 +281,10 @@ const SERVER_TICKS: &str = "(server ticks) ";
 /// The server ticks two servers' timelines may differ by.
 const SERVER_TICK_SLACK: i64 = 0;
 
+/// Rows starting with this say whether a side's meal of the case that follows ended early by
+/// Paper's lag rule ([`Living::meal`]).
+const LAGGED: &str = "(info) meal cut short by lag: ";
+
 /// Where the tick clock hangs: 16 blocks above the ground, over everyone's head (the highest
 /// place a player stands or falls through below it is -50; the fall from -35 is 12 blocks
 /// east), and without any effect.
@@ -340,7 +344,23 @@ fn known_rows(test: &str) -> Vec<Known> {
 /// are not `true` on a side (outside the pins). `(info)` rows are printed only.
 fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
     let mut compared = Vec::new();
-    for mut row in rows(paper, plank) {
+    let all = rows(paper, plank);
+    // The meals a lag rule cut short, as the ends of their row labels (`(bread)`).
+    let lagged: Vec<String> = all
+        .iter()
+        .filter(|row| row.paper == "true" || row.plank == "true")
+        .filter_map(|row| row.label.strip_prefix(LAGGED)?.split_once(':'))
+        .map(|(_, meal)| format!("({meal})"))
+        .collect();
+    for mut row in all {
+        // The ticks of such a meal count the server's lag; how many packets there are and
+        // what they hold is still compared, and each side's length in its check row.
+        if row.label.starts_with(SERVER_TICKS)
+            && lagged.iter().any(|meal| row.label.ends_with(meal.as_str()))
+            && row.paper.split(' ').count() == row.plank.split(' ').count()
+        {
+            row.plank.clone_from(&row.paper);
+        }
         if row.label.starts_with(TICKS)
             && row.paper != row.plank
             && ticks_close(&row.paper, &row.plank, TICK_SLACK)
@@ -720,6 +740,38 @@ impl Living {
         {
             self.pump(0.1).await?;
         }
+        Ok(())
+    }
+
+    /// A check that the meal of `case` since `marks` took Alpha `ticks` server ticks, from the
+    /// start of the use to its end. Paper also ends the meal of a food once the wall time of
+    /// one tick more than its length has passed, however few ticks ran (its lag
+    /// compensation for eating): a shorter meal that lasted that long follows its rule, and
+    /// is marked for [`problems`].
+    fn meal(&mut self, case: &str, marks: &Marks, ticks: i64) -> Result<()> {
+        let using: Vec<LivingLine> = self
+            .crew
+            .values(marks, "Alpha")?
+            .into_iter()
+            .filter(|l| l.packet == "set_entity_data/8" && l.text.starts_with("self "))
+            .collect();
+        let lasted = match using.as_slice() {
+            [first, .., last] => first
+                .tick
+                .zip(last.tick)
+                .map(|(from, to)| (to - from, last.ms - first.ms)),
+            _ => None,
+        };
+        // The arrival times are the client's: 100 ms of room for them.
+        let rule = u128::try_from(ticks + 1)? * 50;
+        let lagged = matches!(lasted, Some((took, ms)) if took < ticks && ms + 100 >= rule);
+        let value = if lagged || matches!(lasted, Some((took, _)) if took == ticks) {
+            "true".to_owned()
+        } else {
+            format!("(ticks, ms) {lasted:?}, expected {ticks} ticks")
+        };
+        self.put(format!("{CHECK}{case} meal length"), value);
+        self.put(format!("{LAGGED}{case}"), lagged.to_string());
         Ok(())
     }
 
@@ -2033,11 +2085,13 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.crew.build(&["setblock 2 -60 2 minecraft:cake"]).await?;
     l.pump(0.5).await?;
     let m = eat(&mut l, "bread", 0, 46).await?;
+    l.meal("eat:bread", &m, 32)?;
     l.case("eat:bread", &m, &both)?;
     for name in both {
         l.order("eat:bread", &m, name, USE_ORDER)?;
     }
     let m = eat(&mut l, "golden_apple", 1, 46).await?;
+    l.meal("eat:golden_apple", &m, 32)?;
     l.case("eat:golden_apple", &m, &both)?;
     for name in both {
         l.order("eat:golden_apple", &m, name, USE_ORDER)?;
@@ -2051,6 +2105,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.crew.wait_server_ticks(20).await?;
     l.case("eat:cake_slice", &m, &both)?;
     let m = eat(&mut l, "honey_bottle", 2, 56).await?;
+    l.meal("eat:honey_bottle", &m, 40)?;
     l.case("eat:honey_bottle", &m, &both)?;
 
     // A release after 10 ticks: nothing consumed.
@@ -2097,6 +2152,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.crew.wait_server_ticks(20).await?;
     l.case("release:bread_released", &m, &both)?;
     let m = eat(&mut l, "suspicious_stew", 1, 46).await?;
+    l.meal("eat:suspicious_stew", &m, 32)?;
     l.case("eat:suspicious_stew", &m, &both)?;
 
     // Chorus fruit: the random teleport (positions left out) and the 20-tick cooldown.
@@ -2106,6 +2162,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.crew.build(&["setblock 0 -51 0 minecraft:stone"]).await?;
     l.crew.teleport("Bravo", 0.5, -50.0, 0.5).await?;
     let m = eat(&mut l, "chorus_fruit", 2, 60).await?;
+    l.meal("eat:chorus_fruit", &m, 32)?;
     // Paper resends the blocks around the destination.
     let view = View {
         packets: &[],
