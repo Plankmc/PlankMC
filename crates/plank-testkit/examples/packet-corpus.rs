@@ -6,8 +6,8 @@
 //! packet-oracle` (or directly):
 //!
 //! ```text
-//! cargo run -p plank-testkit --example packet-corpus --features packet-tap
-//! cargo xtask packet-oracle --reencode
+//! cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.4
+//! cargo xtask packet-oracle --reencode --version 26.4
 //! ```
 //!
 //! The output directory is `$PLANK_PACKET_TAP` (default `target/packet-tap`), under the
