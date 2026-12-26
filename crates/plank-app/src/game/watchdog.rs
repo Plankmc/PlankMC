@@ -175,15 +175,24 @@ impl Watchdog {
 
 /// Runs `say` on a thread of its own and waits for it, within [`REPORT_LIMIT`].
 fn report(log: &Dispatch, say: impl FnOnce() + Send + 'static) {
-    let log = log.clone();
+    let thread = std::thread::Builder::new().name("Server Watchdog report".to_owned());
+    report_on(thread, log, say);
+}
+
+/// [`report`] with the thread to make. When it cannot be started, the line is written here.
+fn report_on(thread: std::thread::Builder, log: &Dispatch, say: impl FnOnce() + Send + 'static) {
+    let (hand_over, handed) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
     let (done, said) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("Server Watchdog report".to_owned())
-        .spawn(move || {
-            tracing::dispatcher::with_default(&log, say);
+    let dispatch = log.clone();
+    let spawned = thread.spawn(move || {
+        if let Ok(say) = handed.recv() {
+            tracing::dispatcher::with_default(&dispatch, say);
             let _ = done.send(());
-        });
-    if spawned.is_ok() {
+        }
+    });
+    if spawned.is_err() {
+        tracing::dispatcher::with_default(log, say);
+    } else if hand_over.send(Box::new(say)).is_ok() {
         let _ = said.recv_timeout(REPORT_LIMIT);
     }
 }
@@ -329,5 +338,21 @@ mod tests {
         }
         // The stop can come after one line at most: the thread was already looking.
         assert!(lines(&stopped.0) <= 1, "{}", stopped.0.text());
+    }
+
+    #[test]
+    fn a_line_is_written_when_no_thread_can_be_started_for_it() {
+        let log = Log::default();
+        let into = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || into.clone())
+            .finish();
+        crate::game::tests::with_subscriber(subscriber, || {
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            // No system has this much address space for one stack.
+            let thread = std::thread::Builder::new().stack_size(1 << 60);
+            report_on(thread, &dispatch, || error!("still said"));
+        });
+        assert!(log.text().contains("still said"), "{}", log.text());
     }
 }

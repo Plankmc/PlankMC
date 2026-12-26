@@ -139,16 +139,17 @@ impl RollingWriter {
         })
     }
 
-    /// Rolls the file on a new day. A roll that fails is said once and tried again at the
+    /// Rolls the file on a new day, into an archive dated with the day that ended, as
+    /// Paper's. A roll that fails is said once and tried again at the
     /// next day change; until then the lines go on into the same file.
     fn roll_if_date_changed(&mut self) {
         let today = (self.today)();
         if today == self.date {
             return;
         }
-        self.date = today;
+        let ended = std::mem::replace(&mut self.date, today);
         self.file = None;
-        match roll_latest(&self.dir, &self.date) {
+        match roll_latest(&self.dir, &ended) {
             Ok(_) => {
                 let _ = prune_rolled(&self.dir, MAX_ROLLED_LOGS);
             }
@@ -241,9 +242,13 @@ pub struct LogGuard(Arc<Mutex<Option<WorkerGuard>>>);
 impl LogGuard {
     /// What dropping the guard does, for an exit that drops nothing: the queued lines are
     /// written to the file, within about a second.
-    pub fn closer(&self) -> impl Fn() + Send + 'static {
+    pub fn closer(&self) -> impl Fn() + Send + Sync + 'static {
         let writer = Arc::clone(&self.0);
-        move || drop(writer.lock().unwrap_or_else(PoisonError::into_inner).take())
+        move || {
+            // Taken first: a write that hangs holds no lock.
+            let taken = writer.lock().unwrap_or_else(PoisonError::into_inner).take();
+            drop(taken);
+        }
     }
 }
 
@@ -321,7 +326,7 @@ fn report(problems: &[String]) {
 }
 
 /// The filter that `PLANK_LOG` asks for, and the value when it cannot be read. Without a
-/// readable value the log is at `info`.
+/// readable value the log is at `info`. No value keeps the entry of a panic out of the log.
 fn filter_from(value: Option<&OsStr>) -> (EnvFilter, Option<String>) {
     let Some(value) = value else {
         return (EnvFilter::new("info"), None);
@@ -329,7 +334,11 @@ fn filter_from(value: Option<&OsStr>) -> (EnvFilter, Option<String>) {
     let read = value
         .to_str()
         .filter(|text| !is_unknown_word(text))
-        .and_then(|text| EnvFilter::try_new(text).ok());
+        .and_then(|text| EnvFilter::try_new(text).ok())
+        .map(|filter| match format!("{PANIC_TARGET}=error").parse() {
+            Ok(panics) => filter.add_directive(panics),
+            Err(_) => filter,
+        });
     match read {
         Some(filter) => (filter, None),
         None => (
@@ -550,7 +559,8 @@ mod tests {
         turn(&clock, "2099-01-02");
         writer.write_all(b"day two\n").unwrap();
         writer.flush().unwrap();
-        assert_eq!(gunzip(&dir.join("2099-01-02-1.log.gz")), "day one\n");
+        // The archive has the date of the day that ended.
+        assert_eq!(gunzip(&dir.join("2099-01-01-1.log.gz")), "day one\n");
         assert_eq!(
             std::fs::read_to_string(dir.join("latest.log")).unwrap(),
             "day two\n"
@@ -663,7 +673,7 @@ mod tests {
     fn a_failed_midnight_roll_keeps_every_line_and_warns_once() {
         let dir = tempdir("full");
         let (mut writer, clock) = writer_with_a_clock(&dir, "2099-01-01");
-        block_the_archive(&dir, "2099-01-02");
+        block_the_archive(&dir, "2099-01-01");
         let shown = Shown::default();
         let log = tracing_subscriber::registry().with(console_layer(shown.clone()));
         tracing::subscriber::with_default(log, || {
@@ -682,7 +692,7 @@ mod tests {
         turn(&clock, "2099-01-03");
         writer.write_all(b"third\n").unwrap();
         assert_eq!(
-            gunzip(&dir.join("2099-01-03-1.log.gz")),
+            gunzip(&dir.join("2099-01-02-1.log.gz")),
             "before\nfirst\nsecond\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -725,6 +735,29 @@ mod tests {
         let frames = file.split_once("Stack backtrace:").unwrap().1;
         assert!(frames.contains("logging.rs:"), "{frames}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panic_reaches_the_file_when_the_log_level_leaves_it_out() {
+        log_panics();
+        for level in ["off", "plank_app=debug"] {
+            let dir = tempdir("panic-off");
+            let (console, file) = logged(&dir, Some(level), || {
+                tracing::error!("left out");
+                // A place for each level, so that neither is held back as a repeat.
+                let caught = if level == "off" {
+                    std::panic::catch_unwind(|| panic!("with off"))
+                } else {
+                    std::panic::catch_unwind(|| panic!("with one module"))
+                };
+                assert!(caught.is_err());
+            });
+            assert_eq!(console, "", "{level}");
+            assert_eq!(file.matches("panicked at").count(), 1, "{level}: {file}");
+            assert!(!file.contains("left out"), "{level}: {file}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let _ = std::panic::take_hook();
     }
 
     #[test]
