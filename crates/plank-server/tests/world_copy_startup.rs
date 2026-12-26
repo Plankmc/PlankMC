@@ -858,6 +858,7 @@ fn a_piped_input_is_never_asked_about_a_world_or_a_list() {
     let text = text_of(&output);
     assert!(!output.status.success(), "{text}");
     assert!(!text.contains("Answer: "), "{text}");
+    assert!(text.contains("--missing-world create"), "{text}");
     assert!(!dir.path().join("worlds").exists(), "{text}");
 
     let dir = server_dir();
@@ -867,6 +868,10 @@ fn a_piped_input_is_never_asked_about_a_world_or_a_list() {
     let text = text_of(&output);
     assert!(!output.status.success(), "{text}");
     assert!(!text.contains("Answer: "), "{text}");
+    assert!(
+        text.contains("or move it away to start with an empty list"),
+        "{text}"
+    );
     assert!(!dir.path().join("world").exists(), "{text}");
 }
 
