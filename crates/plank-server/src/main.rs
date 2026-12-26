@@ -1,7 +1,5 @@
 //! The `plank` executable.
 
-mod start_lines;
-
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal};
 use std::net::SocketAddr;
@@ -16,7 +14,7 @@ use anyhow::{Context, Result};
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
-use plank_app::ConsoleInput;
+use plank_app::{ConsoleInput, start_lines};
 use plank_server::console::{self, Typed};
 use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
 use plank_server::{LaunchConfig, eula, launch_cancellable, logging};

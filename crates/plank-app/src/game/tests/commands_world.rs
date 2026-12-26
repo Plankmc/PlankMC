@@ -626,9 +626,14 @@ fn seed_is_a_copy_to_clipboard_text() {
 fn version_lists_the_vanilla_facts() {
     let (mut state, _storage, _rx) = state(2);
     let answer = rcon(&mut state, "version");
+    let product = format!(
+        "This server is running {}",
+        crate::start_lines::product("26.3")
+    );
     assert_eq!(
         answer,
         [
+            product.as_str(),
             "Server version info:",
             "id = 26.3",
             "name = 26.3",
@@ -652,8 +657,12 @@ fn version_ignores_send_command_feedback_for_players() {
     command(&mut state, 1, "version");
     command(&mut state, 1, "seed");
     let got = lines(&alpha);
-    assert_eq!(got.len(), 10, "the version lines only: {got:?}");
-    assert_eq!(got[0], "Server version info:");
+    assert_eq!(got.len(), 11, "the version lines only: {got:?}");
+    assert!(
+        got[0].starts_with("This server is running Plank "),
+        "{got:?}"
+    );
+    assert_eq!(got[1], "Server version info:");
 }
 
 // --- setworldspawn ----------------------------------------------------------------------------
