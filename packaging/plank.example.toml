@@ -1,0 +1,94 @@
+# Plank's own settings, next to server.properties.
+#
+# Copy this file to plank.toml in the server folder and uncomment what you
+# change. Every key stands here commented out at its default value; a server
+# with no plank.toml, or a key missing from it, runs with the defaults.
+# An unknown key, a wrong type, or a malformed value stops the start.
+
+# What to do when a world must be copied before it can run, because it uses
+# data packs or first has to be upgraded: "ask", "yes", or "no".
+# --world-copy on the command line wins; without a console, "ask" acts as "no".
+#world-copy-on-incompatible = "ask"
+
+[world]
+# The Minecraft release the server speaks: "26.3", "26.4", or "26.4.1".
+# The last two names select the same mode. --game-version wins over this key.
+#game-version = "26.3"
+
+[proxies]
+# Read a HAProxy PROXY protocol v1 or v2 header before every connection and
+# use the forwarded address. On, a connection with no valid header is closed.
+#proxy-protocol = false
+
+[proxies.velocity]
+# Velocity modern forwarding. It takes effect only with a non-empty secret.
+#enabled = false
+# Whether the proxy authenticates the players.
+#online-mode = true
+# The secret shared with Velocity; it is never logged. The environment
+# variable PAPER_VELOCITY_SECRET, when set, replaces the secret from any file.
+#secret = ""
+
+[proxies.bungee-cord]
+# BungeeCord legacy forwarding. In the 26.4 mode it gives way to Velocity
+# when Velocity forwarding is in effect.
+#enabled = false
+# Whether the proxy authenticates the players.
+#online-mode = true
+
+[auth]
+# A full discovery URL for session authentication. An empty value, or a
+# missing key, means the production service; a value serves tests and
+# private services.
+#discovery-url = ""
+
+[light]
+# How many chunks the lighting step may light in one tick. A non-negative
+# integer; a negative value stops the start.
+#chunks-per-tick = 32
+# Write light Plank computed in Starlight form and trust it again on reload.
+# Off, that light is saved untrusted, so Paper and vanilla relight it.
+#write-trusted = true
+
+[ticks]
+# The most scheduled block ticks one game tick runs, at least 1. Ticks over
+# the cap run first in the next game tick.
+#max-block-ticks = 65536
+# The most scheduled fluid ticks one game tick runs, at least 1. Ticks over
+# the cap run first in the next game tick.
+#max-fluid-ticks = 65536
+
+[command-blocks]
+# The permission level stored commands run with: 2 (gamemaster) by default.
+# An integer; a value outside 0 to 4 is clamped into that range.
+#permissions-level = 2
+
+[levels]
+# Whether the end is loaded at all. Off, it is neither loaded, ticked, listed
+# at login nor saved; its portals do nothing.
+#allow-end = true
+
+[network]
+# The smallest interval in milliseconds between two login handshakes from
+# one address. 0 or a negative value switches the throttle off.
+#connection-throttle = 4000
+
+[portals]
+# The portal search radius in the destination level, in blocks, before the
+# scaling into the nether. A non-negative integer.
+#portal-search-radius = 128
+# The spiral radius used when a portal is built in the destination level.
+# A non-negative integer.
+#portal-create-radius = 16
+# On the way into the nether, divide the search radius by its coordinate
+# scale (128 becomes 16). Off, the radius is used as it stands.
+#portal-search-vanilla-dimension-scaling = true
+# The Y at and above which void damage falls in the nether, portals stop
+# linking, and no portal is built: this Y, or "disabled" for no ceiling.
+#nether-ceiling-void-damage-height = "disabled"
+# Whether nether portals spawn zombified piglins on their random tick at all.
+#enable-zombie-pigmen-portal-spawns = true
+# Spawn zombified piglins from nether portals unaware, with no AI.
+#nerf-pigmen-from-nether-portals = false
+# Leaving the End marks the credits as seen instead of showing them.
+#disable-end-credits = false

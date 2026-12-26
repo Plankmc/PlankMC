@@ -771,6 +771,119 @@ mod tests {
         result
     }
 
+    /// The names of the `pub` fields of the `struct <name>` block in `source`.
+    fn struct_fields(source: &str, name: &str) -> Vec<String> {
+        let needle = format!("struct {name} {{");
+        let after = source
+            .split(&needle)
+            .nth(1)
+            .unwrap_or_else(|| panic!("no struct {name} in plank_toml.rs"));
+        let block = after.split("\n}").next().unwrap_or_default();
+        let mut fields = Vec::new();
+        for line in block.lines() {
+            let Some(rest) = line.trim().strip_prefix("pub ") else {
+                continue;
+            };
+            let Some((field, _)) = rest.split_once(':') else {
+                continue;
+            };
+            let field = field.trim();
+            if !field.is_empty() && field.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                fields.push(field.to_owned());
+            }
+        }
+        fields
+    }
+
+    /// `packaging/plank.example.toml` lists every key of this file, commented out at its
+    /// default: uncommenting all of its key lines parses to the defaults, and the keys it
+    /// lists are exactly the fields of the structs above (the tables they skipped are not
+    /// keys), so a key this file gains makes the test fail until the example lists it too.
+    #[test]
+    fn the_example_file_lists_every_key_at_its_default() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let example =
+            std::fs::read_to_string(manifest.join("../../packaging/plank.example.toml")).unwrap();
+        let source = std::fs::read_to_string(manifest.join("src/plank_toml.rs")).unwrap();
+
+        // Each struct with the table its keys live in, and its fields that are tables.
+        let shape: &[(&str, &str, &[&str])] = &[
+            (
+                "PlankConfig",
+                "",
+                &[
+                    "proxies",
+                    "auth",
+                    "light",
+                    "ticks",
+                    "command_blocks",
+                    "levels",
+                    "network",
+                    "portals",
+                    "world",
+                ],
+            ),
+            ("ProxiesConfig", "proxies", &["velocity", "bungee_cord"]),
+            ("VelocityConfig", "proxies.velocity", &[]),
+            ("BungeeConfig", "proxies.bungee-cord", &[]),
+            ("AuthConfig", "auth", &[]),
+            ("LightConfig", "light", &[]),
+            ("TicksConfig", "ticks", &[]),
+            ("CommandBlocksConfig", "command-blocks", &[]),
+            ("LevelsConfig", "levels", &[]),
+            ("NetworkConfig", "network", &[]),
+            ("PortalsConfig", "portals", &[]),
+            ("WorldSettings", "world", &[]),
+        ];
+        let mut expected = std::collections::BTreeSet::new();
+        for &(name, prefix, skip) in shape {
+            for field in struct_fields(&source, name) {
+                if skip.contains(&field.as_str()) {
+                    continue;
+                }
+                let key = field.replace('_', "-");
+                expected.insert(if prefix.is_empty() {
+                    key
+                } else {
+                    format!("{prefix}.{key}")
+                });
+            }
+        }
+
+        let mut listed = std::collections::BTreeSet::new();
+        let mut table = String::new();
+        let mut uncommented = String::new();
+        for line in example.lines() {
+            let trimmed = line.trim();
+            let mut shown = line;
+            if let Some(header) = trimmed
+                .strip_prefix('[')
+                .and_then(|header| header.strip_suffix(']'))
+            {
+                table = header.to_owned();
+            } else if let Some(rest) = trimmed.strip_prefix('#') {
+                let rest = rest.trim_start();
+                let key = rest.split_once('=').map_or("", |(key, _)| key.trim());
+                if !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                    listed.insert(if table.is_empty() {
+                        key.to_owned()
+                    } else {
+                        format!("{table}.{key}")
+                    });
+                    shown = rest;
+                }
+            }
+            uncommented.push_str(shown);
+            uncommented.push('\n');
+        }
+
+        assert_eq!(
+            listed, expected,
+            "packaging/plank.example.toml does not list exactly the keys of plank_toml.rs"
+        );
+        assert_eq!(load_text(&uncommented).unwrap(), PlankConfig::default());
+    }
+
     #[test]
     fn light_table_is_read_with_defaults() {
         let config = load_text("[light]\nchunks-per-tick = 8\nwrite-trusted = false\n").unwrap();
