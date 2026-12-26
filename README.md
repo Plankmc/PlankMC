@@ -77,6 +77,11 @@ option counts, without it the variable; `false` refuses the start. Then add
 At a terminal the console has an input line (`> `) that stays below the log, with the usual
 editing keys and the commands typed earlier in this run on the up and down keys.
 
+Logging follows the `PLANK_LOG` environment variable, a tracing filter: a level (`error`, `warn`,
+`info`, `debug` or `trace`), or directives such as `plank_server=debug` (several may be separated by
+commas); unset or unreadable it falls back to `info`, so a debug log is `PLANK_LOG=debug ./plank`
+(in PowerShell, `$env:PLANK_LOG = "debug"` first).
+
 Start options (Paper's start-script spellings are accepted where they are named):
 
 | Option | What it does | Default |
@@ -150,7 +155,9 @@ signed chat with `enforce-secure-profile`). Proxy forwarding and the services ho
 no `plank.toml` for this: the proxy keys it leaves out are read from `config/paper-global.yml`,
 `spigot.yml` and `paper.yml`, and the start stops if one of them cannot be understood. See
 [moving a Paper server to Plank](docs/moving-from-paper.md), which also covers the settings of
-those files that are not applied.
+those files that are not applied. Every key of `plank.toml` stands commented out at its default in
+`plank.example.toml` (in `packaging/` in this repository, and in the release archive): copy it to
+`plank.toml` in the server folder and uncomment what you change.
 
 ```toml
 [proxies]

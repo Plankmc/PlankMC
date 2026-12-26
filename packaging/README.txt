@@ -40,6 +40,7 @@ Settings
 server.properties   in the server folder, with the usual keys.
 plank.toml          optional, next to server.properties: game version, proxies
                     and other settings of Plank. It is not created for you.
+plank.example.toml  every plank.toml key at its default, commented out.
 
 Make a backup of a world before you open it with Plank.
 
