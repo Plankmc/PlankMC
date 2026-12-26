@@ -55,6 +55,9 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::world::game_event::GameEvent;
 
+/// `Wolf.getMaxHeadXRot` in the sitting pose.
+pub const SITTING_MAX_HEAD_X_ROT: f32 = 20.0;
+
 /// `Wolf`'s fields: the tamable base, the sitting pose, the anger, the collar and the two
 /// variants.
 #[derive(Debug, Clone, PartialEq)]
@@ -444,7 +447,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             equip_armor(cx, player, hand);
             return InteractionResult::Success(SwingSource::Client);
         }
-        if wolf.tame.sitting
+        if wolf.sitting_pose
             && owned
             && !body.is_empty()
             && body.damage() > 0
@@ -502,7 +505,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         wolf.tame.set_owner(uuid);
         wolf.tame.tame = true;
         wolf.tame.sitting = true;
-        wolf.sitting_pose = true;
         set_wolf_data(cx, &wolf);
         apply_taming_side_effects(cx);
         let fact = super::super::tame::fact_of_cx(cx);
@@ -543,8 +545,8 @@ fn play_dye_sound(cx: &mut MobCtx<'_>, player: i32) {
 /// The sitting toggle of a tamed, owned wolf (`setOrderedToSit(!isOrderedToSit)` and the
 /// navigation, jumping and target resets).
 fn toggle_sitting(cx: &mut MobCtx<'_>, mut wolf: WolfData) -> InteractionResult {
+    // Only the order changes; the sit goal changes the shown pose.
     wolf.tame.sitting = !wolf.tame.sitting;
-    wolf.sitting_pose = wolf.tame.sitting;
     set_wolf_data(cx, &wolf);
     cx.mob_mut().mob.body.jumping = false;
     stop_navigation(cx);
@@ -580,7 +582,7 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(1, GoalKind::Float(float));
-    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5)));
+    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5).environmental()));
     goals.add(2, GoalKind::SitWhenOrderedTo(SitWhenOrderedToGoal::new()));
     goals.add(
         3,
@@ -877,7 +879,7 @@ pub fn mate_allowed(cx: &MobCtx<'_>, partner: i32) -> bool {
                 crate::entity::EntityKind::Mob(partner) => wolf_data_of(partner),
                 _ => None,
             });
-    partner_wolf.is_some_and(|partner| partner.tame.tame && !partner.tame.sitting)
+    partner_wolf.is_some_and(|partner| partner.tame.tame && !partner.sitting_pose)
 }
 
 /// Stores the wolf fields of the mob in `cx` and writes its synched values.

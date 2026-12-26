@@ -7,7 +7,10 @@ use plank_items::ItemId;
 use plank_types::{BlockPos, Vec3};
 
 use super::super::super::species::{ArmadilloState, Species};
-use super::{interact, is_scary, max_head_yaw, rolling_out_trigger, scared_damage, sounds};
+use super::{
+    can_stay_rolled_up, interact, is_scary, max_head_yaw, rolling_out_trigger, scared_damage,
+    sounds,
+};
 use crate::entity::ai::Navigator;
 use crate::entity::ai::brain::activity::Activity;
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
@@ -31,6 +34,29 @@ fn type_id() -> i32 {
 
 fn harness() -> Harness {
     Harness::new("minecraft:armadillo", Vec3::new(0.5, 64.0, 0.5))
+}
+
+#[test]
+fn a_lead_lava_or_a_vehicle_end_the_roll_up() {
+    let mut h = harness();
+    let id = h.id;
+    assert!(h.mob(|cx| can_stay_rolled_up(cx, false)));
+    let holder = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(2.5, 64.0, 0.5));
+    assert!(crate::entity::mob::leash::set_leashed_to(
+        &mut h.world,
+        id,
+        crate::entity::EntityRef::Stored(holder),
+    ));
+    assert!(!h.mob(|cx| can_stay_rolled_up(cx, false)), "leashed");
+    mob_in(&mut h.world, id).mob.leash = None;
+    h.world.context().entities.get_mut(id).unwrap().base.vehicle = Some(holder);
+    assert!(!h.mob(|cx| can_stay_rolled_up(cx, false)), "riding");
+    h.world.context().entities.get_mut(id).unwrap().base.vehicle = None;
+    let lava = plank_data::blocks::default_state("minecraft:lava").unwrap();
+    h.world.put(plank_types::BlockPos::new(0, 64, 0), lava);
+    assert!(!h.mob(|cx| can_stay_rolled_up(cx, false)), "in lava");
 }
 
 fn mob_in(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {

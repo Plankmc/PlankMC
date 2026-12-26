@@ -1,7 +1,8 @@
 //! The `plank` executable.
 
 use std::ffi::OsString;
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 use plank_app::ConsoleInput;
 use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
-use plank_server::{LaunchConfig, launch_cancellable, logging};
+use plank_server::{LaunchConfig, eula, launch_cancellable, logging};
 use tracing::{error, info};
 
 /// Plank: a Minecraft: Java Edition server written in Rust.
@@ -52,6 +53,11 @@ struct Args {
     /// the console asks, and a non-interactive start acts as `no`.
     #[arg(long, value_name = "yes|no")]
     world_copy: Option<WorldCopyFlag>,
+    /// Accept (`true`) or refuse (`false`) the Minecraft EULA for this start; `true` is
+    /// written to `eula.txt`. Overrides the environment variable `EULA`; without either, an
+    /// interactive console asks.
+    #[arg(long, value_name = "true|false", value_parser = parse_eula)]
+    eula: Option<bool>,
     /// Accepted for compatibility with Paper start scripts; Plank never opens a GUI.
     #[arg(long)]
     nogui: bool,
@@ -65,7 +71,7 @@ struct Args {
 const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
      --world-dir/--universe/--world-container/-W <dir> (world container), \
      --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
-     --nogui (also -nogui); plus --dir, --game-version and --world-copy";
+     --nogui (also -nogui); plus --dir, --game-version, --world-copy and --eula";
 
 fn main() -> Result<ExitCode> {
     let args = parse_args();
@@ -95,8 +101,13 @@ fn main() -> Result<ExitCode> {
     // The official server checks the agreement before it opens world storage: an
     // unaccepted EULA stops the start here, before any world copy could run. The launch
     // path checks again for library callers.
-    if !plank_server::eula::check(&args.dir) {
-        return Ok(ExitCode::SUCCESS);
+    match agree_to_eula(&args.dir, args.eula, config.net.bind) {
+        Ok(true) => {}
+        Ok(false) => return Ok(ExitCode::SUCCESS),
+        Err(e) => {
+            error!("Failed to start the server: {e:#}");
+            return Err(e);
+        }
     }
 
     // Before a world copy or its question, the longest first start: a busy port.
@@ -133,7 +144,7 @@ fn main() -> Result<ExitCode> {
         }
         // The official server returns from `main` (a normal exit) when the EULA is not
         // accepted; the gate has already logged its message.
-        Err(e) if plank_server::eula::not_accepted(&e) => return Ok(ExitCode::SUCCESS),
+        Err(e) if eula::not_accepted(&e) => return Ok(ExitCode::SUCCESS),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);
@@ -170,6 +181,53 @@ fn main() -> Result<ExitCode> {
     }
     info!("Goodbye");
     Ok(ExitCode::SUCCESS)
+}
+
+/// The value of `--eula`.
+fn parse_eula(value: &str) -> Result<bool, &'static str> {
+    plank_server::eula::parse_value(value).ok_or("expected true or false")
+}
+
+/// The EULA gate with this process's environment and console. It asks only when both the
+/// input and the output that shows the question are terminals.
+fn agree_to_eula(dir: &Path, option: Option<bool>, bind: SocketAddr) -> Result<bool> {
+    let variable = std::env::var_os(eula::VARIABLE);
+    let given = eula::given_answer(option, variable.as_deref());
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    check_port_before_question(interactive && given.is_none(), bind)?;
+    let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout());
+    let mut discard = discard_typed_input;
+    let console = if interactive {
+        Some(eula::Console {
+            input: &mut input,
+            output: &mut output,
+            discard_typed: &mut discard,
+        })
+    } else {
+        None
+    };
+    eula::settle(dir, given, console)
+}
+
+/// Drops the input the terminal holds that nobody has read yet, such as the rest of a pasted
+/// block of lines. A failure leaves it there.
+#[cfg(unix)]
+fn discard_typed_input() {
+    let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
+}
+
+/// Without a safe call for it, what was typed before the question stays and answers it.
+#[cfg(not(unix))]
+fn discard_typed_input() {}
+
+/// Nobody should answer a question for a start that cannot work: a busy port stops the
+/// start before the console is asked. A start that asks nothing keeps the official order,
+/// the agreement first.
+fn check_port_before_question(may_ask: bool, bind: SocketAddr) -> Result<()> {
+    if may_ask {
+        plank_server::check_port(bind)?;
+    }
+    Ok(())
 }
 
 /// Creates the server folder and opens its log files. A refused folder is named in the
@@ -222,6 +280,7 @@ fn normalize_args(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         "server-port",
         "game-version",
         "world-copy",
+        "eula",
         "nogui",
     ];
     argv.into_iter()
@@ -484,6 +543,24 @@ mod tests {
         assert_eq!(args.world.as_deref(), Some("survival"));
         assert_eq!(args.port, Some(25570));
         assert!(args.nogui);
+    }
+
+    #[test]
+    fn the_eula_option_takes_only_true_and_false() {
+        assert_eq!(parse(&[]).expect("no option").eula, None);
+        assert_eq!(parse(&["--eula", "TRUE"]).expect("true").eula, Some(true));
+        assert_eq!(parse(&["-eula=False"]).expect("false").eula, Some(false));
+        for argv in [vec!["--eula"], vec!["--eula", "yes"], vec!["--eula="]] {
+            assert!(parse(&argv).is_err(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_busy_port_stops_only_a_start_that_would_ask() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let bind = taken.local_addr().expect("address");
+        assert!(check_port_before_question(true, bind).is_err());
+        assert!(check_port_before_question(false, bind).is_ok());
     }
 
     /// The vanilla launcher also takes a bare `nogui`; any other positional is unknown.

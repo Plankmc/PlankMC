@@ -4,7 +4,7 @@
 //! 13000`) with `players_sleeping_percentage 1`, then ticks past the 100-tick sleep counter.
 //! Compared: the bed use's packets (the occupied bed's block update, Alpha's teleport to the
 //! bed), the sleeping pose and sleeping-position synched data, the action bar, the skipped
-//! night (the daytime read through RCON, and the clock packet's game event when it shows) and
+//! night (the clock read through RCON, and the clock packet's game event when it shows) and
 //! the wake-up (Alpha's animate and teleport back).
 //!
 //! [`a_hurt_and_a_teleport_wake_the_sleeper`]: Alpha (survival) lies down, takes one point of
@@ -25,13 +25,13 @@ use plank_types::BlockPos;
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, preamble};
 
-/// The last integer of a command answer (`The time is 13000`).
-fn last_number(answer: &str) -> String {
+/// The last integer of a command answer (`... is at 13000 ticks`).
+fn last_number(answer: &str) -> u64 {
     answer
         .split(|c: char| !c.is_ascii_digit())
         .rfind(|part| !part.is_empty())
-        .unwrap_or("?")
-        .to_owned()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or_else(|| panic!("no number in the answer {answer:?}"))
 }
 
 #[test]
@@ -53,15 +53,24 @@ async fn sleep_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     let mark = lab.s.session(ALPHA)?.mark();
     let head = BlockPos::new(2, -60, 1);
+    // The sleep counter runs in wall time, so the ticks the clock has made since the wake-up
+    // depend on the machine: each side is checked against a range, not compared exactly.
+    let before = lab.s.query("time query time")?;
+    assert!(
+        (13_000..=13_200).contains(&last_number(&before)),
+        "the clock before the night: {before:?}"
+    );
+    lab.out.push("clock before skip: the night".to_owned());
     lab.s.use_on_step_handled("use bed", ALPHA, head, 1).await?;
-    lab.steps("lying", 2).await?;
-    let before = lab.s.query("time query daytime")?;
-    lab.out
-        .push(format!("daytime before skip: {}", last_number(&before)));
     lab.s.run_ticks("sleeping", 105).await?;
-    let after = lab.s.query("time query daytime")?;
+    let after = lab.s.query("time query time")?;
+    let total = last_number(&after);
+    assert!(
+        total >= 24_000 && total % 24_000 <= 110,
+        "the clock after the night: {after:?}"
+    );
     lab.out
-        .push(format!("daytime after skip: {}", last_number(&after)));
+        .push("clock after skip: the next morning".to_owned());
     // The action bars (system chats above the hotbar): "skipping night" or "x/y sleeping".
     let chats = lab.s.session(ALPHA)?.trace().system_chats_since(mark)?;
     for chat in chats {
