@@ -1,10 +1,11 @@
 //! `cargo xtask dist-check`: unpacks a release archive and starts the program in it, as a new
 //! user does: the start that stops at the EULA, the start that accepts it, `stop` on the
-//! console, and one more start on the folder the first one made. The program has to name the
-//! version and the commit of this checkout, in `--version` and in the first lines of a start.
+//! console, one more start on the folder the first one made, and a start in a new folder that
+//! accepts with `--eula true`. The program has to name the version and the commit of this
+//! checkout, in `--version` and in the first lines of a start.
 //!
-//! The second start downloads Mojang's server jar and accepts the Minecraft EULA in the
-//! unpacked folder.
+//! The starts that accept the Minecraft EULA, in folders under `target/dist-check`, download
+//! Mojang's server jar.
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -67,6 +68,16 @@ pub fn run(archive: &Path) -> Result<()> {
         server.say("stop")?;
         server.wait_exit(STOP_LIMIT)?;
     }
+
+    println!("== A new folder: the EULA is accepted by --eula true");
+    let fresh = work.join("eula-option");
+    fs::create_dir(&fresh)?;
+    let mut server = Server::start(&program, &fresh, &["--eula", "true", "--port", &port])?;
+    server.wait_line("Done (", START_LIMIT)?;
+    server.say("stop")?;
+    server.wait_exit(STOP_LIMIT)?;
+    let eula = fs::read_to_string(fresh.join("eula.txt")).context("no eula.txt was written")?;
+    ensure!(eula.contains("eula=true"), "eula.txt: {eula}");
     println!("The program in {} starts and stops", archive.display());
     Ok(())
 }
@@ -130,8 +141,9 @@ impl Server {
         let mut child = Command::new(program)
             .args(args)
             .current_dir(folder)
-            // The variable accepts the EULA without the file.
+            // The variables accept or refuse the EULA without the file.
             .env_remove("com.mojang.eula.agree")
+            .env_remove("EULA")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
