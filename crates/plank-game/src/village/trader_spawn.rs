@@ -105,11 +105,16 @@ impl WanderingTraderData {
         }
     }
 
-    /// The stored compound (`WanderingTraderData.CODEC`) with unknown keys preserved.
+    /// The stored compound (`WanderingTraderData.CODEC`, which leaves a value at its default
+    /// out) with unknown keys preserved.
     pub fn to_nbt(&self) -> Compound {
         let mut out = self.extra.clone();
-        out.insert("spawn_delay", self.spawn_delay);
-        out.insert("spawn_chance", self.spawn_chance);
+        if self.spawn_delay != DEFAULT_SPAWN_DELAY {
+            out.insert("spawn_delay", self.spawn_delay);
+        }
+        if self.spawn_chance != DEFAULT_SPAWN_CHANCE {
+            out.insert("spawn_chance", self.spawn_chance);
+        }
         out
     }
 
