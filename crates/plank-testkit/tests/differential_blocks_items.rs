@@ -312,14 +312,14 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
         "saved sand state".to_owned(),
         states.get(&SAND).cloned().unwrap_or_default(),
     );
-    // The dropped archaeology item keeps the default pickup delay of 0.
-    let entities = s.saved_entity_list(&chunks_of(&[SAND])).await?;
-    let delay = entities
-        .iter()
-        .find(|e| e.string("id") == Some("minecraft:item"))
-        .and_then(|e| e.short("PickupDelay"))
-        .map_or_else(|| "none".to_owned(), |v| v.to_string());
-    s.put("dropped item pickup delay".to_owned(), delay);
+    // The dropped archaeology item keeps the default pickup delay of 0, and it lands within
+    // Alpha's reach, so it is in the inventory by now.
+    let taken = s.query("clear Alpha minecraft:tnt 0")?;
+    ensure!(
+        taken.starts_with("Found "),
+        "Alpha holds no dropped item: {taken}"
+    );
+    s.put("dropped item taken", taken);
 
     // A pig on the view ray: the brush never starts, the block is untouched.
     s.commands(&[
@@ -765,7 +765,7 @@ fn bookshelf_and_pot_run(
 const ARCHAEOLOGY_ROWS: &[&str] = &[
     "saved brushable after first brush",
     "saved sand state",
-    "dropped item pickup delay",
+    "dropped item taken",
     "saved brushable behind pig",
     "saved brushable out of range",
     "brush particle packets",

@@ -276,15 +276,19 @@ async fn anvil_take(s: &mut TickScript<'_>, case: &str, window: i32, slot: u8) -
         &click(window, 2, ClickType::QuickMove),
     )
     .await?;
-    let taken = s.query(&format!(
-        "data get entity Alpha Inventory[{{Slot:{slot}b}}]"
-    ))?;
+    // Asked for part by part: the whole item is cut short over RCON.
+    let item = format!("data get entity Alpha Inventory[{{Slot:{slot}b}}]");
+    let id = s.query(&format!("{item}.id"))?;
     ensure!(
-        taken.contains("has the following"),
-        "{:?}: {case}: nothing was taken into slot {slot}: {taken}",
+        id.contains("has the following"),
+        "{:?}: {case}: nothing was taken into slot {slot}: {id}",
         s.kind()
     );
-    fact(s, &format!("{case}: taken"), &taken);
+    fact(s, &format!("{case}: taken"), &id);
+    for part in ["damage", "enchantments", "repair_cost", "custom_name"] {
+        let value = s.query(&format!("{item}.components.\"minecraft:{part}\""))?;
+        fact(s, &format!("{case}: taken {part}"), &value);
+    }
     let levels = s.query("xp query Alpha levels")?;
     fact(s, &format!("{case}: levels left"), &levels);
     Ok(())
