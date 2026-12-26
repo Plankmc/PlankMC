@@ -713,18 +713,7 @@ fn composter_start(
     memories: &mut Memories,
     time: i64,
 ) {
-    memories.set(MemoryId::LastWorkedAtPoi, MemoryValue::Long(time));
-    let Some((_, pos)) = global_pos(memories, MemoryId::JobSite) else {
-        return;
-    };
-    memories.set(
-        MemoryId::LookTarget,
-        MemoryValue::Look(PositionTracker::Block(pos)),
-    );
-    // `Villager.playWorkSound`: the profession's work sound is not in Plank's registry data
-    // yet, so nothing plays.
-    use_workstation(cx, pos);
-    // `Villager.shouldRestock`/`restock` is TR's (offers and restock counters).
+    super::villager_job::start_work(cx, memories, time, use_workstation);
 }
 
 /// `WorkAtComposter.useWorkstation`: on a composter, bread first, then composting.

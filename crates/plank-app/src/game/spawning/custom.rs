@@ -6,7 +6,7 @@
 //! Vanilla's order is kept ([`ORDER`]): the phantom, patrol, cat, village siege and wandering
 //! trader spawners, the list `MinecraftServer.createLevels` builds for the overworld. The cat,
 //! siege and wandering trader rules are M11e's (SP, WT); their slots are neutral until then.
-//! Their state lives in memory, as vanilla's does (it is not saved).
+//! Their state lives in memory, as vanilla's does, except the wandering trader's saved data.
 
 use plank_game::world::{BlockWorld, PlayerFacts};
 

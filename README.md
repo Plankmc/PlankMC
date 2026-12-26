@@ -90,6 +90,14 @@ startup stops before the world opens with a message naming the expected checksum
 
 ## Releasing
 
+`cargo xtask dist` builds `plank` for the system it runs on (Linux or Windows) and writes the
+release archive and `SHA256SUMS.txt` into `target/dist`. The archive holds the program, the
+licences and a first-start `README.txt` (from `packaging/`). The command fails when the program
+names a directory of the build machine or a linked crate has no licence text.
+`cargo xtask dist-check <archive>` unpacks the archive and starts the program in it (it accepts
+the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `Cargo.toml` makes
+`.github/workflows/release.yml` build both archives and a draft release.
+
 The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
 protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
 tap on and decode every frame with the real client codecs.
@@ -243,8 +251,8 @@ console and RCON. Operators, the whitelist and bans use vanilla's files next to
 which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rcon`, `rcon.port`
 and `rcon.password`, plus Paper's `rcon.ip` (the address RCON listens on; `server-ip` when the
 key is absent, all interfaces when it is empty). A new `server.properties` has
-`white-list=true`, as in vanilla; add
-yourself with `whitelist add <name>` from the console.
+`white-list=false` (the official server and Paper write `true`); to turn the whitelist on, add
+yourself with `whitelist add <name>` from the console, then run `whitelist on`.
 
 `/plank tps` (also `/plank:plank tps`; operators of level 2, the console and RCON) shows the TPS
 over the last 1, 5 and 15 minutes and the tick times (average, least and greatest, in

@@ -23,11 +23,8 @@
 //! threshold; the lightning conversion to a witch and the zombie infection; the biome-weighted
 //! child; the sounds and the never-despawn rule.
 //!
-//! Known differences (the other M11e packages own them): the merchant screen, offer
-//! generation, special prices and the restock events (ME, TR), the gossip storage, decay and
-//! reputation events (GP), and the POI ticket release on death (PO) are not in this base. The
-//! brain spec is BA's: the schedule API does not exist yet, so no brain is installed here (SK:
-//! the neutral spec must not run as live AI).
+//! The brain's packages and schedules are in [`crate::entity::ai::brain::villager`];
+//! `refresh_brain` installs the ones of the villager's age and profession.
 
 pub mod data;
 

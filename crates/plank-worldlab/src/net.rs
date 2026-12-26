@@ -2241,6 +2241,7 @@ mod tests {
         use crate::diff::{Category, Verdict};
         use crate::model::HeightmapType;
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let options = CompareNetOptions {
             world: spec(5),
             positions: vec![ColumnPos { x: 200, z: -40 }],
