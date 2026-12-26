@@ -1674,6 +1674,9 @@ async fn play_phase(
         adapter,
         client_protocol: _,
         deadline: _,
+        address: _,
+        login_name: _,
+        reason: _,
     } = conn;
     let (read_cipher, write_cipher) = match cipher {
         Some(pair) => (Some(pair.read), Some(pair.write)),
