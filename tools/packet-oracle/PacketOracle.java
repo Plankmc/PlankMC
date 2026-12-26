@@ -57,6 +57,7 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.login.ClientLoginPacketListener;
 import net.minecraft.network.protocol.login.LoginProtocols;
+import net.minecraft.network.protocol.status.StatusProtocols;
 import net.minecraft.network.syncher.EntityDataSerializer;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.resources.Identifier;
@@ -73,7 +74,7 @@ public final class PacketOracle {
   static final HexFormat HEX = HexFormat.of();
   static final int MAGIC = 0x504B5446; // "PKTF"
   static final int VERSION = 1;
-  static final String[] STATES = {"login", "configuration", "play"};
+  static final String[] STATES = {"login", "configuration", "play", "status"};
 
   /** Per (state, packet id) counters. */
   static final class Stat {
@@ -170,6 +171,7 @@ public final class PacketOracle {
     codecs.add(new StateCodec("login", LoginProtocols.CLIENTBOUND));
     codecs.add(new StateCodec("configuration", ConfigurationProtocols.CLIENTBOUND));
     codecs.add(new StateCodec("play", GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(registries))));
+    codecs.add(new StateCodec("status", StatusProtocols.CLIENTBOUND));
     dumpRegistries(out);
 
     List<Path> files = new ArrayList<>();
