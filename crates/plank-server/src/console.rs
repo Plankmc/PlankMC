@@ -229,7 +229,7 @@ fn restore_before_panic_text(saved: &Arc<Saved>) {
     let saved = Arc::clone(saved);
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let editing = saved.now();
+        let editing = Saved::now(&saved);
         saved.restore_and_clear_line();
         print(info);
         if let Some(editing) = editing {
@@ -431,9 +431,9 @@ impl Saved {
         Some(Self { terminal, settings })
     }
 
-    /// The same terminal as it is now.
-    fn now(&self) -> Option<Self> {
-        Self::of(self.terminal.try_clone().ok()?)
+    /// The terminal of `saved` as it is now.
+    fn now(saved: &Self) -> Option<Self> {
+        Self::of(saved.terminal.try_clone().ok()?)
     }
 
     fn restore(&self) {
@@ -488,8 +488,8 @@ impl Saved {
         saved.input.is_some().then_some(saved)
     }
 
-    /// The console as it is now.
-    fn now(&self) -> Option<Self> {
+    /// The console as it is now; a process has only the one.
+    fn now(_saved: &Self) -> Option<Self> {
         Self::capture()
     }
 
@@ -510,7 +510,7 @@ impl Saved {
 }
 
 #[cfg(not(any(unix, windows)))]
-struct Saved;
+enum Saved {}
 
 #[cfg(not(any(unix, windows)))]
 impl Saved {
@@ -518,11 +518,13 @@ impl Saved {
         None
     }
 
-    fn now(&self) -> Option<Self> {
+    fn now(_saved: &Self) -> Option<Self> {
         None
     }
 
-    fn restore(&self) {}
+    fn restore(&self) {
+        match *self {}
+    }
 
     const CLEAR: &'static str = "";
 }
