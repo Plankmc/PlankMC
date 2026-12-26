@@ -21,6 +21,8 @@ pub mod breeding;
 pub mod bucket;
 #[cfg(test)]
 mod c1_seam_tests;
+#[cfg(test)]
+mod control_flags_tests;
 pub mod convert;
 pub mod crossbow;
 pub mod death;

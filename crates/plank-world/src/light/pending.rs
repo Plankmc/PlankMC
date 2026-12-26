@@ -11,7 +11,9 @@
 //! iteration in insertion order.
 //!
 //! Not reproduced: Java turns a bucket into a tree once it holds more than eight entries in a
-//! table of at least 64 buckets, which changes the order inside that bucket. Positions of one
+//! table of at least 64 buckets, which changes the order inside that bucket, and below
+//! that it doubles the table instead when a ninth entry falls into one bucket, which can
+//! also change the order there (this set grows only by its total size). Positions of one
 //! chunk have distinct hashes, so this needs nine positions sharing the low hash bits of a
 //! table that is at most three quarters full; it is left out on purpose.
 
