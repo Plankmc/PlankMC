@@ -3401,6 +3401,20 @@ mod tests {
         assert_eq!(fx.state.players[&conn].stats().get(&broken), 1);
     }
 
+    #[test]
+    fn wear_of_the_stick_off_a_strider_does_not_earn_the_ride() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ItemDurabilityChanged {
+                item: stack("minecraft:warped_fungus_on_a_stick"),
+                durability: 10,
+            },
+        );
+        fx.state.tick_advancements();
+        assert!(!adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
+    }
+
     fn hold_item(state: &mut ServerState, conn: ConnectionId, name: &str, count: i32) {
         let stack = ItemStack::of(
             ItemId::from_name(&format!("minecraft:{name}")).unwrap(),

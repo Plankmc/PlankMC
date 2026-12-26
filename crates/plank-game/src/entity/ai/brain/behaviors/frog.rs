@@ -1538,8 +1538,17 @@ mod tests {
         jumper.prepare_jump_start = 0;
         h.mob(|cx| cx.base_mut().on_ground = true);
         h.run(|cx| jumper.tick(cx, &mut memories, PREPARE_JUMP_DURATION));
+        assert!(
+            h.mob(|cx| cx.mob().living.discard_friction),
+            "set by the launch"
+        );
         let mut mid_jump = LongJumpMidJump::default();
+        h.mob(|cx| cx.mob_mut().living.discard_friction = false);
         h.run(|cx| mid_jump.start(cx, &mut memories, 0));
+        assert!(
+            h.mob(|cx| cx.mob().living.discard_friction),
+            "set by the mid jump's start"
+        );
         let id = h.id;
         for tick in 0..100 {
             let entity = h.world.context_ref().entities.get(id).unwrap();
