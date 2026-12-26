@@ -205,7 +205,7 @@ pub fn patrolling_spawn_rule(
         return true;
     }
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    super::zombie::valid_spawn_floor(world.state(below))
+    super::zombie::valid_spawn_floor(world.state(below), type_id)
 }
 
 /// `Raider.aiStep`'s own part and the `Raider.updateNoActionTime` that follows it

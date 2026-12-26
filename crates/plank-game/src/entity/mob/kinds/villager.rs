@@ -513,8 +513,7 @@ fn finalize_villager_type(fin: &mut Finalize<'_, '_>, pos: plank_types::Vec3) {
 }
 
 /// `Mob.checkMobSpawnRules` for the villager (the shared on-ground placement): a spawner, or
-/// a sturdy floor. The floor test is the monsters' shared one, whose light rule a villager's
-/// default `isValidSpawn` does not have (a known small difference).
+/// a floor that takes villagers.
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -522,13 +521,12 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
+    let _ = l;
     matches!(reason, SpawnReason::Spawner | SpawnReason::TrialSpawner)
-        || super::zombie::valid_spawn_floor(world.state(plank_types::BlockPos::new(
-            pos.x,
-            pos.y - 1,
-            pos.z,
-        )))
+        || super::zombie::valid_spawn_floor(
+            world.state(plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z)),
+            type_id,
+        )
 }
 
 /// `customServerAiStep`: the brain tick, the last trade's reputation event and particles, the

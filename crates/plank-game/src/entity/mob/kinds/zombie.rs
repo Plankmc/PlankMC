@@ -587,39 +587,40 @@ fn block_name(state: u16) -> &'static str {
     plank_data::blocks::block_of_state(state).map_or("", |b| b.name)
 }
 
-/// `BlockState.isValidSpawn(level, pos, type)` for a monster that is not fire immune: see
-/// [`valid_spawn_floor_for`].
-pub fn valid_spawn_floor(state: u16) -> bool {
-    valid_spawn_floor_for(state, false)
-}
-
-/// `BlockState.isValidSpawn(level, pos, type)` with the type's fire immunity: the blocks
-/// that refuse (bedrock, barrier, glass, ice, leaves, trapdoors, ...) or always accept
-/// (soul sand, pumpkins, redstone lamp, mud) by name, else a sturdy top face and a light
-/// emission below 14. Magma refuses only non-fire-immune types (official 26.3 and 26.4
-/// `Blocks.MAGMA_BLOCK`: its spawn predicate is `entityType.fireImmune()`).
-pub fn valid_spawn_floor_for(state: u16, fire_immune: bool) -> bool {
+/// `BlockState.isValidSpawn(level, pos, type)`: the blocks with a predicate of their own in
+/// `Blocks` (leaves take ocelots and parrots, the melting ice blocks polar bears, magma the
+/// fire immune types, some blocks everything or nothing), else a sturdy top face and a light
+/// emission below 14.
+pub fn valid_spawn_floor(state: u16, type_id: i32) -> bool {
     let name = block_name(state);
-    // Any `IceBlock` (ice, frosted ice, brittle ice, ...) refuses every monster but the polar
-    // bear, which has its own spawn rule.
-    let ice = plank_data::physics::block_of_state(state)
-        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
-    let never =
-        ice || matches!(
-            name,
-            "minecraft:bedrock"
-                | "minecraft:barrier"
-                | "minecraft:moving_piston"
-                | "minecraft:repeater"
-                | "minecraft:chorus_flower"
-                | "minecraft:scaffolding"
-                | "minecraft:firefly_bush"
-        ) || (name == "minecraft:magma_block" && !fire_immune)
-            || name.ends_with("_trapdoor")
-            || name.ends_with("_leaves")
-            || name == "minecraft:glass"
-            || name.ends_with("stained_glass")
-            || name == "minecraft:tinted_glass";
+    let type_name = crate::entity::types::type_name(type_id);
+    if name.ends_with("_leaves") {
+        return matches!(type_name, Some("minecraft:ocelot" | "minecraft:parrot"));
+    }
+    if plank_data::physics::block_of_state(state)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class))
+    {
+        return type_name == Some("minecraft:polar_bear");
+    }
+    if name == "minecraft:magma_block" {
+        return crate::entity::types::info(type_id).is_some_and(|info| info.fire_immune);
+    }
+    let never = matches!(
+        name,
+        "minecraft:bedrock"
+            | "minecraft:barrier"
+            | "minecraft:moving_piston"
+            | "minecraft:repeater"
+            | "minecraft:chorus_flower"
+            | "minecraft:scaffolding"
+            | "minecraft:firefly_bush"
+            | "minecraft:glass"
+            | "minecraft:tinted_glass"
+    ) || name.ends_with("_trapdoor")
+        || name.ends_with("copper_grate")
+        || name.ends_with("stained_glass")
+        || (name == "minecraft:honey_block"
+            && plank_data::game_data::current() == plank_data::GameVersion::V26_4);
     if never {
         return false;
     }
@@ -669,20 +670,12 @@ pub fn valid_empty(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 }
 
 /// `SpawnPlacementTypes.ON_GROUND.isSpawnPositionOk(level, pos, type)` for the type
-/// `type_id`: a valid floor below (the ice blocks allow only the polar bear) and two empty
-/// blocks.
+/// `type_id`: a floor that takes the type below and two empty blocks.
 pub fn spawn_position_ok(world: &dyn BlockWorld, type_id: i32, pos: BlockPos) -> bool {
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
-    let floor = world.state(below);
-    let ice = plank_data::physics::block_of_state(floor)
-        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
-    let polar_bear = crate::entity::types::type_name(type_id) == Some("minecraft:polar_bear");
-    (if ice {
-        polar_bear
-    } else {
-        valid_spawn_floor(floor)
-    }) && valid_empty(world, pos)
+    valid_spawn_floor(world.state(below), type_id)
+        && valid_empty(world, pos)
         && valid_empty(world, above)
 }
 
@@ -727,7 +720,7 @@ pub fn check_monster_spawn_rules(world: &mut dyn BlockWorld, type_id: i32, pos: 
         return false;
     }
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    if !valid_spawn_floor(world.state(below)) {
+    if !valid_spawn_floor(world.state(below), type_id) {
         return false;
     }
     crate::entity::types::type_name(type_id) != Some("minecraft:husk")

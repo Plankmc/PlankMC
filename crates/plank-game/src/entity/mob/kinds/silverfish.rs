@@ -142,14 +142,15 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
-    any_light_rule(world, reason, pos)
+    let _ = l;
+    any_light_rule(world, type_id, reason, pos)
 }
 
 /// `checkAnyLightMonsterSpawnRules` and the nearby-player rule of the silverfish and the
 /// endermite.
 pub(crate) fn any_light_rule(
     world: &dyn BlockWorld,
+    type_id: i32,
     reason: crate::hooks::SpawnReason,
     pos: plank_types::BlockPos,
 ) -> bool {
@@ -158,7 +159,7 @@ pub(crate) fn any_light_rule(
         crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
     );
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    if !spawner && !super::zombie::valid_spawn_floor(world.state(below)) {
+    if !spawner && !super::zombie::valid_spawn_floor(world.state(below), type_id) {
         return false;
     }
     if spawner {

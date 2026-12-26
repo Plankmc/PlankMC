@@ -180,10 +180,12 @@ pub fn check_type_rule(
         | Species::Enderman(_)
         | Species::Witch(_) => monster_rule(world, type_id, reason, pos, l),
         // ES: `Slime.checkSlimeSpawnRules`.
-        Species::Slime(_) => super::kinds::slime::check_spawn_rules(world, reason, pos, l),
+        Species::Slime(_) => super::kinds::slime::check_spawn_rules(world, type_id, reason, pos, l),
         Species::Generic => false,
         // `Mob.checkMobSpawnRules`: the dragon has no hook table of its own to ask.
-        Species::EnderDragon(_) => super::kinds::blaze::mob_spawn_floor(world, reason, pos),
+        Species::EnderDragon(_) => {
+            super::kinds::blaze::mob_spawn_floor(world, type_id, reason, pos)
+        }
         Species::Cow(_)
         | Species::Chicken(_)
         | Species::Armadillo(_)
@@ -498,7 +500,7 @@ pub(crate) fn monster_rule(
         return true;
     }
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    if !super::kinds::zombie::valid_spawn_floor(world.state(below)) {
+    if !super::kinds::zombie::valid_spawn_floor(world.state(below), type_id) {
         return false;
     }
     crate::entity::types::type_name(type_id) != Some("minecraft:husk")

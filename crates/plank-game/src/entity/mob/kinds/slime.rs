@@ -320,6 +320,7 @@ pub fn surface_spawn_chance(world: &dyn BlockWorld) -> f32 {
 /// `Slime.checkSlimeSpawnRules` with Paper's default heights (see the module documentation).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
+    type_id: i32,
     reason: SpawnReason,
     pos: BlockPos,
     l: &mut dyn RandomSource,
@@ -341,20 +342,21 @@ pub fn check_spawn_rules(
         if l.next_float() < chance
             && crate::world::light::max_local_raw_brightness(world, pos) <= l.next_int_bounded(8)
         {
-            return floor_ok(world, pos);
+            return floor_ok(world, type_id, pos);
         }
     }
     let seed = world.context_ref().loot_sequences.world_seed();
     let slime_chunk = is_slime_chunk(seed, ChunkPos::new(pos.x >> 4, pos.z >> 4));
     if l.next_int_bounded(10) == 0 && slime_chunk && pos.y < SLIME_CHUNK_MAX_Y {
-        return floor_ok(world, pos);
+        return floor_ok(world, type_id, pos);
     }
     false
 }
 
 /// `checkMobSpawnRules` for a non-spawner reason: a valid spawn floor below.
-fn floor_ok(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    super::zombie::valid_spawn_floor(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
+fn floor_ok(world: &dyn BlockWorld, type_id: i32, pos: BlockPos) -> bool {
+    let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+    super::zombie::valid_spawn_floor(below, type_id)
 }
 
 // =============================================================================================

@@ -179,13 +179,14 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (type_id, l);
-    mob_spawn_floor(world, reason, pos)
+    let _ = l;
+    mob_spawn_floor(world, type_id, reason, pos)
 }
 
 /// `Mob.checkMobSpawnRules`: a spawner, or `isValidSpawn` of the block below.
 pub(crate) fn mob_spawn_floor(
     world: &dyn BlockWorld,
+    type_id: i32,
     reason: crate::hooks::SpawnReason,
     pos: plank_types::BlockPos,
 ) -> bool {
@@ -194,7 +195,7 @@ pub(crate) fn mob_spawn_floor(
         return true;
     }
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    super::zombie::valid_spawn_floor(world.state(below))
+    super::zombie::valid_spawn_floor(world.state(below), type_id)
 }
 
 /// `customServerAiStep`: the height offset and the climb towards a target above it.
