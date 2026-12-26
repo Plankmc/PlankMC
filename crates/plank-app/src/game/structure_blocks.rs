@@ -586,7 +586,7 @@ fn fill_from_world(
                 let nbt = world.block_entity(at).map(|entity| {
                     // `saveWithId`: the custom fields, the components and the id (no
                     // coordinates).
-                    let mut nbt = entity.nbt.clone();
+                    let mut nbt = entity.saved_nbt().into_owned();
                     nbt.remove("x");
                     nbt.remove("y");
                     nbt.remove("z");

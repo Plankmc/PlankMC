@@ -25,9 +25,9 @@ First start
    with eula=true in eula.txt, with --eula true, or with the environment variable
    EULA=true. Nothing is downloaded before you agree.
 
-3. The server now downloads Mojang's server jar from Mojang into the cache
-   folder, checks it, creates the world and listens on port 25565. The jar is
-   Mojang's and is not part of this archive.
+3. The server now downloads Mojang's server jar (two of them in 26.3 mode) from
+   Mojang into the cache folder, checks them, creates the world and listens on
+   port 25565. The jars are Mojang's and are not part of this archive.
 
 4. In Minecraft, add the server localhost:25565 (or the address of the machine)
    with a client of version 26.3. For 26.4 or 26.4.1 clients start the server

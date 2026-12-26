@@ -555,7 +555,7 @@ fn add_block_data_to_item(state: &mut ServerState, pos: BlockPos, stack: &mut It
         return;
     };
     let mut tag = plank_nbt::Compound::new();
-    for (key, value) in entity.nbt.iter() {
+    for (key, value) in entity.saved_nbt().iter() {
         if matches!(
             key as &str,
             "id" | "x" | "y" | "z" | "keepPacked" | "components"

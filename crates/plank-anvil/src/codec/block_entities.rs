@@ -162,7 +162,7 @@ pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
                 local.x, local.y, local.z, entity.kind
             ))
         })?;
-        let mut nbt: Compound = entity.nbt.clone();
+        let mut nbt: Compound = entity.saved_nbt().into_owned();
         if !nbt.contains_key("components") {
             nbt.insert("components", Tag::Compound(Compound::new()));
         }
@@ -222,5 +222,48 @@ mod tests {
         assert_eq!(entity.nbt.int("sizeX"), Some(48));
         assert_eq!(entity.nbt.int("sizeY"), Some(0));
         assert_eq!(entity.nbt.int("sizeZ"), Some(48));
+    }
+
+    /// `BrushableBlockEntity.saveAdditional` writes no `hit_direction`, which an older save
+    /// may hold: it loads and is not written again. Other types keep a key of that name.
+    #[test]
+    fn a_brushable_block_is_saved_without_its_hit_direction() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld")
+            .expect("the overworld dimension");
+        let source = std::path::Path::new("test.mca");
+        let ctx = CodecContext { dimension, source };
+        let saved = |id: &str, x: i32| {
+            Tag::Compound(
+                Compound::new()
+                    .with("id", id)
+                    .with("x", x)
+                    .with("y", 64)
+                    .with("z", 0)
+                    .with("hit_direction", 3_i8),
+            )
+        };
+        let list = Tag::List(vec![
+            saved("minecraft:brushable_block", 0),
+            saved("minecraft:chest", 1),
+        ]);
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
+        *chunk.block_entities_mut() = read(Some(list), chunk.pos(), false, &ctx);
+        let loaded = chunk
+            .block_entities()
+            .get(LocalPos::from_block(0, 64, 0))
+            .expect("the brushable block entity");
+        assert_eq!(loaded.nbt.byte("hit_direction"), Some(3));
+        let Tag::List(written) = write(&chunk).expect("written") else {
+            panic!("not a list");
+        };
+        let directions: Vec<Option<i8>> = written
+            .iter()
+            .map(|tag| match tag {
+                Tag::Compound(nbt) => nbt.byte("hit_direction"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(directions, [None, Some(3)]);
     }
 }

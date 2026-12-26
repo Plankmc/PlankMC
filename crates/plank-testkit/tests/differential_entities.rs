@@ -156,6 +156,16 @@ fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>
     report
 }
 
+/// Runs `script` against the 26.4 reference server.
+fn on_26_4(test: &str, script: Script) {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default()
+    };
+    differential(test, &setup, script, None);
+}
+
 /// The pins of `test`.
 fn known_rows(test: &str) -> Vec<Known> {
     KNOWN_ENTITIES
@@ -1312,6 +1322,13 @@ fn entities_item_glide() {
     );
 }
 
+/// [`entities_item_glide`] against Paper 26.4.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper 26.4)"]
+fn entities_item_glide_26_4() {
+    on_26_4("entities_item_glide_26_4", item_glide);
+}
+
 // =============================================================================================
 // entities_items_water_merge
 // =============================================================================================
@@ -1747,6 +1764,13 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn entities_contact() {
     differential("entities_contact", &TickSetup::default(), contact, None);
+}
+
+/// [`entities_contact`] against Paper 26.4.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper 26.4)"]
+fn entities_contact_26_4() {
+    on_26_4("entities_contact_26_4", contact);
 }
 
 // =============================================================================================
@@ -2327,6 +2351,13 @@ fn entities_experience() {
     );
 }
 
+/// [`entities_experience`] against Paper 26.4.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper 26.4)"]
+fn entities_experience_26_4() {
+    on_26_4("entities_experience_26_4", experience);
+}
+
 // =============================================================================================
 // entities_freeze_and_chunks
 // =============================================================================================
@@ -2591,7 +2622,7 @@ async fn reset_scene(
     let mut s = start(server, &["Alpha"], 6000, "creative").await?;
     let pos = [3.5, -60.0, 0.5];
     let chunks = chunks_of(&[p(3, -60, 0)]);
-    let nbt = format!("{{{key}:{before},NoAI:1b,PersistenceRequired:1b}}");
+    let nbt = format!("{{{key}:{before},NoAI:1b,Silent:1b,PersistenceRequired:1b}}");
     summon(&mut s, "summon", kind, pos, "reset", &nbt).await?;
     for n in 1..=3 {
         s.step(&format!("before t={n}")).await?;
