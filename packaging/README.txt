@@ -18,10 +18,12 @@ First start
 
        {run}
 
-   The first run writes server.properties and eula.txt, says that you have to
-   agree to the Minecraft EULA (https://www.minecraft.net/eula), and stops.
-   Nothing has been downloaded yet. If you agree, change eula=false to eula=true
-   in eula.txt and run the same command again.
+   The first run writes server.properties and eula.txt and says that you have to
+   agree to the Minecraft EULA (https://www.minecraft.net/eula). At a console it
+   shows the link and asks EULA= : typing true accepts, writes eula.txt and goes
+   on in the same run; anything else stops. Without a console it stops; accept
+   with eula=true in eula.txt, with --eula true, or with the environment variable
+   EULA=true. Nothing is downloaded before you agree.
 
 3. The server now downloads Mojang's server jar from Mojang into the cache
    folder, checks it, creates the world and listens on port 25565. The jar is
