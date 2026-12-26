@@ -34,6 +34,10 @@ pub fn run(archive: &Path) -> Result<()> {
     let folder = single_folder(&work)?;
     let program = folder.join(if cfg!(windows) { "plank.exe" } else { "plank" });
     ensure!(program.is_file(), "no {} in the archive", program.display());
+    ensure!(
+        folder.join("plank.example.toml").is_file(),
+        "no plank.example.toml in the archive"
+    );
 
     let product = product(dist::source_commit(&util::workspace_root())?.as_deref());
     let shown = util::output(Command::new(&program).arg("--version"))?;
