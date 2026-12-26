@@ -2,7 +2,8 @@
 //! by two to five scripted operator clients (combat research §7.2 scenarios 1–10, 14–18 and 20;
 //! M10 design D21, D35–D38, §4; spikes S16–S21).
 //!
-//! Players are never frozen, so every scenario runs at 20 TPS through
+//! Players are never frozen, so every scenario runs at 20 TPS (slower only around the packets
+//! of the rows that need one tick, `in_one_tick`) through
 //! `plank_testkit::combat_cases`: the clients stand at exact positions and rotations, send
 //! `attack`, `punch`, `interact`, hotbar, sprint, drop and move packets, and every client's
 //! combat packets are recorded until the servers go quiet. Each action becomes one row per
@@ -32,10 +33,11 @@
 //!   a missing id; an armor stand attacked (entity event 32 and the attack sound, D38) and
 //!   interacted with; an item entity interacted with (silent) and attacked (the
 //!   `invalid_entity_attacked` kick); Paper's self-interaction kick for attack and interact; and
-//!   whether a hit victim leaves combat within 7 s (`player_combat_end`).
+//!   that a hit victim is still in combat after 7 s.
 //!
-//! `player_combat_end` lines are compared only in that scenario: elsewhere they fall wherever
-//! the 300-tick timeout of a victim's last hit happens to end in real time.
+//! `player_combat_end` lines are compared only there and in `combat ends` of [`combat_spears`],
+//! where the victim's combat must end on both servers: elsewhere they fall wherever the 300-tick
+//! timeout of a victim's last hit happens to end.
 //!
 //! Commands whose own packets differ on purpose stay out of the rows: `/give` (Paper spawns a
 //! fake item for the pickup animation, Plank does not) and `/summon` (an armor stand does not
@@ -105,7 +107,7 @@ use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
     Act, COMBAT_QUIET_TICKS, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind,
-    KnownCombat, assert_combat, comparable_log, healths,
+    KnownCombat, assert_combat, comparable_log, compare_combat, healths,
 };
 use plank_testkit::inventory_cases::{Report, rows, side_by_side};
 
@@ -123,8 +125,11 @@ const TANK: f32 = 1000.0;
 /// Feet height of the flat world.
 const GROUND: f64 = -60.0;
 
-/// The scenario whose rows keep `player_combat_end` lines.
-const COMBAT_END_CASE: &str = "hit then 7 s";
+/// The scenario in which a hit victim must still be in combat 7 s later.
+const STILL_IN_COMBAT_CASE: &str = "hit then 7 s";
+
+/// The action in which the victim's combat ends.
+const COMBAT_ENDS_CASE: &str = "combat ends";
 
 /// An entity id no server hands out in these scripts.
 const MISSING: i32 = 999_999;
@@ -142,13 +147,13 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_shield_sources",
         label: "no position*",
-        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        fix: Fix::Varies("motion Victim ("),
         why: RANDOM_KNOCKBACK,
     },
     KnownCombat {
         test: "combat_shield_sources",
         label: "no position*",
-        fix: Fix::PlankOnlyContaining("motion Victim ("),
+        fix: Fix::Varies("0.36080083012879194,"),
         why: RANDOM_KNOCKBACK,
     },
     KnownCombat {
@@ -238,7 +243,7 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
 const Q3_ARROW_SYNCS: &str = "real time (not a bug): a bounced summoned arrow's motion goes to trackers at wall-clock tracker passes; the 300 ms window catches one or two of them on either server";
 const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last step sound of the 0.3 charge lands before or after the kinetic hit it shares a tick with (real-time ticks); the sound itself is still compared";
 
-const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
+const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so the x and z of its motion and the step sounds of the travel that follows differ (the `/damage` without a position); the motion's lines and its upward part are still compared";
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
@@ -327,7 +332,9 @@ fn differential_with(test: &str, setup: &CombatSetup, known: &[KnownCombat], scr
 /// Puts one row per player of `record` (`<label> @<player>`), plus a row with every player's
 /// `set_health` values.
 fn put(report: &mut Report, record: &CombatRecord) {
-    let keep_combat_end = record.label.starts_with(COMBAT_END_CASE);
+    let keep_combat_end = [STILL_IN_COMBAT_CASE, COMBAT_ENDS_CASE]
+        .iter()
+        .any(|case| record.label.starts_with(case));
     for log in &record.players {
         let mut log = log.clone();
         if !keep_combat_end {
@@ -370,6 +377,19 @@ fn require_lines(report: &Report, label: &str) -> Result<()> {
         .iter()
         .any(|(l, v)| l.starts_with(&prefix) && !v.is_empty() && v != "-");
     anyhow::ensure!(recorded, "{label}: nothing recorded on this server");
+    Ok(())
+}
+
+/// Fails unless the Victim was told once, in `combat ends`, that its combat ended.
+fn require_one_combat_end(report: &Report) -> Result<()> {
+    let label = format!("{COMBAT_ENDS_CASE} @{V}");
+    let ends = report
+        .rows
+        .iter()
+        .filter(|(l, _)| *l == label)
+        .map(|(_, v)| v.matches("minecraft:player_combat_end").count())
+        .sum::<usize>();
+    anyhow::ensure!(ends == 1, "{label}: {ends} player_combat_end, expected 1");
     Ok(())
 }
 
@@ -458,9 +478,15 @@ async fn setup_ticks(s: &mut CombatScript<'_>, commands: &[&str], ticks: u32) ->
     s.wait_ticks(ticks).await
 }
 
-/// Raises the item in `hand` facing `yaw` and waits `ms` (a shield blocks after 5 ticks).
-fn raise(who: &str, hand: InteractionHand, yaw: f32, ms: u64) -> Vec<Act> {
-    vec![Act::use_item(who, hand, yaw, 0.0), Act::wait_ms(ms)]
+/// The ticks waited after a raise: a shield blocks after 5.
+const RAISE_TICKS: u32 = 8;
+
+/// Raises the item in `hand` facing `yaw` and waits [`RAISE_TICKS`] server ticks.
+fn raise(who: &str, hand: InteractionHand, yaw: f32) -> Vec<Act> {
+    vec![
+        Act::use_item(who, hand, yaw, 0.0),
+        Act::wait_ticks(RAISE_TICKS),
+    ]
 }
 
 /// Attacker at (0.5, -60, 0.5) facing +x, Victim two blocks east facing west, Observer six
@@ -469,6 +495,26 @@ async fn arena(s: &mut CombatScript<'_>) -> Result<()> {
     s.place(A, [0.5, GROUND, 0.5], -90.0, 0.0).await?;
     s.place(V, [2.5, GROUND, 0.5], 90.0, 0.0).await?;
     s.place(O, [0.5, GROUND, 6.5], 180.0, 0.0).await
+}
+
+/// The tick rate of [`in_one_tick`]: ticks 500 ms apart, so the server waits nearly all of
+/// each.
+const ONE_TICK_RATE: u32 = 2;
+
+/// `steps`, sent right after a server tick ended while ticks are far apart, so that no tick
+/// falls between them: for the rows that read the attack strength 0 ticks after a reset. The
+/// rate returns to 20 once the attacker saw the damage, and the steps end when a tick has run
+/// again.
+fn in_one_tick(steps: &[Act]) -> Vec<Act> {
+    let mut all = vec![Act::TickRate(ONE_TICK_RATE), Act::NextTick];
+    all.extend_from_slice(steps);
+    all.extend([
+        Act::until_seen(A, "damage_event Victim", 1),
+        Act::TickRate(20),
+        // The tick already scheduled at the slow rate.
+        Act::NextTick,
+    ]);
+    all
 }
 
 /// A full hit: attack then punch, as the client sends them.
@@ -498,7 +544,8 @@ async fn hits(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // Scenarios 1 and 2: the fist at full and at zero strength.
     act(s, r, "fist full", &hit(v)).await?;
     heal(s, &[V]).await?;
-    act(s, r, "fist zero", &[Act::punch(A), Act::attack(A, v)]).await?;
+    let zero = in_one_tick(&[Act::punch(A), Act::attack(A, v)]);
+    act(s, r, "fist zero", &zero).await?;
     heal(s, &[V]).await?;
 
     // Scenario 3: a diamond sword at full strength (sweep conditions met, nobody to sweep), then
@@ -507,13 +554,8 @@ async fn hits(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     heal(s, &[V]).await?;
     act(s, r, "sword full", &hit(v)).await?;
     heal(s, &[V]).await?;
-    act(
-        s,
-        r,
-        "sword punch then attack",
-        &[Act::punch(A), Act::attack(A, v)],
-    )
-    .await?;
+    let zero = in_one_tick(&[Act::punch(A), Act::attack(A, v)]);
+    act(s, r, "sword punch then attack", &zero).await?;
     heal(s, &[V]).await?;
 
     // Scenario 4: sprint knockback.
@@ -523,7 +565,8 @@ async fn hits(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         "sword sprinting",
         &[
             Act::sprint(A, true),
-            Act::wait_ms(150),
+            // The tracker pass that shows the sprint.
+            Act::until_seen(V, "data Attacker 0=Byte(8)", 1),
             Act::attack(A, v),
             Act::punch(A),
         ],
@@ -646,22 +689,15 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     heal(s, &[V]).await?;
     act(s, r, "hold the stick", &[Act::hotbar(A, 3)]).await?;
     heal(s, &[V]).await?;
-    act(
-        s,
-        r,
-        "drop same write",
-        // The stick is killed before it lands (about 9 ticks after the drop, close to the 8 quiet
-        // ticks): its landing motion carries the drop's random spread and would race the
-        // record's end.
-        &[
-            Act::drop_one(A),
-            Act::attack(A, v),
-            Act::punch(A),
-            Act::wait_ms(150),
-            Act::command("kill @e[type=minecraft:item]"),
-        ],
-    )
-    .await?;
+    // The stick is killed before it lands (about 9 ticks after the drop, close to the 8 quiet
+    // ticks): its landing motion carries the drop's random spread and would race the record's
+    // end.
+    let mut steps = in_one_tick(&[Act::drop_one(A), Act::attack(A, v), Act::punch(A)]);
+    steps.extend([
+        Act::wait_ticks(2),
+        Act::command("kill @e[type=minecraft:item]"),
+    ]);
+    act(s, r, "drop same write", &steps).await?;
     // The dropped stick would come back to the Attacker during a later record.
     s.command("kill @e[type=minecraft:item]")?;
     heal(s, &[V]).await?;
@@ -726,12 +762,12 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     s.place(V, [2.5, GROUND, 0.5], 90.0, 0.0).await?;
     heal(s, &[V]).await?;
 
-    // Leaving combat: a fist hit, then 7 s (140 ticks: past the 100-tick timeout of a victim not
-    // in combat, short of the 300 ticks of one in combat).
+    // Staying in combat: a fist hit, then 7 s (140 ticks: past the 100-tick timeout of a victim
+    // not in combat, short of the 300 ticks of one in combat).
     act(
         s,
         r,
-        COMBAT_END_CASE,
+        STILL_IN_COMBAT_CASE,
         &[Act::attack(A, v), Act::punch(A), Act::wait_ms(7000)],
     )
     .await?;
@@ -855,7 +891,7 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // 700 ms later (a full block leaves no invulnerability), a fist (1, under the durability
     // threshold).
     act(s, r, "shield to the off hand", &[Act::swap_hands(V)]).await?;
-    act(s, r, "raise", &raise(V, off, 90.0, 600)).await?;
+    act(s, r, "raise", &raise(V, off, 90.0)).await?;
     act(s, r, "sword blocked", &hit(v)).await?;
     s.wait(Duration::from_millis(700)).await?;
     act(s, r, "sword blocked again", &hit(v)).await?;
@@ -872,9 +908,9 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // during the cooldown sends nothing; the server ends the cooldown.
     act(s, r, "select axe", &[Act::hotbar(A, 1), Act::wait_ms(1600)]).await?;
     act(s, r, "axe disable", &hit(v)).await?;
-    act(s, r, "raise during cooldown", &raise(V, off, 90.0, 600)).await?;
+    act(s, r, "raise during cooldown", &raise(V, off, 90.0)).await?;
     act(s, r, "release during cooldown", &[Act::release(V)]).await?;
-    act(s, r, "cooldown end", &[Act::wait_ms(4500)]).await?;
+    act(s, r, "cooldown end", &[Act::wait_ticks(100)]).await?;
     heal_for(s, &[V], 300).await?;
 
     // An axe on an unraised shield: an ordinary hit.
@@ -894,7 +930,7 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
 
     // Scenario 12: from behind (the victim faces away).
     s.place(V, [2.5, GROUND, 0.5], -90.0, 0.0).await?;
-    let mut steps = raise(V, off, -90.0, 600);
+    let mut steps = raise(V, off, -90.0);
     steps.extend(hit(v));
     steps.push(Act::release(V));
     act(s, r, "from behind", &steps).await?;
@@ -903,7 +939,7 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
 
     // The damage cooldown after a block: a blocked hit, the shield lowered, a second hit within
     // the 10 cooldown ticks (Paper's "not hurt" leaves none).
-    let mut steps = raise(V, off, 90.0, 600);
+    let mut steps = raise(V, off, 90.0);
     steps.extend([
         Act::command("damage Victim 5 minecraft:mob_attack at 0.5 -60 0.5"),
         Act::release(V),
@@ -919,13 +955,15 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 2), Act::wait_ms(1000)],
     )
     .await?;
-    // The release waits 100 ms. Sent right after the attack (two sockets, microseconds apart),
+    // The release waits a tick. Sent right after the attack (two sockets, microseconds apart),
     // Paper handled the release first in two runs of three and Plank always the attack first:
     // both servers take packets in arrival order (Paper's one `PacketProcessor` queue), so the
     // order is Paper's netty threads racing, not a rule Plank could copy.
-    let mut steps = raise(V, off, 90.0, 600);
+    let mut steps = raise(V, off, 90.0);
     steps.extend(hit(v));
-    steps.extend([Act::wait_ms(100), Act::release(V), Act::wait_ms(200)]);
+    // The second hit comes at least 5 ticks after the first (a fist at full strength again) and
+    // under 10 (inside the cooldown the blocked hit left).
+    steps.extend([Act::wait_ticks(1), Act::release(V), Act::wait_ticks(5)]);
     steps.extend(hit(v));
     act(s, r, "fist blocked then lowered", &steps).await?;
     heal_for(s, &[V], 1600).await?;
@@ -939,14 +977,14 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 1), Act::wait_ms(1600)],
     )
     .await?;
-    let mut steps = raise(V, InteractionHand::MainHand, 90.0, 600);
+    let mut steps = raise(V, InteractionHand::MainHand, 90.0);
     steps.extend(hit(v));
     act(s, r, "main hand axe disable", &steps).await?;
     act(
         s,
         r,
         "main hand release and cooldown end",
-        &[Act::release(V), Act::wait_ms(5200)],
+        &[Act::release(V), Act::wait_ticks(104)],
     )
     .await?;
     heal_for(s, &[V], 300).await?;
@@ -963,7 +1001,10 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 0), Act::wait_ms(1000)],
     )
     .await?;
-    let mut steps = raise(V, off, 90.0, 600);
+    // The Victim's last hurt is near the 300 ticks at which its combat ends: let it end on both
+    // servers, so this hit starts a combat on both.
+    s.wait_ticks(320).await?;
+    let mut steps = raise(V, off, 90.0);
     steps.extend(hit(v));
     act(s, r, "sword half", &steps).await?;
     heal_for(s, &[V], 1300).await?;
@@ -981,14 +1022,14 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         s,
         r,
         "release and half cooldown end",
-        &[Act::release(V), Act::wait_ms(5500)],
+        &[Act::release(V), Act::wait_ticks(110)],
     )
     .await?;
     heal_for(s, &[V], 300).await?;
 
     // `/damage … by Attacker`: blocked by half, and disabled through the attacker's main hand
     // (the axe); then the disabled shield does not block.
-    let mut steps = raise(V, off, 90.0, 600);
+    let mut steps = raise(V, off, 90.0);
     steps.push(Act::command(
         "damage Victim 6 minecraft:player_attack by Attacker",
     ));
@@ -1019,7 +1060,7 @@ fn combat_shield_sources() {
 
 /// Raises the victim's off-hand shield (facing -x), runs `command`, waits, lowers it.
 fn shielded(command: &str) -> Vec<Act> {
-    let mut steps = raise(V, InteractionHand::OffHand, 90.0, 600);
+    let mut steps = raise(V, InteractionHand::OffHand, 90.0);
     steps.extend([
         Act::command(command),
         Act::wait_ms(600),
@@ -1131,7 +1172,7 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     .await?;
     heal_for(s, &[V], 700).await?;
     s.place(V, [2.5, GROUND, 0.5], -90.0, 0.0).await?;
-    let mut steps = raise(V, InteractionHand::OffHand, -90.0, 600);
+    let mut steps = raise(V, InteractionHand::OffHand, -90.0);
     steps.extend([
         Act::command("summon minecraft:tnt 0.5 -60 0.5 {fuse:1}"),
         Act::wait_ms(600),
@@ -1176,22 +1217,33 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     heal_for(s, &[V], 1200).await?;
 
     // Open item Q3: arrows within the 10 hurt-cooldown ticks of `/damage 10` (the arrow hits in
-    // its first tick): worth 2 and worth 12 (more than the last hurt) 300 ms later, and worth 2
-    // after 700 ms (the cooldown over). The `/damage` comes from a position west of the Victim,
+    // its first tick): worth 2 and worth 12 (more than the last hurt) once the Victim's step
+    // sound came (the 6th tick), and worth 2 after 14 ticks (the cooldown over). The first two
+    // arrows hit about 2 ticks inside the 10: a client that is 3 ticks late with its summon
+    // misses that. The `/damage` comes from a position west of the Victim,
     // so its knockback (now dealt, M10b FX2) is not the random one. Never sooner: whether two
     // RCON commands share a tick is up to the wall clock, no single command does both, and
     // within the first few ticks the Victim's step sound falls before or after the arrow. The
     // same-tick order (the arrow's spawn, then the victim's motion) is Plank's unit test
     // `a_summon_in_the_tick_of_a_hit_spawns_before_the_victims_motion`; the health of a
     // `/damage` whose arrow lands in its tick is not compared.
+    let step_seen = Act::until_seen(O, "sound block.stone.step", 1);
     for (label, wait, speed) in [
-        ("q3 arrow 2 300 ms after damage 10", 300, 1.0),
-        ("q3 arrow 12 300 ms after damage 10", 300, 6.0),
-        ("q3 arrow 2 700 ms after damage 10", 700, 1.0),
+        (
+            "q3 arrow 2 after the step of damage 10",
+            step_seen.clone(),
+            1.0,
+        ),
+        ("q3 arrow 12 after the step of damage 10", step_seen, 6.0),
+        (
+            "q3 arrow 2 14 ticks after damage 10",
+            Act::wait_ticks(14),
+            1.0,
+        ),
     ] {
         let steps = vec![
             Act::command("damage Victim 10 minecraft:mob_attack at 0.5 -60 0.5"),
-            Act::wait_ms(wait),
+            wait,
             Act::command(&arrow_at_victim(speed)),
             Act::wait_ms(600),
         ];
@@ -1523,18 +1575,20 @@ fn combat_spears() {
     });
 }
 
-/// Holds use on the spear, waits `delay_ms`, then moves `steps` client ticks of `speed`
-/// blocks east (one every 50 ms), then releases.
-fn charge(delay_ms: u64, speed: f64, steps: usize) -> Vec<Act> {
+/// Holds use on the spear, waits `delay` server ticks, then moves `steps` client ticks of
+/// `speed` blocks east (one a server tick), then releases.
+fn charge(delay: u32, speed: f64, steps: usize) -> Vec<Act> {
     let mut acts = vec![
         Act::use_item(A, InteractionHand::MainHand, -90.0, 0.0),
-        Act::wait_ms(delay_ms),
+        Act::wait_ticks(delay),
+        // Each move leaves right after a tick ended.
+        Act::NextTick,
     ];
     let mut x = 0.5;
     for _ in 0..steps {
         x += speed;
         acts.push(Act::move_to(A, [x, GROUND, 0.5], true));
-        acts.push(Act::wait_ms(50));
+        acts.push(Act::NextTick);
     }
     acts.push(Act::release(A));
     acts
@@ -1636,7 +1690,7 @@ async fn spears(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 0), Act::wait_ms(1600)],
     )
     .await?;
-    let mut steps = raise(V, InteractionHand::OffHand, 90.0, 600);
+    let mut steps = raise(V, InteractionHand::OffHand, 90.0);
     steps.extend([Act::stab(A), Act::wait_ms(300), Act::release(V)]);
     act(s, r, "stab on a raised shield", &steps).await?;
     heal_for(s, &[V], 1300).await?;
@@ -1669,17 +1723,18 @@ async fn spears(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // blocks (two hits of 6 about 10 ticks apart; one hit of 10).
     // The Victim's combat ends 300 ticks after the last hit on it, the creative stab, and the
     // steps up to the first charge's hit take about that long: let it end on both servers, so
-    // that hit starts a combat on both.
-    s.wait_ticks(320).await?;
+    // that hit starts a combat on both. The end is recorded and compared.
+    act(s, r, COMBAT_ENDS_CASE, &[Act::wait_ticks(320)]).await?;
+    require_one_combat_end(r)?;
     s.place(V, [4.5, GROUND, 0.5], 90.0, 0.0).await?;
     heal_for(s, &[V], 1300).await?;
-    act(s, r, "charge held still", &charge(1500, 0.0, 0)).await?;
+    act(s, r, "charge held still", &charge(30, 0.0, 0)).await?;
     heal_for(s, &[V], 1300).await?;
     for (speed, steps) in [(0.3, 22), (0.5, 13)] {
         s.place(A, [0.5, GROUND, 0.5], -90.0, 0.0).await?;
         s.place(V, [8.5, GROUND, 0.5], 90.0, 0.0).await?;
         heal_for(s, &[V], 1300).await?;
-        act(s, r, &format!("charge {speed}"), &charge(700, speed, steps)).await?;
+        act(s, r, &format!("charge {speed}"), &charge(14, speed, steps)).await?;
         heal_for(s, &[V], 1300).await?;
     }
     Ok(())
@@ -1872,4 +1927,30 @@ fn only_the_three_orbs_of_a_ghast_read_as_two() {
     let elsewhere = "add_entity experience_orb at (7.5, -59, 0.5)";
     let moved = [spawn, spawn, elsewhere, three, one, one, three, one, one].join(" | ");
     assert_eq!(two_orbs_of_the_three(&moved), moved);
+}
+
+#[test]
+fn no_position_still_compares_the_push() {
+    let line = |x: &str, y: &str, z: &str| format!("motion Victim ({x}, {y}, {z})");
+    let up = "0.36080083012879194";
+    let row = |paper: &str, plank: &str| plank_testkit::inventory_cases::Row {
+        label: "no position @Victim".to_owned(),
+        paper: paper.to_owned(),
+        plank: plank.to_owned(),
+    };
+    let pins: Vec<KnownCombat> = KNOWN_COMBAT
+        .iter()
+        .filter(|pin| pin.label == "no position*" && matches!(pin.fix, Fix::Varies(_)))
+        .copied()
+        .collect();
+    let compare = |paper: &str, plank: &str| {
+        compare_combat("combat_shield_sources", &[row(paper, plank)], &pins)
+    };
+    let paper = line("-0.16", up, "-0.36");
+    assert!(compare(&paper, &line("-0.3", up, "0.26")).is_empty());
+    // A missing push, a second one and another upward part all show.
+    assert!(!compare(&paper, "-").is_empty());
+    let twice = format!("{paper} | {paper}");
+    assert!(!compare(&paper, &twice).is_empty());
+    assert!(!compare(&paper, &line("-0.3", "0.2", "0.26")).is_empty());
 }
