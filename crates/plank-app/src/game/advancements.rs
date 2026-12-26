@@ -3292,6 +3292,18 @@ mod tests {
     #[test]
     fn fires_item_durability_changed() {
         let (mut fx, conn) = adv_fixture();
+        // The advancement's player condition: riding a strider.
+        let strider = summon_bare_strider(&mut fx.state, conn);
+        let player = fx.state.players[&conn].entity_id();
+        {
+            let (mut world, mut players) = fx.state.entity_phase_parts();
+            assert!(plank_game::entity::mount::mount_player(
+                &mut world,
+                &mut players,
+                player,
+                strider
+            ));
+        }
         fx.state.trigger_now(
             conn,
             TriggerEvent::ItemDurabilityChanged {
@@ -3300,6 +3312,107 @@ mod tests {
             },
         );
         assert!(adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
+    }
+
+    /// A strider without its spawn draws, which may put a rider on it and leave the player
+    /// no seat.
+    fn summon_bare_strider(state: &mut ServerState, conn: ConnectionId) -> i32 {
+        let at = state.players[&conn].pos();
+        let bare = plank_nbt::Compound::new();
+        state
+            .summon_entity(
+                "minecraft:strider",
+                Vec3::new(at.x + 1.5, at.y, at.z),
+                Some(&bare),
+            )
+            .unwrap()
+    }
+
+    /// Seats the player on a saddled strider holding `stick`, and uses the stick.
+    fn boost_a_strider(state: &mut ServerState, conn: ConnectionId, stick: ItemStack) -> i32 {
+        use plank_items::components::equippable::EquipmentSlot;
+
+        let strider = summon_bare_strider(state, conn);
+        let player = state.players[&conn].entity_id();
+        assert!(
+            state
+                .players
+                .get_mut(&conn)
+                .unwrap()
+                .inventory_mut()
+                .items
+                .set_main_hand(stick)
+        );
+        let entity = state
+            .block_changes
+            .context
+            .entities
+            .get_mut(strider)
+            .unwrap();
+        let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1),
+        );
+        {
+            let (mut world, mut players) = state.entity_phase_parts();
+            assert!(plank_game::entity::mount::mount_player(
+                &mut world,
+                &mut players,
+                player,
+                strider
+            ));
+        }
+        state.handle_use_item(
+            conn,
+            &plank_protocol::packets::play::UseItem {
+                hand: plank_protocol::packets::play::InteractionHand::MainHand,
+                sequence: plank_protocol::types::VarInt(1),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        strider
+    }
+
+    #[test]
+    fn a_boost_on_a_strider_reports_the_stick_s_wear() {
+        let (mut fx, conn) = adv_fixture();
+        let stick = stack("minecraft:warped_fungus_on_a_stick");
+        boost_a_strider(&mut fx.state, conn, stick);
+        fx.state.tick_advancements();
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
+    }
+
+    #[test]
+    fn a_boost_that_breaks_the_stick_counts_it_as_broken() {
+        use plank_game::stat::{StatKey, StatKind};
+
+        let (mut fx, conn) = adv_fixture();
+        let mut stick = stack("minecraft:warped_fungus_on_a_stick");
+        stick.set(
+            plank_items::components::ComponentType::DAMAGE,
+            plank_items::components::ComponentValue::Int(stick.max_damage().unwrap() - 1),
+        );
+        boost_a_strider(&mut fx.state, conn, stick);
+        let broken = StatKey::new(StatKind::Broken, "minecraft:warped_fungus_on_a_stick");
+        assert_eq!(fx.state.players[&conn].stats().get(&broken), 1);
+    }
+
+    #[test]
+    fn wear_of_the_stick_off_a_strider_does_not_earn_the_ride() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ItemDurabilityChanged {
+                item: stack("minecraft:warped_fungus_on_a_stick"),
+                durability: 10,
+            },
+        );
+        fx.state.tick_advancements();
+        assert!(!adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
     }
 
     fn hold_item(state: &mut ServerState, conn: ConnectionId, name: &str, count: i32) {
@@ -4186,7 +4299,7 @@ mod tests {
     fn fires_ride_entity_in_lava() {
         let (mut fx, conn) = adv_fixture();
         let start = fx.state.players[&conn].pos();
-        let strider = summon_near(&mut fx.state, conn, "minecraft:strider");
+        let strider = summon_bare_strider(&mut fx.state, conn);
         let strider_pos = fx
             .state
             .block_changes

@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, TextComponent};
 
+use crate::entity::nbt::block_pos;
 use crate::hooks::{GameHooks, Observed, PlayerRef, RaidStopReason, Scope};
 use crate::loot::random::{LegacyRandom, RandomSource};
 
@@ -372,23 +373,6 @@ const KEYS: [&str; 13] = [
     "center",
     "heroes_of_the_village",
 ];
-
-/// A position stored leniently (`BlockPos.CODEC`: an int array, or any numeric collection of
-/// three elements).
-fn block_pos(tag: &Tag) -> Option<BlockPos> {
-    #[allow(clippy::cast_possible_truncation, reason = "Java's `(int) long`")]
-    let values: Vec<i32> = match tag {
-        Tag::IntArray(values) => values.clone(),
-        Tag::List(items) => items.iter().map(Tag::to_int).collect::<Option<_>>()?,
-        Tag::LongArray(values) => values.iter().map(|&v| v as i32).collect(),
-        Tag::ByteArray(values) => values.iter().map(|&v| i32::from(v)).collect(),
-        _ => return None,
-    };
-    let [x, y, z] = values[..] else {
-        return None;
-    };
-    Some(BlockPos::new(x, y, z))
-}
 
 /// A UUID as vanilla's `UUIDUtil.CODEC` writes it: four big-endian 32-bit words as an int
 /// array.

@@ -77,7 +77,10 @@ Microsoft; Plank is not affiliated with them.
 ## Dependencies
 
 Rust dependencies keep their own licenses. `cargo deny check licenses` verifies that all of
-them are compatible with GPLv3 (see `deny.toml`). To list them:
+them are compatible with GPLv3 (see `deny.toml`). A release archive carries the licence texts
+of the crates linked into its program in `THIRD_PARTY_LICENSES.txt`, and the copyright notices
+of the Rust standard library in `RUST-LIBRARY-COPYRIGHT.html`. To list the crates of the
+workspace:
 
 ```sh
 cargo tree --workspace --edges normal --prefix none | sort -u
