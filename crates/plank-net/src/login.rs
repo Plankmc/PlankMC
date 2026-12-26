@@ -3042,6 +3042,7 @@ mod tests {
         /// Captures this thread's info lines and worse, which holds the server's tasks too:
         /// the test runtime runs them here.
         fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            plank_mojang::testing::install_lang().expect("official server jar");
             let logs = Self::default();
             let subscriber = tracing_subscriber::fmt()
                 .with_writer(logs.clone())
