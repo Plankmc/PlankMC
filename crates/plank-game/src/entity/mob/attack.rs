@@ -997,8 +997,8 @@ mod tests {
                     .equipment
                     .get(EquipmentSlot::Chest)
                     .clone();
-                // One durability from the hit itself, two from Thorns' change_item_damage.
-                assert_eq!(worn.damage(), 3, "the thorns piece wears by 2 more");
+                // Two from Thorns' `change_item_damage`; the hit itself wears nothing off a mob.
+                assert_eq!(worn.damage(), 2, "the thorns piece wears by 2");
                 break;
             }
         }
