@@ -41,6 +41,7 @@ mod differential_display;
 mod differential_drops;
 mod differential_ender_eye;
 mod differential_entities;
+mod differential_every_block;
 mod differential_exploration_maps;
 mod differential_fire;
 mod differential_first_join;

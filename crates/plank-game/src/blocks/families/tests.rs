@@ -1952,3 +1952,121 @@ fn a_potent_sulfur_shape_update_resets_the_countdown() {
     let behaviour = world.behaviour();
     assert!(behaviour.trigger_event(&mut world, state, pos, 0, 0));
 }
+
+/// The four sides of a stored `sherds` compound, as item ids.
+fn sherd_ids(entity: &plank_world::BlockEntity) -> Option<Vec<String>> {
+    let sherds = entity.nbt.compound("sherds")?;
+    Some(
+        ["back", "left", "right", "front"]
+            .iter()
+            .filter_map(|side| sherds.compound(side)?.string("id").map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// An item's default components reach the placed block too: a plain decorated pot is made
+/// of four bricks, though its stack carries no component of its own.
+#[test]
+fn a_plain_decorated_pot_stores_its_four_bricks() {
+    use plank_data::{GameVersion, game_data};
+    use plank_items::components::records::PotDecorations;
+    use plank_items::{ComponentType, ComponentValue};
+    plank_mojang::testing::install_registries().expect("official server jar");
+
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|r| r.id_of("minecraft:decorated_pot"))
+        .unwrap();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let pot = ItemStack::of(ItemId::from_name("minecraft:decorated_pot").unwrap(), 1);
+            let place = |stack: &ItemStack| {
+                let mut entity = super::block_entity::new_with_defaults(kind, 0, 64, 0).unwrap();
+                super::block_entity::apply_components(&mut entity, stack);
+                entity
+            };
+            assert_eq!(
+                sherd_ids(&place(&pot)),
+                Some(vec!["minecraft:brick".to_owned(); 4]),
+                "{version:?}"
+            );
+            // A pot without any decoration saves no `sherds`.
+            let mut bare = pot.clone();
+            bare.set(
+                ComponentType::POT_DECORATIONS,
+                ComponentValue::PotDecorations(std::sync::Arc::new(PotDecorations {
+                    back: None,
+                    left: None,
+                    right: None,
+                    front: None,
+                })),
+            );
+            assert_eq!(sherd_ids(&place(&bare)), None, "{version:?}");
+        });
+    }
+}
+
+/// Of the components a block entity reads from the placed item, only one has a default
+/// with content, on one item: every other default is the fresh block entity's own value, so
+/// placing writes nothing for it.
+#[test]
+fn only_the_decorated_pot_has_a_default_component_with_content() {
+    use plank_data::{GameVersion, game_data};
+    use plank_items::ComponentType as T;
+    use plank_items::ops::NbtOps;
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_registries().expect("official server jar");
+
+    let read_by_block_entities = [
+        T::CUSTOM_NAME,
+        T::LOCK,
+        T::CONTAINER,
+        T::CONTAINER_LOOT,
+        T::BANNER_PATTERNS,
+        T::PROFILE,
+        T::NOTE_BLOCK_SOUND,
+        T::SIGN_TEXT_FRONT,
+        T::SIGN_TEXT_BACK,
+        T::WAXED,
+        T::BEES,
+        T::POT_DECORATIONS,
+    ];
+    let items = plank_data::registry::static_registry("minecraft:item").unwrap();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let blank_sign = super::block_entity::default_fields(
+                plank_data::registry::static_registry("minecraft:block_entity_type")
+                    .and_then(|r| r.id_of("minecraft:sign"))
+                    .unwrap(),
+            );
+            let mut found = Vec::new();
+            for id in 0..items.len() {
+                let name = items.entry(u32::try_from(id).unwrap()).unwrap();
+                let Some(item) = ItemId::from_name(name) else {
+                    continue;
+                };
+                let stack = ItemStack::of(item, 1);
+                if stack.is_empty() {
+                    continue;
+                }
+                for ty in read_by_block_entities {
+                    let Some(value) = stack.get(ty) else { continue };
+                    let tag = value.encode(ty, &NbtOps).unwrap();
+                    let empty = matches!(&tag, Tag::List(list) if list.is_empty())
+                        || (matches!(ty, T::SIGN_TEXT_FRONT | T::SIGN_TEXT_BACK)
+                            && blank_sign.compound("front_text").is_some_and(|blank| {
+                                tag.as_compound()
+                                    .is_some_and(|t| t.list("messages") == blank.list("messages"))
+                            }));
+                    if !empty {
+                        found.push(format!("{name} {}", ty.name()));
+                    }
+                }
+            }
+            assert_eq!(
+                found,
+                ["minecraft:decorated_pot minecraft:pot_decorations"],
+                "{version:?}"
+            );
+        });
+    }
+}

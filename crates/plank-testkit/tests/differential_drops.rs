@@ -630,7 +630,7 @@ impl Rig {
 }
 
 /// One SNBT value with the keys of every compound sorted.
-fn canonical_snbt(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+pub(crate) fn canonical_snbt(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
     while chars.next_if(|c| c.is_whitespace()).is_some() {}
     match chars.peek() {
         Some('{' | '[') => {
@@ -841,7 +841,7 @@ fn compare_walls(mode: &str, paper: &[(String, String)], plank: &[(String, Strin
     );
 }
 
-fn start_plank_26_3() -> (PlankUnderTest, Rcon) {
+pub(crate) fn start_plank_26_3() -> (PlankUnderTest, Rcon) {
     let world = TempWorld::empty().unwrap();
     let mut settings = reference_settings();
     settings.view_distance = 4;

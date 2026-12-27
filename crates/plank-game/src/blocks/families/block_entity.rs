@@ -24,6 +24,7 @@
 
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
+use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 use plank_world::BlockEntity;
@@ -287,13 +288,17 @@ fn apply_sign_component(entity: &mut BlockEntity, key: &str, value: &Tag) {
 /// its fields; every other added component (except `block_entity_data` and `block_state`) is
 /// kept under `components`.
 pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
+    let kind = kind_name(entity.kind);
+    let pot = kind == "minecraft:decorated_pot";
+    if pot {
+        apply_pot_decorations(entity, stack);
+    }
     let Ok(item) = stack.to_nbt() else {
         return;
     };
     let Some(components) = item.compound("components") else {
         return;
     };
-    let kind = kind_name(entity.kind);
     let container = CONTAINERS.contains(&kind)
         || FURNACES.contains(&kind)
         || kind.ends_with("copper_chest")
@@ -313,12 +318,6 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
     // The containers that can fill from a loot table (`RandomizableContainerBlockEntity`):
     // every one but the furnaces and the brewing stand.
     let randomizable = container && !FURNACES.contains(&kind) && kind != "minecraft:brewing_stand";
-    let pot = kind == "minecraft:decorated_pot";
-    if pot {
-        // The pot's item and sherds come from the components alone.
-        entity.nbt.remove("item");
-        entity.nbt.remove("sherds");
-    }
     let mut kept = Compound::new();
     for (key, value) in components.iter() {
         if key.starts_with('!') {
@@ -371,10 +370,8 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 entity.nbt.insert("bees", value.clone());
                 true
             }
-            "minecraft:pot_decorations" if pot => {
-                entity.nbt.insert("sherds", value.clone());
-                true
-            }
+            // Read from the whole stack by [`apply_pot_decorations`].
+            "minecraft:pot_decorations" => pot,
             _ => false,
         };
         if !taken {
@@ -383,6 +380,24 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
     }
     if !kept.is_empty() {
         entity.nbt.insert("components", Tag::Compound(kept));
+    }
+}
+
+/// The pot's item and sherds come from the components alone, the item's default ones too
+/// (`applyImplicitComponents` reads the whole stack): a plain pot is made of four bricks.
+/// A pot without any decoration saves no `sherds`. It is the only item whose default for
+/// a component a block entity reads has content.
+fn apply_pot_decorations(entity: &mut BlockEntity, stack: &ItemStack) {
+    entity.nbt.remove("item");
+    entity.nbt.remove("sherds");
+    if let Some(value @ ComponentValue::PotDecorations(sides)) =
+        stack.get(ComponentType::POT_DECORATIONS)
+        && [&sides.back, &sides.left, &sides.right, &sides.front]
+            .iter()
+            .any(|side| side.is_some())
+        && let Ok(sherds) = value.encode(ComponentType::POT_DECORATIONS, &NbtOps)
+    {
+        entity.nbt.insert("sherds", sherds);
     }
 }
 
