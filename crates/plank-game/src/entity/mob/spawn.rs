@@ -268,16 +268,8 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
         base,
         kind: EntityKind::Mob(Box::new(record)),
     };
-    // AX: `Axolotl.getMaxAirSupply` is 6000, the constructor's air.
-    if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Axolotl(_)))
-    {
-        entity.base.air = super::kinds::axolotl::MAX_AIR;
-    }
-    // M11d DM: `Dolphin.getMaxAirSupply` is 4800 (its finalize sets the maximum too).
-    if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Dolphin(_)))
-    {
-        entity.base.air = super::kinds::dolphin::MAX_AIR;
-    }
+    // The constructor's air is the type's `getMaxAirSupply`.
+    entity.base.air = super::air::rule(entity.base.type_id).max;
     sync_data(&mut entity);
     entity
 }

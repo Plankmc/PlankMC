@@ -15,6 +15,7 @@
 //! [`drops`], [`attack`] (DR); [`pickup`], [`convert`] (ZS); [`kinds`] (SK dispatch, one file
 //! per species).
 
+pub mod air;
 pub mod anger;
 pub mod attack;
 pub mod breeding;

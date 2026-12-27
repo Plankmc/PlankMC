@@ -1056,6 +1056,94 @@ async fn item_use_start(lab: &mut Lab<'_>) -> Result<()> {
     .await
 }
 
+/// Air and health over 30 seconds: a glass basin of water under a glass lid with an iron
+/// golem, a cow and a baby happy ghast, a dolphin in one closed block of water, and on land an axolotl, a nautilus, a
+/// zombie nautilus and a dolphin short of breath.
+async fn air_under_water(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "kill @e[type=!minecraft:player]",
+        // Beside the basin: far mobs tick only now and then (the activation range).
+        "gamemode creative Alpha",
+        "tp Alpha 27.5 -54 7.5 180 45",
+        "fill 18 -60 -5 32 -55 5 minecraft:glass hollow",
+        "fill 19 -60 -4 31 -57 4 minecraft:water",
+        // One block of water for the dolphin: its own swimming cannot leave it.
+        "fill 35 -61 -1 37 -59 1 minecraft:glass",
+        "setblock 36 -60 0 minecraft:water",
+    ])
+    .await?;
+    lab.steps("basin", 22).await?;
+    let still = "Tags:[\"air\"],PersistenceRequired:1b,Silent:1b,NoAI:1b";
+    let free = "Tags:[\"air\"],PersistenceRequired:1b,Silent:1b";
+    let under: [(&str, &str, String, [f64; 3]); 4] = [
+        (
+            "golem",
+            "iron_golem",
+            format!("{{{still}}}"),
+            [21.5, -60.0, 0.5],
+        ),
+        ("cow", "cow", format!("{{{still}}}"), [24.5, -60.0, 0.5]),
+        (
+            "ghastling",
+            "happy_ghast",
+            format!("{{{still},Age:-24000}}"),
+            [27.5, -59.0, 0.5],
+        ),
+        (
+            "dolphin",
+            "dolphin",
+            format!("{{{free}}}"),
+            [36.5, -60.0, 0.5],
+        ),
+    ];
+    let land: [(&str, &str, String, [f64; 3]); 4] = [
+        (
+            "axolotl",
+            "axolotl",
+            format!("{{{free},Air:100s}}"),
+            [21.5, -60.0, 10.5],
+        ),
+        (
+            "nautilus",
+            "nautilus",
+            format!("{{{free},Air:100s}}"),
+            [24.5, -60.0, 10.5],
+        ),
+        (
+            "zombie_nautilus",
+            "zombie_nautilus",
+            format!("{{{free},Air:100s}}"),
+            [27.5, -60.0, 10.5],
+        ),
+        (
+            "breathless",
+            "dolphin",
+            format!("{{{free},Air:100s}}"),
+            [30.5, -60.0, 10.5],
+        ),
+    ];
+    let all: Vec<_> = under.into_iter().chain(land).collect();
+    for (name, kind, nbt, at) in &all {
+        let nbt = nbt.replacen("\"air\"", &format!("\"air\",\"{name}\""), 1);
+        lab.summon(name, kind, *at, &nbt).await?;
+    }
+    let mut ticks = 0;
+    for until in [60, 340, 600] {
+        lab.s.run_ticks("under water", until - ticks).await?;
+        ticks = until;
+        lab.out.push(format!("## air after {until} ticks"));
+        for (name, ..) in &all {
+            for key in ["Air", "Health"] {
+                let answer = lab
+                    .cmd(&format!("data get entity @e[tag={name},limit=1] {key}"))
+                    .await?;
+                lab.out.push(format!("  {name} {key}: {answer}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn item_use_body(lab: &mut Lab<'_>) -> Result<()> {
     item_use_start(lab).await?;
     let tame = ",Tame:1b";
@@ -1196,6 +1284,7 @@ async fn item_use_body(lab: &mut Lab<'_>) -> Result<()> {
         hold(lab, item).await?;
         use_on(lab, label, &mob, &[]).await?;
     }
+    air_under_water(lab).await?;
     Ok(())
 }
 
@@ -1237,5 +1326,6 @@ async fn item_use_26_4_body(lab: &mut Lab<'_>) -> Result<()> {
         ],
     )
     .await?;
+    air_under_water(lab).await?;
     Ok(())
 }

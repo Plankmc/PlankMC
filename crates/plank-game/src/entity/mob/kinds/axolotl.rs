@@ -21,12 +21,13 @@
 //! variant, else `E.nextBoolean()` picks a parent's variant; the child is persistent.
 //!
 //! **Air** ([`MAX_AIR`]): the axolotl's maximum air supply is 6000 (five minutes), ten times
-//! the shared 300; it can breathe under water and keeps its air in rain.
+//! the shared 300; it can breathe under water, and out of water and rain the air runs out and
+//! it dries out ([`handle_air_supply`]).
 
 use plank_items::ItemId;
 use plank_items::components::scalar::AxolotlVariant;
 use plank_nbt::Compound;
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::super::breeding::BreedOffspring;
 use super::super::sounds::{MobSoundSet, sound_id};
@@ -158,17 +159,6 @@ impl super::d1::Hooks for Hooks {
 
     fn ai_step(&self, cx: &mut MobCtx<'_>) {
         ai::sync_playing_dead(cx);
-    }
-
-    fn post_tick(&self, cx: &mut MobCtx<'_>) {
-        // `Axolotl.handleAirSupply`: in water, rain or a bubble column the air is full.
-        let in_water = cx.base().physics.in_water;
-        let pos = cx.base().block_pos();
-        let bubble =
-            crate::blocks::families::state::name(cx.world.state(pos)) == "minecraft:bubble_column";
-        if in_water || bubble || crate::world::weather::is_raining_at(cx.world.as_dyn(), pos) {
-            cx.base_mut().air = MAX_AIR;
-        }
     }
 
     fn before_hurt(
@@ -309,6 +299,60 @@ pub fn check_spawn_rules(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> 
 pub fn is_food(item: ItemId) -> bool {
     plank_data::tags::static_tag("minecraft:item", "minecraft:axolotl_food")
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
+/// `Axolotl.handleAirSupply` after the base tick of the stored axolotl `id` whose air was
+/// `pre_air` before it, `in_water` being the base tick's `wasTouchingWater`: in water (a
+/// bubble column included) or rain the air is full; else the earlier air drops by one, and
+/// at −20 it is emptied and hurts 2.0 (`dry_out`). Nothing without AI.
+pub fn handle_air_supply(world: &mut dyn BlockWorld, id: i32, pre_air: i32, in_water: bool) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    if mob.mob.no_ai {
+        return;
+    }
+    let alive = entity.base.is_alive() && mob.living.health > 0.0;
+    let pos = entity.base.pos;
+    let feet = entity.base.block_pos();
+    let top = BlockPos::new(
+        feet.x,
+        crate::entity::physics::collide::floor(pos.y + f64::from(entity.base.height)),
+        feet.z,
+    );
+    let wet = in_water
+        || crate::blocks::families::state::name(world.state(feet)) == "minecraft:bubble_column"
+        || crate::world::weather::is_raining_at(world.as_dyn(), feet)
+        || crate::world::weather::is_raining_at(world.as_dyn(), top);
+    let mut dried = false;
+    let air = if !alive || wet {
+        MAX_AIR
+    } else if pre_air - 1 <= -20 {
+        dried = true;
+        0
+    } else {
+        pre_air - 1
+    };
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        let base = &mut entity.base;
+        if base.air != air {
+            base.air = air;
+            if let Some(slot) = index(base.type_id, "DATA_AIR_SUPPLY_ID") {
+                base.data.set(slot, DataValue::Int(air));
+            }
+        }
+    }
+    if dried {
+        super::super::living::hurt_stored(
+            world,
+            id,
+            &crate::living::damage::DamageSource::of("minecraft:dry_out"),
+            2.0,
+        );
+    }
 }
 
 /// The mob's sound events: the axolotl's ambient (air), hurt and death.

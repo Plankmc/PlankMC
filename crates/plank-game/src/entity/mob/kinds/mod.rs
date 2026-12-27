@@ -1137,26 +1137,27 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 }
 
 /// The species part of `baseTick` after the mob's, with `pre_tick_air` the air before the base
-/// tick and `in_water` its `wasTouchingWater`: the fish's `WaterAnimal.handleAirSupply`, the
-/// squids' `AgeableWaterCreature` one.
+/// tick and `in_water` its `wasTouchingWater`: the `handleAirSupply` of the types whose air
+/// runs out on land ([`super::air::Land`]).
 pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, in_water: bool) {
-    let (fish, squid, nautilus) = match world.context_ref().entities.get(id).map(|e| &e.kind) {
-        Some(crate::entity::EntityKind::Mob(mob)) => (
-            fish::is_fish(&mob.species),
-            // M11d DM: the dolphin overrides `handleAirSupply` to do nothing (its air never
-            // drops; the moistness does).
-            mob.species.is_ageable_water_creature() && !matches!(mob.species, Species::Dolphin(_)),
-            mob.species.nautilus_base().is_some(),
-        ),
-        _ => (false, false, false),
+    use super::air::Land;
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
     };
-    if fish {
-        fish::handle_air_supply(world, id, pre_tick_air);
-    } else if squid {
-        squid::handle_air_supply(world, id, pre_tick_air, in_water);
-    } else if nautilus {
-        // M11d NT: the nautilus's own air supply.
-        abstract_nautilus::handle_air_supply(world, id, pre_tick_air, in_water);
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let fish = fish::is_fish(&mob.species);
+    match super::air::rule(entity.base.type_id).land {
+        Land::Nothing => {}
+        Land::Suffocates if fish => fish::handle_air_supply(world, id, pre_tick_air),
+        Land::Suffocates => squid::handle_air_supply(world, id, pre_tick_air, in_water),
+        Land::DriesOut => {
+            abstract_nautilus::handle_air_supply(world, id, pre_tick_air, in_water);
+        }
+        Land::DriesOutUnlessRain => {
+            axolotl::handle_air_supply(world, id, pre_tick_air, in_water);
+        }
     }
 }
 

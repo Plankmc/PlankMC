@@ -861,11 +861,7 @@ pub(crate) fn decode_common(
 
 /// `getMaxAirSupply()` of the type: what a missing `Air` loads as.
 fn max_air_supply(type_id: i32) -> i32 {
-    match types::type_name(type_id) {
-        Some("minecraft:axolotl") => super::mob::kinds::axolotl::MAX_AIR,
-        Some("minecraft:dolphin") => super::mob::kinds::dolphin::MAX_AIR,
-        _ => super::mob::tick::MAX_AIR,
-    }
+    super::mob::air::rule(type_id).max
 }
 
 /// The common keys of `stored` into a fresh base of type `type_id` (id 0: the caller assigns

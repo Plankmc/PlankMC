@@ -971,7 +971,8 @@ pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3, width: f32) -> bool {
 /// The air part of `LivingEntity.baseTick` for a live mob with its eyes at `eyes`: under
 /// water (not in a bubble column) a mob that cannot breathe there loses air (`oxygen_bonus`
 /// may spare it, one `nextDouble`), and at −20 the air resets to 0 with entity event 67 and 2
-/// `drown` damage; otherwise the air refills by 4.
+/// `drown` damage; otherwise the air refills. The type's [`super::air::Rule`] says who
+/// breathes, what is lost and how it comes back.
 fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
     let eye_block = containing(eyes.x, eyes.y, eyes.z);
     let under_water = fluid::eyes_in_water_at(world.as_dyn(), eyes)
@@ -982,31 +983,32 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
     };
     let mut air = base.air;
     let old = air;
+    let rule = super::air::rule(base.type_id);
     let breathes = type_tagged(base.type_id, "minecraft:can_breathe_under_water")
+        || super::air::breathes_by_itself(rule.breath, mob)
         || crate::living::effects::behaviour::has_water_breathing(&mob.living.effects);
     // Underwater the effects refill the air only when they should (`shouldEffectsRefillAirsupply`).
     let refills = !under_water
         || crate::living::effects::behaviour::should_refill_air_supply(&mob.living.effects);
     let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
-    // AX: the axolotl's maximum is 6000, not the shared 300.
-    let max_air = if matches!(mob.species, super::species::Species::Axolotl(_)) {
-        super::kinds::axolotl::MAX_AIR
-    } else {
-        MAX_AIR
-    };
     let mut drowned = false;
     if under_water && !breathes {
-        let spared = oxygen_bonus > 0.0
-            && world.context().entity_random.next_double() >= 1.0 / (oxygen_bonus + 1.0);
-        if !spared {
-            air -= 1;
+        if rule.loss == super::air::Loss::Usual {
+            let spared = oxygen_bonus > 0.0
+                && world.context().entity_random.next_double() >= 1.0 / (oxygen_bonus + 1.0);
+            if !spared {
+                air -= 1;
+            }
         }
         if air <= -20 {
             air = 0;
             drowned = true;
         }
-    } else if refills && air < max_air {
-        air = (air + 4).min(max_air);
+    } else if refills && air < rule.max {
+        air = match rule.refill {
+            super::air::Refill::Steady => (air + 4).min(rule.max),
+            super::air::Refill::Full => rule.max,
+        };
     }
     if let Some((base, _)) = mob_mut(world, id) {
         base.air = air;

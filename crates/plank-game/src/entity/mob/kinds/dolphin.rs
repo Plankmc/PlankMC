@@ -9,9 +9,10 @@
 //! **Synched values** ([`sync_data`]): `GOT_FISH` (a bool) and `MOISTNESS_LEVEL` (an int);
 //! their defaults (false and 2400) stay unset.
 //!
-//! **Air and moistness** ([`tick_moistness`]): the air supply never changes (vanilla's
-//! `handleAirSupply` is empty and `increaseAirSupply` returns the maximum). After the living
-//! tick, in water or rain the moistness is 2400; otherwise it drops by one, a dry out of 1
+//! **Air and moistness** ([`tick_moistness`]): the air runs down under water like a land
+//! mob's and comes back whole in one tick ([`super::super::air`]); out of water nothing is
+//! taken from it. Without AI the air stays full and nothing else happens. Otherwise, after
+//! the living tick, in water or rain the moistness is 2400; otherwise it drops by one, a dry out of 1
 //! at zero, and on the ground the mob is kicked up: two `E.nextFloat` impulses and a yaw
 //! draw in vanilla's order, then off the ground.
 //!
@@ -220,6 +221,17 @@ fn update(cx: &mut MobCtx<'_>, change: impl FnOnce(&mut DolphinData)) {
 
 /// `Dolphin.tick`'s moistness part after the living tick (see the module documentation).
 pub fn tick_moistness(cx: &mut MobCtx<'_>) {
+    // Without AI the air stays full and the moistness stands still.
+    if cx.mob().mob.no_ai {
+        if cx.base().air != MAX_AIR {
+            cx.base_mut().air = MAX_AIR;
+            let type_id = cx.base().type_id;
+            if let Some(slot) = index(type_id, "DATA_AIR_SUPPLY_ID") {
+                cx.base_mut().data.set(slot, DataValue::Int(MAX_AIR));
+            }
+        }
+        return;
+    }
     let in_water = cx.base().physics.in_water;
     let pos = cx.base().block_pos();
     let in_water_or_rain = in_water || crate::world::weather::is_raining_at(cx.world.as_dyn(), pos);

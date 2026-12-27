@@ -1448,3 +1448,144 @@ fn the_fall_sound_is_the_block_below_at_reduced_volume_and_pitch() {
     assert_eq!(*volume, stone.volume * 0.5);
     assert_eq!(*pitch, stone.pitch * 0.75);
 }
+
+/// A sealed stone basin around x, z 0, full of water from y 64 to 69 under a stone lid.
+fn covered_basin() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for x in -4_i32..=4 {
+        for z in -4_i32..=4 {
+            for y in 63..=70 {
+                let wall = x.abs() == 4 || z.abs() == 4 || y == 63 || y == 70;
+                world.put(BlockPos::new(x, y, z), if wall { stone() } else { water });
+            }
+        }
+    }
+    world
+}
+
+/// The air of a mob with 100 left after one air tick with its eyes under water.
+fn air_after_a_tick_under_water(name: &str, baby: bool) -> i32 {
+    let mut world = covered_basin();
+    let id = add(&mut world, name, Vec3::new(0.5, 65.0, 0.5), |_| {});
+    let entity = world.context().entities.get_mut(id).unwrap();
+    if baby {
+        crate::entity::mob::kinds::happy_ghast::set_baby(entity);
+    }
+    entity.base.air = 100;
+    tick_air(&mut world, id, Vec3::new(0.5, 66.3, 0.5));
+    world.context_ref().entities.get(id).unwrap().base.air
+}
+
+/// The control: an ordinary land animal and a grown happy ghast lose one point of air.
+#[test]
+fn land_mobs_lose_air_under_water() {
+    assert_eq!(air_after_a_tick_under_water("cow", false), 99);
+    assert_eq!(air_after_a_tick_under_water("happy_ghast", false), 99);
+}
+
+/// An iron golem never loses air (`IronGolem.decreaseAirSupply`).
+#[test]
+fn an_iron_golem_keeps_its_air_under_water() {
+    assert_eq!(air_after_a_tick_under_water("iron_golem", false), 100);
+}
+
+/// An iron golem that stays under water for 100 seconds is unhurt.
+#[test]
+fn an_iron_golem_does_not_drown() {
+    let mut world = covered_basin();
+    let id = add(&mut world, "iron_golem", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let before = mob(&world, id).living.health;
+    for _ in 0..2000 {
+        world.step(1);
+        assert!(
+            world.context_ref().entities.get(id).is_some(),
+            "the golem drowned"
+        );
+    }
+    assert_eq!(mob(&world, id).living.health.to_bits(), before.to_bits());
+}
+
+/// A baby happy ghast breathes under water (`HappyGhast.canBreatheUnderwater`): its air
+/// refills by 4.
+#[test]
+fn a_ghastling_breathes_under_water() {
+    assert_eq!(air_after_a_tick_under_water("happy_ghast", true), 104);
+}
+
+/// A dolphin with its eyes in the air has its whole 4800 back at once
+/// (`Dolphin.increaseAirSupply`).
+#[test]
+fn a_dolphin_takes_a_full_breath_at_the_surface() {
+    let mut world = MemoryWorld::new();
+    let id = add(&mut world, "dolphin", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    world.context().entities.get_mut(id).unwrap().base.air = 1000;
+    tick_air(&mut world, id, Vec3::new(0.5, 64.3, 0.5));
+    let air = world.context_ref().entities.get(id).unwrap().base.air;
+    assert_eq!(air, 4800);
+}
+
+/// A sulfur cube with a block in it breathes under water (`SulfurCube.canBreatheUnderwater`);
+/// an empty one does not.
+#[test]
+fn a_sulfur_cube_with_a_block_breathes_under_water() {
+    assert_eq!(air_after_a_tick_under_water("sulfur_cube", false), 99);
+    let mut world = covered_basin();
+    let id = add(&mut world, "sulfur_cube", Vec3::new(0.5, 65.0, 0.5), |m| {
+        let Species::SulfurCube(cube) = &mut m.species else {
+            panic!("not a sulfur cube")
+        };
+        cube.has_body = true;
+    });
+    world.context().entities.get_mut(id).unwrap().base.air = 100;
+    tick_air(&mut world, id, Vec3::new(0.5, 66.3, 0.5));
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.air, 104);
+}
+
+/// An axolotl out of water and rain loses a point of air a tick and dries out below -19
+/// (`Axolotl.handleAirSupply`); in water its 6000 are back at once.
+#[test]
+fn an_axolotl_dries_out_on_land() {
+    let mut world = floor_world();
+    let id = add(&mut world, "axolotl", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    crate::entity::mob::kinds::after_base_tick(&mut world, id, 100, false);
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.air, 99);
+    let health = mob(&world, id).living.health;
+    crate::entity::mob::kinds::after_base_tick(&mut world, id, -19, false);
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.air, 0);
+    assert_eq!(
+        mob(&world, id).living.health.to_bits(),
+        (health - 2.0).to_bits()
+    );
+    crate::entity::mob::kinds::after_base_tick(&mut world, id, 0, true);
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.air, 6000);
+}
+
+/// Only the nautilus dries out on land; the zombie nautilus, which is undead, does not.
+#[test]
+fn a_zombie_nautilus_keeps_its_air_on_land() {
+    let mut world = floor_world();
+    for (name, left) in [("nautilus", 99), ("zombie_nautilus", 100)] {
+        let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |_| {});
+        world.context().entities.get_mut(id).unwrap().base.air = 100;
+        crate::entity::mob::kinds::after_base_tick(&mut world, id, 100, false);
+        let air = world.context_ref().entities.get(id).unwrap().base.air;
+        assert_eq!(air, left, "{name}");
+    }
+}
+
+/// A dolphin without AI keeps its whole air and its moistness (`Dolphin.tick`).
+#[test]
+fn a_dolphin_without_ai_stays_moist_on_land() {
+    let mut world = floor_world();
+    let id = add(&mut world, "dolphin", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world.context().entities.get_mut(id).unwrap().base.air = 100;
+    world.step(20);
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.air, 4800);
+    let Species::Dolphin(dolphin) = &mob(&world, id).species else {
+        panic!("not a dolphin")
+    };
+    assert_eq!(dolphin.moistness, 2400);
+}
