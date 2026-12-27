@@ -185,3 +185,33 @@ fn feeding_and_species_sounds_through_the_dispatch() {
         id("minecraft:entity.cow.death")
     );
 }
+
+/// Paper's bucket event asks `mayInteract` at the cow's cell.
+#[test]
+fn a_cow_in_a_refused_cell_is_not_milked() {
+    for bordered in [false, true] {
+        let mut h = harness();
+        let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+        facts.hands[0] = ItemId::from_name("minecraft:bucket").unwrap();
+        if bordered {
+            let mut border = crate::world::WorldBorder::new();
+            let _ = border.set_center(100.0, 0.0);
+            let _ = border.set_size(16.0);
+            h.world.set_border(border);
+        } else {
+            facts.spawn_protection = Some(crate::interaction::rules::SpawnProtection {
+                spawn: plank_types::BlockPos::new(0, 64, 0),
+                radius: 16,
+                any_ops: true,
+                is_op: false,
+                in_spawn_dimension: true,
+            });
+        }
+        h.world.set_players(vec![facts]);
+        assert_eq!(
+            h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+            InteractionResult::Pass,
+            "bordered: {bordered}"
+        );
+    }
+}

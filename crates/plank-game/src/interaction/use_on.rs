@@ -520,7 +520,7 @@ fn m9b_item_use_on(
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
         // `EnderEyeItem.useOn`: an eye into an empty end portal frame.
-        "minecraft:ender_eye" => super::ender_eye::use_on(world, context.placer, stack, hit),
+        "minecraft:ender_eye" => super::ender_eye::use_on(world, context.placer, hand, stack, hit),
         // `BrushItem.useOn`: always consumes; the held use starts only when the
         // view ray finds a block (the application's `start_brushing`).
         "minecraft:brush" => {
@@ -1196,6 +1196,8 @@ pub struct ItemUse {
     /// The player's `luck` attribute (`Player.getLuck`; filled by the application for
     /// `use_item`): a fishing rod's reel-in adds it to the hook's luck.
     pub luck: f32,
+    /// Out: Paper's bucket event refused the cell the content was going to.
+    pub event_refused: bool,
 }
 
 impl ItemUse {
@@ -1212,6 +1214,7 @@ impl ItemUse {
                 half_height: super::shoot::DEFAULT_HALF_HEIGHT,
             },
             luck: 0.0,
+            event_refused: false,
         }
     }
 }
@@ -1235,6 +1238,18 @@ pub fn may_interact(
     pos: BlockPos,
 ) -> bool {
     protection.is_none_or(|p| !p.protects(pos)) && within_world_border(border, pos)
+}
+
+/// Paper's `canBuild`, which its place and bucket events ask of every cell a player puts
+/// something into: [`may_interact`] with the spawn protection of the player `player` as the
+/// level knows it.
+pub fn can_build(world: &dyn BlockWorld, player: i32, pos: BlockPos) -> bool {
+    let protection = world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player)
+        .and_then(|facts| facts.spawn_protection);
+    may_interact(protection.as_ref(), &world.world_border(), pos)
 }
 
 /// [`use_item_with`] with no spawn protection.
@@ -1268,7 +1283,13 @@ pub fn use_item_with(
     if let Some(outcome) = super::shoot::use_item(world, context, hand, stack, item_use) {
         return outcome;
     }
-    if let Some(outcome) = super::bucket::use_item_with(world, context, stack, item_use) {
+    if let Some(mut outcome) = super::bucket::use_item_with(world, context, stack, item_use) {
+        // Paper's cancelled bucket event resends the whole menu.
+        if item_use.event_refused {
+            outcome
+                .replies
+                .push(UseReply::ResyncHeldSlot { hand, all: true });
+        }
         return outcome;
     }
     // v1 end fight: `BottleItem.use` (dragon breath from a cloud, water from a source).
@@ -1782,6 +1803,172 @@ mod tests {
         assert_eq!(world.state(clicked), before);
         assert_eq!(world.state(p(1, -1, 1)), 0);
         assert_eq!(stack.count(), 1);
+    }
+
+    /// Protection of the square 16 blocks around (`x`, `z`) against a player who is no
+    /// operator.
+    fn protected(x: i32, z: i32) -> SpawnProtection {
+        SpawnProtection {
+            spawn: p(x, 0, z),
+            radius: 16,
+            any_ops: true,
+            is_op: false,
+            in_spawn_dimension: true,
+        }
+    }
+
+    fn with_protection(world: &mut MemoryWorld, protection: SpawnProtection) {
+        let mut facts = crate::world::PlayerFacts::standing(ME, Vec3::new(17.5, 0.0, 0.5));
+        facts.spawn_protection = Some(protection);
+        world.set_players(vec![facts]);
+    }
+
+    fn resends_held(replies: &[UseReply]) -> bool {
+        replies
+            .iter()
+            .any(|reply| matches!(reply, UseReply::ResyncHeldSlot { .. }))
+    }
+
+    /// `name` in `hand` used on the west side of the block at x = 17, the last one outside
+    /// the protected square: the outcome, what stands at x = 16 afterwards and the stack.
+    fn use_inward(
+        name: &str,
+        hand: Hand,
+        protection: SpawnProtection,
+    ) -> (UseOutcome, u16, ItemStack) {
+        let mut world = MemoryWorld::new();
+        let (clicked, target) = (p(17, 0, 0), p(16, 0, 0));
+        world.put(clicked, s("stone"));
+        world.put(p(16, -1, 0), s("stone"));
+        with_protection(&mut world, protection);
+        let who = looking_down(GameMode::Survival, 17.5, 0.5);
+        let mut stack = item(name, 1);
+        let hit = Hit {
+            pos: clicked,
+            face: Direction::West,
+            location: Vec3::new(17.0, 0.5, 0.5),
+            inside: false,
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                hand,
+                &mut stack,
+                &ItemStack::EMPTY,
+                hit,
+            )
+        });
+        (outcome, world.state(target), stack)
+    }
+
+    const BUILDERS: [&str; 6] = [
+        "minecraft:stone",
+        "minecraft:oak_door",
+        "minecraft:torch",
+        "minecraft:flint_and_steel",
+        "minecraft:fire_charge",
+        "minecraft:powder_snow_bucket",
+    ];
+
+    /// Paper's place event asks `mayInteract` for every placed cell, not only the clicked.
+    #[test]
+    fn nothing_is_built_into_the_protected_square() {
+        for name in BUILDERS {
+            for hand in [Hand::Main, Hand::Off] {
+                let (outcome, state, stack) = use_inward(name, hand, protected(0, 0));
+                assert_ne!(outcome.result, SUCCESS, "{name}");
+                assert_eq!(state, 0, "{name}");
+                assert_eq!(stack, item(name, 1), "{name}");
+                assert!(resends_held(&outcome.replies), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn operators_and_no_protection_build_there() {
+        let op = SpawnProtection {
+            is_op: true,
+            ..protected(0, 0)
+        };
+        let off = SpawnProtection {
+            radius: 0,
+            ..protected(0, 0)
+        };
+        for protection in [op, off] {
+            for name in BUILDERS {
+                let (_, state, _) = use_inward(name, Hand::Main, protection);
+                assert_ne!(state, 0, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_portal_is_opened_into_the_protected_square() {
+        let mut world = MemoryWorld::new();
+        let clicked = p(2, -1, 0);
+        frame_ring(&mut world, clicked);
+        let before = world.state(clicked);
+        // The square starts at z = 2: the clicked frame is outside it, portal cells are not.
+        with_protection(&mut world, protected(2, 18));
+        let who = looking_down(GameMode::Survival, 2.5, 2.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(clicked),
+            )
+        });
+        assert_ne!(outcome.result, SUCCESS);
+        assert!(resends_held(&outcome.replies));
+        assert_eq!(world.state(clicked), before);
+        assert_eq!(world.state(p(1, -1, 1)), 0);
+        assert_eq!(stack.count(), 1);
+    }
+
+    /// Paper's bucket event asks `mayInteract` for the cell that takes the content, and a
+    /// cancelled one resends the whole menu.
+    #[test]
+    fn a_bucket_empties_nothing_into_the_protected_square() {
+        for name in [
+            "minecraft:water_bucket",
+            "minecraft:lava_bucket",
+            "minecraft:cod_bucket",
+            "minecraft:sulfur_cube_bucket",
+        ] {
+            let mut world = MemoryWorld::new();
+            world.put(p(17, 1, 0), s("stone"));
+            with_protection(&mut world, protected(0, 0));
+            // From the west, at the side of the block that faces the square.
+            let mut who = looking_down(GameMode::Survival, 14.5, 0.5);
+            who.yaw = -90.0;
+            who.pitch = 0.0;
+            let mut stack = item(name, 1);
+            let mut item_use = ItemUse {
+                protection: Some(protected(0, 0)),
+                ..ItemUse::new(4.5)
+            };
+            let outcome = use_held(&mut world, &who, &mut stack, &mut item_use);
+            assert_eq!(outcome.result, InteractionResult::Fail, "{name}");
+            assert_eq!(world.state(p(16, 1, 0)), 0, "{name}");
+            assert_eq!(stack, item(name, 1), "{name}");
+            assert!(
+                outcome.replies.contains(&UseReply::ResyncHeldSlot {
+                    hand: Hand::Main,
+                    all: true
+                }),
+                "{name}: {:?}",
+                outcome.replies
+            );
+            assert!(
+                world.context_ref().entities.iter().next().is_none(),
+                "{name}"
+            );
+        }
     }
 
     /// A ring missing another eye stays closed: the clicked frame fills, the interior is

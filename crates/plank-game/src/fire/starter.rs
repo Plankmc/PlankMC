@@ -34,10 +34,10 @@ use crate::blocks::sign::sound_id;
 use crate::entity::EntityKind;
 use crate::entity::EntityRef;
 use crate::entity::mob::species::Species;
+use crate::interaction::place::{Capture, REVERT_PLACE_FLAGS};
 use crate::interaction::place_context::{Hand, Hit};
-use crate::interaction::rules::within_world_border;
 use crate::interaction::use_on::{
-    InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
+    InteractionResult, SwingSource, UseContext, UseOutcome, UseReply, can_build,
 };
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
@@ -156,14 +156,16 @@ pub fn use_on(
     } else {
         UpdateFlags::ALL
     };
-    // Paper's place event (`canBuild`): no fire is set outside the world border.
-    if !within_world_border(&world.world_border(), pos) {
-        return Some(UseOutcome {
-            result: InteractionResult::Fail,
-            replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
-        });
+    // Paper's place event (`canBuild`): where the player may not interact, the fire is
+    // taken back like every captured block, which the others still hear of.
+    let refused = !can_build(world.as_dyn(), placer.entity_id, pos);
+    if refused {
+        let old = world.state(pos);
+        Capture::new().set_block(world, pos, new_state, flags);
+        world.set_block_default(pos, old, REVERT_PLACE_FLAGS | UpdateFlags::SKIP_POI);
+    } else {
+        world.set_block_default(pos, new_state, flags);
     }
-    world.set_block_default(pos, new_state, flags);
     // `gameEvent(player, lights ? BLOCK_CHANGE : BLOCK_PLACE, ...)`: the flint and steel
     // reports the clicked position, the fire charge the block it set.
     let event = if lights {
@@ -183,6 +185,12 @@ pub fn use_on(
     );
     if flint_and_steel && !sound_before_block(lights) {
         play_flint(world, pos, context.random);
+    }
+    if refused {
+        return Some(UseOutcome {
+            result: InteractionResult::Fail,
+            replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+        });
     }
     let mut replies = Vec::new();
     if flint_and_steel {

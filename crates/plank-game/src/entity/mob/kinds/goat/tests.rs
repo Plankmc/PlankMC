@@ -776,3 +776,26 @@ fn a_blocked_ram_pushes_half_as_far() {
     let (open, blocked) = (pushed(false), pushed(true));
     assert!(blocked > 0.0 && blocked < open * 0.5, "{blocked} vs {open}");
 }
+
+#[test]
+fn a_goat_in_a_protected_cell_is_not_milked() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:goat", AT);
+    let mut player = crate::world::PlayerFacts::standing(1, Vec3::new(9.0, 64.0, 8.5));
+    player.hands[0] = item("minecraft:bucket");
+    player.spawn_protection = Some(crate::interaction::rules::SpawnProtection {
+        spawn: plank_types::BlockPos::new(8, 64, 8),
+        radius: 16,
+        any_ops: true,
+        is_op: false,
+        in_spawn_dimension: true,
+    });
+    world.add_player(player);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(interact(&mut cx, 1, Hand::Main), InteractionResult::Pass);
+}

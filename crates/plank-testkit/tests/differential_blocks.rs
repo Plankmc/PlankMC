@@ -703,6 +703,14 @@ impl<'a> Script<'a> {
                 // counts once (its kind and position still count).
                 let mut blocks = view.blocks;
                 blocks.dedup_by(|a, b| a == b && a.starts_with("block_event "));
+                // The flint and steel's pitch is drawn from each server's own level random.
+                for line in &mut blocks {
+                    if line.starts_with("sound item.flintandsteel.use ")
+                        && let Some(at) = line.find(" pitch ")
+                    {
+                        line.truncate(at);
+                    }
+                }
                 blocks.join(" | ")
             };
             self.report.put(format!("{label} @{name}"), blocks);
@@ -765,6 +773,18 @@ impl<'a> Script<'a> {
             })
             .await
             .unwrap();
+    }
+
+    /// `who` uses its main-hand item looking along `(yaw, pitch)`, recorded as `label`.
+    async fn use_held(&mut self, label: &str, who: Who, (yaw, pitch): (f32, f32)) {
+        let marks = self.marks();
+        let sequence = self
+            .player(who)
+            .use_item(InteractionHand::MainHand, yaw, pitch)
+            .await
+            .unwrap();
+        self.wait_ack(who, sequence).await;
+        self.end(label, marks).await;
     }
 
     /// `who` starts digging `pos` (creative and insta-mine break on this alone).
@@ -1645,6 +1665,45 @@ async fn blocks_script(server: &Server) -> Report {
         direction::UP,
     )
     .await;
+
+    // The protected square ends at x 24: a click on the outward side of a block at x 25,
+    // which is free, puts its cell into the square.
+    s.setup(&[
+        "setblock 25 -60 0 minecraft:stone".to_owned(),
+        // A light beside the cell, so that both servers hold the light of these chunks
+        // whether or not a fire was there for a moment.
+        "setblock 24 -60 1 minecraft:glowstone".to_owned(),
+        // A refused pour resends the whole inventory: it holds only what these rows give.
+        "clear Bravo".to_owned(),
+        "tp Bravo 23.5 -60 0.5 -90 37".to_owned(),
+    ])
+    .await;
+    for item in ["stone", "flint_and_steel", "water_bucket"] {
+        s.setup(&[format!(
+            "item replace entity Bravo weapon.mainhand with minecraft:{item}"
+        )])
+        .await;
+        s.place(
+            &format!("non-operator uses {item} next to spawn protection"),
+            Who::Bravo,
+            p(25, FLOOR, 0),
+            direction::WEST,
+        )
+        .await;
+        if item == "water_bucket" {
+            s.use_held(
+                "non-operator pours next to spawn protection",
+                Who::Bravo,
+                (-90.0, 37.0),
+            )
+            .await;
+        }
+        s.rcon_step(
+            &format!("the protected cell after {item}"),
+            "execute if block 24 -60 0 minecraft:air",
+        )
+        .await;
+    }
 
     // ---- Menus (station 0, 30) ----------------------------------------------------------
     // The furnace and the loot-table chest (seeded, so both servers roll the same contents)

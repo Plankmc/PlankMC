@@ -57,7 +57,7 @@ use plank_types::{BlockPos, GameMode};
 
 use super::clip::{self, ClipFluid};
 use super::place_context::{Hand, Hit, Placer};
-use super::rules::within_world_border;
+use super::rules::SpawnProtection;
 use super::use_on::{
     GiveItem, InteractionResult, ItemUse, SwingSource, UseContext, UseOutcome, can_place_on,
     may_interact,
@@ -185,14 +185,13 @@ pub fn use_item_with(
         } else {
             relative(pos, hit.face)
         };
-        if !pour(
-            world,
-            Some(placer),
-            content,
-            target,
-            Some(&hit),
-            empty_sound,
-        ) {
+        let mut pourer = Pourer {
+            player: Some(placer),
+            protection: item_use.protection,
+            refused: false,
+        };
+        if !pour(world, &mut pourer, content, target, Some(&hit), empty_sound) {
+            item_use.event_refused = pourer.refused;
             return Some(UseOutcome::of(InteractionResult::Fail));
         }
         // `MobBucketItem.checkExtraContent`: the fish or the mob at the target block.
@@ -281,6 +280,25 @@ fn filled_result(
     }
 }
 
+/// Who pours: a player with the spawn protection that applies, or a dispenser (no player).
+struct Pourer<'a> {
+    player: Option<&'a Placer>,
+    protection: Option<SpawnProtection>,
+    /// Out: Paper's bucket event refused the cell.
+    refused: bool,
+}
+
+impl<'a> Pourer<'a> {
+    /// `player` with no spawn protection.
+    const fn of(player: Option<&'a Placer>) -> Self {
+        Self {
+            player,
+            protection: None,
+            refused: false,
+        }
+    }
+}
+
 /// `DispensibleContainerItem.emptyContents`: pours the content of `bucket` at `pos` (a player
 /// `user` with the `hit` that aimed it, or a dispenser with neither). Returns whether it was
 /// placed. Water and lava buckets pour their fluid (see the module documentation); the powder
@@ -296,14 +314,14 @@ pub fn empty_contents(
 ) -> bool {
     match bucket_of(bucket) {
         Some(Bucket::Fluid(content)) if content != EMPTY => {
-            pour(world, user, content, pos, hit, None)
+            pour(world, &mut Pourer::of(user), content, pos, hit, None)
         }
         // `MobBucketItem`: the water, then `checkExtraContent`'s fish or mob (dispensers too).
         Some(Bucket::Fish | Bucket::Mob) => {
             let mob = bucket_of(bucket) == Some(Bucket::Mob);
             let poured = pour(
                 world,
-                user,
+                &mut Pourer::of(user),
                 WATER,
                 pos,
                 hit,
@@ -363,7 +381,8 @@ fn use_sulfur_bucket(
     }
     let target = relative(pos, hit.face);
     // Paper's `PlayerBucketEmptyEvent`, also for a mob without a fluid.
-    if !within_world_border(&world.world_border(), target) {
+    if !may_interact(item_use.protection.as_ref(), &world.world_border(), target) {
+        item_use.event_refused = true;
         return UseOutcome::of(InteractionResult::Fail);
     }
     play_sound(
@@ -400,12 +419,13 @@ fn use_sulfur_bucket(
 /// axolotl's / tadpole's), `None` for a fluid bucket.
 fn pour(
     world: &mut dyn BlockWorld,
-    user: Option<&Placer>,
+    pourer: &mut Pourer<'_>,
     content: u32,
     pos: BlockPos,
     hit: Option<&Hit>,
     empty_sound: Option<&'static str>,
 ) -> bool {
+    let user = pourer.player;
     let state = world.state(pos);
     let may_replace = can_be_replaced_by_fluid(state);
     let sneaking = user.is_some_and(|u| u.secondary_use);
@@ -422,7 +442,7 @@ fn pour(
         return hit.is_some_and(|hit| {
             pour(
                 world,
-                user,
+                pourer,
                 content,
                 relative(hit.pos, hit.face),
                 None,
@@ -430,8 +450,10 @@ fn pour(
             )
         });
     }
-    // Paper's `PlayerBucketEmptyEvent`: a player's bucket empties nothing outside the border.
-    if user.is_some() && !within_world_border(&world.world_border(), pos) {
+    // Paper's `PlayerBucketEmptyEvent`: a player's bucket empties nothing into a cell the
+    // player may not interact with.
+    if user.is_some() && !may_interact(pourer.protection.as_ref(), &world.world_border(), pos) {
+        pourer.refused = true;
         return false;
     }
     let except = user.map(|u| u.entity_id);

@@ -300,10 +300,16 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     let hooks = cx.hooks();
     let scope = cx.world.context_ref().hook_scope();
-    if matches!(
-        hooks.ask(|hooks| hooks.bucket_fill(scope, &event)),
-        Decision::Cancel
-    ) {
+    // Paper's `PlayerBucketFillEvent` starts cancelled where the player may not interact at
+    // the animal's cell.
+    let refused =
+        !crate::interaction::use_on::can_build(cx.world.as_dyn(), player, cx.base().block_pos());
+    if refused
+        || matches!(
+            hooks.ask(|hooks| hooks.bucket_fill(scope, &event)),
+            Decision::Cancel
+        )
+    {
         cx.resync_held();
         return InteractionResult::Pass;
     }

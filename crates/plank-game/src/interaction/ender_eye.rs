@@ -15,9 +15,9 @@ use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
 use super::clip::{self, ClipFluid};
-use super::place_context::{Hit, Placer};
+use super::place_context::{Hand, Hit, Placer};
 use super::shoot::{Archer, fresh_projectile, kind_mut, sound_at};
-use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome, UseReply, can_build};
 use crate::entity::EntityRef;
 use crate::entity::projectile::ProjectileKind;
 use crate::world::BlockWorld;
@@ -132,6 +132,7 @@ pub const SPAWN_EVENT: i32 = 1038;
 pub(crate) fn use_on(
     world: &mut dyn BlockWorld,
     placer: &Placer,
+    hand: Hand,
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
@@ -168,10 +169,16 @@ pub(crate) fn use_on(
         pos,
         crate::world::block_id(state),
     );
-    // Paper takes the whole use back when a portal cell it opens is outside the world border.
-    if find_portal_shape(world, pos).is_some_and(|front| portal_leaves_border(world, front)) {
+    // Paper takes the whole use back when the player may not build on one of the portal
+    // cells it opens.
+    if find_portal_shape(world, pos)
+        .is_some_and(|front| portal_refused(world.as_dyn(), placer.entity_id, front))
+    {
         world.set_block_default(pos, state, crate::interaction::place::REVERT_PLACE_FLAGS);
-        return Some(UseOutcome::of(InteractionResult::Fail));
+        return Some(UseOutcome {
+            result: InteractionResult::Fail,
+            replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+        });
     }
     stack.shrink(1);
     world
@@ -221,12 +228,14 @@ fn portal_base(front: BlockPos) -> BlockPos {
     BlockPos::new(front.x - 3, front.y, front.z - 3)
 }
 
-/// Whether one of the portal cells of the ring found at `front` is outside the world border.
-fn portal_leaves_border(world: &dyn BlockWorld, front: BlockPos) -> bool {
-    let (border, base) = (world.world_border(), portal_base(front));
+/// Whether the player `player` may not build on one of the portal cells of the ring found at
+/// `front`.
+fn portal_refused(world: &dyn BlockWorld, player: i32, front: BlockPos) -> bool {
+    let base = portal_base(front);
     (0..3).any(|dx| {
         (0..3).any(|dz| {
-            !border.is_within_bounds_block(BlockPos::new(base.x + dx, base.y, base.z + dz))
+            let cell = BlockPos::new(base.x + dx, base.y, base.z + dz);
+            !can_build(world, player, cell)
         })
     })
 }
