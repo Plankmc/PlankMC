@@ -227,9 +227,11 @@ pub(crate) fn pickup_target(player: &mut Player) -> PickupInventory<'_> {
 /// phase, each player's living tick, pickups, commands). Encoding every record each time cost
 /// most of a busy tick, so a refresh only marks the map stale and the chunk manager builds it
 /// from the store when it next saves entities ([`ItemStore::encode_chunk`]), applying the
-/// unloads reported since. The game loop refreshes after every change of the records, so the
-/// map built at the save is the one the last refresh would have built; debug builds keep the
-/// eager map too and check that they agree at every save.
+/// unloads reported since. The records also change between refreshes (a command on a paused
+/// server, or between two ticks), so every save first compares the store's records stamp with
+/// the one of the last refresh and refreshes when they differ ([`ItemStore::catch_up`]): a save
+/// writes the records as they are. Debug builds keep the eager map too and check that they
+/// agree at every save.
 #[derive(Debug, Default)]
 pub(crate) struct ItemStore {
     /// Records loaded with a chunk that became `Ready`, waiting for the entity store (their
@@ -247,6 +249,8 @@ pub(crate) struct ItemStore {
     /// The store's records stamp `record_disk` was built at, while it is exactly that build: a
     /// refresh with the same stamp would build the same map, so it keeps it.
     built_at: Option<RecordsStamp>,
+    /// The store's records stamp of the last refresh.
+    refreshed_at: Option<RecordsStamp>,
     /// The item entities reported as not savable, by UUID: each is logged once.
     unsavable: FxHashSet<u128>,
     /// Debug builds: the map built eagerly at every refresh (the reference for the lazy one).
@@ -282,10 +286,11 @@ impl ItemStore {
     /// (an item whose stack does not encode) is left out. `store` is the level's entity store,
     /// from which a stale map is built first.
     pub fn encode_chunk(&mut self, pos: ChunkPos, store: Option<&EntityStore>) -> Vec<Compound> {
-        if self.stale
-            && let Some(store) = store
-        {
-            self.build(store);
+        if let Some(store) = store {
+            self.catch_up(store);
+            if self.stale {
+                self.build(store);
+            }
         }
         #[cfg(debug_assertions)]
         assert_eq!(
@@ -305,6 +310,9 @@ impl ItemStore {
         store: Option<&EntityStore>,
         ids: &mut AutosaveEntityIds,
     ) -> Vec<Compound> {
+        if let Some(store) = store {
+            self.catch_up(store);
+        }
         let Some(store) = store.filter(|_| self.stale) else {
             return self.encode_chunk(pos, store);
         };
@@ -398,13 +406,25 @@ impl ItemStore {
     /// Refreshes the disk form of the entity store's records by chunk (M10 D9): every record
     /// a codec can save, in entity id order. The map is built at the next save (see the type's
     /// documentation), and kept while the store's records are unchanged since it was built.
+    ///
+    /// The records of a chunk that unloaded since the last entity phase are still in the store
+    /// and were saved as it left, so they are not part of the map.
     pub fn refresh_records(&mut self, store: &EntityStore) {
         #[cfg(debug_assertions)]
         {
-            self.eager = disk_map(store, &[], |_| {});
+            self.eager = disk_map(store, &self.unloaded_chunks, |_| {});
         }
-        self.unloaded_since_refresh.clear();
-        self.stale = self.built_at != Some(store.records_stamp());
+        self.unloaded_since_refresh
+            .clone_from(&self.unloaded_chunks);
+        self.refreshed_at = Some(store.records_stamp());
+        self.stale = self.built_at != self.refreshed_at;
+    }
+
+    /// Before a save: takes in the changes of the records made since the last refresh.
+    fn catch_up(&mut self, store: &EntityStore) {
+        if self.refreshed_at != Some(store.records_stamp()) {
+            self.refresh_records(store);
+        }
     }
 
     /// Builds the stale map from `store`.
@@ -2703,5 +2723,7 @@ mod tests_m11a;
 mod tests_mob_items;
 #[cfg(test)]
 mod tests_mount;
+#[cfg(test)]
+mod tests_save_latest;
 #[cfg(test)]
 mod tests_steered;
