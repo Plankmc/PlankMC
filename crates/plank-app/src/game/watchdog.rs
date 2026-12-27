@@ -1,9 +1,9 @@
-//! The server watchdog (vanilla's `ServerWatchdog`): when the next scheduled tick is more
-//! than `max-tick-time` overdue, the tick is considered hung, the two fatal lines are
-//! logged, and the halt handler runs (the process exits by default, as vanilla halts).
-//! Paper's own watchdog thread watches a different setting (`spigot.yml` timeout, which
-//! Plank does not read), so the vanilla mechanism keyed on `max-tick-time` is the one
-//! implemented here. No crash report file is written.
+//! The server watchdog: when no tick has finished for more than `max-tick-time`, the server
+//! is considered hung, the two fatal lines are logged, and the halt handler runs (the
+//! process exits by default). It watches what Spigot's `WatchdogThread` watches, the time
+//! since the last tick, so a server that ticks, however far behind, is never ended. The
+//! limit is `max-tick-time` (Paper reads `spigot.yml`'s timeout, which Plank does not). No
+//! crash report file is written.
 //!
 //! Before that, after ten seconds without a finished tick and every ten seconds from then
 //! on, one line says so, as Paper's watchdog does. It is silent while the server is frozen
@@ -22,15 +22,14 @@ const SILENCE_REPORTED: Duration = Duration::from_secs(10);
 /// must not keep the process from ending.
 const REPORT_LIMIT: Duration = Duration::from_secs(2);
 
-/// Whether a tick scheduled at `next_tick_millis` is hung at `now_millis`.
-fn overdue(next_tick_millis: u64, now_millis: u64, max_millis: u64) -> bool {
-    now_millis > next_tick_millis.saturating_add(max_millis)
+/// Whether a server whose last tick finished at `finished_millis` is hung at `now_millis`.
+fn overdue(finished_millis: u64, now_millis: u64, max_millis: u64) -> bool {
+    now_millis > finished_millis.saturating_add(max_millis)
 }
 
-/// Shared watchdog state: the next scheduled tick and the tick period, in millis since
+/// Shared watchdog state: when the last tick finished and the tick period, in millis since
 /// the game loop started.
 pub(crate) struct Watchdog {
-    next_tick_millis: AtomicU64,
     period_millis: AtomicU64,
     /// When the last tick was published, which is when the one before it finished.
     finished_millis: AtomicU64,
@@ -70,7 +69,6 @@ impl Watchdog {
 
     fn reporting_after(origin: Instant, silence_reported: Duration) -> Arc<Self> {
         Arc::new(Self {
-            next_tick_millis: AtomicU64::new(0),
             period_millis: AtomicU64::new(50),
             finished_millis: AtomicU64::new(0),
             published: AtomicU64::new(0),
@@ -85,19 +83,31 @@ impl Watchdog {
         u64::try_from(at.saturating_duration_since(self.origin).as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Publishes the next scheduled tick, the current tick period and whether the server is
-    /// frozen.
-    pub(crate) fn publish(&self, at: Instant, period: Duration, frozen: bool) {
+    /// Publishes, at the start of a round of the loop, that the tick before it finished,
+    /// with the current tick period and whether the server is frozen.
+    pub(crate) fn publish(&self, period: Duration, frozen: bool) {
+        self.publish_at(Instant::now(), period, frozen);
+    }
+
+    /// [`Watchdog::publish`] of a tick that finished at `finished`.
+    fn publish_at(&self, finished: Instant, period: Duration, frozen: bool) {
         self.finished_millis
-            .store(self.millis_at(Instant::now()), Ordering::SeqCst);
+            .store(self.millis_at(finished), Ordering::SeqCst);
         self.frozen.store(frozen, Ordering::SeqCst);
         self.published.fetch_add(1, Ordering::SeqCst);
-        self.next_tick_millis
-            .store(self.millis_at(at), Ordering::SeqCst);
         self.period_millis.store(
             u64::try_from(period.as_millis()).unwrap_or(50),
             Ordering::SeqCst,
         );
+    }
+
+    /// Whether the server is to be declared hung at `now_millis`.
+    fn hung_at(&self, now_millis: u64, max_millis: u64) -> bool {
+        overdue(
+            self.finished_millis.load(Ordering::SeqCst),
+            now_millis,
+            max_millis,
+        )
     }
 
     /// Starts the watchdog thread when `max_millis` is positive; `halt` runs when a tick
@@ -126,24 +136,23 @@ impl Watchdog {
                 while watchdog.running.load(Ordering::SeqCst) {
                     let now_millis =
                         u64::try_from(watchdog.origin.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    let next = watchdog.next_tick_millis.load(Ordering::SeqCst);
-                    if overdue(next, now_millis, max) {
-                        let took = Duration::from_millis(now_millis - next).as_secs_f64();
+                    let finished = watchdog.finished_millis.load(Ordering::SeqCst);
+                    if watchdog.hung_at(now_millis, max) {
+                        let took = Duration::from_millis(now_millis - finished).as_secs_f64();
                         let period =
                             Duration::from_millis(watchdog.period_millis.load(Ordering::SeqCst))
                                 .as_secs_f64();
                         report(&log, move || {
                             error!(
-                                "A single server tick took {took:.2} seconds (should be max \
-                                 {period:.2})"
+                                "No tick has finished for {took:.2} seconds (should be one \
+                                 every {period:.2})"
                             );
                             error!("Considering it to be crashed, server will forcibly shutdown.");
                         });
                         halt();
                         return;
                     }
-                    let mut until = next.saturating_add(max).saturating_sub(now_millis);
-                    let finished = watchdog.finished_millis.load(Ordering::SeqCst);
+                    let mut until = finished.saturating_add(max).saturating_sub(now_millis);
                     if reported.0 != finished {
                         reported = (finished, 0);
                     }
@@ -213,8 +222,7 @@ mod tests {
     #[test]
     fn a_hung_tick_fires_the_halt() {
         let watchdog = Watchdog::new(Instant::now());
-        // The next tick stays at the origin: with a 50 ms maximum it is overdue at once.
-        watchdog.next_tick_millis.store(0, Ordering::SeqCst);
+        // No tick ever finishes: with a 50 ms maximum it is hung at once.
         let halted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&halted);
         let handle = watchdog
@@ -252,7 +260,7 @@ mod tests {
     #[test]
     fn stopping_the_watchdog_prevents_the_halt() {
         let watchdog = Watchdog::new(Instant::now());
-        watchdog.next_tick_millis.store(u64::MAX, Ordering::SeqCst);
+        watchdog.finished_millis.store(u64::MAX, Ordering::SeqCst);
         let halted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&halted);
         let handle = watchdog
@@ -261,6 +269,31 @@ mod tests {
         drop(handle);
         std::thread::sleep(Duration::from_millis(200));
         assert!(!halted.load(Ordering::SeqCst));
+    }
+
+    const PERIOD: Duration = Duration::from_millis(50);
+
+    /// Five minutes at one tick a second, the schedule falling further behind all along.
+    #[test]
+    fn a_server_that_ticks_once_a_second_for_minutes_is_not_hung() {
+        let origin = Instant::now();
+        let watchdog = Watchdog::new(origin);
+        for second in 1..=300u32 {
+            let finished = origin + Duration::from_secs(second.into());
+            watchdog.publish_at(finished, PERIOD, false);
+            let now = u64::from(second) * 1000 + 900;
+            assert!(!watchdog.hung_at(now, 60_000), "after {second} s");
+        }
+    }
+
+    #[test]
+    fn one_tick_that_does_not_finish_is_hung() {
+        let origin = Instant::now();
+        let watchdog = Watchdog::new(origin);
+        let finished = origin + Duration::from_secs(5);
+        watchdog.publish_at(finished, PERIOD, false);
+        assert!(!watchdog.hung_at(65_000, 60_000));
+        assert!(watchdog.hung_at(65_001, 60_000));
     }
 
     /// The log as text.
@@ -294,8 +327,7 @@ mod tests {
             .finish();
         let watchdog = Watchdog::reporting_after(Instant::now(), Duration::from_millis(100));
         for _ in 0..publications {
-            let next = Instant::now() + Duration::from_millis(50);
-            watchdog.publish(next, Duration::from_millis(50), frozen);
+            watchdog.publish(Duration::from_millis(50), frozen);
             std::thread::sleep(Duration::from_millis(1));
         }
         let handle = crate::game::tests::with_subscriber(subscriber, || {

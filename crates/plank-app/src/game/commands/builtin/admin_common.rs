@@ -24,7 +24,8 @@ use crate::admin::{AdminSnapshot, Kick, OnlinePlayer};
 use crate::game::ServerState;
 use crate::game::commands::arguments::world::{CommandWorld, PlayerView};
 use crate::game::commands::arguments::{
-    EntitySelector, GameProfileTarget, ParsedMessage, suggest_strings, unknown_player,
+    EntitySelector, GameProfileTarget, ParsedMessage, allows_selectors, suggest_strings,
+    unknown_player,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
@@ -114,6 +115,23 @@ pub(crate) fn with_suggestion_data<R>(
     entity_views: Vec<EntityTargetView>,
     compute: impl FnOnce() -> R,
 ) -> R {
+    with_snapshot(state, command, true, entity_views, compute)
+}
+
+/// Whether completing `command` for `source` reads views of players and entities: only the
+/// tags a `/tag remove` offers do, and only a source that may use selectors gets those.
+pub(crate) fn reads_targets(source: &CommandSource, command: &str) -> bool {
+    command.contains("tag") && allows_selectors(source)
+}
+
+/// [`with_suggestion_data`], with the views of the players only when `targets`.
+pub(crate) fn with_snapshot<R>(
+    state: &ServerState,
+    command: &str,
+    targets: bool,
+    entity_views: Vec<EntityTargetView>,
+    compute: impl FnOnce() -> R,
+) -> R {
     struct Restore(Option<Rc<SuggestionData>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -152,9 +170,9 @@ pub(crate) fn with_suggestion_data<R>(
             .collect(),
         stopwatches: state.stopwatches.ids(),
         // The snapshot outlives the borrow of the state, so it holds each player's data,
-        // built only for a command that can hold an `nbt=` selector option: the option's
-        // name is in the text as written, quoted or not.
-        player_views: {
+        // built only for a command that can hold an `nbt=` or `advancements=` selector
+        // option: the option's name is in the text as written, quoted or not.
+        player_views: if targets {
             let world = StateWorld::new(state);
             let mut views = world.players();
             if command.contains("nbt") {
@@ -162,7 +180,16 @@ pub(crate) fn with_suggestion_data<R>(
                     view.nbt = world.player_nbt(view);
                 }
             }
+            if command.contains("advancements") {
+                for view in &mut views {
+                    if let Some(progress) = world.player_advancements(view) {
+                        view.advancements = progress;
+                    }
+                }
+            }
             views
+        } else {
+            Vec::new()
         },
         entity_views,
         level_ids: state

@@ -56,6 +56,7 @@ mod stopwatches;
 mod structure_blocks;
 mod tick_history;
 // The `/tick` API is called by the W2 world commands.
+mod schedule;
 #[allow(
     dead_code,
     reason = "the /tick command (M6 W2) calls the rest of this API"
@@ -101,13 +102,6 @@ pub(crate) use spawning::chunk_gen::pregenerated_creatures;
 
 /// Vanilla's tick length at the default rate (`/tick rate` changes the loop's period).
 pub const TICK: Duration = Duration::from_millis(50);
-
-/// `MinecraftServer.OVERLOADED_THRESHOLD_NANOS`: how far behind (plus 20 ticks) the loop may
-/// fall before it warns and skips ticks.
-const OVERLOADED_THRESHOLD: Duration = Duration::from_secs(1);
-
-/// `MinecraftServer.OVERLOADED_WARNING_INTERVAL_NANOS` (plus 100 ticks) between warnings.
-const OVERLOADED_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The smallest interval between the full saves that follow panics while handling a
 /// message. The player behind a panic is always kicked and removed (their quit path
@@ -287,13 +281,13 @@ impl GameLoop {
     /// waiting and ticks again at once (vanilla `MinecraftServer.runServer`).
     pub fn run(mut self) {
         let origin = Instant::now();
-        let mut next_tick = origin + self.state.tick_rate.period();
-        let mut last_warning = Instant::now();
+        let period = self.state.tick_rate.period();
+        let mut schedule = schedule::Schedule::new(origin + period, period);
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
         let _unwind = FailOnUnwind::of(&self.state);
-        // The watchdog (vanilla's `ServerWatchdog`): it watches the next scheduled tick
-        // published below and halts the process when a tick hangs past `max-tick-time`.
+        // The watchdog (Spigot's `WatchdogThread`): it watches the time since the last tick
+        // finished and halts the process past `max-tick-time`.
         let watchdog = watchdog::Watchdog::new(origin);
         let shared = Arc::clone(&self.state.shared);
         let watchdog_handle = watchdog.spawn(
@@ -306,30 +300,38 @@ impl GameLoop {
         );
         loop {
             let frozen = self.state.tick_rate.is_frozen();
-            watchdog.publish(next_tick, self.state.tick_rate.period(), frozen);
+            watchdog.publish(self.state.tick_rate.period(), frozen);
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`).
-            // Past the deadline the messages already waiting are still handled, up to what
-            // the network may have queued: vanilla drains its packet queue before every tick
-            // (`processQueuedPackets`), so a backlog left by a long tick or command (a
-            // keep-alive answer behind a slow save) is not starved until the server catches
-            // up; the bound keeps a never-empty inbox from starving the tick. A sprinting
-            // tick takes no time budget and only handles the messages already waiting, which
-            // the deadline below (already due) produces as an immediate timeout when the
-            // inbox is empty.
+            // Past the deadline the messages already waiting are still handled: Paper
+            // drains its queue before every tick, so a backlog left by a long tick or
+            // command (a keep-alive answer behind a slow save) is not starved. Time and
+            // number bound them ([`schedule::takes_overdue_message`]), so that messages
+            // that cost much do not hold the tick back. A sprinting tick takes no time
+            // budget and only handles the messages already waiting, which the deadline
+            // below (already due) produces as an immediate timeout when the inbox is empty.
             let mut overdue = 0;
+            let mut overdue_since = None;
             loop {
-                let behind = !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick;
+                let now = Instant::now();
+                let behind = !self.state.tick_rate.is_sprinting() && now >= schedule.next_tick;
                 if behind {
-                    if overdue >= crate::inbox::NETWORK_CREDITS {
+                    let since = *overdue_since.get_or_insert(now);
+                    let spent = now.saturating_duration_since(since);
+                    if !schedule::takes_overdue_message(
+                        overdue,
+                        spent,
+                        self.state.tick_rate.period(),
+                    ) {
                         break;
                     }
                     overdue += 1;
                 } else {
                     overdue = 0;
+                    overdue_since = None;
                 }
                 let received = self
                     .inbox
-                    .recv_deadline(next_tick)
+                    .recv_deadline(schedule.next_tick)
                     .map_err(|error| match error {
                         flume::RecvTimeoutError::Timeout => flume::TryRecvError::Empty,
                         flume::RecvTimeoutError::Disconnected => flume::TryRecvError::Disconnected,
@@ -352,28 +354,11 @@ impl GameLoop {
 
             let now = Instant::now();
             let sprinting = self.state.check_sprint_tick(now);
-            let period = if sprinting {
-                next_tick = now;
-                last_warning = now;
-                Duration::ZERO
+            if sprinting {
+                schedule.sprint(now);
             } else {
-                let period = self.state.tick_rate.period();
-                let behind = now.saturating_duration_since(next_tick);
-                if behind > OVERLOADED_THRESHOLD + period * 20
-                    && next_tick.saturating_duration_since(last_warning)
-                        >= OVERLOADED_WARNING_INTERVAL + period * 100
-                {
-                    let ticks = behind.as_nanos() / period.as_nanos().max(1);
-                    warn!(
-                        "Can't keep up! Is the server overloaded? Running {}ms or {ticks} ticks behind",
-                        behind.as_millis()
-                    );
-                    next_tick += period * u32::try_from(ticks).unwrap_or(u32::MAX);
-                    last_warning = next_tick;
-                }
-                period
-            };
-            next_tick += period;
+                schedule.advance(now, self.state.tick_rate.period());
+            }
             sprint_work = sprinting;
 
             let start = Instant::now();

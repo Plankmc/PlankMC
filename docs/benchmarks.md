@@ -254,7 +254,7 @@ A `ThrowawayPaper` start, measured in `paper_smoke` on a quiet host (ranges: the
 
 At `MEMORY=768M`, `paper_smoke` (36.2 s), `recipes_differential` (119.2 s),
 `flat_world_parity` (70.2 s) and `terrain_world_parity` (123.9 s) pass in the same time as at
-1500M, with no OutOfMemoryError and no "Can't keep up" in the logs. Free memory with the
+1500M, with no OutOfMemoryError in the logs. Free memory with the
 long-lived containers up and no throwaway: 3.2 GB.
 
 ### World lab

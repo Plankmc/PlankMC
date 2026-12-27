@@ -2683,6 +2683,22 @@ mod tests {
         );
     }
 
+    /// The packets of a three second stall, a tick falling among them: the allowance is wall
+    /// time, so none of them is taken for too frequent, however the ticks divide them.
+    #[test]
+    fn a_stall_s_move_packets_keep_their_allowance_across_a_tick() {
+        let mut movement = Movement::new(Vec3::ZERO);
+        movement.count_move_packet(1000, true);
+        movement.known_move_packets = movement.received_move_packets;
+        for tick in 0..2 {
+            for packet in 1..=30 {
+                let counted = movement.count_move_packet(1060, true);
+                assert_eq!(counted, packet, "after {tick} ticks");
+            }
+            movement.known_move_packets = movement.received_move_packets;
+        }
+    }
+
     #[test]
     fn java_double_matches_java() {
         let cases: &[(f64, &str)] = &[

@@ -23,6 +23,7 @@ mod player_file;
 mod block_entity_load;
 /// The boss bar seam (M11c2 BB).
 mod boss;
+mod built_views;
 /// Commands run by a level's tick reach every level.
 mod command_views;
 /// Cushions through the game loop.
@@ -723,6 +724,38 @@ fn overdue_ticks_still_handle_waiting_messages() {
         got.is_ok(),
         "the command waited behind the backlog instead of being handled: {got:?}"
     );
+}
+
+/// A stop behind a full queue of lines, on a loop that is always behind, still arrives.
+#[test]
+fn a_stop_gets_through_a_long_queue() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let inbox = GameInbox::new();
+    let storage = Arc::new(NullStorage::new(inbox.io_sink()));
+    let world = WorldSetup {
+        info: info(),
+        generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
+        storage,
+        features: None,
+    };
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        game.run();
+        let _ = done_tx.send(());
+    });
+    let console = server.console_input();
+    assert!(console.submit("tick rate 10000"));
+    for _ in 0..8000 {
+        assert!(console.submit("time query gametime"));
+    }
+    server.shutdown();
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(60)).is_ok(),
+        "the stop never came through"
+    );
+    thread.join().unwrap();
 }
 
 #[test]

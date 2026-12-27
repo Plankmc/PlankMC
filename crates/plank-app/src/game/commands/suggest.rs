@@ -248,11 +248,19 @@ impl ServerState {
         };
         // Custom suggestion providers (e.g. `/op` suggests online non-ops) read the online
         // players and the admin lists from this snapshot.
-        let entity_views = self.command_entities();
-        let answer =
-            super::builtin::admin_common::with_suggestion_data(self, command, entity_views, || {
-                suggest(self.commands.dispatcher(), source, id, command)
-            });
+        let targets = super::builtin::admin_common::reads_targets(&source, command);
+        let entity_views = if targets {
+            self.command_entities()
+        } else {
+            Vec::new()
+        };
+        let answer = super::builtin::admin_common::with_snapshot(
+            self,
+            command,
+            targets,
+            entity_views,
+            || suggest(self.commands.dispatcher(), source, id, command),
+        );
         let Some(answer) = answer else {
             return;
         };

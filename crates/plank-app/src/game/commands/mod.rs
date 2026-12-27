@@ -796,3 +796,22 @@ mod tests {
         );
     }
 }
+
+/// How many views commands and suggestions built, for the tests of what they build.
+#[cfg(test)]
+pub(crate) mod built {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Views of players.
+        pub(crate) static PLAYERS: Cell<usize> = const { Cell::new(0) };
+        /// Players' advancement progress.
+        pub(crate) static PROGRESS: Cell<usize> = const { Cell::new(0) };
+        /// Views of stored entities.
+        pub(crate) static ENTITIES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add(counter: &'static std::thread::LocalKey<Cell<usize>>) {
+        counter.with(|count| count.set(count.get() + 1));
+    }
+}

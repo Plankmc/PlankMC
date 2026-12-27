@@ -13,7 +13,7 @@ is the main long-term goal.
 - All mutable game state is owned by the game loop and never referenced by adapters. Adapters
   send messages (`Inbound`) and receive encoded packets through `ClientSink`.
 - M2 implements the single-threaded driver: messages are handled between ticks in arrival
-  order, at 20 TPS, with vanilla's "Can't keep up!" catch-up.
+  order, at 20 TPS, with Paper's catch-up (at most five ticks owed, the rest dropped).
 - Players and chunks are addressed by ids, never by shared references, so they can later be
   owned by regions.
 - When entities and block updates arrive (M3–M4), game logic will receive a region context

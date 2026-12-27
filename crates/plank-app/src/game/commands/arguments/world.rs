@@ -199,6 +199,16 @@ pub trait CommandWorld {
     /// The loaded levels with their dimension identifiers, overworld first.
     fn levels(&self) -> Vec<(Identifier, LevelId)>;
 
+    /// The advancement progress of `player`, asked for by a selector that filters on it
+    /// when the view came without (`None`: the view's own stands).
+    fn player_advancements(
+        &self,
+        player: &PlayerView,
+    ) -> Option<BTreeMap<Identifier, AdvancementProgressView>> {
+        let _ = player;
+        None
+    }
+
     /// The online player on `connection`.
     fn player(&self, connection: ConnectionId) -> Option<PlayerView> {
         self.players()

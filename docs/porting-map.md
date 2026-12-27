@@ -34,7 +34,7 @@ observed behaviour and reading, never copied.
 | `ServerWaypointManager`, `WaypointTransmitter` | `plank-app::game::tracking` (waypoints) | Locator bar for players |
 | `ServerGamePacketListenerImpl.handleMovePlayer`, `handleAcceptTeleportPacket`, flying kick | `plank-app::game::player::movement` | Paper's speed formula widened by the server-side velocity; since M10 the server move, "moved wrongly", the clip check and the flying kick with real shapes |
 | `server.network.PlayerChunkSender`, `server.level.ChunkTrackingView` | `plank-app::game::chunk_view` | Vanilla pacing, not Moonrise's; two-chunk buffer (473 chunks at view distance 10) |
-| `server.MinecraftServer` tick loop | `plank-app::game::GameLoop` | 20 TPS, "Can't keep up!" |
+| `server.MinecraftServer` tick loop | `plank-app::game::GameLoop` | 20 TPS, Paper's catch-up of at most five ticks |
 | `server.dedicated.DedicatedServerProperties` (subset) | `plank-config` | Same keys and defaults |
 | `world.level.chunk.storage.RegionFile`, `RegionBitmap`, `RegionFileVersion` (+ Paper's `count==255` fix) | `plank-anvil::region`, `compression` | No Moonrise header recalculation; zero-count and overlapping entries protected; external `.mcc` synced and committed before the header, keeping the stub's compression while a chunk stays external |
 | lz4-java `LZ4BlockOutputStream`/`LZ4BlockInputStream` framing | `plank-anvil::lz4block` | Behaviour from the format; checksum `xxh32(seed 0x9747B28C) & 0x0FFFFFFF` |

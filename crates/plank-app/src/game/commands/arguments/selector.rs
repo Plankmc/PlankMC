@@ -475,6 +475,26 @@ impl EntitySelector {
         origin: Vec3,
         aabb: Option<&Aabb>,
     ) -> bool {
+        // The advancement progress is built only for a filter that reads it.
+        let filled;
+        let asks =
+            |predicate: &SelectorPredicate| matches!(predicate, SelectorPredicate::Advancements(_));
+        let player = match self
+            .predicates
+            .iter()
+            .any(asks)
+            .then(|| world.player_advancements(player))
+            .flatten()
+        {
+            Some(advancements) => {
+                filled = PlayerView {
+                    advancements,
+                    ..player.clone()
+                };
+                &filled
+            }
+            None => player,
+        };
         // At most one build of the player's data, however many filters read it.
         let data = std::cell::OnceCell::new();
         let data = || data.get_or_init(|| world.player_nbt(player)).clone();

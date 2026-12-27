@@ -1,14 +1,19 @@
 //! [`CommandWorld`] over the running game state: what selectors and coordinates see.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
 use plank_game::scoreboard::NumberFormat;
 use plank_types::Identifier;
 
-use super::arguments::world::{CommandWorld, PlayerView};
+use super::arguments::world::{
+    AdvancementProgressView, CommandWorld, PlayerView, equals_ignore_case,
+};
 use crate::game::ServerState;
 use crate::game::chat;
-use plank_ports::LevelId;
+use crate::game::player::Player;
+use plank_ports::{ConnectionId, LevelId};
+use uuid::Uuid;
 
 /// A read-only view of the game state for argument evaluation, with its own random source
 /// for `@r` and `sort=random`.
@@ -28,6 +33,39 @@ impl<'a> StateWorld<'a> {
             state,
             rng: Cell::new(seed | 1),
         }
+    }
+
+    /// The view of the player on `connection`, without the advancement progress: that is
+    /// built only for a selector that filters on it
+    /// ([`CommandWorld::player_advancements`]).
+    fn view_of_player(&self, connection: ConnectionId, player: &Player) -> PlayerView {
+        #[cfg(test)]
+        super::built::add(&super::built::PLAYERS);
+        let mut view = PlayerView::new(connection, player.uuid(), player.name(), player.pos());
+        view.entity_id = player.entity_id();
+        view.display_name = chat::display_name(player.name(), player.uuid());
+        if let Some(team) =
+            crate::game::scoreboard::team_for_holder(&self.state.scoreboard.board, player.name())
+        {
+            view.display_name = crate::game::scoreboard::apply_team_format(
+                &view.display_name,
+                plank_types::TextComponent::text(player.name()),
+                &team,
+            );
+        }
+        view.rot = (player.pitch(), player.yaw());
+        // The pose eye height (`getEyeHeight`): crouching, swimming and sleeping
+        // eyes sit lower than the standing 1.62; the scale attribute scales it.
+        view.eye_height = player.eye_height();
+        view.game_mode = player.game_mode();
+        view.level = player.level();
+        view.tags = player.tags().to_vec();
+        let board = &self.state.scoreboard.board;
+        view.team_name = board
+            .player_team(player.name())
+            .map_or_else(String::new, |team| team.name.clone());
+        view.scores = board.scores_of(player.name());
+        view
     }
 
     /// xorshift64*: good enough for picking a random player.
@@ -56,52 +94,61 @@ impl CommandWorld for StateWorld<'_> {
         players.sort_by_key(|(_, player)| player.entity_id());
         players
             .into_iter()
-            .map(|(connection, player)| {
-                let mut view =
-                    PlayerView::new(*connection, player.uuid(), player.name(), player.pos());
-                view.entity_id = player.entity_id();
-                view.display_name = chat::display_name(player.name(), player.uuid());
-                if let Some(team) = crate::game::scoreboard::team_for_holder(
-                    &self.state.scoreboard.board,
-                    player.name(),
-                ) {
-                    view.display_name = crate::game::scoreboard::apply_team_format(
-                        &view.display_name,
-                        plank_types::TextComponent::text(player.name()),
-                        &team,
-                    );
-                }
-                view.rot = (player.pitch(), player.yaw());
-                // The pose eye height (`getEyeHeight`): crouching, swimming and sleeping
-                // eyes sit lower than the standing 1.62; the scale attribute scales it.
-                view.eye_height = player.eye_height();
-                view.game_mode = player.game_mode();
-                view.level = player.level();
-                view.tags = player.tags().to_vec();
-                let board = &self.state.scoreboard.board;
-                view.team_name = board
-                    .player_team(player.name())
-                    .map_or_else(String::new, |team| team.name.clone());
-                view.scores = board.scores_of(player.name());
-                view.advancements = player
-                    .advancements()
-                    .selector_progress()
-                    .into_iter()
-                    .filter_map(|(id, done, done_criteria)| {
-                        Identifier::parse(&id).ok().map(|id| {
-                            (
-                                id,
-                                super::arguments::world::AdvancementProgressView {
-                                    done,
-                                    done_criteria: done_criteria.into_iter().collect(),
-                                },
-                            )
-                        })
-                    })
-                    .collect();
-                view
-            })
+            .map(|(connection, player)| self.view_of_player(*connection, player))
             .collect()
+    }
+
+    fn player(&self, connection: ConnectionId) -> Option<PlayerView> {
+        let player = self.state.players.get(&connection)?;
+        Some(self.view_of_player(connection, player))
+    }
+
+    fn player_by_name(&self, name: &str) -> Option<PlayerView> {
+        self.state
+            .players
+            .iter()
+            .filter(|(_, player)| equals_ignore_case(player.name(), name))
+            .min_by_key(|(_, player)| player.entity_id())
+            .map(|(connection, player)| self.view_of_player(*connection, player))
+    }
+
+    fn player_by_uuid(&self, uuid: Uuid) -> Option<PlayerView> {
+        self.state
+            .players
+            .iter()
+            .filter(|(_, player)| player.uuid() == uuid)
+            .min_by_key(|(_, player)| player.entity_id())
+            .map(|(connection, player)| self.view_of_player(*connection, player))
+    }
+
+    fn player_advancements(
+        &self,
+        player: &PlayerView,
+    ) -> Option<BTreeMap<Identifier, AdvancementProgressView>> {
+        if !player.advancements.is_empty() {
+            return None;
+        }
+        let found = self.state.players.get(&player.connection)?;
+        #[cfg(test)]
+        super::built::add(&super::built::PROGRESS);
+        Some(
+            found
+                .advancements()
+                .selector_progress()
+                .into_iter()
+                .filter_map(|(id, done, done_criteria)| {
+                    Identifier::parse(&id).ok().map(|id| {
+                        (
+                            id,
+                            AdvancementProgressView {
+                                done,
+                                done_criteria: done_criteria.into_iter().collect(),
+                            },
+                        )
+                    })
+                })
+                .collect(),
+        )
     }
 
     fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {

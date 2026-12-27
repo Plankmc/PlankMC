@@ -2553,6 +2553,8 @@ impl ServerState {
     fn view_of(&self, entity: &Entity, level: LevelId) -> Option<EntityTargetView> {
         let info = type_info(entity.base.type_id)?;
         let type_id = Identifier::parse(info.name).ok()?;
+        #[cfg(test)]
+        crate::game::commands::built::add(&crate::game::commands::built::ENTITIES);
         let name = plain_name(entity, info.name);
         let inner = name_component(entity, info.name);
         let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
