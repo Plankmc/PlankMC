@@ -46,6 +46,9 @@
 //! * [`dragon_part_hits`], [`dragon_part_hits_26_4`]: a sword blow on the head and on the
 //!   body of a hovering dragon and a spear jab at it: the dragon's health after each; then a
 //!   Wind Burst mace from a fall onto its head: the burst, the smash and the dragon.
+//! * [`dragon_shots`], [`dragon_shots_26_4`]: a bow shot, summoned arrows, a trident and a
+//!   snowball at the head and the body of a flying and of a perched dragon: its health, what
+//!   becomes of the projectile, the sounds.
 //! * [`dragon_targeting`], [`dragon_targeting_26_4`]: a perched scanning dragon beside a
 //!   creative, a survival, an invisible and a hidden Alpha, near and far: each phase and the
 //!   tick it starts on, up to the takeoff or the charge.
@@ -65,9 +68,12 @@
     clippy::cast_precision_loss
 )]
 
+use std::fmt::Write as _;
+
 use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::{
     Attack, ClientTickEnd, InteractionHand, MovePlayerPos, PlayerAction, PlayerActionKind, Punch,
+    UseItem,
 };
 use plank_protocol::types::VarInt;
 use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
@@ -75,7 +81,7 @@ use plank_testkit::tick_cases::{TickSetup, command_coordinate};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, mask, preamble, setup,
+    ALPHA, Lab, Style, differential, differential_with, mask, preamble, setup, uuid_ints,
 };
 
 /// The lines a wither build and its charge may show: everything deterministic but the
@@ -2262,5 +2268,234 @@ async fn mace_on_the_head(lab: &mut Lab<'_>, dragon: i32) -> Result<()> {
         .await?;
     let motion = motion.split_once("data: ").map_or("", |(_, value)| value);
     lab.out.push(format!("mace: health {left} motion {motion}"));
+    Ok(())
+}
+
+// =============================================================================================
+// Projectiles at the dragon's parts
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dragon_shots() {
+    differential_with(&end_setup(), "bosses_dragon_shots", |lab| {
+        Box::pin(dragon_shots_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn dragon_shots_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_dragon_shots_26_4", |lab| {
+        Box::pin(dragon_shots_body(lab))
+    });
+}
+
+/// Where Alpha stands and looks for a shot at a part of a dragon summoned at z 12.5, and
+/// where a summoned projectile starts with its motion.
+struct Aim {
+    part: &'static str,
+    /// Alpha's position and rotation for the bow.
+    stand: &'static str,
+    yaw: f32,
+    /// The height the dragon is summoned at.
+    dragon_y: u32,
+    start: &'static str,
+    motion: &'static str,
+}
+
+/// A flying dragon (the holding pattern, a fresh one per shot so it has hardly moved) and a
+/// perched one (hovering). The head hangs 6.5 in front of the dragon toward -Z; the body is
+/// struck from the side, clear of the neck and under the wings.
+const fn head(dragon_y: u32) -> Aim {
+    Aim {
+        part: "head",
+        stand: "100.5 78 1.5",
+        yaw: 0.0,
+        dragon_y,
+        start: "100.5 79.5 3.5",
+        motion: "[0.0d,0.0d,1.5d]",
+    }
+}
+
+const BODY: Aim = Aim {
+    part: "body",
+    stand: "110.5 78 12.5",
+    yaw: 90.0,
+    dragon_y: 79,
+    start: "105.5 80.5 12.5",
+    motion: "[-1.5d,0.0d,0.0d]",
+};
+
+async fn dragon_shots_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.s
+        .commands(&[
+            "execute in minecraft:the_end run forceload add 80 -16 127 31",
+            "execute in minecraft:the_end run tp Alpha 100.5 80.0 0.5 0 0",
+        ])
+        .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run fill 90 77 -6 118 77 20 minecraft:stone",
+        "gamemode survival Alpha",
+        "effect give Alpha minecraft:resistance infinite 4 true",
+        "item replace entity Alpha hotbar.0 with minecraft:bow",
+        "give Alpha minecraft:arrow 64",
+    ])
+    .await?;
+    // Phase 0 flies, phase 10 sits. The head of a sitting dragon hangs a block lower.
+    for (state, phase, head_y) in [("flying", 0, 79), ("perched", 10, 80)] {
+        for aim in [head(head_y), BODY] {
+            bow_shot(lab, state, phase, &aim).await?;
+        }
+        for (kind, aim) in [
+            ("arrow", head(head_y)),
+            ("arrow", BODY),
+            ("trident", BODY),
+            ("snowball", BODY),
+        ] {
+            summoned_shot(lab, state, phase, kind, &aim).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A fresh dragon in `phase` (tag `d`), nothing else flying.
+async fn shot_dragon(lab: &mut Lab<'_>, phase: u32, y: u32) -> Result<()> {
+    lab.cmd(&format!(
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 {y} 12.5 \
+         {{Tags:[\"d\"],DragonPhase:{phase},PersistenceRequired:1b,Rotation:[0f,0f]}}"
+    ))
+    .await?;
+    Ok(())
+}
+
+async fn clear_shots(lab: &mut Lab<'_>) -> Result<()> {
+    for kind in ["ender_dragon", "arrow", "trident", "snowball", "item"] {
+        lab.cmd(&format!(
+            "execute in minecraft:the_end run kill @e[type={kind}]"
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
+/// The sounds since record `from` that a hit makes: the arrow's, the trident's and the
+/// dragon's hurt, without where and how high.
+fn hit_sounds(lab: &Lab<'_>, from: usize) -> Vec<String> {
+    let mut sounds: Vec<String> = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter_map(|line| sound_shape(&line))
+        .filter(|sound| {
+            ["arrow.hit", "trident.hit", "ender_dragon.hurt"]
+                .iter()
+                .any(|name| sound.contains(name))
+        })
+        .collect();
+    sounds.sort();
+    sounds.dedup();
+    sounds
+}
+
+/// A full draw at the part: a critical arrow with the bow's spread, so whether it took
+/// health, whether it is spent and the sounds.
+async fn bow_shot(lab: &mut Lab<'_>, state: &str, phase: u32, aim: &Aim) -> Result<()> {
+    clear_shots(lab).await?;
+    lab.cmd(&format!(
+        "execute in minecraft:the_end run tp Alpha {} {} 0",
+        aim.stand, aim.yaw
+    ))
+    .await?;
+    lab.s
+        .session(ALPHA)?
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(1),
+            yaw: aim.yaw,
+            pitch: 0.0,
+        })
+        .await?;
+    // The draw counts the player's own ticks, which run in real time.
+    lab.steps("draw", 30).await?;
+    shot_dragon(lab, phase, aim.dragon_y).await?;
+    let from = lab.s.records().len();
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    lab.s.end("release", &marks).await?;
+    lab.steps("flight", 4).await?;
+    let hurt = health(lab, "d").await? < 200.0;
+    let left = lab
+        .cmd("execute in minecraft:the_end if entity @e[type=arrow,nbt={inGround:0b}]")
+        .await?
+        .contains("passed");
+    let sounds = hit_sounds(lab, from);
+    lab.out.push(format!(
+        "{state} bow at the {}: hurt {hurt} arrow in the air {left} {sounds:?}",
+        aim.part
+    ));
+    Ok(())
+}
+
+/// A summoned projectile of Alpha's with an exact motion: the health, whether it is still
+/// there, its motion and fire, and the sounds.
+async fn summoned_shot(
+    lab: &mut Lab<'_>,
+    state: &str,
+    phase: u32,
+    kind: &str,
+    aim: &Aim,
+) -> Result<()> {
+    clear_shots(lab).await?;
+    shot_dragon(lab, phase, aim.dragon_y).await?;
+    lab.steps("dragon", 2).await?;
+    let owner = uuid_ints(plank_types::offline_uuid(ALPHA));
+    let from = lab.s.records().len();
+    lab.s
+        .command_step(
+            "summon",
+            &format!(
+                "execute in minecraft:the_end run summon minecraft:{kind} {} \
+                 {{Tags:[\"s\"],Motion:{},Owner:{owner}}}",
+                aim.start, aim.motion
+            ),
+        )
+        .await?;
+    lab.steps("flight", 4).await?;
+    let health = health(lab, "d").await?;
+    let mut left = String::from("gone");
+    if lab
+        .cmd("execute in minecraft:the_end if entity @e[tag=s]")
+        .await?
+        .contains("passed")
+    {
+        left.clear();
+        for key in ["Motion", "Fire"] {
+            let answer = lab
+                .cmd(&format!(
+                    "execute in minecraft:the_end run data get entity @e[tag=s,limit=1] {key}"
+                ))
+                .await?;
+            let value = answer.split_once("data: ").map_or("-", |(_, value)| value);
+            write!(left, "{key} {value} ")?;
+        }
+    }
+    let sounds = hit_sounds(lab, from);
+    lab.out.push(format!(
+        "{state} {kind} at the {}: health {health} {left} {sounds:?}",
+        aim.part
+    ));
     Ok(())
 }

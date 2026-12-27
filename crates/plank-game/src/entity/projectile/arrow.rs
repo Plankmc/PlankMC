@@ -801,6 +801,16 @@ pub(super) fn weapon_value(
 
 /// The enchantment facts of `entity` (its type and position from the world).
 pub(super) fn facts_of(world: &dyn BlockWorld, entity: EntityRef) -> EntityFacts {
+    // A part: its parent's type at its own place (Channeling strikes there).
+    if let EntityRef::Stored(id) = entity
+        && let store = &world.context_ref().entities
+        && let Some(part) = store.part(id)
+        && let Some(parent) = store.get(part.parent)
+    {
+        let mut facts = EntityFacts::at(entity, part.pos);
+        facts.type_id = u32::try_from(parent.base.type_id).ok();
+        return facts;
+    }
     facts_from_world(world, entity).unwrap_or_else(|| EntityFacts::of_ref(entity))
 }
 

@@ -157,46 +157,11 @@ pub fn before_hurt(
     if phase == Some(phases::DragonPhase::Dying) {
         return Some(HurtOutcome::default());
     }
-    if record::of(world, id).is_some_and(|data| data.phases.is_sitting()) {
-        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-            // `AbstractDragonSittingPhase.onHurt` (26.4): a type of
-            // `#cannot_hurt_perching_ender_dragon` does not hurt, and its direct entity is
-            // ignited. The tag's types are all projectile kinds (arrow, thrown, trident, wind
-            // charge), so the direct entity is a stored one, never a player.
-            if source.is_tagged("minecraft:cannot_hurt_perching_ender_dragon") {
-                if let Some(EntityRef::Stored(direct)) = source.direct {
-                    ignite(world, direct);
-                }
-                return Some(HurtOutcome::default());
-            }
-        } else if let Some(EntityRef::Stored(projectile)) = source.direct {
-            // `AbstractDragonSittingPhase.onHurt` (26.3): arrows and the player's wind charge
-            // only (the thrown trident is an `AbstractArrow` too; the breeze's charge is an
-            // `AbstractWindCharge`, a sibling class of `WindCharge`).
-            let is_arrow_or_wind =
-                world
-                    .context_ref()
-                    .entities
-                    .get(projectile)
-                    .is_some_and(|entity| {
-                        let crate::entity::EntityKind::Projectile(projectile) = &entity.kind else {
-                            return false;
-                        };
-                        match &projectile.kind {
-                            crate::entity::projectile::ProjectileKind::Arrow(_)
-                            | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
-                            | crate::entity::projectile::ProjectileKind::Trident(_) => true,
-                            crate::entity::projectile::ProjectileKind::WindCharge(charge) => {
-                                !charge.breeze
-                            }
-                            _ => false,
-                        }
-                    });
-            if is_arrow_or_wind {
-                ignite(world, projectile);
-                return Some(HurtOutcome::default());
-            }
+    if perched_refuses(world, id, source) {
+        if let Some(EntityRef::Stored(direct)) = source.direct {
+            ignite(world, direct);
         }
+        return Some(HurtOutcome::default());
     }
     // `EnderDragon.hurt` refuses less than 0.01 after the part's rule (a part far from an
     // explosion gets a tiny or negative amount).
@@ -210,6 +175,62 @@ pub fn before_hurt(
     }
     remember_health_before(world, id);
     None
+}
+
+/// Whether the sitting dragon `id` refuses `source` and sets its direct entity alight
+/// (`AbstractDragonSittingPhase.onHurt`).
+fn perched_refuses(world: &dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    // The refusal belongs to the three sitting phases' class; the hover counts as sitting
+    // without it.
+    let perched = record::of(world, id).is_some_and(|data| {
+        matches!(
+            data.phases.current,
+            phases::DragonPhase::SittingFlaming
+                | phases::DragonPhase::SittingScanning
+                | phases::DragonPhase::SittingAttacking
+        )
+    });
+    if !perched {
+        return false;
+    }
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        // 26.4: a type of `#cannot_hurt_perching_ender_dragon`. The tag's types are all
+        // projectile kinds (arrow, thrown, trident, wind charge), so the direct entity is a
+        // stored one, never a player.
+        return source.is_tagged("minecraft:cannot_hurt_perching_ender_dragon");
+    }
+    // 26.3: arrows and the player's wind charge only (the thrown trident is an
+    // `AbstractArrow` too; the breeze's charge is an `AbstractWindCharge`, a sibling class of
+    // `WindCharge`).
+    let Some(EntityRef::Stored(projectile)) = source.direct else {
+        return false;
+    };
+    world
+        .context_ref()
+        .entities
+        .get(projectile)
+        .is_some_and(|entity| {
+            let crate::entity::EntityKind::Projectile(projectile) = &entity.kind else {
+                return false;
+            };
+            match &projectile.kind {
+                crate::entity::projectile::ProjectileKind::Arrow(_)
+                | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
+                | crate::entity::projectile::ProjectileKind::Trident(_) => true,
+                crate::entity::projectile::ProjectileKind::WindCharge(charge) => !charge.breeze,
+                _ => false,
+            }
+        })
+}
+
+/// Whether the dragon `id` answers a part's hit with `source` as refused outright: fire, to
+/// which it is immune (`Entity.isInvulnerableToBase`, asked by the part), any hit while it
+/// dies, and what a sitting dragon refuses (`EnderDragon.hurt`).
+pub fn refuses_hit(world: &dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    source.is_tagged("minecraft:is_fire")
+        || record::of(world, id)
+            .is_some_and(|data| data.phases.current == phases::DragonPhase::Dying)
+        || perched_refuses(world, id, source)
 }
 
 /// `igniteForSeconds(1.0F)` of a stored entity, through Paper's combust event: the fire
@@ -299,11 +320,6 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
         // The switch ends the flaming phase; its breath cloud goes with it.
         record::set_phase(cx.world, cx.id, phases::DragonPhase::Takeoff);
     }
-}
-
-/// Whether the dragon `id` is in its dying phase, where its parts refuse every hit.
-pub fn is_dying(world: &dyn BlockWorld, id: i32) -> bool {
-    record::of(world, id).is_some_and(|data| data.phases.current == phases::DragonPhase::Dying)
 }
 
 /// `EnderDragon.knockback`'s override: a sitting dragon (the sitting phases and the hover)

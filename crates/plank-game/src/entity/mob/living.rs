@@ -333,6 +333,21 @@ pub fn clear_all_effects(world: &mut dyn BlockWorld, id: i32) -> bool {
     with_living(world, id, crate::living::effects::remove_all_effects).unwrap_or(false)
 }
 
+/// Whether `hurtServer` of the multipart mob or child hitbox `id` answers "hurt" for this hit,
+/// whatever the living pipeline then does: every hit that leaves 0.01 damage after the part's
+/// rule and is not refused outright, one inside the hurt cooldown or from a source that takes
+/// no health too (`EnderDragon.hurt`). `false` for anything else. Asked before the hurt.
+pub fn part_takes(world: &dyn BlockWorld, id: i32, source: &DamageSource, amount: f32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .part_route(id, amount)
+        .is_some_and(|(parent, damage)| {
+            damage >= 0.01
+                && !crate::entity::mob::kinds::ender_dragon::refuses_hit(world, parent, source)
+        })
+}
+
 /// `hurtServer` of the stored mob `id`: the damage pipeline over its living state, then the
 /// mob's part (design §3.2, research M2.5): `noActionTime = 0` (once past the invulnerability
 /// and death gates), the attacker memories (`lastHurtByMob` with its stamp, unless the source

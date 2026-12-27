@@ -310,11 +310,14 @@ fn hurt_victim(
 fn victim_alive(world: &dyn BlockWorld, players: &dyn PlayerPort, victim: EntityRef) -> bool {
     match victim {
         EntityRef::Player(player) => players.living(player).is_some_and(|living| living.alive),
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.base.is_alive()),
+        // A part lives as long as it is in the level.
+        EntityRef::Stored(id) => {
+            let entities = &world.context_ref().entities;
+            entities.is_part(id)
+                || entities
+                    .get(id)
+                    .is_some_and(|entity| entity.base.is_alive())
+        }
     }
 }
 

@@ -295,3 +295,335 @@ fn a_broken_frame_reports_its_map() {
             ))
     );
 }
+
+/// A player's shot that meets a part of the ender dragon hurts the dragon (`EnderDragonPart`
+/// passes the hit on to its parent) and does not bounce off. A cow in the same place is the
+/// control.
+#[test]
+fn a_players_shot_hurts_the_ender_dragon() {
+    // The memory level's players answer to their entity id as their UUID.
+    const OWNER: u128 = 9000;
+    let health = |world: &MemoryWorld, id: i32| match &record(world, id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    };
+    let mut wrong = Vec::new();
+    for target in ["minecraft:cow", "minecraft:ender_dragon"] {
+        for name in [
+            "minecraft:arrow",
+            "minecraft:spectral_arrow",
+            "minecraft:trident",
+            "minecraft:fireball",
+            "minecraft:wind_charge",
+        ] {
+            let mut world = world();
+            world.context().rules.mob_griefing = false;
+            let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(-40.5, 64.0, 0.5));
+            player.uuid = OWNER;
+            world.add_player(player);
+            let victim = world.add_mob(target, Vec3::new(20.5, 100.0, 0.5));
+            world.step(1);
+            // The box to aim at: the cow's own, or the dragon's body part.
+            let aim = if target == "minecraft:cow" {
+                record(&world, victim).unwrap().bounding_box()
+            } else {
+                let store = &world.context_ref().entities;
+                let part = store
+                    .part_ids(victim)
+                    .iter()
+                    .filter_map(|id| store.part(*id))
+                    .max_by(|a, b| {
+                        let width = |bounds: &[f64; 6]| bounds[3] - bounds[0];
+                        width(&a.bounds).total_cmp(&width(&b.bounds))
+                    });
+                part.expect("the dragon has its parts").bounds
+            };
+            let before = health(&world, victim);
+            let y = f64::midpoint(aim[1], aim[4]);
+            let shot = shot(&mut world, name, y, 1.5);
+            let from = Vec3::new(aim[0] - 1.0, y, f64::midpoint(aim[2], aim[5]));
+            let entity = world.context().entities.get_mut(shot).unwrap();
+            entity.base.pos = from;
+            entity.base.old_pos = from;
+            if let EntityKind::Projectile(projectile) = &mut entity.kind {
+                projectile.common.owner = Some(OWNER);
+                projectile.common.left_owner = true;
+            }
+            world.context().entities.moved(shot);
+            world.step(3);
+            let after = record(&world, victim).map_or(0.0, |_| health(&world, victim));
+            // A fireball is fire damage, which the dragon and its parts are immune to
+            // (`EnderDragonPart.hurtServer`, `Entity.isInvulnerableToBase`).
+            let hurts = !(target == "minecraft:ender_dragon" && name == "minecraft:fireball");
+            if (after < before) != hurts {
+                wrong.push(format!("{name} on {target}: health {before} stays {after}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The health of the stored mob `id`.
+fn health_of(world: &MemoryWorld, id: i32) -> f32 {
+    match &record(world, id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// What became of one shot at the dragon's body.
+struct Struck {
+    /// The dragon's health lost.
+    lost: f32,
+    /// The projectile, when it is still in the level: its motion along x and its fire ticks.
+    left: Option<(f64, i32)>,
+}
+
+/// Fires `name` along +x at the body part of a dragon in `phase`; the shooter is a player, or
+/// a skeleton when `by_a_mob`.
+fn shot_at_the_dragon(
+    name: &str,
+    phase: crate::entity::mob::kinds::ender_dragon::phases::DragonPhase,
+    by_a_mob: bool,
+) -> Struck {
+    shots_at_the_dragon(name, phase, by_a_mob, 1).1
+}
+
+/// [`shot_at_the_dragon`] with `count` shots one after the other, two ticks apart: what the
+/// first and the last of them did.
+fn shots_at_the_dragon(
+    name: &str,
+    phase: crate::entity::mob::kinds::ender_dragon::phases::DragonPhase,
+    by_a_mob: bool,
+    count: usize,
+) -> (Struck, Struck) {
+    let mut world = world();
+    world.context().rules.mob_griefing = false;
+    world.context().environment.difficulty = 2;
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(-40.5, 64.0, 0.5));
+    player.uuid = 9000;
+    world.add_player(player);
+    let skeleton = world.add_mob("minecraft:skeleton", Vec3::new(-30.5, 64.0, 0.5));
+    let dragon = world.add_mob("minecraft:ender_dragon", Vec3::new(20.5, 100.0, 0.5));
+    crate::entity::mob::kinds::ender_dragon::record::set_phase(&mut world, dragon, phase);
+    world.step(1);
+    let owner = if by_a_mob {
+        record(&world, skeleton).unwrap().base.uuid
+    } else {
+        9000
+    };
+    let mut struck = Vec::new();
+    for _ in 0..count {
+        let aim = {
+            let store = &world.context_ref().entities;
+            store
+                .part(store.part_ids(dragon)[2])
+                .expect("the body part")
+                .bounds
+        };
+        let before = health_of(&world, dragon);
+        let y = f64::midpoint(aim[1], aim[4]);
+        let id = shot(&mut world, name, y, 1.5);
+        let from = Vec3::new(aim[0] - 1.0, y, f64::midpoint(aim[2], aim[5]));
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pos = from;
+        entity.base.old_pos = from;
+        if let EntityKind::Projectile(projectile) = &mut entity.kind {
+            projectile.common.owner = Some(owner);
+            projectile.common.left_owner = true;
+        }
+        world.context().entities.moved(id);
+        world.step(2);
+        struck.push(Struck {
+            lost: before - health_of(&world, dragon),
+            left: record(&world, id)
+                .map(|entity| (entity.base.motion.x, entity.base.remaining_fire_ticks)),
+        });
+    }
+    let last = struck.pop().expect("a shot");
+    let first = struck.into_iter().next().unwrap_or(Struck {
+        lost: last.lost,
+        left: last.left,
+    });
+    (first, last)
+}
+
+/// Every projectile a player sends at a part is the dragon's hit by the part's rule, as
+/// `EnderDragonPart.hurtServer`: what deals damage takes health, and what answers "hurt" does
+/// not bounce. Fireballs (fire, to which the dragon is immune), snowballs and eggs deal
+/// nothing, and the llama's spit flies on after a hit (`LlamaSpit.onHitEntity`).
+#[test]
+fn every_shot_at_a_dragon_part_is_the_dragons() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::HoldingPattern;
+
+    let mut wrong = Vec::new();
+    // Name, whether health is lost, whether the projectile stays.
+    for (name, hurts, stays) in [
+        ("minecraft:arrow", true, false),
+        ("minecraft:spectral_arrow", true, false),
+        ("minecraft:trident", true, true),
+        ("minecraft:fireball", false, false),
+        ("minecraft:small_fireball", false, false),
+        ("minecraft:wind_charge", true, false),
+        ("minecraft:wither_skull", true, false),
+        ("minecraft:llama_spit", true, true),
+        ("minecraft:snowball", false, false),
+        ("minecraft:egg", false, false),
+    ] {
+        let struck = shot_at_the_dragon(name, HoldingPattern, false);
+        if (struck.lost > 0.0) != hurts || struck.left.is_some() != stays {
+            wrong.push(format!(
+                "{name}: lost {} left {:?}",
+                struck.lost, struck.left
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A mob's arrow takes no health (only players and explosions do), yet the part answers
+/// "hurt": the arrow is spent, not bounced.
+#[test]
+fn a_mobs_arrow_is_spent_on_the_dragon() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::HoldingPattern;
+
+    let struck = shot_at_the_dragon("minecraft:arrow", HoldingPattern, true);
+    assert_eq!(struck.lost, 0.0);
+    assert_eq!(struck.left, None);
+}
+
+/// The second arrow inside the hurt cooldown takes no health, and is spent all the same.
+#[test]
+fn a_second_arrow_inside_the_cooldown_is_spent_too() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::HoldingPattern;
+
+    let (first, second) = shots_at_the_dragon("minecraft:arrow", HoldingPattern, false, 2);
+    assert!(first.lost > 0.0);
+    assert_eq!(first.left, None);
+    assert_eq!(second.lost, 0.0);
+    assert_eq!(second.left, None);
+}
+
+/// A part refuses fire outright, the dragon being immune to it: the answer is "not hurt".
+#[test]
+fn a_part_answers_not_hurt_to_fire() {
+    use crate::entity::mob::living::part_takes;
+
+    let mut world = world();
+    let dragon = world.add_mob("minecraft:ender_dragon", Vec3::new(20.5, 100.0, 0.5));
+    world.step(1);
+    let part = world.context_ref().entities.part_ids(dragon)[2];
+    let takes = |kind: &str| {
+        let source = crate::living::damage::DamageSource::of(kind);
+        part_takes(&world, part, &source, 6.0)
+    };
+    assert!(takes("minecraft:arrow"));
+    assert!(!takes("minecraft:fireball"));
+    assert!(!takes("minecraft:unattributed_fireball"));
+}
+
+/// The hover counts as sitting, but its phase is not a sitting one (`DragonHoverPhase`): it
+/// refuses nothing.
+#[test]
+fn a_hovering_dragon_takes_arrows() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::Hovering;
+
+    let struck = shot_at_the_dragon("minecraft:arrow", Hovering, false);
+    assert!(struck.lost > 0.0);
+    assert_eq!(struck.left, None);
+}
+
+/// A dying dragon answers "not hurt": the arrow bounces.
+#[test]
+fn a_dying_dragon_returns_arrows() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::Dying;
+
+    let struck = shot_at_the_dragon("minecraft:arrow", Dying, false);
+    assert_eq!(struck.lost, 0.0);
+    let (motion, _) = struck.left.expect("bounced, still there");
+    assert!(motion < 0.0, "{motion}");
+}
+
+/// The shot that starts the dying flight is the kill: the player is credited once, by that
+/// shot, and the next arrow adds nothing.
+#[test]
+fn the_shot_that_starts_the_dying_flight_is_the_kill() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::HoldingPattern;
+    use crate::entity::mob::kinds::ender_dragon::record;
+
+    let mut world = world();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(-40.5, 64.0, 0.5));
+    player.uuid = 9000;
+    world.add_player(player);
+    let dragon = world.add_mob("minecraft:ender_dragon", Vec3::new(20.5, 100.0, 0.5));
+    record::set_phase(&mut world, dragon, HoldingPattern);
+    world.step(1);
+    if let Some(EntityKind::Mob(mob)) = world
+        .context()
+        .entities
+        .get_mut(dragon)
+        .map(|e| &mut e.kind)
+    {
+        mob.living.health = 1.0;
+    }
+    let _ = world.context().events.entities.take();
+    for _ in 0..2 {
+        let aim = {
+            let store = &world.context_ref().entities;
+            store
+                .part(store.part_ids(dragon)[2])
+                .expect("the body")
+                .bounds
+        };
+        let y = f64::midpoint(aim[1], aim[4]);
+        let id = shot(&mut world, "minecraft:arrow", y, 1.5);
+        let from = Vec3::new(aim[0] - 1.0, y, f64::midpoint(aim[2], aim[5]));
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pos = from;
+        entity.base.old_pos = from;
+        if let EntityKind::Projectile(projectile) = &mut entity.kind {
+            projectile.common.owner = Some(9000);
+            projectile.common.left_owner = true;
+        }
+        world.context().entities.moved(id);
+        world.step(2);
+    }
+    let dying = record::of(&world, dragon).map(|data| data.phases.current);
+    assert_eq!(
+        dying,
+        Some(crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::Dying)
+    );
+    let kills = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter(|event| matches!(event, EntityEvent::PlayerKilledEntity { player: 9000, .. }))
+        .count();
+    assert_eq!(kills, 1);
+}
+
+/// A sitting dragon refuses arrows, tridents and the player's wind charge and sets the arrow
+/// alight (`AbstractDragonSittingPhase.onHurt`): it bounces back burning, in both versions.
+#[test]
+fn a_perched_dragon_burns_and_returns_arrows() {
+    use crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::SittingScanning;
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for name in [
+                "minecraft:arrow",
+                "minecraft:spectral_arrow",
+                "minecraft:trident",
+            ] {
+                let struck = shot_at_the_dragon(name, SittingScanning, false);
+                assert_eq!(struck.lost, 0.0, "{version:?} {name}");
+                let (motion, fire) = struck.left.expect("bounced, still there");
+                assert!(motion < 0.0, "{version:?} {name}: {motion}");
+                assert!(fire > 0, "{version:?} {name}: it burns");
+            }
+        });
+    }
+}

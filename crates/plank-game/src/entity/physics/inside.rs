@@ -710,6 +710,11 @@ pub fn hurt_stored(
     source: &DamageSource,
     amount: f32,
 ) -> bool {
+    // `EnderDragonPart.hurtServer`: a child hitbox is no record; its hit is the parent's.
+    if world.context_ref().entities.is_part(id) {
+        let takes = crate::entity::mob::living::part_takes(world.as_dyn(), id, source, amount);
+        return crate::entity::mob::living::hurt_stored(world, id, source, amount).hurt || takes;
+    }
     // M11d SK-V: a boat or minecart takes the vehicle damage rules (the explosion, contact
     // and fire call sites all arrive here).
     if matches!(

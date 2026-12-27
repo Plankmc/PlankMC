@@ -801,16 +801,14 @@ impl ServerState {
     }
 
     /// `hurtOrSimulate` of the mob or mob part `id`: whether it returned true. A multipart
-    /// mob and its parts answer true for every hit that leaves 0.01 damage after the part's
-    /// rule unless the mob is dying, inside its hurt cooldown too (`EnderDragon.hurt`).
+    /// mob and its parts answer true for more than what takes health
+    /// ([`plank_game::entity::mob::living::part_takes`]).
     pub(super) fn hurt_or_part(&mut self, id: i32, source: &DamageSource, amount: f32) -> bool {
-        let route = self.block_changes.context.entities.part_route(id, amount);
-        let hurt = self.hurt_mob(id, source, amount).hurt;
-        hurt || route.is_some_and(|(parent, damage)| {
+        let takes = {
             let world = self.level_blocks();
-            damage >= 0.01
-                && !plank_game::entity::mob::kinds::ender_dragon::is_dying(&world, parent)
-        })
+            plank_game::entity::mob::living::part_takes(&world, id, source, amount)
+        };
+        self.hurt_mob(id, source, amount).hurt || takes
     }
 
     /// The health of the mob `id`, if it is one.
