@@ -261,7 +261,8 @@ impl PoiKind {
             "minecraft:nether_portal" => Self::NetherPortal,
             "minecraft:lodestone" => Self::Lodestone,
             "minecraft:test_instance_block" => Self::TestInstance,
-            name if name.ends_with("_bed") => {
+            // The dyed beds only: nobody makes a straw bed their home.
+            name if name.ends_with("_bed") && name != "minecraft:straw_bed" => {
                 if property_of(state, "part") != Some("head") {
                     return None;
                 }
@@ -1431,6 +1432,22 @@ mod tests {
             .unwrap();
         assert_eq!(PoiKind::for_state(head), Some(PoiKind::Home));
         assert_eq!(PoiKind::for_state(bed), None, "the foot half is not a POI");
+        // `PoiTypes.BEDS` holds the 16 dyed beds: a straw bed is nobody's home.
+        let straw = plank_data::blocks::block("minecraft:straw_bed")
+            .unwrap()
+            .state_with(&[("part", "head")])
+            .unwrap();
+        assert_eq!(PoiKind::for_state(straw), None);
+        let homes = plank_data::blocks::BLOCKS
+            .iter()
+            .filter(|block| {
+                block
+                    .state_with(&[("part", "head")])
+                    .and_then(PoiKind::for_state)
+                    == Some(PoiKind::Home)
+            })
+            .count();
+        assert_eq!(homes, 16);
         assert_eq!(
             PoiKind::for_state(plank_data::blocks::default_state("minecraft:bell").unwrap()),
             Some(PoiKind::Meeting)

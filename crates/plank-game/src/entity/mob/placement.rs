@@ -186,11 +186,10 @@ pub fn check_type_rule(
         Species::EnderDragon(_) => {
             super::kinds::blaze::mob_spawn_floor(world, type_id, reason, pos)
         }
-        Species::Cow(_)
-        | Species::Chicken(_)
-        | Species::Armadillo(_)
-        | Species::Pig(_)
-        | Species::Sheep(_) => animal_rule(world, reason, pos),
+        Species::Cow(_) | Species::Chicken(_) | Species::Pig(_) | Species::Sheep(_) => {
+            animal_rule(world, reason, pos)
+        }
+        Species::Armadillo(_) => armadillo_rule(world, pos),
         Species::Bat(_) => super::kinds::bat::check_spawn_rules(world, type_id, reason, pos, l),
         Species::GlowSquid(_) => glow_squid_rule(world, pos),
         Species::Squid(_) | Species::Cod(_) | Species::Salmon(_) | Species::Pufferfish(_) => {
@@ -215,7 +214,6 @@ pub fn check_mob_rule(
     match &mob_state.species {
         Species::Cow(_)
         | Species::Chicken(_)
-        | Species::Armadillo(_)
         | Species::Pig(_)
         | Species::Sheep(_) => animal_rule(world, reason, mob.base.block_pos()),
         Species::Generic => false,
@@ -248,8 +246,8 @@ pub fn check_mob_rule(
         Species::Panda(_) => {
             super::kinds::panda::check_mob_spawn_rules(world, mob.base.block_pos())
         }
-        // M11d PR: the parrot's `Animal.getWalkTargetValue`.
-        Species::Parrot(_) => {
+        // `Animal.getWalkTargetValue`: the ground of both may be no grass.
+        Species::Armadillo(_) | Species::Parrot(_) => {
             super::kinds::parrot::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d DM: `MushroomCow.getWalkTargetValue` (mycelium 10, else the light cost).
@@ -536,6 +534,15 @@ pub(crate) fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: Bloc
     crate::blocks::families::state::in_tag(below, "minecraft:animals_spawnable_on")
         // `isBrightEnoughToSpawn`: the raw brightness without the sky darkening.
         && (ignores_light(reason) || light::raw_brightness(world, pos, 0) > 8)
+}
+
+/// `Armadillo.checkArmadilloSpawnRules`: its own ground (grass, and the badlands' red sand,
+/// terracotta and coarse dirt), and bright enough whatever the reason: a trial spawner
+/// does not lift the light rule as it does for the other animals.
+fn armadillo_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+    crate::blocks::families::state::in_tag(below, "minecraft:armadillo_spawnable_on")
+        && light::raw_brightness(world, pos, 0) > 8
 }
 
 /// `WaterAnimal.checkSurfaceWaterAnimalSpawnRules` (and `AgeableWaterCreature`'s): from 13

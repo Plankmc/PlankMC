@@ -672,6 +672,68 @@ fn spawn_rules_follow_the_registrations() {
     }
 }
 
+/// The armadillo's own ground (`#armadillo_spawnable_on`, both versions): grass and the ground
+/// of the badlands, for the rule of the type and for the made mob; and a trial spawner does not
+/// lift its light rule, as it does for a cow.
+#[test]
+fn armadillos_spawn_on_the_ground_of_the_badlands() {
+    use plank_data::{GameVersion, game_data};
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let at = BlockPos::new(8, 0, 8);
+            let world_on = |floor: &str| {
+                let mut world = floor_world();
+                world.put(BlockPos::new(8, -1, 8), state(floor));
+                world
+            };
+            let mut random = LegacyRandom::new(0);
+            let mut rules = |floor: &str| {
+                let world = world_on(floor);
+                let mob = spawn::construct(
+                    1,
+                    ty("armadillo"),
+                    Vec3::new(8.5, 0.0, 8.5),
+                    &mut JavaRandom::new(0),
+                );
+                (
+                    check_type_rule(
+                        &world,
+                        ty("armadillo"),
+                        SpawnReason::ChunkGen,
+                        at,
+                        &mut random,
+                    ),
+                    check_mob_rule(&world, &mob, SpawnReason::ChunkGen, &mut random),
+                )
+            };
+            for floor in [
+                "grass_block",
+                "red_sand",
+                "coarse_dirt",
+                "terracotta",
+                "white_terracotta",
+                "yellow_terracotta",
+                "orange_terracotta",
+                "red_terracotta",
+                "brown_terracotta",
+                "light_gray_terracotta",
+            ] {
+                assert_eq!(rules(floor), (true, true), "{version} {floor}");
+            }
+            for floor in ["stone", "sand", "blue_terracotta"] {
+                assert!(!rules(floor).0, "{version} {floor}");
+            }
+            let mut dark = world_on("grass_block");
+            dark.set_sky_light(at, 8);
+            let mut at_trial_spawner = |name: &str| {
+                check_type_rule(&dark, ty(name), SpawnReason::TrialSpawner, at, &mut random)
+            };
+            assert!(!at_trial_spawner("armadillo"), "{version}");
+            assert!(at_trial_spawner("cow"), "{version}");
+        });
+    }
+}
+
 /// `BlockState.isValidSpawn(level, pos, type)`: the blocks with a predicate of their own in
 /// the official `Blocks` ask the type, so each group is tried with a type that may stand on it
 /// and one that may not, in both releases.
