@@ -1,23 +1,33 @@
 //! The `ClientSink` handed to the game: a bounded queue drained by the connection's writer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use plank_ports::{ClientSink, Outbound, SinkClosed};
+use plank_protocol::frame::MAX_UNCOMPRESSED_LEN;
+use tracing::warn;
 
 /// Maximum messages per connection that are unflushed or queued in the channel before the
 /// client is considered too slow: the same bound the queue had when every message was its
 /// own queue item.
 pub(crate) const QUEUE_CAPACITY: usize = 16_384;
 
-/// Maximum encoded packet bytes per connection that are unflushed or queued in the channel
-/// before the client is considered too slow and is removed. A healthy client drains the
-/// queue concurrently, so the budget never binds for it; it binds when the writer stops
-/// taking batches because the socket is not being read. 16 MiB holds a generous join
-/// burst (chunk sends are paced by the client's own batch acknowledgements) while
-/// keeping one stopped reader from holding hundreds of megabytes of queued packets.
+/// Maximum encoded packet bytes of earlier flushes that the writer has not taken before the
+/// client is considered too slow and is removed. A healthy client drains the queue
+/// concurrently, so the budget never binds for it; it binds when the writer stops taking
+/// batches because the socket is not being read. What is sent since the last flush is not
+/// counted against it: one tick may carry more than this (a full inventory and an open
+/// container), and that is not the client's lateness.
 pub(crate) const QUEUE_BYTES_CAPACITY: usize = 16 * 1024 * 1024;
+
+/// The most encoded packet bytes a connection may hold untaken, the current tick included,
+/// so that the memory of a reader that does not read stays bounded.
+///
+/// The largest tick of a menu is an open double chest with the player's own inventory: 54
+/// and 36 slots and the carried stack, 91 stacks. A shulker box full of written books is
+/// about 5.1 MB on the wire, so 91 of them are about 463 MB; the ceiling is above that.
+pub(crate) const QUEUE_BYTES_CEILING: usize = 512 * 1024 * 1024;
 
 /// The most messages one queue item carries without a flush: a burst is handed over as it
 /// grows, so a healthy client never hits [`QUEUE_CAPACITY`] within one tick and its encoding
@@ -40,6 +50,8 @@ pub(crate) struct QueueSink {
     queued: RefCell<Vec<Outbound>>,
     /// The encoded packet bytes in `queued` (Flush and Close carry none).
     queued_bytes: RefCell<usize>,
+    /// The encoded packet bytes accepted since the last flush.
+    tick_bytes: Cell<usize>,
     /// The messages unflushed (in `queued`) or handed to the channel, shared with the writer,
     /// which subtracts a batch when it takes it. The bound is on this sum, so a batch of any
     /// size still counts as its messages.
@@ -59,6 +71,7 @@ impl QueueSink {
             tx,
             queued: RefCell::new(Vec::new()),
             queued_bytes: RefCell::new(0),
+            tick_bytes: Cell::new(0),
             pending,
             pending_bytes,
         }
@@ -100,14 +113,29 @@ impl ClientSink for QueueSink {
             Outbound::Packet(bytes) => bytes.len(),
             Outbound::Flush | Outbound::Close => 0,
         };
-        if self.pending_bytes.load(Ordering::Relaxed) + *queued_bytes + message_bytes
-            > QUEUE_BYTES_CAPACITY
-        {
-            return Err(SinkClosed);
+        // A packet no client accepts is left out alone, before it counts: the connection
+        // stays. (One that is only too large once compressed is left out by the writer.)
+        if message_bytes > MAX_UNCOMPRESSED_LEN {
+            warn!("dropping a packet of {message_bytes} bytes: over the protocol's limit");
+            return Ok(());
+        }
+        if message_bytes > 0 {
+            let held = self.pending_bytes.load(Ordering::Relaxed) + *queued_bytes;
+            // The writer takes batches in order, so what is held beyond this tick's bytes
+            // is what it has not taken of earlier flushes.
+            let earlier = held.saturating_sub(self.tick_bytes.get());
+            if earlier > QUEUE_BYTES_CAPACITY || held + message_bytes > QUEUE_BYTES_CEILING {
+                return Err(SinkClosed);
+            }
         }
         // Flush and Close must reach the writer; a full batch goes early so one big tick
         // keeps the old backlog bound instead of filling it by itself.
         let boundary = matches!(message, Outbound::Flush | Outbound::Close);
+        self.tick_bytes.set(if matches!(message, Outbound::Flush) {
+            0
+        } else {
+            self.tick_bytes.get() + message_bytes
+        });
         queued.push(message);
         *queued_bytes += message_bytes;
         if (boundary || queued.len() >= BATCH_MESSAGES)
@@ -306,20 +334,128 @@ mod tests {
         assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 
-    /// The bound counts bytes as well as messages: a client that stops reading is
-    /// refused once the queued encoded packets pass the byte budget, however few
-    /// messages they are. Flush and Close carry no bytes and still go.
+    const MIB: usize = 1024 * 1024;
+
+    fn sized(len: usize) -> Outbound {
+        thread_local! {
+            static BUFFER: Bytes = Bytes::from(vec![7u8; 9 * 1024 * 1024]);
+        }
+        BUFFER.with(|buffer| Outbound::Packet(buffer.slice(..len)))
+    }
+
+    fn sink_counting_bytes() -> (
+        QueueSink,
+        flume::Receiver<Batch>,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+    ) {
+        let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let sink = QueueSink::new(tx, Arc::clone(&pending), Arc::clone(&pending_bytes));
+        (sink, rx, pending, pending_bytes)
+    }
+
+    /// The writer takes everything handed over so far, messages and bytes.
+    fn writer_drains(
+        rx: &flume::Receiver<Batch>,
+        pending: &AtomicUsize,
+        pending_bytes: &AtomicUsize,
+    ) {
+        while let Some(batch) = writer_takes(rx, pending) {
+            let bytes: usize = batch
+                .iter()
+                .map(|message| match message {
+                    Outbound::Packet(bytes) => bytes.len(),
+                    Outbound::Flush | Outbound::Close => 0,
+                })
+                .sum();
+            pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// The bound counts bytes as well as messages: a client that stops reading is refused,
+    /// however few messages the bytes are. Within one tick only the ceiling binds, exactly;
+    /// Flush and Close carry no bytes and still go.
     #[test]
     fn a_slow_reader_is_bounded_by_bytes_not_only_by_messages() {
         let (sink, _rx, _pending) = sink();
-        let mib = Bytes::from(vec![7u8; 1024 * 1024]);
         let mut sent = 0;
-        while sink.send(Outbound::Packet(mib.clone())).is_ok() {
+        while sink.send(sized(MIB)).is_ok() {
             sent += 1;
         }
-        assert_eq!(sent * 1024 * 1024, QUEUE_BYTES_CAPACITY);
+        assert_eq!(sent * MIB, QUEUE_BYTES_CEILING);
         assert!(sink.send(Outbound::Flush).is_ok());
         assert!(sink.send(Outbound::Close).is_ok());
+    }
+
+    /// After a flush a reader is refused exactly when more than the budget of earlier
+    /// flushes is untaken.
+    #[test]
+    fn what_earlier_flushes_left_untaken_is_bounded_exactly() {
+        let (sink, _rx, _pending) = sink();
+        for _ in 0..QUEUE_BYTES_CAPACITY / MIB {
+            sink.send(sized(MIB)).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+        // Exactly the budget is untaken: the next tick still goes, however large.
+        sink.send(sized(1)).unwrap();
+        for _ in 0..2 * QUEUE_BYTES_CAPACITY / MIB {
+            sink.send(sized(MIB)).unwrap();
+        }
+        let (sink, _rx, _pending) = self::sink();
+        for _ in 0..QUEUE_BYTES_CAPACITY / MIB {
+            sink.send(sized(MIB)).unwrap();
+        }
+        sink.send(sized(1)).unwrap();
+        sink.send(Outbound::Flush).unwrap();
+        // One byte more than the budget.
+        assert_eq!(sink.send(sized(1)), Err(SinkClosed));
+        assert!(sink.send(Outbound::Flush).is_ok());
+    }
+
+    /// A reader that takes each tick before the next but one is never refused by a large
+    /// tick; one that stops is refused at the next tick that has something to send.
+    #[test]
+    fn a_steady_reader_takes_large_ticks_and_a_stopped_one_is_refused() {
+        let (sink, rx, pending, pending_bytes) = sink_counting_bytes();
+        for _ in 0..5 {
+            for _ in 0..40 {
+                sink.send(sized(MIB)).unwrap();
+            }
+            sink.send(Outbound::Flush).unwrap();
+            // The reader has the large tick before the next one.
+            writer_drains(&rx, &pending, &pending_bytes);
+            sink.send(sized(1)).unwrap();
+            sink.send(Outbound::Flush).unwrap();
+        }
+        for _ in 0..20 {
+            sink.send(sized(MIB)).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+        assert_eq!(sink.send(sized(1)), Err(SinkClosed));
+    }
+
+    /// The largest legitimate tick ([`QUEUE_BYTES_CEILING`]) is taken whole.
+    #[test]
+    fn the_largest_menu_of_a_tick_fits_below_the_ceiling() {
+        let (sink, _rx, _pending) = sink();
+        for _ in 0..=54 + 36 {
+            sink.send(sized(5_090_047)).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+    }
+
+    /// A packet over the protocol's limit is left out alone and counts for nothing.
+    #[test]
+    fn a_packet_over_the_limit_is_left_out_and_the_connection_stays() {
+        let (sink, rx, _pending) = sink();
+        for _ in 0..100 {
+            sink.send(sized(MAX_UNCOMPRESSED_LEN + 1)).unwrap();
+        }
+        sink.send(packet(1)).unwrap();
+        sink.send(Outbound::Flush).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), vec![packet(1), Outbound::Flush]);
     }
 
     #[test]

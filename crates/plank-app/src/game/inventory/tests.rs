@@ -637,9 +637,11 @@ fn a_26_3_creative_shulker_is_canonical_inside_and_26_3_again_on_the_way_out() {
             _ => None,
         })
         .unwrap();
+    // The dropped item is only seen: its container arrives empty (the menu above had all).
+    let seen = emptied(&shulker);
     assert_eq!(
         plank_items::wire::decode_optional_stack(&entity_stack).unwrap(),
-        shulker
+        seen
     );
     let mut full = Vec::new();
     VarInt(cb::SET_ENTITY_DATA).encode(&mut full).unwrap();
@@ -660,7 +662,7 @@ fn a_26_3_creative_shulker_is_canonical_inside_and_26_3_again_on_the_way_out() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(session_stack, stack_26_3(&shulker));
+    assert_eq!(session_stack, stack_26_3(&seen));
 }
 
 fn hashed(stack: &ItemStack) -> HashedStack {
@@ -1509,4 +1511,212 @@ fn pick_block_keeps_a_light_blocks_level() {
     player.inventory_mut().items.set_selected(0);
     game.packet(pick);
     assert_eq!(game.inv().selected(), 4);
+}
+
+// ----- stacks that are too large for a frame -----
+
+/// A stack of `name` whose custom data takes about `kib` KiB on the wire.
+fn large(name: &str, kib: usize) -> ItemStack {
+    let pieces: Vec<Tag> = (0..kib / 32)
+        .map(|_| Tag::String("x".repeat(32 * 1024)))
+        .collect();
+    let stored = Compound::new().with("id", name).with("count", 1).with(
+        "components",
+        Compound::new().with(
+            "minecraft:custom_data",
+            Compound::new().with("pages", Tag::List(pieces)),
+        ),
+    );
+    ItemStack::from_nbt(&stored).unwrap()
+}
+
+fn set_slot(game: &mut Game, index: usize, stack: ItemStack) {
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    player.inventory_mut().items.set_stack(index, stack);
+}
+
+/// How many of `stack` there are: in the inventory, on the cursor and on the ground.
+fn copies(game: &mut Game, stack: &ItemStack) -> i32 {
+    game.state.tick(Instant::now());
+    pump(&mut game.state, &game.storage, &game.channel);
+    let inventory = game.state.players[&ALEX].inventory();
+    let slots: i32 = (0..36)
+        .filter_map(|index| inventory.items.stack(index))
+        .filter(|held| held.item() == stack.item())
+        .map(|held| held.count())
+        .sum();
+    let carried = &inventory.menus.inventory.core.carried;
+    let carried = if carried.item() == stack.item() {
+        carried.count()
+    } else {
+        0
+    };
+    let dropped: i32 = game
+        .state
+        .item_snapshot()
+        .iter()
+        .filter(|(held, _, _)| held.item() == stack.item())
+        .map(|(held, _, _)| held.count())
+        .sum();
+    slots + carried + dropped
+}
+
+#[test]
+fn content_too_large_for_a_frame_goes_slot_by_slot() {
+    crate::install_protocol_hooks();
+    let mut game = Game::new(None);
+    for index in 9..36 {
+        set_slot(&mut game, index, large("minecraft:shulker_box", 128));
+    }
+    game.take();
+    // A click with a stale state id resends the whole menu.
+    game.packet(click(10, 1, &[], &ItemStack::EMPTY));
+    let packets = game.take();
+    assert!(
+        packets
+            .iter()
+            .all(|(id, _)| *id != cb::CONTAINER_SET_CONTENT)
+    );
+    let slots = slots_of(&packets);
+    let first: Vec<i16> = slots.iter().take(46).map(|slot| slot.slot).collect();
+    assert_eq!(first, (0..46).collect::<Vec<i16>>());
+    let state_id = slots[0].state_id;
+    assert!(slots.iter().take(46).all(|slot| slot.state_id == state_id));
+}
+
+/// A client that was never shown a stack still moves it, throws it and closes the menu
+/// around it: the server's one copy stays one.
+#[test]
+fn a_stack_the_client_cannot_be_shown_is_neither_lost_nor_doubled() {
+    let huge = {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        large("minecraft:shulker_box", 3 * 1024)
+    };
+    let mut game = Game::new(None);
+    game.take();
+    set_slot(&mut game, 9, huge.clone());
+    assert_eq!(copies(&mut game, &huge), 1);
+    // The client takes the slot for empty: its clicks predict nothing.
+    for slot in [9, 9, 9, 10, 10, 11] {
+        game.packet(click(slot, 1, &[], &ItemStack::EMPTY));
+        assert_eq!(copies(&mut game, &huge), 1, "click on {slot}");
+    }
+    // Closing the inventory gives back what the cursor holds.
+    game.packet(play::Serverbound::ContainerClose(
+        play::ServerboundContainerClose {
+            container_id: VarInt(0),
+        },
+    ));
+    assert_eq!(copies(&mut game, &huge), 1, "close");
+}
+
+/// `stack` with its container emptied, as others see it.
+fn emptied(stack: &ItemStack) -> ItemStack {
+    let mut seen = stack.clone();
+    seen.set(
+        ComponentType::CONTAINER,
+        ComponentValue::Container(Arc::new(
+            plank_items::components::container::ContainerContents { items: Vec::new() },
+        )),
+    );
+    seen
+}
+
+/// The ids of what goes out to a 26.3 client are 26.3's: in the player's own inventory with
+/// all the stack holds, and in what others see, whose stand-ins (the paper of a bundle, the
+/// projectile of a crossbow) are items of their own.
+#[test]
+fn a_26_3_client_gets_its_own_ids_in_whole_stacks_and_in_seen_ones() {
+    use plank_items::components::container::BundleContents;
+    use plank_protocol::version::VersionAdapter;
+
+    crate::install_protocol_hooks();
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let adapter = VersionAdapter::explicit(
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    );
+    let translated = |packet: Vec<u8>| {
+        let sent = adapter
+            .clientbound(plank_protocol::State::Play, &packet)
+            .unwrap();
+        plank_protocol::frame::split_packet_id(&sent)
+            .unwrap()
+            .1
+            .to_vec()
+    };
+
+    let shulker = nested_shulker();
+    let mut whole = Vec::new();
+    VarInt(cb::SET_PLAYER_INVENTORY).encode(&mut whole).unwrap();
+    play::SetPlayerInventory {
+        slot: VarInt(0),
+        stack: super::encode_stack(&shulker),
+    }
+    .encode(&mut whole)
+    .unwrap();
+    let body = translated(whole);
+    let sent = plank_protocol::types::with_stack_decode_version(
+        Some(plank_data::GameVersion::V26_3),
+        || play::SetPlayerInventory::decode(&mut &body[..]).unwrap(),
+    );
+    assert_eq!(sent.stack.as_bytes(), stack_26_3(&shulker));
+
+    let holding = |name: &str, component: ComponentType, value: ComponentValue| {
+        let mut stack = ItemStack::of(ItemId::from_name(name).unwrap(), 1);
+        stack.set(component, value);
+        stack
+    };
+    let template = |name: &str| ItemStackTemplate::of(ItemId::from_name(name).unwrap());
+    let bundle = |held: &str, count: i32| {
+        let mut held = template(held);
+        held.count = count;
+        holding(
+            "minecraft:bundle",
+            ComponentType::BUNDLE_CONTENTS,
+            ComponentValue::BundleContents(Arc::new(BundleContents::new(vec![held]))),
+        )
+    };
+    let crossbow = |held: &[&str]| {
+        holding(
+            "minecraft:crossbow",
+            ComponentType::CHARGED_PROJECTILES,
+            ComponentValue::ChargedProjectiles(Arc::new(
+                held.iter().map(|name| template(name)).collect(),
+            )),
+        )
+    };
+    for (held, seen) in [
+        (bundle("minecraft:stone", 32), bundle("minecraft:paper", 32)),
+        (
+            crossbow(&["minecraft:spectral_arrow", "minecraft:arrow"]),
+            crossbow(&["minecraft:arrow"]),
+        ),
+        (
+            crossbow(&["minecraft:arrow", "minecraft:firework_rocket"]),
+            crossbow(&["minecraft:firework_rocket"]),
+        ),
+        (nested_shulker(), emptied(&nested_shulker())),
+    ] {
+        let mut data = Vec::new();
+        VarInt(cb::SET_ENTITY_DATA).encode(&mut data).unwrap();
+        play::SetEntityData {
+            entity_id: VarInt(7),
+            items: vec![play::EntityDataItem {
+                index: 8,
+                value: play::EntityDataValue::ItemStack(super::equipment::sanitized(&held)),
+            }],
+        }
+        .encode(&mut data)
+        .unwrap();
+        let body = translated(data);
+        let sent = plank_protocol::types::with_stack_decode_version(
+            Some(plank_data::GameVersion::V26_3),
+            || play::SetEntityData::decode(&mut &body[..]).unwrap(),
+        );
+        let play::EntityDataValue::ItemStack(stack) = &sent.items[0].value else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(stack.as_bytes(), stack_26_3(&seen), "{held:?}");
+    }
 }

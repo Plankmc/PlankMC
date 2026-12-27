@@ -30,6 +30,7 @@ pub mod registry;
 pub mod slot;
 pub mod stack;
 pub mod translate;
+pub mod viewed;
 pub mod wire;
 
 pub use codec::{Codec, Error, ErrorKind};

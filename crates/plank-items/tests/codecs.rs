@@ -1,6 +1,8 @@
 //! Codec round trips over the default components of every item, plus stacks, patches,
 //! normalisation, creative validation, hashed stacks and slot lists.
 
+#![allow(clippy::disallowed_methods, reason = "tests of the codec itself")]
+
 use std::borrow::Cow;
 use std::sync::Arc;
 

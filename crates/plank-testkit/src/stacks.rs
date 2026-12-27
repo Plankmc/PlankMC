@@ -64,6 +64,7 @@ pub fn decode_stack(stack: &EncodedStack) -> Result<ItemStack> {
 
 /// Encodes an [`ItemStack`] in the clientbound optional form.
 pub fn encode_stack(stack: &ItemStack) -> Result<EncodedStack> {
+    #[allow(clippy::disallowed_methods, reason = "the test client's own stacks")]
     plank_items::wire::encode_optional_stack(stack)
         .map(EncodedStack::from_wire)
         .map_err(|e| anyhow!("encoding a stack: {e}"))

@@ -125,7 +125,7 @@ fn set_item(base: &mut EntityBase, stack: &ItemStack) {
         base.data.reset(index);
         return;
     }
-    let Ok(encoded) = plank_items::wire::encode_optional_stack(stack) else {
+    let Ok(encoded) = plank_items::viewed::encode_viewed_stack(stack) else {
         return;
     };
     base.data

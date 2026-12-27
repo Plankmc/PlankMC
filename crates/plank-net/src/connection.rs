@@ -2171,6 +2171,40 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 1, "the drop was counted");
     }
 
+    /// A packet under the raw limit that is still too large for a frame once compressed is
+    /// left out alone: nothing of it is written and the connection goes on.
+    #[tokio::test]
+    async fn a_packet_too_large_for_a_frame_does_not_end_the_connection() {
+        let (mut writer, _reader) = tokio::io::duplex(64);
+        let mut buffer = Vec::new();
+        let mut cipher = None;
+        let adapter = VersionAdapter::new(GameVersion::V26_4);
+        let mut encoder = FrameEncoder::new();
+        encoder.set_compression(Some(256));
+        // Bytes that do not compress.
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut packet = vec![0_u8];
+        packet.extend((0..3 * 1024 * 1024).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[3]
+        }));
+        let dropped = AtomicU64::new(0);
+        let kept = write_message(
+            Outbound::Packet(packet.into()),
+            &mut writer,
+            &encoder,
+            &mut buffer,
+            &mut cipher,
+            &adapter,
+            &dropped,
+        )
+        .await;
+        assert!(kept, "the connection goes on");
+        assert!(buffer.is_empty(), "nothing of the packet is written");
+    }
+
     /// Records the connections the game is told to leave.
     #[derive(Default)]
     struct LeaveRecorder(std::sync::Mutex<Vec<ConnectionId>>);

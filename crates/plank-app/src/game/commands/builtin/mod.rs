@@ -32,6 +32,8 @@ mod gamerule;
 pub(crate) mod give;
 mod help;
 mod item;
+#[cfg(test)]
+mod item_views_tests;
 mod kick;
 mod kill;
 mod list;

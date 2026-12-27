@@ -1,30 +1,22 @@
 //! Equipment other players see (D24): `LivingEntity.detectEquipmentUpdates` (entity event 55
 //! for a pure hand swap, `set_equipment` for the rest, to the players tracking the player but
-//! not to the player), the pairing entry list, and Paper's `OVERSIZED` sanitising of stacks
-//! sent to other players: a `container` component is sent empty, `bundle_contents` becomes
-//! paper stacks whose counts stand for the bundle's fullness, and `charged_projectiles` shows
-//! one arrow or one firework rocket.
+//! not to the player), the pairing entry list, and the form of stacks sent to other players
+//! ([`sanitized`]).
 //!
 //! Every changed slot also swaps its attribute modifiers on the player's attribute map (M10
 //! D21: `collectEquipmentChanges` removes the old stack's and adds the new stack's, a pure hand
 //! swap included); the tracker syncs the dirty attributes at its next pass.
 
-use std::sync::Arc;
-
 use plank_game::menu::same_stack;
-use plank_items::components::container::{BundleContents, ContainerContents};
 use plank_items::components::equippable::EquipmentSlot;
-use plank_items::wire::Writer;
-use plank_items::{
-    ComponentPatch, ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate,
-};
+use plank_items::{ItemId, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment};
 use plank_protocol::types::{EncodedStack, VarInt};
 use rustc_hash::FxHashMap;
+use tracing::warn;
 
-use super::encode_stack;
 use crate::game::player::Player;
 use crate::game::tracking::can_see;
 
@@ -205,135 +197,30 @@ pub(crate) fn detect_changes(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Paper's OVERSIZED sanitiser
+// Stacks others see
 // ---------------------------------------------------------------------------------------------
 
-/// A stack as sent to other players.
+/// A stack as sent to a player who only sees it ([`plank_items::viewed`]): what every
+/// entity's equipment and data is made with. Menus and the inventory use
+/// [`encode_stack`](super::encode_stack).
 pub(crate) fn sanitized(stack: &ItemStack) -> EncodedStack {
-    let patch = stack.patch();
-    let needs = patch
-        .added()
-        .any(|(ty, value)| sanitize_value(ty, value).is_some());
-    if !needs {
-        return encode_stack(stack);
-    }
-    let mut copy = ComponentPatch::new();
-    for (ty, value) in patch.entries() {
-        match value {
-            Some(value) => copy.set(
-                ty,
-                sanitize_value(ty, value).unwrap_or_else(|| value.clone()),
-            ),
-            None => copy.remove(ty),
+    match plank_items::viewed::encode_viewed_stack(stack) {
+        Ok(bytes) => EncodedStack::from_wire(bytes),
+        Err(e) => {
+            warn!("Failed to encode {stack:?}: {e}");
+            EncodedStack::EMPTY
         }
     }
-    let mut out = Vec::new();
-    let mut w = Writer::new(&mut out);
-    w.var_int(stack.count());
-    w.var_int(i32::from(stack.item().raw()));
-    match copy.write_wire(&mut w) {
-        Ok(()) => EncodedStack::from_wire(out),
-        Err(_) => encode_stack(stack),
-    }
-}
-
-/// The replacement of one patch value, if the sanitiser changes it.
-fn sanitize_value(ty: ComponentType, value: &ComponentValue) -> Option<ComponentValue> {
-    match (ty, value) {
-        (ComponentType::CONTAINER, ComponentValue::Container(_)) => {
-            Some(ComponentValue::Container(Arc::new(ContainerContents {
-                items: Vec::new(),
-            })))
-        }
-        (ComponentType::CHARGED_PROJECTILES, ComponentValue::ChargedProjectiles(items))
-            if !items.is_empty() =>
-        {
-            let firework = ItemId::from_name("minecraft:firework_rocket");
-            let shown = if items.iter().any(|t| Some(t.item) == firework) {
-                firework
-            } else {
-                ItemId::from_name("minecraft:arrow")
-            };
-            shown.map(|item| {
-                ComponentValue::ChargedProjectiles(Arc::new(vec![ItemStackTemplate::of(item)]))
-            })
-        }
-        (ComponentType::BUNDLE_CONTENTS, ComponentValue::BundleContents(contents))
-            if !contents.is_empty() =>
-        {
-            let paper = ItemId::from_name("minecraft:paper")?;
-            let mut size = bundle_fullness(contents.items());
-            let mut shown = Vec::new();
-            if size <= 64 {
-                shown.push(paper_stack(paper, size.max(1)));
-            } else {
-                while size > 0 {
-                    let count = size.min(64);
-                    shown.push(paper_stack(paper, count));
-                    size -= count;
-                }
-            }
-            Some(ComponentValue::BundleContents(Arc::new(
-                BundleContents::new(shown),
-            )))
-        }
-        _ => None,
-    }
-}
-
-fn paper_stack(paper: ItemId, count: i32) -> ItemStackTemplate {
-    let mut template = ItemStackTemplate::of(paper);
-    template.count = count;
-    template
-}
-
-/// `Mth.mulAndTruncate(weight, 64)` of a bundle's contents (`BundleContents.weight`).
-fn bundle_fullness(items: &[ItemStackTemplate]) -> i32 {
-    let (num, den) = content_weight(items, 0).unwrap_or((1, 1));
-    i32::try_from(num.saturating_mul(64) / den.max(1)).unwrap_or(i32::MAX)
-}
-
-fn gcd(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a.max(1)
-}
-
-fn add((an, ad): (u128, u128), (bn, bd): (u128, u128)) -> Option<(u128, u128)> {
-    let num = an.checked_mul(bd)?.checked_add(bn.checked_mul(ad)?)?;
-    let den = ad.checked_mul(bd)?;
-    let g = gcd(num, den);
-    Some((num / g, den / g))
-}
-
-fn content_weight(items: &[ItemStackTemplate], depth: usize) -> Option<(u128, u128)> {
-    if depth > 64 {
-        return None;
-    }
-    let mut total = (0, 1);
-    for template in items {
-        let one = item_weight(template, depth)?;
-        let count = u128::try_from(template.count.max(0)).ok()?;
-        total = add(total, (one.0.checked_mul(count)?, one.1))?;
-    }
-    Some(total)
-}
-
-fn item_weight(template: &ItemStackTemplate, depth: usize) -> Option<(u128, u128)> {
-    let stack = template.create();
-    if let Some(ComponentValue::BundleContents(inner)) = stack.get(ComponentType::BUNDLE_CONTENTS) {
-        return add(content_weight(inner.items(), depth + 1)?, (1, 16));
-    }
-    if matches!(stack.get(ComponentType::BEES), Some(ComponentValue::Bees(bees)) if !bees.is_empty())
-    {
-        return Some((1, 1));
-    }
-    Some((1, u128::try_from(stack.max_stack_size().max(1)).ok()?))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use plank_items::components::container::{BundleContents, ContainerContents};
+    use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
+
+    use super::super::encode_stack;
     use super::*;
 
     fn item(name: &str, count: i32) -> ItemStack {

@@ -38,6 +38,7 @@ use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::registry::Holder;
 use plank_ports::{ConnectionId, PlayerItems};
+use plank_protocol::frame::MAX_FRAME_LEN;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, SetCursorItem,
@@ -121,7 +122,12 @@ pub(crate) fn player_state(player: &Player) -> PlayerState {
     }
 }
 
-/// A stack in its network form.
+/// A stack in its network form for the player who has it (menus, the inventory). What
+/// others see of a stack is made with [`equipment::sanitized`].
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the owner's own view is the whole stack"
+)]
 pub(crate) fn encode_stack(stack: &ItemStack) -> EncodedStack {
     match plank_items::wire::encode_optional_stack(stack) {
         Ok(bytes) => EncodedStack::from_wire(Bytes::from(bytes)),
@@ -129,6 +135,31 @@ pub(crate) fn encode_stack(stack: &ItemStack) -> EncodedStack {
             warn!("Failed to encode {stack:?}: {e}");
             EncodedStack::EMPTY
         }
+    }
+}
+
+/// Sends a menu's content. Content too large for one frame goes slot by slot, as Paper
+/// sends it: every slot with the content's state id, and no carried stack.
+fn send_content(player: &mut Player, content: ContainerSetContent) {
+    // The ids, the state id and the list's length take at most this much.
+    const HEAD: usize = 20;
+    let size: usize = content
+        .items
+        .iter()
+        .chain([&content.carried])
+        .map(|stack| stack.as_bytes().len())
+        .sum();
+    if size + HEAD <= MAX_FRAME_LEN {
+        player.send(&content);
+        return;
+    }
+    for (slot, stack) in (0_i16..).zip(content.items) {
+        player.send(&ContainerSetSlot {
+            container_id: content.container_id,
+            state_id: content.state_id,
+            slot,
+            stack,
+        });
     }
 }
 
@@ -141,12 +172,15 @@ pub(crate) fn send_packets(player: &mut Player, packets: Vec<MenuPacket>) {
                 state_id,
                 items,
                 carried,
-            } => player.send(&ContainerSetContent {
-                container_id: VarInt(container_id),
-                state_id: VarInt(state_id),
-                items: items.iter().map(encode_stack).collect(),
-                carried: encode_stack(&carried),
-            }),
+            } => send_content(
+                player,
+                ContainerSetContent {
+                    container_id: VarInt(container_id),
+                    state_id: VarInt(state_id),
+                    items: items.iter().map(encode_stack).collect(),
+                    carried: encode_stack(&carried),
+                },
+            ),
             MenuPacket::SetSlot {
                 container_id,
                 state_id,

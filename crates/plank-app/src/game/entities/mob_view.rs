@@ -29,11 +29,11 @@ use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment, equipm
 use plank_protocol::packets::play::{
     EntityDataItem, EntityDataValue, ParticleOptions, SetPassengers, UpdateAttributes,
 };
-use plank_protocol::types::{EncodedStack, VarInt};
+use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode};
-use tracing::warn;
 use uuid::Uuid;
 
+use super::super::inventory::equipment::sanitized;
 use super::super::tracking::{EntityView, Pairing, attribute_snapshots, dirty_attribute_names};
 use super::{encode, wire_values};
 
@@ -298,7 +298,7 @@ pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
             .iter()
             .map(|(slot, stack)| EquipmentEntry {
                 slot: slot_ordinal(*slot),
-                stack: encoded(stack),
+                stack: sanitized(stack),
             })
             .collect(),
     })
@@ -327,17 +327,6 @@ const fn slot_ordinal(slot: EquipmentSlot) -> u8 {
     }
 }
 
-/// A stack's wire form (`ItemStack.OPTIONAL_STREAM_CODEC`).
-fn encoded(stack: &ItemStack) -> EncodedStack {
-    match plank_items::wire::encode_optional_stack(stack) {
-        Ok(bytes) => EncodedStack::from_wire(bytes),
-        Err(e) => {
-            warn!("mob equipment stack {stack:?} could not be encoded: {e}");
-            EncodedStack::EMPTY
-        }
-    }
-}
-
 /// The pairing's `set_equipment`: the non-empty slots in slot order; `None` without any.
 fn equipment_packet(entity_id: i32, equipment: &[(EquipmentSlot, ItemStack)]) -> Option<Bytes> {
     if equipment.is_empty() {
@@ -349,7 +338,7 @@ fn equipment_packet(entity_id: i32, equipment: &[(EquipmentSlot, ItemStack)]) ->
             .iter()
             .map(|(slot, stack)| EquipmentEntry {
                 slot: slot_ordinal(*slot),
-                stack: encoded(stack),
+                stack: sanitized(stack),
             })
             .collect(),
     })

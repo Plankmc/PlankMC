@@ -449,7 +449,7 @@ impl Display {
             }
             Content::Item { stack, context } => {
                 if let Some(index) = slot("DATA_ITEM_STACK_ID")
-                    && let Ok(bytes) = plank_items::wire::encode_optional_stack(stack)
+                    && let Ok(bytes) = plank_items::viewed::encode_viewed_stack(stack)
                 {
                     base.data.set_encoded(type_id, index, bytes);
                 }

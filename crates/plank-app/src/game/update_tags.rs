@@ -20,6 +20,8 @@
 
 use plank_data::blocks::property_of;
 use plank_data::registry::static_registry;
+use plank_items::ItemStack;
+use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
 
 /// Keys of a saved block entity that `saveCustomOnly` never writes: the metadata vanilla adds
@@ -70,7 +72,7 @@ pub(crate) fn update_tag(kind: u32, state: u16, saved: &Compound) -> Option<Comp
             tag.insert("Items", items(saved));
         }
         "minecraft:shelf" => {
-            tag.insert("Items", items(saved));
+            tag.insert("Items", viewed_items(saved));
             tag.insert(
                 "align_items_to_bottom",
                 saved.boolean("align_items_to_bottom").unwrap_or(false),
@@ -367,6 +369,33 @@ fn trial_spawner(state: u16, saved: &Compound, tag: &mut Compound) {
 /// true)`: always present, an empty list when there are none.
 fn items(saved: &Compound) -> Tag {
     Tag::List(saved.list("Items").map_or_default(<[Tag]>::to_vec))
+}
+
+/// [`items`] as others see the stacks ([`plank_items::viewed`]): the shelf's update tag, the
+/// one block's whose stacks are reduced.
+fn viewed_items(saved: &Compound) -> Tag {
+    let mut items = items(saved);
+    if let Tag::List(entries) = &mut items {
+        for entry in entries {
+            if let Tag::Compound(entry) = entry
+                && let Some(patch) = viewed_patch_of(entry)
+            {
+                entry.insert("components", patch);
+            }
+        }
+    }
+    items
+}
+
+/// The `components` others get of a stored stack, when they differ from the stored ones.
+fn viewed_patch_of(entry: &Compound) -> Option<Tag> {
+    entry.compound("components")?;
+    let mut stored = entry.clone();
+    stored.remove("Slot");
+    let stack = ItemStack::from_nbt(&stored).ok()?;
+    plank_items::viewed::viewed_patch(stack.patch())?
+        .encode(&NbtOps)
+        .ok()
 }
 
 /// Copies `key` when it is a compound (the form every codec involved here reads).

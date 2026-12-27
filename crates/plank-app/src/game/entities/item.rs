@@ -24,9 +24,9 @@ use plank_game::hooks::{ItemRef, Observed, PickupItem, PlayerRef};
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{EntityDataItem, EntityDataValue, TakeItemEntity};
-use plank_protocol::types::{EncodedStack, VarInt};
+use plank_protocol::types::VarInt;
 use plank_types::BlockPos;
-use tracing::{debug, warn};
+use tracing::debug;
 use uuid::Uuid;
 
 use super::super::ServerState;
@@ -42,13 +42,7 @@ pub(super) fn item_entity_type() -> i32 {
 
 /// The synched data value of a stack (index 8, `plank-items` wire encoding).
 pub(super) fn stack_value(stack: &ItemStack) -> EntityDataItem {
-    let encoded = match plank_items::wire::encode_optional_stack(stack) {
-        Ok(bytes) => EncodedStack::from_wire(bytes),
-        Err(e) => {
-            warn!("item entity stack {stack:?} could not be encoded: {e}");
-            EncodedStack::EMPTY
-        }
-    };
+    let encoded = crate::game::inventory::equipment::sanitized(stack);
     EntityDataItem {
         index: DATA_ITEM,
         value: EntityDataValue::ItemStack(encoded),

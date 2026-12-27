@@ -2,3 +2,8 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
+# A stack sent to somebody has two forms; naming the choice keeps a new sender from taking
+# the owner's by default.
+disallowed-methods = [
+    { path = "plank_items::wire::encode_optional_stack", reason = "the owner's form: what others see of a stack is plank_items::viewed::encode_viewed_stack" },
+]

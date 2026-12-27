@@ -32,11 +32,11 @@ use plank_protocol::packets::play::entity::{
 use plank_protocol::packets::play::{
     EntityDataItem, EntityDataValue, SetPassengers, UpdateAttributes,
 };
-use plank_protocol::types::{EncodedStack, VarInt};
+use plank_protocol::types::VarInt;
 use plank_types::Vec3;
-use tracing::warn;
 use uuid::Uuid;
 
+use super::super::inventory::equipment::sanitized;
 use super::super::tracking::{EntityView, Pairing, changed_snapshots};
 use super::{encode, tracking_range, type_info};
 
@@ -158,7 +158,7 @@ pub(super) fn wire_value(value: StaticValue) -> Option<EntityDataValue> {
         StaticValue::OptionalComponent(tag) => {
             EntityDataValue::OptionalComponent(Some(plank_protocol::text::from_nbt(&tag).ok()?))
         }
-        StaticValue::Item(stack) => EntityDataValue::ItemStack(encoded(&stack)),
+        StaticValue::Item(stack) => EntityDataValue::ItemStack(sanitized(&stack)),
         StaticValue::Rotations(v) => EntityDataValue::Rotations(v),
         StaticValue::OptionalBlockPos(pos) => EntityDataValue::OptionalBlockPos(pos),
         StaticValue::OptionalBlockState(state) => {
@@ -176,17 +176,6 @@ pub(super) fn wire_value(value: StaticValue) -> Option<EntityDataValue> {
             id,
         },
     })
-}
-
-/// A stack's wire form (`ItemStack.OPTIONAL_STREAM_CODEC`).
-fn encoded(stack: &ItemStack) -> EncodedStack {
-    match plank_items::wire::encode_optional_stack(stack) {
-        Ok(bytes) => EncodedStack::from_wire(bytes),
-        Err(e) => {
-            warn!("static entity stack {stack:?} could not be encoded: {e}");
-            EncodedStack::EMPTY
-        }
-    }
 }
 
 /// `EquipmentSlot.ordinal()`, the `set_equipment` slot.
@@ -218,7 +207,7 @@ pub(in crate::game) fn equipment_packet(
             .iter()
             .map(|(slot, stack)| EquipmentEntry {
                 slot: slot_ordinal(*slot),
-                stack: encoded(stack),
+                stack: sanitized(stack),
             })
             .collect(),
     })

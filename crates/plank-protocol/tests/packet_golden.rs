@@ -21,6 +21,7 @@
 
 // Test code: panicking on failure is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+#![allow(clippy::disallowed_methods, reason = "tests of the codec itself")]
 
 use std::fmt::Debug;
 use std::path::PathBuf;
