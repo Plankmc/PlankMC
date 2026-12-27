@@ -660,3 +660,152 @@ fn collecting_and_cloning_act_on_the_worn_stack() {
         }
     }
 }
+
+/// Whether the distance rule leaves the mount `id` in the world while its player is far away.
+fn stays_when_left(game: &mut Game, id: i32) -> bool {
+    let store = &mut game.state.block_changes.context.entities;
+    store.get_mut(id).unwrap().base.pos.x += 200.0;
+    {
+        let (mut world, _players) = game.state.entity_phase_parts();
+        plank_game::entity::mob::despawn::check_despawn(&mut world, id);
+    }
+    let store = &game.state.block_changes.context.entities;
+    store.get(id).is_some_and(|e| e.base.removal.is_none())
+}
+
+/// Any use of these mounts keeps them for good, also a use that only ties or unties a lead:
+/// brought home on a lead and untied there, they are still there when the player returns.
+#[test]
+fn undead_mounts_and_nautiluses_led_home_stay_after_the_lead_is_off() {
+    let mut lost = Vec::new();
+    for name in ["zombie_horse", "camel_husk", "nautilus", "zombie_nautilus"] {
+        let mut game = new_game();
+        let base = game.base;
+        let pos = Vec3::new(
+            f64::from(base.x) + 0.5,
+            f64::from(base.y),
+            f64::from(base.z) + 0.5,
+        );
+        let wild = add_mob(&mut game, &format!("minecraft:{name}"), pos);
+        assert!(!stays_when_left(&mut game, wild), "a wild {name} goes away");
+        let led = add_mob(&mut game, &format!("minecraft:{name}"), pos);
+        mob_mut(&mut game, led).mob.no_ai = true;
+        let player = game.state.players.get_mut(&ALEX).unwrap();
+        player.change_game_mode(GameMode::Survival);
+        player
+            .inventory_mut()
+            .items
+            .set_main_hand(stack("minecraft:lead", 1));
+        interact(&mut game, ALEX, led, false);
+        assert!(mob_mut(&mut game, led).mob.leash.is_some(), "{name} is led");
+        interact(&mut game, ALEX, led, false);
+        assert!(
+            mob_mut(&mut game, led).mob.leash.is_none(),
+            "{name} is free"
+        );
+        if !stays_when_left(&mut game, led) {
+            lost.push(name);
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "gone after the lead was taken off: {lost:?}"
+    );
+}
+
+/// A sneaking use, which may only open the screen, keeps these mounts too; a spectator's
+/// does not. The mark is saved and read back.
+#[test]
+fn a_sneaking_use_keeps_these_mounts_and_a_spectators_does_not() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut wrong = Vec::new();
+            for name in ["zombie_horse", "camel_husk", "nautilus", "zombie_nautilus"] {
+                for spectator in [false, true] {
+                    let mut game = new_game();
+                    let base = game.base;
+                    let pos = Vec3::new(
+                        f64::from(base.x) + 0.5,
+                        f64::from(base.y),
+                        f64::from(base.z) + 0.5,
+                    );
+                    let id = add_mob(&mut game, &format!("minecraft:{name}"), pos);
+                    mob_mut(&mut game, id).mob.no_ai = true;
+                    let player = game.state.players.get_mut(&ALEX).unwrap();
+                    player.change_game_mode(if spectator {
+                        GameMode::Spectator
+                    } else {
+                        GameMode::Survival
+                    });
+                    interact(&mut game, ALEX, id, true);
+                    if !spectator {
+                        let entity = game.state.block_changes.context.entities.get(id).unwrap();
+                        let saved = plank_game::entity::nbt::encode(entity).unwrap();
+                        assert_eq!(saved.boolean("PersistenceRequired"), Some(true), "{name}");
+                        let plank_game::entity::nbt::Decoded::Record(loaded) =
+                            plank_game::entity::nbt::decode(&saved)
+                        else {
+                            panic!("{name}: not loaded");
+                        };
+                        let EntityKind::Mob(loaded) = &loaded.kind else {
+                            panic!("{name}: not a mob");
+                        };
+                        assert!(loaded.mob.persistence_required, "{name}");
+                    }
+                    // The distance rule counts no spectator, so for one the mark itself is read.
+                    let kept = if spectator {
+                        mob_mut(&mut game, id).mob.persistence_required
+                    } else {
+                        stays_when_left(&mut game, id)
+                    };
+                    if kept == spectator {
+                        wrong.push((name, spectator));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "(mount, spectator): {wrong:?}");
+        });
+    }
+}
+
+/// A use that the name tag and spawn egg rule takes (an egg of the mount's own kind makes a
+/// young one) keeps the mount too.
+#[test]
+fn a_spawn_egg_use_keeps_these_mounts() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut lost = Vec::new();
+            for name in ["zombie_horse", "camel_husk", "nautilus", "zombie_nautilus"] {
+                let mut game = new_game();
+                let base = game.base;
+                let pos = Vec3::new(
+                    f64::from(base.x) + 0.5,
+                    f64::from(base.y),
+                    f64::from(base.z) + 0.5,
+                );
+                let id = add_mob(&mut game, &format!("minecraft:{name}"), pos);
+                mob_mut(&mut game, id).mob.no_ai = true;
+                let player = game.state.players.get_mut(&ALEX).unwrap();
+                player.change_game_mode(GameMode::Survival);
+                player
+                    .inventory_mut()
+                    .items
+                    .set_main_hand(stack(&format!("minecraft:{name}_spawn_egg"), 1));
+                interact(&mut game, ALEX, id, false);
+                if !stays_when_left(&mut game, id) {
+                    lost.push(name);
+                }
+            }
+            assert!(
+                lost.is_empty(),
+                "gone after an egg was used on it: {lost:?}"
+            );
+        });
+    }
+}

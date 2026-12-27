@@ -23,6 +23,7 @@ struct Ctx {
     abilities: Abilities,
     kind: &'static str,
     head: Option<ItemStack>,
+    body: Option<ItemStack>,
     silent: bool,
 }
 
@@ -34,6 +35,7 @@ impl Ctx {
             abilities: Abilities::default(),
             kind: "minecraft:player",
             head: None,
+            body: None,
             silent: false,
         }
     }
@@ -69,10 +71,12 @@ impl LivingCtx for Ctx {
 
     fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
         static EMPTY: OnceLock<ItemStack> = OnceLock::new();
-        match (&self.head, slot) {
-            (Some(head), EquipmentSlot::Head) => head,
-            _ => EMPTY.get_or_init(|| ItemStack::EMPTY),
-        }
+        let worn = match slot {
+            EquipmentSlot::Head => self.head.as_ref(),
+            EquipmentSlot::Body => self.body.as_ref(),
+            _ => None,
+        };
+        worn.unwrap_or_else(|| EMPTY.get_or_init(|| ItemStack::EMPTY))
     }
 
     fn abilities(&self) -> Abilities {
@@ -953,6 +957,23 @@ fn freeze_immune_wearables_stop_the_freezing_effect() {
     ticks(&mut state, &mut ctx, 2);
     assert_eq!(state.ticks_frozen, 0, "the leather helmet stops it");
     ctx.head = None;
+    ticks(&mut state, &mut ctx, 2);
+    assert_eq!(state.ticks_frozen, 2);
+}
+
+#[test]
+fn leather_horse_armour_stops_the_freezing_effect_of_a_horse() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::of("minecraft:horse"));
+    let leather = plank_items::ItemId::from_name("minecraft:leather_horse_armor").unwrap();
+    ctx.body = Some(ItemStack::of(leather, 1));
+    assert!(add_effect(
+        &mut state,
+        &mut ctx,
+        instance("freezing", 100, 0)
+    ));
+    ticks(&mut state, &mut ctx, 2);
+    assert_eq!(state.ticks_frozen, 0, "the armour stops it");
+    ctx.body = None;
     ticks(&mut state, &mut ctx, 2);
     assert_eq!(state.ticks_frozen, 2);
 }

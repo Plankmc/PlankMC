@@ -298,6 +298,7 @@ fn wearing_freeze_immune(ctx: &dyn LivingCtx) -> bool {
         plank_items::components::equippable::EquipmentSlot::Chest,
         plank_items::components::equippable::EquipmentSlot::Legs,
         plank_items::components::equippable::EquipmentSlot::Feet,
+        plank_items::components::equippable::EquipmentSlot::Body,
     ]
     .iter()
     .filter_map(|slot| {

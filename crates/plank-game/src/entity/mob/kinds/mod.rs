@@ -555,6 +555,21 @@ impl Which {
     }
 }
 
+/// The mounts whose `interact` marks them persistent before `Mob.interact` decides anything
+/// (`ZombieHorse`, `CamelHusk`, `AbstractNautilus`): any use keeps them, one that only ties
+/// or unties a lead included, and one on a mob that is dying.
+pub fn keep_on_use(mob: &mut super::Mob) {
+    if matches!(
+        mob.species,
+        Species::ZombieHorse(_)
+            | Species::CamelHusk(_)
+            | Species::Nautilus(_)
+            | Species::ZombieNautilus(_)
+    ) {
+        mob.mob.persistence_required = true;
+    }
+}
+
 /// Whether `species` is an `Animal`.
 pub fn is_animal(species: &Species) -> bool {
     Which::of(species).is_animal()

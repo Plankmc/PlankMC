@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use plank_items::components::equippable::EquipmentSlot;
-use plank_items::{ItemId, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::*;
@@ -1588,4 +1588,156 @@ fn a_dolphin_without_ai_stays_moist_on_land() {
         panic!("not a dolphin")
     };
     assert_eq!(dolphin.moistness, 2400);
+}
+
+/// The sun leaves an undead mount with armour on its body alone; one without armour burns.
+#[test]
+fn armour_on_the_body_keeps_undead_mounts_from_burning() {
+    let mut burning = Vec::new();
+    for (name, armour) in [
+        ("zombie_horse", "minecraft:iron_horse_armor"),
+        ("zombie_nautilus", "minecraft:iron_nautilus_armor"),
+    ] {
+        for armoured in [false, true] {
+            let mut world = sun_world(true);
+            let piece = ItemStack::of(ItemId::from_name(armour).unwrap(), 1);
+            let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |m| {
+                if armoured {
+                    m.mob.equipment.set(EquipmentSlot::Body, piece);
+                }
+            });
+            world.context().entity_random.set_seed(3);
+            run_sunburn(&mut world, id, 400);
+            let base = &world.context_ref().entities.get(id).unwrap().base;
+            if base.remaining_fire_ticks > 0 {
+                burning.push((name, armoured));
+            }
+        }
+    }
+    assert_eq!(
+        burning,
+        [("zombie_horse", false), ("zombie_nautilus", false)],
+        "(mount, with armour) set on fire by the sun"
+    );
+}
+
+/// The piece in the slot that protects takes the sun's wear and breaks with that slot's
+/// event: the body for the undead horse and nautilus, the head for a skeleton. A helmet does
+/// not protect the former.
+#[test]
+fn the_slot_that_protects_wears_and_breaks() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            for (name, slot, armour, broke) in [
+                (
+                    "zombie_horse",
+                    EquipmentSlot::Body,
+                    "minecraft:wolf_armor",
+                    65,
+                ),
+                (
+                    "zombie_nautilus",
+                    EquipmentSlot::Body,
+                    "minecraft:wolf_armor",
+                    65,
+                ),
+                (
+                    "skeleton",
+                    EquipmentSlot::Head,
+                    "minecraft:leather_helmet",
+                    HEAD_BREAK_EVENT,
+                ),
+            ] {
+                let piece = ItemStack::of(ItemId::from_name(armour).unwrap(), 1);
+                let mut world = sun_world(true);
+                let worn = piece.clone();
+                let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |m| {
+                    m.mob.equipment.set(slot, worn);
+                });
+                world.context().entity_random.set_seed(3);
+                run_sunburn(&mut world, id, 400);
+                assert!(
+                    mob(&world, id).mob.equipment.get(slot).damage() > 0,
+                    "{name}"
+                );
+                let base = &world.context_ref().entities.get(id).unwrap().base;
+                assert!(base.remaining_fire_ticks <= 0, "{name}");
+
+                // Worn out, it breaks; the next burn tick finds the slot empty.
+                let mut worn = piece.clone();
+                let most = worn.max_damage().unwrap();
+                worn.set(ComponentType::DAMAGE, ComponentValue::Int(most - 1));
+                let mut world = sun_world(true);
+                let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |m| {
+                    m.mob.equipment.set(slot, worn);
+                });
+                world.context().entity_random.set_seed(3);
+                run_sunburn(&mut world, id, 400);
+                assert!(mob(&world, id).mob.equipment.get(slot).is_empty(), "{name}");
+                let events = world.context().events.entities.take();
+                assert!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        EntityEvent::EntityEvent { id: of, event } if *of == id && *event == broke
+                    )),
+                    "{name}: {events:?}"
+                );
+                let base = &world.context_ref().entities.get(id).unwrap().base;
+                assert_eq!(base.remaining_fire_ticks, 160, "{name}");
+            }
+
+            let mut world = sun_world(true);
+            let helmet = ItemStack::of(ItemId::from_name("minecraft:leather_helmet").unwrap(), 1);
+            let id = add(&mut world, "zombie_horse", Vec3::new(0.5, 64.0, 0.5), |m| {
+                m.mob.equipment.set(EquipmentSlot::Head, helmet);
+            });
+            world.context().entity_random.set_seed(3);
+            run_sunburn(&mut world, id, 400);
+            let base = &world.context_ref().entities.get(id).unwrap().base;
+            assert_eq!(base.remaining_fire_ticks, 160);
+            assert_eq!(
+                mob(&world, id)
+                    .mob
+                    .equipment
+                    .get(EquipmentSlot::Head)
+                    .damage(),
+                0
+            );
+        });
+    }
+}
+
+/// Leather horse armour is a freeze immune wearable on the body: a horse that wears it does
+/// not freeze in powder snow, one bare or in iron armour does.
+#[test]
+fn leather_horse_armour_keeps_a_horse_from_freezing() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        with_version(version, || {
+            for (armour, expected) in [
+                (Some("minecraft:leather_horse_armor"), 0),
+                (Some("minecraft:iron_horse_armor"), 100),
+                (None, 100),
+            ] {
+                let mut world = floor_world();
+                world.put(BlockPos::new(0, 64, 0), powder());
+                let piece = armour.map(|name| ItemStack::of(ItemId::from_name(name).unwrap(), 1));
+                let id = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |m| {
+                    m.mob.no_ai = true;
+                    if let Some(piece) = piece {
+                        m.mob.equipment.set(EquipmentSlot::Body, piece);
+                    }
+                });
+                world.step(100);
+                let base = &world.context_ref().entities.get(id).unwrap().base;
+                assert_eq!(base.ticks_frozen, expected, "{version} {armour:?}");
+            }
+        });
+    }
 }

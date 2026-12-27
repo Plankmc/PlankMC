@@ -1179,6 +1179,12 @@ impl ServerState {
             self.resend_after_cancelled_interact(connection, id, hand, stack);
             return;
         }
+        // Before the alive test, the leash rules and the mob's own interaction.
+        if let Some(entity) = self.block_changes.context.entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            kinds::keep_on_use(mob);
+        }
         // `Mob.interact` passes for a mob that is not alive, and so does each item's own
         // use on it (`interactLivingEntity`): nothing happens.
         if !self.mob_alive(id) {

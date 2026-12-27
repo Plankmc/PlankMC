@@ -1942,7 +1942,8 @@ pub fn on_fire(type_id: i32, remaining_fire_ticks: i32) -> bool {
         && !crate::entity::types::info(type_id).is_some_and(|info| info.fire_immune)
 }
 
-/// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
+/// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour) in an armour slot,
+/// an animal's body slot included (`EquipmentSlotGroup.ARMOR`); one piece is enough.
 pub(crate) fn freeze_immune_wearer(mob: &super::Mob) -> bool {
     let Some(tag) =
         plank_data::tags::static_tag("minecraft:item", "minecraft:freeze_immune_wearables")
@@ -1954,6 +1955,7 @@ pub(crate) fn freeze_immune_wearer(mob: &super::Mob) -> bool {
         EquipmentSlot::Chest,
         EquipmentSlot::Legs,
         EquipmentSlot::Feet,
+        EquipmentSlot::Body,
     ]
     .iter()
     .map(|slot| mob.mob.equipment.get(*slot))
@@ -1965,9 +1967,9 @@ pub(crate) fn freeze_immune_wearer(mob: &super::Mob) -> bool {
 // =============================================================================================
 
 /// `Mob.burnUndead` for the mob in `cx` (design D10): a type of `#minecraft:burn_in_daylight`
-/// (Paper: whose `ShouldBurnInDay` is set) burns on a sun-burn tick. A damageable helmet takes
-/// `nextInt(2)` damage instead; no helmet sets it on fire for 8 seconds through the
-/// `entity.combust` hook.
+/// (Paper: whose `ShouldBurnInDay` is set) burns on a sun-burn tick. A damageable piece in
+/// the slot that protects ([`sun_protection_slot`]) takes `nextInt(2)` damage instead; an
+/// empty slot sets it on fire for 8 seconds through the `entity.combust` hook.
 pub fn sunburn(cx: &mut MobCtx<'_>) {
     let type_id = cx.type_id();
     if !type_tagged(type_id, "minecraft:burn_in_daylight") || !should_burn_in_day(cx.mob()) {
@@ -1976,20 +1978,21 @@ pub fn sunburn(cx: &mut MobCtx<'_>) {
     if !cx.is_alive() || !is_sun_burn_tick(cx) {
         return;
     }
-    let helmet = cx.mob().mob.equipment.get(EquipmentSlot::Head).clone();
-    if !helmet.is_empty() {
-        if crate::inventory::durability::is_damageable(&helmet) {
+    let slot = sun_protection_slot(cx.mob());
+    let worn = cx.mob().mob.equipment.get(slot).clone();
+    if !worn.is_empty() {
+        if crate::inventory::durability::is_damageable(&worn) {
             let amount = cx.e().next_int(2);
-            let mut stack = helmet;
+            let mut stack = worn;
             let result = crate::inventory::durability::hurt_and_break(
                 &mut stack,
                 amount,
                 false,
                 &mut EntityRandom(cx.e()),
             );
-            cx.mob_mut().mob.equipment.set(EquipmentSlot::Head, stack);
+            cx.mob_mut().mob.equipment.set(slot, stack);
             if result == crate::inventory::durability::Durability::Broke {
-                cx.entity_event(HEAD_BREAK_EVENT);
+                cx.entity_event(crate::living::damage::break_event(slot));
             }
         }
         return;
@@ -2018,6 +2021,17 @@ pub fn sunburn(cx: &mut MobCtx<'_>) {
     let base = cx.base_mut();
     if base.remaining_fire_ticks < ticks {
         base.remaining_fire_ticks = ticks;
+    }
+}
+
+/// `sunProtectionSlot`: the body for the zombie horse and the zombie nautilus, the head for
+/// every other mob.
+fn sun_protection_slot(mob: &super::Mob) -> EquipmentSlot {
+    match mob.species {
+        super::species::Species::ZombieHorse(_) | super::species::Species::ZombieNautilus(_) => {
+            EquipmentSlot::Body
+        }
+        _ => EquipmentSlot::Head,
     }
 }
 
