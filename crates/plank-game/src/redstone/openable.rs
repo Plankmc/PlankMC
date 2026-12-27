@@ -104,13 +104,9 @@ fn pop_wire_on_top(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
     if reactor(wire) != Reactor::Wire {
         return false;
     }
+    let record = WorldEvent::drop_resources(world, above, wire, None);
     world.set_block_default(above, 0, UpdateFlags::ALL);
-    world.context().events.push(WorldEvent::DropResources {
-        pos: above,
-        state: wire,
-        block_entity: None,
-        breaker: None,
-    });
+    world.context().events.push(record);
     true
 }
 

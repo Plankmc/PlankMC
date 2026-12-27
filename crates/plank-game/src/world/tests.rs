@@ -368,6 +368,7 @@ fn shape_update_to_air_destroys_with_particles_and_drops() {
                 state: torch,
                 block_entity: None,
                 breaker: None,
+                around: crate::loot::eval::Neighbours::at(&world, above),
             },
         ]
     );

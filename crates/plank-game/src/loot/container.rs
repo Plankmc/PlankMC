@@ -190,6 +190,7 @@ pub fn fill(
             entity_present: looter.is_some(),
             luck: looter.map_or(0.0, |l| l.luck),
             maps: world.exploration_maps(),
+            around: None,
         };
         let items = generate(table, &ctx, random);
         fill_slots(items, slots, random);

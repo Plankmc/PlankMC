@@ -555,17 +555,8 @@ pub fn spread_to(
 fn before_destroying_block(world: &mut dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16) {
     match kind {
         Kind::Water => {
-            let block_entity = if blocks::has_block_entity(state) {
-                world.block_entity(pos).cloned()
-            } else {
-                None
-            };
-            world.context().events.push(WorldEvent::DropResources {
-                pos,
-                state,
-                block_entity,
-                breaker: None,
-            });
+            let record = WorldEvent::drop_resources(world, pos, state, None);
+            world.context().events.push(record);
         }
         Kind::Lava => lava::fizz(world, pos),
     }

@@ -376,17 +376,8 @@ pub fn move_blocks(
 
     for &destroyed in structure.to_destroy.iter().rev() {
         let state = world.state(destroyed);
-        let block_entity = if crate::blocks::has_block_entity(state) {
-            world.block_entity(destroyed).cloned()
-        } else {
-            None
-        };
-        world.context().events.push(WorldEvent::DropResources {
-            pos: destroyed,
-            state,
-            block_entity,
-            breaker: None,
-        });
+        let record = WorldEvent::drop_resources(world, destroyed, state, None);
+        world.context().events.push(record);
         world.set_block_default(destroyed, AIR, DESTROYED);
         post_block(world, GameEvent::BLOCK_DESTROY, destroyed, state);
         sources.push(state);

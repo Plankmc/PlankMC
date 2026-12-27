@@ -1652,13 +1652,14 @@ fn explosion_loot(
     explosion: &ExplosionParams,
     radius: Option<f32>,
 ) -> Vec<ItemStack> {
-    let Some(table) = crate::loot::block_table(state) else {
-        return Vec::new();
-    };
     let block_entity = if crate::blocks::has_block_entity(state) {
         world.block_entity(pos).cloned()
     } else {
         None
+    };
+    let state = crate::loot::dropping_state(state, block_entity.as_ref());
+    let Some(table) = crate::loot::block_table(state) else {
+        return Vec::new();
     };
     let mut random = world.context_ref().random.clone();
     let tool = ItemStack::EMPTY;
@@ -1672,6 +1673,7 @@ fn explosion_loot(
             entity_present: explosion.source.is_some(),
             luck: 0.0,
             maps: world.exploration_maps(),
+            around: None,
         };
         crate::loot::eval::generate_exploded(table, &ctx, radius, &mut random)
     };

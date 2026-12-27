@@ -368,12 +368,8 @@ pub fn neighbor_changed(
     if can_survive(world.as_dyn(), state, pos) {
         update_power_strength(world, pos, state);
     } else {
-        world.context().events.push(WorldEvent::DropResources {
-            pos,
-            state,
-            block_entity: None,
-            breaker: None,
-        });
+        let record = WorldEvent::drop_resources(world, pos, state, None);
+        world.context().events.push(record);
         remove_block(world, pos, false);
     }
 }
@@ -1375,6 +1371,7 @@ mod tests {
             state: placed,
             block_entity: None,
             breaker: None,
+            around: crate::loot::eval::Neighbours::at(&world, w),
         }));
         assert!(
             !events

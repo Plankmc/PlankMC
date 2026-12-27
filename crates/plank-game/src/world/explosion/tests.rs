@@ -463,6 +463,7 @@ fn explosion_decay_loot() {
             entity_present: true,
             luck: 0.0,
             maps: None,
+            around: None,
         };
         // One random per roll, seeded far apart (Java's first draws of nearby seeds are
         // correlated).

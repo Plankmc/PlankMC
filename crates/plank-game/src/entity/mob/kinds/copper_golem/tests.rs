@@ -267,6 +267,77 @@ fn m11d_cg_oxidized_golem_becomes_a_statue() {
     assert!(h.world.block_entity(pos).is_some());
 }
 
+/// The name crosses the statue both ways under `components`, where the game keeps it.
+#[test]
+fn a_statue_keeps_the_name_under_components() {
+    let name = plank_nbt::Tag::String("Statue".into());
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = 0;
+        data.weather_state = WeatherState::Oxidized;
+    });
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .custom_name = Some(name.clone());
+    let mut seed = 0_i64;
+    while LegacyRandom::new(seed).next_float() > TURN_TO_STATUE_CHANCE {
+        seed += 1;
+    }
+    h.world.context().random = LegacyRandom::new(seed);
+    h.world.context().entity_random = JavaRandom::new(5);
+    let pos = h
+        .world
+        .context_ref()
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .block_pos();
+    h.mob(update_weathering);
+    let entity = h.world.block_entity(pos).cloned().expect("the statue");
+    assert_eq!(
+        entity
+            .nbt
+            .compound("components")
+            .and_then(|c| c.get("minecraft:custom_name")),
+        Some(&name),
+        "{:?}",
+        entity.nbt
+    );
+    assert_eq!(entity.nbt.get("CustomName"), None);
+
+    // And back: a statue as a named item or another server leaves it.
+    let mut world = MemoryWorld::new();
+    let pos = plank_types::BlockPos::new(2, 64, 2);
+    let state = plank_data::blocks::default_state("minecraft:copper_golem_statue").unwrap();
+    world.put(pos, state);
+    let kind = plank_world::expected_block_entity(state).unwrap();
+    let mut be = plank_world::BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap();
+    be.nbt.insert(
+        "components",
+        plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new().with("minecraft:custom_name", name.clone()),
+        ),
+    );
+    world.put_block_entity(pos, be);
+    let mut axe = ItemStack::of(ItemId::from_name("minecraft:iron_axe").unwrap(), 1);
+    statue_use(&mut world, &mut axe, pos).unwrap();
+    let golem = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| {
+            crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:copper_golem")
+        })
+        .expect("the golem is back");
+    assert_eq!(golem.base.custom_name, Some(name));
+}
+
 /// An axe scrapes one stage off and resets the timer; a waxed golem is un-waxed instead; a
 /// honeycomb waxes it.
 #[test]

@@ -53,6 +53,46 @@ pub struct LootContext<'a> {
     pub luck: f32,
     /// The exploration-map seam, when the world has one (`exploration_map`).
     pub maps: Option<&'a dyn crate::exploration::ExplorationMaps>,
+    /// What stood below and above at the moment of the break, for a roll after the block is
+    /// gone (`location_check`); `None` when the world still is as it was.
+    pub around: Option<Neighbours>,
+}
+
+/// What stood directly below and above a block at the moment it was broken.
+///
+/// The game rolls a broken block's loot before the block changes, and the tables of the
+/// two-high grass and fern ask for the other half. A roll made after the change answers
+/// those two positions from this record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Neighbours {
+    /// The state below, `None` when that position is not loaded.
+    below: Option<u16>,
+    /// The state above, `None` when that position is not loaded.
+    above: Option<u16>,
+}
+
+impl Neighbours {
+    /// The neighbours of the block at `pos`, which has not changed yet.
+    pub fn at(world: &dyn BlockWorld, pos: BlockPos) -> Self {
+        let state = |dy: i32| {
+            let pos = BlockPos::new(pos.x, pos.y + dy, pos.z);
+            world.is_loaded(pos).then(|| world.state(pos))
+        };
+        Self {
+            below: state(-1),
+            above: state(1),
+        }
+    }
+
+    /// The state at `offset` from the block: the record's below and above, `otherwise` for
+    /// every other offset.
+    fn state_at(self, offset: [i32; 3], otherwise: impl FnOnce() -> Option<u16>) -> Option<u16> {
+        match offset {
+            [0, -1, 0] => self.below,
+            [0, 1, 0] => self.above,
+            _ => otherwise(),
+        }
+    }
 }
 
 /// The entity parameters of an entity or gift roll (`LootContextParamSets.ENTITY`, `GIFT`).
@@ -366,6 +406,7 @@ pub fn apply_function(
         entity_present: entity.is_some(),
         luck: 0.0,
         maps: world.exploration_maps(),
+        around: None,
     };
     let roll = Roll {
         ctx: &ctx,
@@ -846,13 +887,19 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
                 return true;
             }
             // `LocationPredicate.matches`: nothing matches an unloaded position.
-            ctx.world.is_loaded(pos)
-                && block
+            let now = || ctx.world.is_loaded(pos).then(|| ctx.world.state(pos));
+            let there = match ctx.around {
+                Some(around) => around.state_at(*offset, now),
+                None => now(),
+            };
+            there.is_some_and(|state| {
+                block
                     .as_ref()
-                    .is_none_or(|matcher| block_matches(matcher, ctx.world.state(pos)))
-                && biomes.as_ref().is_none_or(|set| {
-                    set.contains(crate::environment::biome_zoom::biome_at(ctx.world, pos))
-                })
+                    .is_none_or(|matcher| block_matches(matcher, state))
+                    && biomes.as_ref().is_none_or(|set| {
+                        set.contains(crate::environment::biome_zoom::biome_at(ctx.world, pos))
+                    })
+            })
         }
     }
 }
@@ -1087,6 +1134,7 @@ mod tests {
             entity_present: true,
             luck: 0.0,
             maps: None,
+            around: None,
         };
         let this = EntityFacts::of_ref(crate::entity::EntityRef::Stored(1));
         let player = EntityFacts::of_ref(crate::entity::EntityRef::Player(2));

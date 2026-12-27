@@ -168,6 +168,19 @@ pub fn block_table_source(state: u16) -> Option<u32> {
     block_tables().source(block)
 }
 
+/// The state whose loot a broken block of `state` gives: a moving piston gives that of the
+/// block it carries, rolled as that block (`MovingPistonBlock.getDrops`); every other block its
+/// own. `/loot ... mine` does not ask this: it takes the block's own table, and a moving piston
+/// has none.
+pub fn dropping_state(state: u16, block_entity: Option<&plank_world::BlockEntity>) -> u16 {
+    if crate::blocks::families::state::name(state) != "minecraft:moving_piston" {
+        return state;
+    }
+    block_entity
+        .and_then(|entity| crate::piston::moving::MovingPiston::decode(&entity.nbt))
+        .map_or(state, |moving| moving.moved_state)
+}
+
 /// The loot table of the block of `state` (`Block.getLootTable`): `minecraft:blocks/<name>`,
 /// the standing block's for a wall block, absent for blocks without one (air, fluids,
 /// bedrock, ...).
@@ -177,5 +190,7 @@ pub fn block_table(state: u16) -> Option<&'static LootTable> {
 
 #[cfg(test)]
 mod jar_tests;
+#[cfg(test)]
+mod plant_drop_tests;
 #[cfg(test)]
 pub(crate) mod tests;

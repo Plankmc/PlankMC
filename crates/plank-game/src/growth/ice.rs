@@ -73,12 +73,8 @@ pub fn random_tick(
     let _ = random;
     match reactor(state) {
         Reactor::SnowLayer if block_light(world, pos) > SNOW_MELT_LIGHT => {
-            world.context().events.push(WorldEvent::DropResources {
-                pos,
-                state,
-                block_entity: None,
-                breaker: None,
-            });
+            let record = WorldEvent::drop_resources(world, pos, state, None);
+            world.context().events.push(record);
             remove_block(world, pos, false);
             post_block_destroy(world, state, pos);
         }
@@ -297,6 +293,7 @@ mod tests {
                     state,
                     block_entity: None,
                     breaker: None,
+                    around: _,
                 } => Some((pos, state)),
                 _ => None,
             })

@@ -758,6 +758,7 @@ pub fn capture_carried_drops(world: &mut dyn BlockWorld, id: i32, items: &mut Ve
             entity_present: true,
             luck: 0.0,
             maps: world.exploration_maps(),
+            around: None,
         };
         crate::loot::eval::generate(table, &ctx, random)
     };

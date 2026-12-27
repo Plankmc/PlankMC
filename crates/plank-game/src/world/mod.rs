@@ -1638,17 +1638,8 @@ pub fn destroy_block(
         });
     }
     if drop {
-        let block_entity = if blocks::has_block_entity(state) {
-            world.block_entity(pos).cloned()
-        } else {
-            None
-        };
-        world.context().events.push(WorldEvent::DropResources {
-            pos,
-            state,
-            block_entity,
-            breaker,
-        });
+        let record = WorldEvent::drop_resources(world, pos, state, breaker);
+        world.context().events.push(record);
     }
     let destroyed = set_block(world, pos, fluid_block(state), UpdateFlags::ALL, limit);
     if destroyed {

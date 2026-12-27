@@ -117,12 +117,8 @@ pub fn neighbor_changed(
         return;
     }
     if should_be_removed(world.as_dyn(), pos, shape(state)) {
-        world.context().events.push(WorldEvent::DropResources {
-            pos,
-            state,
-            block_entity: None,
-            breaker: None,
-        });
+        let record = WorldEvent::drop_resources(world, pos, state, None);
+        world.context().events.push(record);
         remove_block(world, pos, moved_by_piston);
         return;
     }

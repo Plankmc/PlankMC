@@ -20,6 +20,9 @@ use plank_items::ItemStack;
 use plank_types::{BlockPos, Identifier, SectionPos, Vec3};
 use plank_world::BlockEntity;
 
+use crate::loot::eval::Neighbours;
+use crate::world::BlockWorld;
+
 /// A sound category (`SoundSource`), by ordinal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)] // named after the vanilla categories
@@ -151,6 +154,8 @@ pub enum WorldEvent {
         block_entity: Option<BlockEntity>,
         /// Entity id of the entity that broke it, if any.
         breaker: Option<i32>,
+        /// What stood below and above it before it changed.
+        around: Neighbours,
     },
     /// An item entity to spawn, exactly at `pos` (the emitter applies its own offsets, e.g.
     /// `loot::drops::scatter` for container contents). Not subject to the
@@ -226,6 +231,30 @@ pub enum WorldEvent {
         /// How many particles (0: one, with `max_speed` as its motion).
         count: i32,
     },
+}
+
+impl WorldEvent {
+    /// The [`WorldEvent::DropResources`] of the block of `state` at `pos`: its block entity
+    /// and its neighbours as they are now. Call it before the block changes.
+    pub fn drop_resources(
+        world: &mut dyn BlockWorld,
+        pos: BlockPos,
+        state: u16,
+        breaker: Option<i32>,
+    ) -> Self {
+        let block_entity = if crate::blocks::has_block_entity(state) {
+            world.block_entity(pos).cloned()
+        } else {
+            None
+        };
+        Self::DropResources {
+            pos,
+            state,
+            block_entity,
+            breaker,
+            around: Neighbours::at(world.as_dyn(), pos),
+        }
+    }
 }
 
 /// A particle with its options (`ParticleOptions`): the ones the block rules send.

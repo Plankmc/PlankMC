@@ -167,14 +167,18 @@ mod tests {
             } = event
             {
                 let state = u16::try_from(data).unwrap();
-                assert_eq!(
-                    events.next(),
-                    Some(WorldEvent::DropResources {
-                        pos,
-                        state,
-                        block_entity: None,
-                        breaker: None,
-                    }),
+                // Not the neighbours: later breaks of the column have changed them since.
+                assert!(
+                    matches!(
+                        events.next(),
+                        Some(WorldEvent::DropResources {
+                            pos: at,
+                            state: dropped,
+                            block_entity: None,
+                            breaker: None,
+                            around: _,
+                        }) if at == pos && dropped == state
+                    ),
                     "the drops follow the break at {pos}"
                 );
                 out.push((pos, state));

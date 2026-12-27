@@ -198,17 +198,8 @@ fn is_submerged_plant(state: u16) -> bool {
 
 /// `Block.dropResources(state, level, pos, blockEntity)`: the loot, without the 2001 event.
 fn drop_resources(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
-    let block_entity = if crate::blocks::has_block_entity(state) {
-        world.block_entity(pos).cloned()
-    } else {
-        None
-    };
-    world.context().events.push(WorldEvent::DropResources {
-        pos,
-        state,
-        block_entity,
-        breaker: None,
-    });
+    let record = WorldEvent::drop_resources(world, pos, state, None);
+    world.context().events.push(record);
 }
 
 /// One write the overlay recorded.

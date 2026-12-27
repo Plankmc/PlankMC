@@ -284,6 +284,7 @@ fn every_block_has_loot_or_is_listed_without() {
 #[test]
 fn every_wall_block_drops_the_item_that_places_it() {
     use super::drops::{Breaker, DropRandom, block_drops};
+    use super::eval::Neighbours;
     use plank_data::blocks::{BLOCKS, block_in_version, block_index};
 
     let silk = super::tests::tool("minecraft:diamond_pickaxe", &[("minecraft:silk_touch", 1)]);
@@ -302,12 +303,15 @@ fn every_wall_block_drops_the_item_that_places_it() {
                 }
                 wall_blocks += 1;
                 let mut world = crate::world::memory::MemoryWorld::new();
+                let origin = plank_types::BlockPos::new(0, 64, 0);
+                let around = Neighbours::at(&world, origin);
                 let drops: Vec<(&str, i32)> = block_drops(
                     &mut world,
                     &mut DropRandom::new(1),
-                    plank_types::BlockPos::new(0, 64, 0),
+                    origin,
                     block.default_state,
                     None,
+                    around,
                     Breaker {
                         entity: Some(1),
                         tool: &silk,

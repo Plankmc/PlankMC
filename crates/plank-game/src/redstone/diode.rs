@@ -24,7 +24,6 @@ use plank_types::BlockPos;
 
 use super::signal::{self, MAX_SIGNAL};
 use super::{comparator, repeater};
-use crate::blocks;
 use crate::blocks::families::state::{
     clockwise, counter_clockwise, get_bool, get_dir, same_block, sturdy_as, with_dir,
 };
@@ -162,17 +161,8 @@ pub fn neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     }
     if !can_survive(world.as_dyn(), state, pos) {
         // The drop is recorded while the block and its block entity are still there.
-        let block_entity = if blocks::has_block_entity(state) {
-            world.block_entity(pos).cloned()
-        } else {
-            None
-        };
-        world.context().events.push(WorldEvent::DropResources {
-            pos,
-            state,
-            block_entity,
-            breaker: None,
-        });
+        let record = WorldEvent::drop_resources(world, pos, state, None);
+        world.context().events.push(record);
         remove_block(world, pos, false);
         let removed = block_id(state);
         for side in Direction::ALL {

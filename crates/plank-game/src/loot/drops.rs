@@ -26,10 +26,10 @@ use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::BlockPos;
 use plank_world::BlockEntity;
 
+use super::block_table;
 use super::components::{block_entity_components, slots_of};
-use super::eval::{LootContext, generate};
+use super::eval::{LootContext, Neighbours, generate};
 use super::random::{LegacyRandom, RandomSource};
-use super::{LootTable, block_table};
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
 
@@ -80,13 +80,26 @@ pub fn block_drops(
     pos: BlockPos,
     state: u16,
     block_entity: Option<&BlockEntity>,
+    around: Neighbours,
     breaker: Breaker<'_>,
 ) -> Vec<ItemStack> {
+    let state = super::dropping_state(state, block_entity);
     let Some(table) = block_table(state) else {
         return Vec::new();
     };
     let run = |world: &dyn BlockWorld, random: &mut dyn RandomSource| {
-        roll(table, world, random, pos, state, block_entity, breaker)
+        let ctx = LootContext {
+            world,
+            pos,
+            state,
+            block_entity,
+            tool: Some(breaker.tool),
+            entity_present: breaker.entity.is_some(),
+            luck: 0.0,
+            maps: world.exploration_maps(),
+            around: Some(around),
+        };
+        generate(table, &ctx, random)
     };
     match &table.random_sequence {
         Some(id) => super::with_sequence(world, id, run),
@@ -94,46 +107,29 @@ pub fn block_drops(
     }
 }
 
-fn roll(
-    table: &LootTable,
-    world: &dyn BlockWorld,
-    random: &mut dyn RandomSource,
-    pos: BlockPos,
-    state: u16,
-    block_entity: Option<&BlockEntity>,
-    breaker: Breaker<'_>,
-) -> Vec<ItemStack> {
-    let ctx = LootContext {
-        world,
-        pos,
-        state,
-        block_entity,
-        tool: Some(breaker.tool),
-        entity_present: breaker.entity.is_some(),
-        luck: 0.0,
-        maps: world.exploration_maps(),
-    };
-    generate(table, &ctx, random)
-}
-
 /// `Block.dropResources(state, level, pos, blockEntity, breaker, tool)`: the drops, each
 /// popped at `pos` ([`pop_resource`]), then the block's experience (see the module
 /// documentation: a breaking entity, the player, samples it before the loot rolls). The
 /// caller has checked the player's tool (`hasCorrectToolForDrops`). `block_drops` is the
 /// `block_drops` game rule.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the break"
+)]
 pub fn drop_resources(
     world: &mut dyn BlockWorld,
     random: &mut DropRandom,
     pos: BlockPos,
     state: u16,
     block_entity: Option<&BlockEntity>,
+    around: Neighbours,
     breaker: Breaker<'_>,
     block_drops_rule: bool,
 ) {
     let sampled = breaker
         .entity
         .map(|_| block_experience(&mut random.level, state, breaker.tool));
-    let stacks = block_drops(world, random, pos, state, block_entity, breaker);
+    let stacks = block_drops(world, random, pos, state, block_entity, around, breaker);
     for stack in stacks {
         if let Some(event) = pop_resource(&mut random.level, pos, stack, block_drops_rule) {
             world.context().events.push(event);
@@ -544,9 +540,10 @@ pub fn creative_shulker_drop(
 /// Replaces every [`WorldEvent::DropResources`] in the outbox with the item spawns of its
 /// loot (no tool; the breaker entity counts as present), keeping the order of everything else.
 ///
-/// The loot is rolled now, against the world as it is now: a `location_check` (double
-/// plants) sees the neighbour after the change, where vanilla rolls before it. Player breaks
-/// do not go through this (they roll at once with their tool).
+/// The loot is rolled now, after the block changed, where the game rolls it before: what a
+/// table asks about the block below or above (the two-high grass and fern) is answered from
+/// the record's [`Neighbours`]. Player breaks do not go through this (they roll with their
+/// tool, with the same record).
 pub fn resolve_drop_resources(
     world: &mut dyn BlockWorld,
     random: &mut DropRandom,
@@ -570,6 +567,7 @@ pub fn resolve_drop_resources(
             state,
             block_entity,
             breaker,
+            around,
         } = event
         else {
             out.push(event);
@@ -590,6 +588,7 @@ pub fn resolve_drop_resources(
             pos,
             state,
             block_entity.as_ref(),
+            around,
             Breaker {
                 entity: breaker,
                 tool: &ItemStack::EMPTY,
@@ -695,7 +694,17 @@ mod experience_tests {
                 entity: Some(1),
                 tool: &pickaxe,
             };
-            drop_resources(&mut world, &mut random, pos, ore, None, breaker, true);
+            let around = Neighbours::at(&world, pos);
+            drop_resources(
+                &mut world,
+                &mut random,
+                pos,
+                ore,
+                None,
+                around,
+                breaker,
+                true,
+            );
             assert_eq!(items(&world), ["minecraft:diamond"]);
             assert_eq!(total(&world), expected, "seed {seed}");
             assert!(orbs(&world).iter().all(|(at, _)| *at == centre));
@@ -704,12 +713,8 @@ mod experience_tests {
         // `setblock … destroy` (no breaker): the drops' positions first, then the amount.
         for seed in 0..20 {
             let mut world = MemoryWorld::new();
-            world.context().events.push(WorldEvent::DropResources {
-                pos,
-                state: ore,
-                block_entity: None,
-                breaker: None,
-            });
+            let record = WorldEvent::drop_resources(&mut world, pos, ore, None);
+            world.context().events.push(record);
             let mut random = DropRandom::new(seed);
             let mut level = random.level.clone();
             let diamond = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 1);
@@ -730,7 +735,17 @@ mod experience_tests {
             entity: Some(1),
             tool: &pickaxe,
         };
-        drop_resources(&mut world, &mut random, pos, ore, None, breaker, false);
+        let around = Neighbours::at(&world, pos);
+        drop_resources(
+            &mut world,
+            &mut random,
+            pos,
+            ore,
+            None,
+            around,
+            breaker,
+            false,
+        );
         assert!(items(&world).is_empty() && orbs(&world).is_empty());
         let mut level = random.level.clone();
         assert_eq!(
@@ -780,12 +795,14 @@ mod experience_tests {
             tool: &silk,
         };
         let ore = st("minecraft:diamond_ore");
+        let around = Neighbours::at(&world, BlockPos::new(0, 0, 0));
         drop_resources(
             &mut world,
             &mut random,
             BlockPos::new(0, 0, 0),
             ore,
             None,
+            around,
             breaker,
             true,
         );

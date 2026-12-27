@@ -264,6 +264,10 @@ fn outbox_item_events_spawn_at_the_given_position() {
             state: 1,
             block_entity: None,
             breaker: Some(1),
+            around: plank_game::loot::eval::Neighbours::at(
+                &plank_game::world::memory::MemoryWorld::new(),
+                BlockPos::new(0, -61, 0),
+            ),
         },
     ]);
     let items: Vec<(Option<u128>, Option<u128>)> = state

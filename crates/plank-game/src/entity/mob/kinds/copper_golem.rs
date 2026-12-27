@@ -696,7 +696,9 @@ pub fn turn_to_statue(cx: &mut MobCtx<'_>) {
         && let Some(mut be) = plank_world::BlockEntity::new_at(kind, pos.x, pos.y, pos.z)
     {
         if let Some(name) = custom_name {
-            be.nbt.insert("CustomName", name);
+            let components = plank_nbt::Compound::new().with("minecraft:custom_name", name);
+            be.nbt
+                .insert("components", plank_nbt::Tag::Compound(components));
         }
         cx.world.put_block_entity(pos, be);
     }

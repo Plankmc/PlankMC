@@ -10,6 +10,7 @@ use plank_types::BlockPos;
 use plank_world::BlockEntity;
 
 use super::drops::{self, Breaker, DropRandom};
+use super::eval::Neighbours;
 use super::*;
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
@@ -45,12 +46,15 @@ fn roll(
     state: u16,
     tool: &ItemStack,
 ) -> Vec<ItemStack> {
+    let pos = BlockPos::new(0, 64, 0);
+    let around = Neighbours::at(&*world, pos);
     drops::block_drops(
         world,
         random,
-        BlockPos::new(0, 64, 0),
+        pos,
         state,
         None,
+        around,
         Breaker {
             entity: Some(1),
             tool,
@@ -211,7 +215,16 @@ fn location_check_and_entity_conditions() {
         [("minecraft:snowball", 3)]
     );
     let pos = BlockPos::new(0, 64, 0);
-    let nobody = drops::block_drops(&mut world, &mut random, pos, snow, None, Breaker::NONE);
+    let around = Neighbours::at(&world, pos);
+    let nobody = drops::block_drops(
+        &mut world,
+        &mut random,
+        pos,
+        snow,
+        None,
+        around,
+        Breaker::NONE,
+    );
     assert!(nobody.is_empty());
 }
 
@@ -252,12 +265,14 @@ fn shulker_box_keeps_contents() {
         .insert("CustomName", Tag::String("Loot".to_owned()));
 
     // The loot table copies the contents and the name into the dropped item.
+    let around = Neighbours::at(&world, pos);
     let drops = drops::block_drops(
         &mut world,
         &mut random,
         pos,
         shulker,
         Some(&entity),
+        around,
         Breaker::NONE,
     );
     assert_eq!(summary(&drops), [("minecraft:red_shulker_box", 1)]);

@@ -110,9 +110,16 @@ fn remove_statue(
             .map_or(0.0, crate::blocks::families::state::to_y_rot),
         None => 0.0,
     };
-    let custom_name = world
-        .block_entity(pos)
-        .and_then(|entity| entity.nbt.get("CustomName").cloned());
+    // The name is an item component of the statue's block entity; `CustomName` is where
+    // worlds Plank saved before have it.
+    let custom_name = world.block_entity(pos).and_then(|entity| {
+        entity
+            .nbt
+            .compound("components")
+            .and_then(|components| components.get("minecraft:custom_name"))
+            .or_else(|| entity.nbt.get("CustomName"))
+            .cloned()
+    });
     let mut golem = crate::entity::mob::spawn::create(world, type_id, at);
     golem.base.yaw = yaw;
     golem.base.old_yaw = yaw;

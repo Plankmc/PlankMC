@@ -224,6 +224,7 @@ pub fn roll_table(
             entity_present,
             luck: 0.0,
             maps: world.exploration_maps(),
+            around: None,
         };
         match entity_roll {
             Some(params) => generate_entity(table, &ctx, params, random),
@@ -258,6 +259,7 @@ fn generate(
         entity_present: true,
         luck,
         maps: world.exploration_maps(),
+        around: None,
     };
     generate_entity(table, &ctx, params, random)
 }

@@ -1446,6 +1446,7 @@ fn chamber_context<'a>(
         entity_present: false,
         luck: 0.0,
         maps,
+        around: None,
     }
 }
 
@@ -1565,6 +1566,7 @@ fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &Equipment
             entity_present: false,
             luck: 0.0,
             maps: None,
+            around: None,
         };
         crate::loot::eval::generate(table, &ctx, random)
     });

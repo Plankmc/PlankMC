@@ -37,6 +37,7 @@ use super::rules::{
 use crate::blocks::families::double;
 use crate::entity::EntityRef;
 use crate::loot::drops::{self, Breaker, DropRandom};
+use crate::loot::eval::Neighbours;
 use crate::world::events::WorldEvent;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{self, BlockWorld};
@@ -593,6 +594,8 @@ pub fn destroy_block(
         out.break_cancelled = true;
         return false;
     }
+    // What a loot table may ask about, before this break changes anything.
+    let around = Neighbours::at(world.as_dyn(), pos);
     let adjusted =
         player_will_destroy(world, digger, pos, state, block_entity.as_ref(), drop_items);
     // `playerWillDestroy` may have unpacked the live block entity (a survival shulker
@@ -622,6 +625,7 @@ pub fn destroy_block(
             pos,
             adjusted,
             block_entity.as_ref(),
+            around,
             &tool,
             bee_count,
             drop_items,
@@ -813,6 +817,7 @@ fn player_destroy(
     pos: BlockPos,
     state: u16,
     block_entity: Option<&plank_world::BlockEntity>,
+    around: Neighbours,
     tool: &ItemStack,
     bee_count: Option<usize>,
     drop_items: bool,
@@ -823,6 +828,7 @@ fn player_destroy(
         pos,
         state,
         block_entity,
+        around,
         Breaker {
             entity: Some(digger.entity_id),
             tool,
