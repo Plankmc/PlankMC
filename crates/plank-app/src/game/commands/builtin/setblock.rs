@@ -13,6 +13,7 @@
 //! broadcast to ops and the result is 1.
 
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
+use plank_game::loot::drops::discard_locked_stacks;
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use plank_game::world::{BlockWorld, destroy_block, update_neighbours_on_block_set};
 use plank_types::BlockPos;
@@ -133,6 +134,7 @@ fn place(
         return Err(failed());
     }
     let place_needed = if mode == Mode::Destroy {
+        discard_locked_stacks(&mut world, pos);
         destroy_block(&mut world, pos, true, None, UPDATE_LIMIT);
         !plank_data::blocks::is_air(input.state) || !plank_data::blocks::is_air(world.state(pos))
     } else {

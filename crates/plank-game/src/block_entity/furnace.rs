@@ -58,6 +58,7 @@
 //! same at its block centre after its items (`loot::drops::pre_remove_side_effects`; S6: 10 ×
 //! 0.7 → one orb of 7).
 
+use plank_data::registry::full_name;
 use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -148,7 +149,7 @@ impl FurnaceLive {
     pub fn decode(nbt: &Compound) -> Self {
         let recipes_used = nbt.compound(RECIPES_USED).map_or_else(Vec::new, |used| {
             used.iter()
-                .filter_map(|(id, count)| Some((id.to_owned(), tag_int(count)?)))
+                .filter_map(|(id, count)| Some((full_name(id).into_owned(), tag_int(count)?)))
                 .collect()
         });
         Self {

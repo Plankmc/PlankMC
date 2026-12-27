@@ -32,7 +32,10 @@
 //! [`super::projectile::nbt`] and `minecraft:area_effect_cloud` through [`super::cloud`]; their
 //! codecs read the common keys with `decode_common`.
 
+use std::borrow::Cow;
+
 use plank_data::blocks::{block_of_state, default_state};
+use plank_data::registry::full_name;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -453,7 +456,62 @@ fn decode_record_mode(stored: &Compound, e: &mut JavaRandom, load: bool) -> Deco
     decode_record_inner(stored, e, load).unwrap_or(DecodedRecord::Failed)
 }
 
+/// `stored` with the namespace written out in the ids that the kinds below compare or keep
+/// as they are: the type's, and those of the stacks a record saves back as stored (`Item`,
+/// `Items`, `equipment`). Borrowed when none lacks it.
+fn with_full_ids(stored: &Compound) -> Cow<'_, Compound> {
+    let mut out = Cow::Borrowed(stored);
+    if let Some(Cow::Owned(id)) = stored.string("id").map(full_name) {
+        out.to_mut().insert("id", id);
+    }
+    if let Some(item) = stored.compound("Item").and_then(with_full_item_id) {
+        out.to_mut().insert("Item", item);
+    }
+    if let Some(items) = stored.list("Items") {
+        let named: Vec<_> = items
+            .iter()
+            .map(|entry| entry.as_compound().and_then(with_full_item_id))
+            .collect();
+        if named.iter().any(Option::is_some) {
+            let items = items
+                .iter()
+                .zip(named)
+                .map(|(entry, named)| named.map_or_else(|| entry.clone(), Tag::Compound))
+                .collect();
+            out.to_mut().insert("Items", Tag::List(items));
+        }
+    }
+    if let Some(equipment) = stored.compound("equipment") {
+        let mut worn = Cow::Borrowed(equipment);
+        for (slot, stack) in equipment.iter() {
+            if let Some(stack) = stack.as_compound().and_then(with_full_item_id) {
+                worn.to_mut().insert(slot, stack);
+            }
+        }
+        if let Cow::Owned(worn) = worn {
+            out.to_mut().insert("equipment", worn);
+        }
+    }
+    out
+}
+
+/// A readable stack whose item was named without its namespace, with it written out; one
+/// Plank cannot read stays as stored.
+fn with_full_item_id(stored: &Compound) -> Option<Compound> {
+    let Cow::Owned(id) = full_name(stored.string("id")?) else {
+        return None;
+    };
+    let mut stack = stored.clone();
+    stack.insert("id", id);
+    let mut read = stack.clone();
+    read.remove("Slot");
+    (!plank_items::ItemSlot::from_nbt(&read).is_locked()).then_some(stack)
+}
+
 fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Option<DecodedRecord> {
+    if let Cow::Owned(stored) = with_full_ids(stored) {
+        return decode_record_inner(&stored, e, load);
+    }
     let name = stored.string("id")?;
     // The content gate: an entity type only the other version has is unknown here, so its
     // stored compound stays opaque (and unchanged) in a session of this version.
@@ -742,7 +800,9 @@ pub(crate) fn passengers_tag<'a>(
     list.extend(
         opaque
             .iter()
-            .filter(|compound| compound.string("id") != Some("minecraft:player"))
+            .filter(|compound| {
+                compound.string("id").map(full_name).as_deref() != Some("minecraft:player")
+            })
             .cloned()
             .map(Tag::Compound),
     );

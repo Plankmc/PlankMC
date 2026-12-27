@@ -22,6 +22,7 @@
 //! Synched data (the arrows' flags, the stacks' data values) is the trackers' view (PX), not
 //! set here.
 
+use plank_data::registry::full_name;
 use plank_items::ItemStack;
 use plank_nbt::Compound;
 
@@ -279,7 +280,9 @@ fn decode_arrow(stored: &Compound, arrow: &mut ArrowState, default_damage: f64) 
         .map_or(Pickup::Disallowed, Pickup::from_byte);
     arrow.crit = stored.boolean("crit").unwrap_or(false);
     arrow.pierce_level = stored.byte("PierceLevel").unwrap_or(0);
-    arrow.sound_event = stored.string("SoundEvent").map(str::to_owned);
+    arrow.sound_event = stored
+        .string("SoundEvent")
+        .map(|name| full_name(name).into_owned());
     read_stack_into(stored, "item", &mut arrow.item);
     arrow.weapon = stored
         .compound("weapon")

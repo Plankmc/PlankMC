@@ -1,5 +1,6 @@
 //! Registries: ordered lists of identifiers whose index is the network id.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -11,6 +12,17 @@ type SortedEntries = [(&'static str, u32)];
 /// Registries up to this size are searched linearly by [`Registry::id_of`].
 const LINEAR_LOOKUP: usize = 32;
 
+/// `name` with its namespace: an identifier written without one, or with an empty one, is a
+/// `minecraft` name. A name that already has one is borrowed as it is (no allocation), and
+/// nothing is validated: an invalid name stays one that no registry knows.
+pub fn full_name(name: &str) -> Cow<'_, str> {
+    match name.find(':') {
+        Some(0) => Cow::Owned(format!("minecraft{name}")),
+        Some(_) => Cow::Borrowed(name),
+        None => Cow::Owned(format!("minecraft:{name}")),
+    }
+}
+
 /// A registry: a name and its entries in network id order.
 #[derive(Debug)]
 pub struct Registry {
@@ -21,8 +33,10 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The network id of `entry` (full identifier, e.g. `minecraft:plains`).
+    /// The network id of `entry` (an identifier, e.g. `minecraft:plains` or `plains`:
+    /// [`full_name`]).
     pub fn id_of(&self, entry: &str) -> Option<u32> {
+        let entry = &*full_name(entry);
         if self.entries.len() <= LINEAR_LOOKUP {
             return self
                 .entries
@@ -323,6 +337,7 @@ pub fn entry_in_version(registry: &str, id: u32) -> bool {
 /// canonical stand-in (the empty sound) stays unresolvable by name.
 pub fn id_in_version(registry: &str, name: &str) -> Option<u32> {
     let entries = static_registry(registry).or_else(|| synced_registry(registry))?;
+    let name = &*full_name(name);
     if let Some(id) = entries.id_of(name) {
         return entry_in_version(registry, id).then_some(id);
     }
@@ -538,5 +553,58 @@ mod tests {
             32,
             "26.3 has two synchronized registries fewer"
         );
+    }
+
+    /// An identifier without a namespace means `minecraft`, in a lookup of either release;
+    /// an invalid one stays unknown, and so does a name only the other release has.
+    #[test]
+    fn a_name_without_a_namespace_is_a_minecraft_name() {
+        install();
+        for version in crate::game_version::ALL {
+            crate::game_data::with_version(version, || {
+                for (registry, path) in [
+                    ("minecraft:item", "stone"),
+                    ("minecraft:entity_type", "pig"),
+                    ("minecraft:mob_effect", "speed"),
+                    ("minecraft:villager_profession", "farmer"),
+                    ("minecraft:block_entity_type", "chest"),
+                    ("minecraft:painting_variant", "kebab"),
+                ] {
+                    let long = id_in_version(registry, &format!("minecraft:{path}"));
+                    assert!(long.is_some(), "{version} {registry} {path}");
+                    for short in [path.to_owned(), format!(":{path}")] {
+                        assert_eq!(id_in_version(registry, &short), long, "{version} {short}");
+                        let table = static_registry(registry)
+                            .or_else(|| synced_registry(registry))
+                            .unwrap();
+                        assert_eq!(
+                            table.id_of(&short),
+                            table.id_of(&format!("minecraft:{path}")),
+                            "{version} {short}"
+                        );
+                    }
+                }
+                for bad in [
+                    "Stone",
+                    "minecraft:Stone",
+                    "sto ne",
+                    "",
+                    "minecraft:",
+                    "mod:thing",
+                ] {
+                    assert_eq!(
+                        id_in_version("minecraft:item", bad),
+                        None,
+                        "{version} {bad}"
+                    );
+                }
+            });
+        }
+        crate::game_data::with_version(crate::GameVersion::V26_3, || {
+            assert_eq!(id_in_version("minecraft:item", "ice_ball"), None);
+        });
+        crate::game_data::with_version(crate::GameVersion::V26_4, || {
+            assert!(id_in_version("minecraft:item", "ice_ball").is_some());
+        });
     }
 }

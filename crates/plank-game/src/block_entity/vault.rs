@@ -43,6 +43,7 @@
 //! stack or a rewarded player fails with a sound, at most every 15 ticks (the timestamp is
 //! transient, in [`VaultRuntime`]).
 
+use plank_data::registry::full_name;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
@@ -266,9 +267,10 @@ impl VaultConfig {
             return Self::default();
         };
         let default = Self::default();
-        let loot_table = config
-            .string("loot_table")
-            .map_or_else(|| default.loot_table.clone(), str::to_owned);
+        let loot_table = config.string("loot_table").map_or_else(
+            || default.loot_table.clone(),
+            |name| full_name(name).into_owned(),
+        );
         let activation_range = config
             .double("activation_range")
             .unwrap_or(default.activation_range);
@@ -284,7 +286,7 @@ impl VaultConfig {
             .unwrap_or(ItemStack::EMPTY);
         let override_loot_table_to_display = config
             .string("override_loot_table_to_display")
-            .map(str::to_owned);
+            .map(|name| full_name(name).into_owned());
         Self {
             loot_table,
             activation_range,

@@ -112,6 +112,7 @@ fn builtin_predicate(id: &str) -> Option<Value> {
 /// `None` for an id Plank does not load (including `minecraft:empty`, which is no registered
 /// table: a `DeathLootTable` naming it rolls nothing through the load path instead).
 pub fn table_by_id(id: &str) -> Option<&'static LootTable> {
+    let id = &*plank_data::registry::full_name(id);
     if let Some(table) = entity::entity_tables().registered(id) {
         return Some(table);
     }

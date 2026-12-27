@@ -1646,3 +1646,43 @@ fn a_break_without_drop_items_spawns_and_triggers_nothing() {
     let facts = awards.facts.lock().unwrap().clone();
     assert!(facts.is_empty(), "{facts:?}");
 }
+
+/// A player's break of a chest holding an item Plank cannot read is refused, in survival and
+/// in creative: the chest stays with everything in it and nothing drops.
+#[test]
+fn a_chest_with_an_unreadable_item_is_not_broken_by_a_player() {
+    use plank_nbt::{Compound, Tag};
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pickaxe = stack("minecraft:diamond_pickaxe");
+    for mode in [GameMode::Survival, GameMode::Creative] {
+        let mut world = MemoryWorld::new();
+        let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+        world.set_block_default(POS, chest, crate::world::flags::UpdateFlags::ALL);
+        let item = |slot: i8, id: &str| {
+            Tag::Compound(
+                Compound::new()
+                    .with("Slot", Tag::Byte(slot))
+                    .with("id", id)
+                    .with("count", 1_i32),
+            )
+        };
+        world.block_entity_mut(POS).expect("a chest").nbt.insert(
+            "Items",
+            Tag::List(vec![item(0, "minecraft:stone"), item(1, "mod:thing")]),
+        );
+        world.context().events.drain().for_each(drop);
+        let before = world.block_entity(POS).cloned();
+        let mut out = DigOutcome::default();
+        let broke = destroy_block(
+            &mut world,
+            &mut DropRandom::new(1),
+            &digger(mode, &pickaxe),
+            POS,
+            &mut out,
+        );
+        assert!(!broke && out.break_cancelled, "{mode:?}");
+        assert_eq!(world.block_entity(POS).cloned(), before, "{mode:?}");
+        assert!(spawned(&events(&mut world)).is_empty(), "{mode:?}");
+    }
+}

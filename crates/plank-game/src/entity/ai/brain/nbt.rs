@@ -10,6 +10,7 @@
 //! through the normal setter: unregistered memories are dropped, the time to live is kept. A
 //! malformed `ttl` reads as none (vanilla's lenient field).
 
+use plank_data::registry::full_name;
 use plank_nbt::{Compound, Tag};
 
 use super::Brain;
@@ -145,7 +146,7 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
 /// `GlobalPos.CODEC`: `{dimension:"<key>", pos:[I; x, y, z]}`.
 fn read_global_pos(tag: &Tag) -> Option<MemoryValue> {
     let compound = tag.as_compound()?;
-    let dimension = compound.string("dimension")?.to_owned();
+    let dimension = full_name(compound.string("dimension")?).into_owned();
     let pos = crate::entity::nbt::block_pos(compound.get("pos")?)?;
     Some(MemoryValue::GlobalPos { dimension, pos })
 }

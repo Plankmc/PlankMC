@@ -333,12 +333,43 @@ pub fn keeps_locked_stack(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         && world.block_entity(pos).is_some_and(holds_locked_stack)
 }
 
+/// Discards the locked stacks of the block entity at `pos`, for a block command that
+/// destroys the block: the command removes it either way (it writes its own block next,
+/// without the removal drops), so the block and every readable stack have to drop first.
+pub fn discard_locked_stacks(world: &mut dyn BlockWorld, pos: BlockPos) {
+    if !keeps_locked_stack(world.as_dyn(), pos) {
+        return;
+    }
+    let Some(entity) = world.block_entity_mut(pos) else {
+        return;
+    };
+    let locked = |stored: &plank_nbt::Compound| {
+        let mut stack = stored.clone();
+        stack.remove("Slot");
+        plank_items::ItemSlot::from_nbt(&stack).is_locked()
+    };
+    for key in ["item", "Book", "RecordItem"] {
+        if entity.nbt.compound(key).is_some_and(locked) {
+            entity.nbt.remove(key);
+        }
+    }
+    if let Some(items) = entity.nbt.list("Items") {
+        let readable = items
+            .iter()
+            .filter(|entry| !entry.as_compound().is_some_and(locked))
+            .cloned()
+            .collect();
+        entity.nbt.insert("Items", plank_nbt::Tag::List(readable));
+    }
+}
+
 /// `BlockEntity.preRemoveSideEffects`: what a removed block entity drops. Containers scatter
 /// every slot (shulker boxes keep theirs in the item), jukeboxes pop their disc (a playing
 /// song stops first, [`crate::block_entity::jukebox::pop_on_removal`]), lecterns their book.
 /// A container that still has a pending `LootTable` rolls it first, with no player
 /// ([`crate::loot::container`]: `Containers.dropContents` reads every slot). A block holding an
-/// undecodable (locked) stack never gets here ([`holds_locked_stack`]).
+/// undecodable (locked) stack never gets here ([`holds_locked_stack`]; a command that
+/// destroys such a block discards that stack first, [`discard_locked_stacks`]).
 pub fn pre_remove_side_effects(
     world: &mut dyn BlockWorld,
     random: &mut dyn RandomSource,

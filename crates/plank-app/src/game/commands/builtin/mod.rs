@@ -66,6 +66,8 @@ mod spectate;
 mod spreadplayers;
 mod stop;
 mod stopwatch;
+#[cfg(test)]
+mod stored_ids_tests;
 mod summon;
 mod swing;
 mod tag;

@@ -14,6 +14,7 @@
 //! result is the count.
 
 use plank_brigadier::{Requirement, argument, literal};
+use plank_game::loot::drops::discard_locked_stacks;
 use plank_game::world::flags::UPDATE_LIMIT;
 use plank_game::world::{BlockWorld, destroy_block, update_neighbours_on_block_set};
 use plank_types::BlockPos;
@@ -219,6 +220,9 @@ fn fill_region(
             continue;
         }
         let old = world.state(pos);
+        if mode == Mode::Destroy {
+            discard_locked_stacks(&mut world, pos);
+        }
         let affected =
             mode == Mode::Destroy && destroy_block(&mut world, pos, true, None, UPDATE_LIMIT);
         let block = match mode {

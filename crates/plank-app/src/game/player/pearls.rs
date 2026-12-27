@@ -201,7 +201,7 @@ impl ServerState {
         let level = self
             .level_stores()
             .into_iter()
-            .find(|(world, _)| world.name() == dimension)
+            .find(|(world, _)| world.name() == plank_data::registry::full_name(&dimension))
             .map(|(world, _)| world.level);
         match level {
             Some(level) if level == self.world.level => self.spawn_pearl(&compound, false),

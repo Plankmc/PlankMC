@@ -79,6 +79,7 @@
 //! Ominous item spawners are not dispensed yet; equipment tables are kept but not applied;
 //! the display entity's constructor draws are not made.
 
+use plank_data::registry::full_name;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
@@ -399,14 +400,14 @@ impl TrialConfig {
                 .map(|tag| {
                     let entry = tag.as_compound()?;
                     let weight = entry.int("weight").filter(|weight| *weight >= 0)?;
-                    Some((weight, entry.string("data")?.to_owned()))
+                    Some((weight, full_name(entry.string("data")?).into_owned()))
                 })
                 .collect::<Option<Vec<_>>>()?,
             Some(_) => return None,
         };
         let items_to_drop_when_ominous = match nbt.get("items_to_drop_when_ominous") {
             None => default.items_to_drop_when_ominous.clone(),
-            Some(tag) => tag.as_str()?.to_owned(),
+            Some(tag) => full_name(tag.as_str()?).into_owned(),
         };
         Some(Self {
             spawn_range: int_in("spawn_range", 1, 128, default.spawn_range)?,
@@ -440,9 +441,10 @@ pub fn registry_config(id: &str) -> Option<TrialConfig> {
 
 /// The registry entry of `id` (its key as saved and its config).
 fn registry_entry(id: &str) -> Option<&'static (String, TrialConfig)> {
+    let id = full_name(id);
     registry::configs(plank_data::game_data::current())
         .iter()
-        .find(|(key, _)| key == id)
+        .find(|(key, _)| *key == id)
 }
 
 /// `TrialSpawner.FullConfig`.
@@ -591,7 +593,9 @@ impl TrialData {
                 .compound("spawn_data")
                 .filter(|data| is_spawn_data(data))
                 .cloned(),
-            ejecting_loot_table: nbt.string("ejecting_loot_table").map(str::to_owned),
+            ejecting_loot_table: nbt
+                .string("ejecting_loot_table")
+                .map(|name| full_name(name).into_owned()),
         }
     }
 
@@ -1507,7 +1511,7 @@ impl EquipmentTable {
     /// table id (the codec requires `loot_table`).
     fn decode(compound: Option<&Compound>) -> Option<Self> {
         let compound = compound?;
-        let loot_table = compound.string("loot_table")?.to_owned();
+        let loot_table = full_name(compound.string("loot_table")?).into_owned();
         let mut table = Self {
             loot_table,
             ..Self::default()

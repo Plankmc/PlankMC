@@ -1017,7 +1017,10 @@ impl ServerState {
             *slot = (
                 tag.is_empty(),
                 tag.byte("Silent").is_some_and(|silent| silent != 0),
-                tag.string("id") == Some("minecraft:parrot"),
+                tag.string("id")
+                    .map(plank_data::registry::full_name)
+                    .as_deref()
+                    == Some("minecraft:parrot"),
             );
         }
         let peaceful = self.block_changes.context.environment.difficulty == 0;

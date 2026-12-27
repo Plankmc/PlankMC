@@ -23,6 +23,7 @@
 //! [`crate::loot::drops::pre_remove_side_effects`] unpacks a removed container before its
 //! contents scatter.
 
+use plank_data::registry::full_name;
 use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
@@ -217,7 +218,10 @@ pub fn unpack_nbt(
     let Some(storage) = storage_of(name) else {
         return false;
     };
-    let Some(table) = nbt.string(LOOT_TABLE).map(str::to_owned) else {
+    let Some(table) = nbt
+        .string(LOOT_TABLE)
+        .map(|name| full_name(name).into_owned())
+    else {
         return false;
     };
     let seed = nbt.long(LOOT_TABLE_SEED).unwrap_or(0);

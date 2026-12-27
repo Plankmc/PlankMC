@@ -8,6 +8,7 @@
 //! item drops toward the hit face (split 10–30 by the level random), level event
 //! 3008 fires and the block turns into plain sand or gravel.
 
+use plank_data::registry::full_name;
 use plank_data::shapes::Aabb;
 use plank_items::ItemSlot;
 use plank_items::ItemStack;
@@ -64,7 +65,9 @@ impl BrushableLive {
     /// Decodes from the saved compound (`loadAdditional`): a loot table wins over an
     /// item; the counters start at zero and are not saved.
     pub fn decode(nbt: &Compound) -> Self {
-        let loot_table = nbt.string("LootTable").map(str::to_owned);
+        let loot_table = nbt
+            .string("LootTable")
+            .map(|name| full_name(name).into_owned());
         let item = if loot_table.is_some() {
             ItemSlot::Empty
         } else {

@@ -22,6 +22,7 @@
 //!   first with a standing surface and room for a player.
 
 use plank_data::game_data::PerVersion;
+use plank_data::registry::full_name;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::HeightmapKind;
@@ -196,7 +197,7 @@ impl RespawnData {
 
 /// A `GlobalPos`: `dimension` and a block `pos`.
 fn global_pos(compound: &Compound) -> Option<(String, BlockPos)> {
-    let dimension = compound.string("dimension")?.to_owned();
+    let dimension = full_name(compound.string("dimension")?).into_owned();
     let pos = crate::entity::nbt::block_pos(compound.get("pos")?)?;
     Some((dimension, pos))
 }

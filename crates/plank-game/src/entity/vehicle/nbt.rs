@@ -19,6 +19,7 @@
 //! form (a loot table with its nonzero seed, or the item list); an untouched mixed
 //! compound stays as stored.
 
+use plank_data::registry::full_name;
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
@@ -128,7 +129,9 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
 /// `ContainerEntity.readChestVehicleSaveData`: the loot table and seed, or the item list.
 fn decode_container(stored: &Compound) -> ContainerData {
     ContainerData {
-        loot_table: stored.string("LootTable").map(str::to_owned),
+        loot_table: stored
+            .string("LootTable")
+            .map(|name| full_name(name).into_owned()),
         loot_table_seed: stored.long("LootTableSeed").unwrap_or(0),
         items: stored.get("Items").cloned(),
     }

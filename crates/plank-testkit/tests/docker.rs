@@ -83,6 +83,7 @@ mod differential_spawning;
 mod differential_species_targets;
 mod differential_statics;
 mod differential_statistics;
+mod differential_stored_ids;
 mod differential_structure_blocks;
 mod differential_swim;
 mod differential_ticks;

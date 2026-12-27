@@ -6,6 +6,7 @@
 //! it only when it is not empty, so a parrot's saved entity data survives a load and a save
 //! exactly.
 
+use plank_data::registry::full_name;
 use plank_nbt::Compound;
 
 /// The left shoulder's key.
@@ -48,7 +49,7 @@ impl ShoulderData {
     /// The parrot variant on a shoulder (the metadata value): a saved parrot's clamped
     /// `Variant`, `None` for another entity or an empty side (`extractParrotVariant`).
     pub fn parrot_variant(tag: &Compound) -> Option<u32> {
-        if tag.string("id") != Some("minecraft:parrot") {
+        if tag.string("id").map(full_name).as_deref() != Some("minecraft:parrot") {
             return None;
         }
         let variant = tag.int("Variant").unwrap_or(0).clamp(0, 4);

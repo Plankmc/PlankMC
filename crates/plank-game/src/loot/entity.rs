@@ -7,6 +7,7 @@
 //! `DeathLootTableSeed` rolls with a fresh [`LegacyRandom`] seeded with it instead. A table
 //! without a sequence draws from the level random.
 
+use plank_data::registry::full_name;
 use std::collections::HashMap;
 
 use plank_items::ItemStack;
@@ -41,7 +42,7 @@ pub struct EntityTables {
 impl EntityTables {
     /// The table `id` (`minecraft:entities/zombie`).
     pub fn get(&self, id: &str) -> Option<&LootTable> {
-        self.by_id.get(id)
+        self.by_id.get(&*full_name(id))
     }
 
     /// The registered table `id`: [`Self::get`]'s, or a trial spawner reward table.
@@ -97,6 +98,7 @@ impl EntityTables {
 
     /// The trial spawner reward table `id`.
     pub fn reward(&self, id: &str) -> Option<&LootTable> {
+        let id = &*full_name(id);
         if !id.starts_with(REWARD_PREFIX) {
             return None;
         }

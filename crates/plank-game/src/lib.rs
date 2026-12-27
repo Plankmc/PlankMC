@@ -64,3 +64,6 @@ pub mod stat;
 pub mod util;
 pub mod village;
 pub mod world;
+
+#[cfg(test)]
+mod stored_ids_tests;

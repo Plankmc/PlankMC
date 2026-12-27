@@ -10,6 +10,7 @@
 //! template block entity kind. Paper adds its own saved keys for a few kinds; the official
 //! vanilla server does not, so those keys are left out here.
 
+use plank_data::registry::full_name;
 use plank_items::ItemStack;
 use plank_items::components::text::{decode_component, encode_component};
 use plank_items::ops::NbtOps;
@@ -224,7 +225,10 @@ pub fn saved_template_entity(kind: u32, template: &Compound, pos: BlockPos) -> C
                 out.insert("profile", profile.clone());
             }
             if let Some(sound) = template.string("note_block_sound") {
-                out.insert("note_block_sound", Tag::String(sound.to_owned()));
+                out.insert(
+                    "note_block_sound",
+                    Tag::String(full_name(sound).into_owned()),
+                );
             }
             if let Some(name) = template.get("custom_name")
                 && let Some(tag) = encode_text(name)
@@ -442,7 +446,7 @@ fn test_instance_data(template: &Compound) -> Compound {
         };
         let test = match data.get("test") {
             None => None,
-            Some(Tag::String(test)) => Some(test.clone()),
+            Some(Tag::String(test)) => Some(full_name(test).into_owned()),
             Some(_) => return None,
         };
         let error = match data.get("error_message") {
@@ -524,7 +528,7 @@ fn randomizable_items(template: &Compound, out: &mut Compound, size: usize, omit
 }
 
 fn loot_table(template: &Compound, out: &mut Compound, table: &str) {
-    out.insert("LootTable", Tag::String(table.to_owned()));
+    out.insert("LootTable", Tag::String(full_name(table).into_owned()));
     let seed = template.long("LootTableSeed").unwrap_or(0);
     if seed != 0 {
         out.insert("LootTableSeed", Tag::Long(seed));

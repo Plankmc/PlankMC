@@ -16,6 +16,7 @@
 //! Only the six reference species decode into records; every other mob type stays a static
 //! entity, as before M11a.
 
+use plank_data::registry::full_name;
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
@@ -238,7 +239,7 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     state.left_handed = stored.boolean("LeftHanded").unwrap_or(false);
     state.death_loot_table = stored.string("DeathLootTable").map(|table| {
         (
-            table.to_owned(),
+            full_name(table).into_owned(),
             stored.long("DeathLootTableSeed").unwrap_or(0),
         )
     });
