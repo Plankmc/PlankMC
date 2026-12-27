@@ -1064,10 +1064,10 @@ pub fn is_food(item: ItemId) -> bool {
     false
 }
 
-/// `canAttack(target)`.
+/// `canAttack(target)`: `Mob`'s rule. The undead are left out by the selector of the search
+/// only; one that hits the wither is a target.
 pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
     crate::entity::ai::targeting::can_attack(cx, target)
-        && !crate::entity::mob::tick::type_tagged(target.type_id, "minecraft:wither_friends")
 }
 
 /// `canUseNonMeleeWeapon(stack)`.

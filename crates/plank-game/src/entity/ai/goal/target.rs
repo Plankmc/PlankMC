@@ -10,11 +10,12 @@
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;
 
+use super::tame::tame_data;
 use super::{Flags, TARGET, reduced_tick_delay};
 use crate::entity::EntityRef;
-use crate::entity::ai::targeting::{TargetingConditions, can_attack};
+use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts};
-use crate::entity::mob::{MobCtx, player_facts};
+use crate::entity::mob::{MobCtx, kinds, player_facts};
 use crate::hooks::TargetReason;
 
 /// `Attributes.FOLLOW_RANGE`.
@@ -310,7 +311,7 @@ pub(crate) fn players(mob: &MobCtx<'_>) -> Vec<LivingFacts> {
 /// `getNearestEntity(candidates, conditions, mob, from)`: every candidate is tested in order
 /// (so line of sight is cast for each), and the nearest passing one to `from` wins; a tie
 /// keeps the earlier one. A creative player fails a combat test before any raycast
-/// (`Player.canBeSeenAsEnemy` in [`crate::entity::ai::targeting::can_attack`]).
+/// (`Player.canBeSeenAsEnemy` in [`crate::entity::ai::targeting::can_be_seen_as_enemy`]).
 pub(crate) fn nearest(
     cx: &mut AiCx<'_, '_>,
     candidates: &[LivingFacts],
@@ -404,7 +405,7 @@ impl TargetBase {
         let Some(facts) = cx.mob.living(target) else {
             return false;
         };
-        if !can_attack(cx.mob, &facts) {
+        if !kinds::can_attack(cx.mob, &facts) {
             return false;
         }
         let within = cx.mob.attribute(FOLLOW_RANGE);
@@ -586,8 +587,9 @@ impl HurtByTargetGoal {
 
     /// `alertOthers`: every mob of the same class in the follow range box (±10 vertically)
     /// around the unit cube at the mob, not a spectator, without a target, not of an ignored
-    /// type, gets the attacker as target (`TARGET_ATTACKED_NEARBY_ENTITY`). Scoreboard teams
-    /// are not modelled (no mob is allied to the attacker).
+    /// type and, for a tamed animal, of the same owner, gets the attacker as target
+    /// (`TARGET_ATTACKED_NEARBY_ENTITY`). Scoreboard teams are not modelled (no mob is allied to
+    /// the attacker).
     fn alert(&self, cx: &mut AiCx<'_, '_>, attacker: Option<EntityRef>) {
         let within = cx.mob.attribute(FOLLOW_RANGE);
         let pos = cx.mob.base().pos;
@@ -612,6 +614,9 @@ impl HurtByTargetGoal {
             if has_target {
                 continue;
             }
+            if !same_owner(cx.mob, id) {
+                continue;
+            }
             let mut ctx = MobCtx {
                 world: &mut *cx.mob.world,
                 players: &mut *cx.mob.players,
@@ -633,6 +638,19 @@ impl HurtByTargetGoal {
     pub fn requires_update_every_tick(&self) -> bool {
         false
     }
+}
+
+/// Whether the tamable mob of `cx` and the stored mob `id` of its class have the same loaded
+/// owner, or neither has one. A mob that cannot be tamed calls everyone of its class.
+fn same_owner(cx: &MobCtx<'_>, id: i32) -> bool {
+    let Some(own) = tame_data(cx.mob()) else {
+        return true;
+    };
+    let theirs = match cx.world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(crate::entity::EntityKind::Mob(other)) => tame_data(other),
+        _ => None,
+    };
+    own.owner_entity(cx) == theirs.and_then(|data| data.owner_entity(cx))
 }
 
 /// `other.getTarget()` of the stored mob `id`.

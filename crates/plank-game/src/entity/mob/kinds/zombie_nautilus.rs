@@ -268,7 +268,7 @@ pub fn is_food(item: ItemId) -> bool {
 
 /// `canAttack(target)`.
 pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
-    crate::entity::ai::targeting::can_attack(cx, target)
+    abstract_nautilus::can_attack(cx, target)
 }
 
 /// `canUseNonMeleeWeapon(stack)`.

@@ -121,6 +121,14 @@ pub fn is_taming_item(item: ItemId) -> bool {
     item_tagged(item, "minecraft:nautilus_taming_items")
 }
 
+/// `TamableAnimal.canAttack(target)`: never the owner, else `Mob`'s rule.
+pub fn can_attack(cx: &MobCtx<'_>, target: &crate::entity::ai::LivingFacts) -> bool {
+    match cx.mob().species.nautilus_base() {
+        Some(base) => base.tame.can_attack(cx, target),
+        None => crate::entity::ai::targeting::can_attack(cx, target),
+    }
+}
+
 /// `AbstractNautilus.isFood` for one mob: a wild adult accepts only its taming
 /// items; a tame mob or a baby takes the whole `#minecraft:nautilus_food`.
 pub fn is_food_for(mob: &Mob, item: ItemId) -> bool {

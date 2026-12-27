@@ -7,6 +7,7 @@ use plank_types::Vec3;
 
 use super::gl_test_support::*;
 use super::*;
+use crate::entity::ai::test_support::Harness;
 use crate::hooks::HookId;
 use crate::hooks::recording::{Call, RecordingHooks};
 use crate::util::java_random::JavaRandom;
@@ -264,4 +265,175 @@ fn turtle_baby_on_land_needs_a_baby_not_in_water() {
     goal.target = None;
     seed_e(&mut h, lucky());
     assert!(!h.run(|cx| goal.can_use(cx)), "an adult on land");
+}
+
+/// The harness mob was just hit by `attacker`.
+fn hit_by(h: &mut Harness, attacker: EntityRef) {
+    let me = h.id;
+    let state = &mut mob_mut(h, me).mob;
+    state.last_hurt_by_mob = Some((attacker, 5));
+    state.last_hurt_by_mob_stamp = 5;
+}
+
+/// Gives the tamed wolf `id` the player `owner` as its owner.
+fn own_wolf(h: &mut Harness, id: i32, owner: i32) {
+    let crate::entity::mob::species::Species::Wolf(wolf) = &mut mob_mut(h, id).species else {
+        panic!("{id} is not a wolf");
+    };
+    wolf.tame.set_owner(Some(u128::from(owner.cast_unsigned())));
+    wolf.tame.tame = true;
+}
+
+/// `IronGolem.canAttack` in the shared rules: a golem built by a player takes no player who
+/// hits it as its target, a village's golem does.
+#[test]
+fn a_built_golem_does_not_strike_back_at_a_player() {
+    let mut h = harness("iron_golem", Vec3::new(0.5, 64.0, 0.5));
+    add_player(&mut h, 100, Vec3::new(2.5, 64.0, 0.5), ItemId::AIR);
+    let player = EntityRef::Player(100);
+    hit_by(&mut h, player);
+    let mut goal = HurtByTargetGoal::new(Vec::new());
+    assert!(h.run(|cx| goal.can_use(cx)), "a village's golem");
+    h.run(|cx| goal.start(cx));
+    assert_eq!(h.mob(|mob| mob.target()), Some(player));
+
+    // Built by a player now: neither a new target nor the held one stays.
+    h.mob(|mob| crate::entity::mob::kinds::iron_golem::set_player_created(mob, true));
+    assert_eq!(h.mob(|mob| mob.target()), None, "getTarget asks the rule");
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+    let mut goal = HurtByTargetGoal::new(Vec::new());
+    assert!(!h.run(|cx| goal.can_use(cx)), "a built golem");
+    set_target(&mut h, None);
+    h.mob(|mob| mob.set_target(Some(player), TargetReason::Unknown));
+    let me = h.id;
+    assert_eq!(mob(&h, me).mob.target, None, "setTarget refuses it");
+}
+
+/// The golem's hostile search takes a zombie farther away than a creeper: never a creeper.
+#[test]
+fn a_golem_leaves_creepers_alone() {
+    let mut h = harness("iron_golem", Vec3::new(0.5, 64.0, 0.5));
+    let creeper = add_mob(&mut h, "creeper", Vec3::new(3.5, 64.0, 0.5));
+    let mut goal =
+        NearestAttackableTargetGoal::new(EntityClass::Mob, 0, false, false, TargetSelector::Enemy);
+    assert!(!h.run(|cx| goal.can_use(cx)), "only a creeper");
+    let zombie = add_mob(&mut h, "zombie", Vec3::new(7.5, 64.0, 0.5));
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(EntityRef::Stored(zombie)));
+    hit_by(&mut h, EntityRef::Stored(creeper));
+    let mut goal = HurtByTargetGoal::new(Vec::new());
+    assert!(!h.run(|cx| goal.can_use(cx)), "hurt by a creeper");
+}
+
+/// `TamableAnimal.canAttack` in the shared rules: a wolf hit by its owner does not turn on
+/// them; hit by another player it does, and calls the wolves of its owner only.
+#[test]
+fn a_tamed_wolf_does_not_turn_on_its_owner() {
+    let mut h = harness("wolf", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    add_player(&mut h, 100, Vec3::new(2.5, 64.0, 0.5), ItemId::AIR);
+    add_player(&mut h, 101, Vec3::new(3.5, 64.0, 0.5), ItemId::AIR);
+    own_wolf(&mut h, me, 100);
+    hit_by(&mut h, EntityRef::Player(100));
+    let mut goal = HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new());
+    assert!(!h.run(|cx| goal.can_use(cx)), "its owner");
+
+    let fellow = add_mob(&mut h, "wolf", Vec3::new(1.5, 64.0, 2.5));
+    own_wolf(&mut h, fellow, 100);
+    let theirs = add_mob(&mut h, "wolf", Vec3::new(1.5, 64.0, 4.5));
+    own_wolf(&mut h, theirs, 101);
+    let wild = add_mob(&mut h, "wolf", Vec3::new(1.5, 64.0, 6.5));
+    hit_by(&mut h, EntityRef::Player(101));
+    assert!(h.run(|cx| goal.can_use(cx)), "another player");
+    h.run(|cx| goal.start(cx));
+    let hunted = Some(EntityRef::Player(101));
+    assert_eq!(mob(&h, me).mob.target, hunted);
+    assert_eq!(mob(&h, fellow).mob.target, hunted, "the same owner's");
+    assert_eq!(mob(&h, theirs).mob.target, None, "the other player's");
+    assert_eq!(mob(&h, wild).mob.target, None, "a wild one");
+}
+
+/// A tamed nautilus spares its owner too.
+#[test]
+fn a_tamed_nautilus_spares_its_owner() {
+    for kind in ["nautilus", "zombie_nautilus"] {
+        let mut h = harness(kind, Vec3::new(0.5, 64.0, 0.5));
+        let me = h.id;
+        add_player(&mut h, 100, Vec3::new(2.5, 64.0, 0.5), ItemId::AIR);
+        let facts = h
+            .mob(|mob| mob.living(EntityRef::Player(100)))
+            .expect("facts");
+        let conditions = TargetingConditions::combat();
+        assert!(h.run(|cx| conditions.test(cx.mob, None, &facts)), "{kind}");
+        let base = mob_mut(&mut h, me)
+            .species
+            .nautilus_base_mut()
+            .expect("nautilus");
+        base.tame.set_owner(Some(100));
+        base.tame.tame = true;
+        assert!(!h.run(|cx| conditions.test(cx.mob, None, &facts)), "{kind}");
+    }
+}
+
+/// `Breeze.canAttack` in the sensors' rule: another mob nearer than the player is not the
+/// nearest attackable.
+#[test]
+fn a_breeze_is_not_kept_busy_by_other_mobs() {
+    let mut h = harness("breeze", Vec3::new(0.5, 64.0, 0.5));
+    let other = add_mob(&mut h, "breeze", Vec3::new(2.5, 64.0, 0.5));
+    add_player(&mut h, 100, Vec3::new(5.5, 64.0, 0.5), ItemId::AIR);
+    let mut attackable = |entity: EntityRef| {
+        let facts = h.mob(|mob| mob.living(entity)).expect("facts");
+        h.run(|cx| {
+            crate::entity::ai::brain::sensors::players::is_entity_attackable(
+                cx.mob, cx.sensing, None, &facts,
+            )
+        })
+    };
+    assert!(!attackable(EntityRef::Stored(other)));
+    assert!(attackable(EntityRef::Player(100)));
+}
+
+/// `AbstractIllager.canAttack` in the shared rules: the adult villager behind a baby.
+#[test]
+fn illagers_spare_baby_villagers() {
+    for kind in ["vindicator", "pillager", "evoker", "illusioner"] {
+        let mut h = harness(kind, Vec3::new(0.5, 64.0, 0.5));
+        let baby = add_mob(&mut h, "villager", Vec3::new(3.5, 64.0, 0.5));
+        if let Some(entity) = h.world.context().entities.get_mut(baby) {
+            crate::entity::mob::breeding::set_age_of(entity, -24_000);
+        }
+        let mut goal = NearestAttackableTargetGoal::new(
+            EntityClass::AbstractVillager,
+            0,
+            false,
+            false,
+            TargetSelector::None,
+        );
+        assert!(!h.run(|cx| goal.can_use(cx)), "{kind}: only a baby");
+        let adult = add_mob(&mut h, "villager", Vec3::new(6.5, 64.0, 0.5));
+        assert!(h.run(|cx| goal.can_use(cx)), "{kind}");
+        assert_eq!(goal.target, Some(EntityRef::Stored(adult)), "{kind}");
+    }
+}
+
+/// The wither searches no undead, but strikes back at one: the exception is the search's
+/// selector, not `canAttack`.
+#[test]
+fn a_wither_strikes_back_at_the_undead() {
+    let mut h = harness("wither", Vec3::new(0.5, 64.0, 0.5));
+    let skeleton = add_mob(&mut h, "skeleton", Vec3::new(3.5, 64.0, 0.5));
+    let mut search = NearestAttackableTargetGoal::new(
+        EntityClass::Living,
+        0,
+        false,
+        false,
+        TargetSelector::NotWitherFriends,
+    );
+    assert!(!h.run(|cx| search.can_use(cx)));
+    hit_by(&mut h, EntityRef::Stored(skeleton));
+    let mut goal = HurtByTargetGoal::new(Vec::new());
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    assert_eq!(h.mob(|mob| mob.target()), Some(EntityRef::Stored(skeleton)));
 }

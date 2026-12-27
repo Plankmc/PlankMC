@@ -11,7 +11,7 @@ use plank_items::registry::HolderSet;
 
 use super::LivingFacts;
 use super::sensing::Sensing;
-use crate::entity::mob::MobCtx;
+use crate::entity::mob::{MobCtx, kinds};
 use crate::entity::{EntityKind, EntityRef};
 
 /// `MIN_VISIBILITY_DISTANCE_FOR_INVISIBLE_TARGET`.
@@ -129,8 +129,9 @@ impl TargetingConditions {
         {
             return false;
         }
-        // Teams do not exist: `isAlliedTo` is false.
-        if self.combat && !can_attack(mob, target) {
+        // Teams do not exist: `isAlliedTo` is false. The species' own rule decides
+        // (`targeter.canAttack`): a golem spares its builder, a tamed wolf its owner.
+        if self.combat && !kinds::can_attack(mob, target) {
             return false;
         }
         if let Some(range) = self.range.filter(|range| *range > 0.0) {
@@ -167,7 +168,8 @@ pub fn can_be_seen_as_enemy(target: &LivingFacts) -> bool {
 }
 
 /// `Mob.canAttack(target)`: never a ghast, never a player on peaceful, else
-/// `canBeSeenAsEnemy`.
+/// `canBeSeenAsEnemy`. The rule without a species' override; whoever asks whether a mob may
+/// attack asks [`kinds::can_attack`].
 pub fn can_attack(mob: &MobCtx<'_>, target: &LivingFacts) -> bool {
     can_attack_on(mob.environment().difficulty, target)
 }

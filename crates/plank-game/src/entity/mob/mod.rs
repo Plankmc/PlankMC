@@ -939,12 +939,7 @@ impl MobCtx<'_> {
         let Some(facts) = self.living(target) else {
             return false;
         };
-        if facts.is_player
-            && (facts.creative || facts.spectator || self.environment().difficulty == 0)
-        {
-            return false;
-        }
-        !facts.invulnerable && !facts.spectator && facts.alive
+        !(facts.is_player && (facts.creative || facts.spectator)) && kinds::can_attack(self, &facts)
     }
 
     /// `setTarget` with the `entity.target` hook (GS's `goal::set_target`); whether the

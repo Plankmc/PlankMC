@@ -124,6 +124,10 @@ impl super::d1::Hooks for Hooks {
         }
     }
 
+    fn can_attack(&self, cx: &MobCtx<'_>, target: &crate::entity::ai::LivingFacts) -> bool {
+        abstract_nautilus::can_attack(cx, target)
+    }
+
     fn can_use_saddle(&self, mob: &Mob) -> bool {
         abstract_nautilus::can_use_saddle(mob)
     }

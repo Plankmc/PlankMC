@@ -866,7 +866,7 @@ pub fn flag_indices(flags: Flags) -> impl Iterator<Item = usize> {
 type Living = dyn Fn(&MobCtx<'_>, EntityRef) -> Option<LivingFacts>;
 
 /// `Mob.asValidTarget(target)`: a creative or spectator player, or a target the mob cannot
-/// attack ([`crate::entity::ai::targeting::can_attack`]), becomes `None`; so does an entity
+/// attack ([`crate::entity::mob::kinds::can_attack`]), becomes `None`; so does an entity
 /// the level no longer knows. `MobCtx::target` (`getTarget`) is this over the raw target.
 pub fn as_valid_target(mob: &MobCtx<'_>, target: Option<EntityRef>) -> Option<EntityRef> {
     valid_target(mob, target, &|mob, entity| mob.living(entity))
@@ -879,7 +879,7 @@ fn valid_target(mob: &MobCtx<'_>, target: Option<EntityRef>, living: &Living) ->
     if facts.is_player && (facts.creative || facts.spectator) {
         return None;
     }
-    super::targeting::can_attack(mob, &facts).then_some(entity)
+    crate::entity::mob::kinds::can_attack(mob, &facts).then_some(entity)
 }
 
 /// `Mob.setTarget(target, reason)` as Paper has it, with the `entity.target` hook (GS;
@@ -972,7 +972,7 @@ fn forgot_reason(
         (Some(_), None) => TargetReason::TargetDied,
         (Some(_), Some(facts)) if !facts.alive => TargetReason::TargetDied,
         _ if was_invalid => TargetReason::TargetInvalid,
-        (Some(_), Some(facts)) if !super::targeting::can_attack(cx, facts) => {
+        (Some(_), Some(facts)) if !crate::entity::mob::kinds::can_attack(cx, facts) => {
             TargetReason::TargetInvalid
         }
         _ => TargetReason::ForgotTarget,
