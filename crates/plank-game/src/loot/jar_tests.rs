@@ -232,6 +232,107 @@ fn jar_loot_builds_both_releases() {
     }
 }
 
+/// The blocks the game itself gives no loot (`Properties.noLootTable`), the same in both
+/// releases.
+const WITHOUT_LOOT: [&str; 22] = [
+    "minecraft:air",
+    "minecraft:barrier",
+    "minecraft:bedrock",
+    "minecraft:bubble_column",
+    "minecraft:cave_air",
+    "minecraft:chain_command_block",
+    "minecraft:command_block",
+    "minecraft:end_gateway",
+    "minecraft:end_portal",
+    "minecraft:end_portal_frame",
+    "minecraft:jigsaw",
+    "minecraft:lava",
+    "minecraft:light",
+    "minecraft:moving_piston",
+    "minecraft:piston_head",
+    "minecraft:repeating_command_block",
+    "minecraft:structure_block",
+    "minecraft:structure_void",
+    "minecraft:test_block",
+    "minecraft:test_instance_block",
+    "minecraft:void_air",
+    "minecraft:water",
+];
+
+/// Every block of both releases has a loot table, its own or the one of its standing block,
+/// except those the game gives none. A block that loses its table is named here.
+#[test]
+fn every_block_has_loot_or_is_listed_without() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let mut without: Vec<&str> = plank_data::blocks::BLOCKS
+                .iter()
+                .filter(|block| plank_data::blocks::block_in_version(block.name).is_some())
+                .filter(|block| super::block_table(block.default_state).is_none())
+                .map(|block| block.name)
+                .collect();
+            without.sort_unstable();
+            assert_eq!(without, WITHOUT_LOOT, "{version}");
+        });
+    }
+}
+
+/// Every wall block drops the item that places it, like its standing block, and nothing else.
+/// The item comes from the block data, not from the name rule under test. Silk Touch, because
+/// coral fans drop only with it.
+#[test]
+fn every_wall_block_drops_the_item_that_places_it() {
+    use super::drops::{Breaker, DropRandom, block_drops};
+    use plank_data::blocks::{BLOCKS, block_in_version, block_index};
+
+    let silk = super::tests::tool("minecraft:diamond_pickaxe", &[("minecraft:silk_touch", 1)]);
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let tables = super::block_tables();
+            let mut wall_blocks = 0;
+            let mut wrong = Vec::new();
+            for block in BLOCKS {
+                let index = block_index(block.default_state).unwrap();
+                let own = u32::try_from(index).unwrap();
+                if block_in_version(block.name).is_none()
+                    || tables.source(own).is_none_or(|source| source == own)
+                {
+                    continue;
+                }
+                wall_blocks += 1;
+                let mut world = crate::world::memory::MemoryWorld::new();
+                let drops: Vec<(&str, i32)> = block_drops(
+                    &mut world,
+                    &mut DropRandom::new(1),
+                    plank_types::BlockPos::new(0, 64, 0),
+                    block.default_state,
+                    None,
+                    Breaker {
+                        entity: Some(1),
+                        tool: &silk,
+                    },
+                )
+                .iter()
+                .map(|stack| (stack.item().name(), stack.count()))
+                .collect();
+                let item = plank_data::items::clone_item(index)
+                    .and_then(plank_data::items::item_name)
+                    .unwrap();
+                if drops != [(item, 1)] {
+                    wrong.push((block.name, drops));
+                }
+            }
+            // 4 torches, 13 signs, 13 hanging signs, 7 heads, 16 banners and 10 coral fans.
+            assert_eq!(wall_blocks, 63, "{version}");
+            assert!(wrong.is_empty(), "{version}: {wrong:?}");
+            // The data has no table under a wall block's name, so none is offered by name.
+            assert!(super::table_by_id("minecraft:blocks/wall_torch").is_none());
+            assert!(super::table_by_id("minecraft:blocks/torch").is_some());
+        });
+    }
+}
+
 /// Replaces the content of a slot with invented entries.
 fn replace_tables(
     slot: &plank_data::loot::Slot<PackedTables>,

@@ -543,20 +543,19 @@ fn roll_source(
     }
 }
 
-/// The loot table id of a block state (`minecraft:blocks/<name>`).
+/// The loot table id of a block state (`minecraft:blocks/<name>`, a wall block's with the name
+/// of its standing block).
 fn block_table_id(state: u16) -> String {
-    format!("minecraft:blocks/{}", block_path(state))
-}
-
-fn block_path(state: u16) -> String {
-    let name = plank_data::blocks::block_index(state)
-        .and_then(|index| u32::try_from(index).ok())
+    let name = plank_game::loot::block_table_source(state)
         .and_then(|id| {
             plank_data::registry::static_registry("minecraft:block")
                 .and_then(|registry| registry.entry(id))
         })
         .unwrap_or("minecraft:air");
-    name.strip_prefix("minecraft:").unwrap_or(name).to_owned()
+    format!(
+        "minecraft:blocks/{}",
+        name.strip_prefix("minecraft:").unwrap_or(name)
+    )
 }
 
 /// The block's name component (`Block.getName`).
@@ -902,6 +901,19 @@ mod tests {
         let (contents, _) =
             plank_game::container::block_entity::ContainerContents::decode(&nbt, size);
         contents.slots().to_vec()
+    }
+
+    #[test]
+    fn a_wall_block_reports_the_table_of_its_standing_block() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for (block, table) in [
+            ("minecraft:wall_torch", "minecraft:blocks/torch"),
+            ("minecraft:oak_wall_sign", "minecraft:blocks/oak_sign"),
+            ("minecraft:stone", "minecraft:blocks/stone"),
+        ] {
+            let state = plank_data::blocks::default_state(block).unwrap();
+            assert_eq!(super::block_table_id(state), table);
+        }
     }
 
     #[test]

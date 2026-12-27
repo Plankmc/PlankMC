@@ -196,6 +196,20 @@ pub(super) fn build_block_tables(packed: &PackedTables) -> BlockTables {
             Err(error) => out.errors.push(error),
         }
     }
+    for block in plank_data::blocks::BLOCKS {
+        let index = |name: &str| {
+            plank_data::blocks::block_in_version(name)
+                .and_then(|b| plank_data::blocks::block_index(b.default_state))
+                .and_then(|i| u32::try_from(i).ok())
+        };
+        if let Some(standing) = super::standing_block_name(block.name)
+            && let (Some(wall), Some(standing)) = (index(block.name), index(&standing))
+            && !out.by_block.contains_key(&wall)
+            && out.by_block.contains_key(&standing)
+        {
+            out.borrowed.insert(wall, standing);
+        }
+    }
     out.predicates = predicates;
     out
 }

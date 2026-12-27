@@ -54,6 +54,9 @@ pub(crate) fn with_sequence<R>(
 #[derive(Debug, Default)]
 pub struct BlockTables {
     by_block: HashMap<u32, LootTable>,
+    /// The blocks that drop the table of another block, with that block
+    /// ([`standing_block_name`]).
+    borrowed: HashMap<u32, u32>,
     /// The built-in predicates these tables name, which an inline table may name too.
     predicates: Map<String, Value>,
     errors: Vec<String>,
@@ -63,6 +66,15 @@ impl BlockTables {
     /// The table of block `block` (registry id).
     pub fn get(&self, block: u32) -> Option<&LootTable> {
         self.by_block.get(&block)
+    }
+
+    /// The block whose table block `block` drops: itself, or the standing block of a wall
+    /// block. `None` for a block without loot.
+    pub fn source(&self, block: u32) -> Option<u32> {
+        if self.by_block.contains_key(&block) {
+            return Some(block);
+        }
+        self.borrowed.get(&block).copied()
     }
 
     /// Number of decoded tables.
@@ -140,11 +152,27 @@ pub fn block_tables_of(version: plank_data::GameVersion) -> &'static BlockTables
     installed::block_tables(version)
 }
 
-/// The loot table of the block of `state` (`Block.getLootTable`): `minecraft:blocks/<name>`,
-/// absent for blocks without one (air, fluids, bedrock, ...).
-pub fn block_table(state: u16) -> Option<&'static LootTable> {
+/// The standing block of a wall block, by name: `minecraft:wall_torch` is `minecraft:torch` on
+/// a wall, `minecraft:oak_wall_sign` is `minecraft:oak_sign`. The game gives a wall block the
+/// loot table of its standing block in code (`Blocks.wallVariant`), so the data has no table
+/// under the wall block's own name. `None` for a name without `wall_`.
+fn standing_block_name(name: &str) -> Option<String> {
+    name.contains("wall_")
+        .then(|| name.replacen("wall_", "", 1))
+}
+
+/// The block whose loot table the block of `state` drops, by registry id: itself, or the
+/// standing block of a wall block. `None` for blocks without loot.
+pub fn block_table_source(state: u16) -> Option<u32> {
     let block = plank_data::blocks::block_index(state).and_then(|i| u32::try_from(i).ok())?;
-    block_tables().get(block)
+    block_tables().source(block)
+}
+
+/// The loot table of the block of `state` (`Block.getLootTable`): `minecraft:blocks/<name>`,
+/// the standing block's for a wall block, absent for blocks without one (air, fluids,
+/// bedrock, ...).
+pub fn block_table(state: u16) -> Option<&'static LootTable> {
+    block_tables().get(block_table_source(state)?)
 }
 
 #[cfg(test)]
