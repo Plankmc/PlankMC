@@ -450,10 +450,18 @@ pub enum EntityEvent {
 #[derive(Debug, Default)]
 pub struct EntityEvents {
     events: Vec<EntityEvent>,
+    /// How many of [`Self::events`] are players' hurts: every removal of an entity asks for
+    /// them, and mostly there is none.
+    player_hurts: usize,
     /// The entities a queued player's hurt names that left the store before the hurt was
     /// applied: the official damage source holds the entity itself, so its name, kind and
     /// the rest can still be read.
     departed: Vec<super::Entity>,
+}
+
+/// Whether the event is a player's queued hurt.
+const fn is_player_hurt(event: &EntityEvent) -> bool {
+    matches!(event, EntityEvent::PlayerHurt { .. })
 }
 
 impl EntityEvents {
@@ -464,6 +472,7 @@ impl EntityEvents {
 
     /// Appends an event.
     pub fn push(&mut self, event: EntityEvent) {
+        self.player_hurts += usize::from(is_player_hurt(&event));
         self.events.push(event);
     }
 
@@ -471,10 +480,11 @@ impl EntityEvents {
     /// entity.
     pub(super) fn hurt_names(&self, id: i32) -> bool {
         let entity = Some(super::EntityRef::Stored(id));
-        self.events.iter().any(|event| {
-            matches!(event, EntityEvent::PlayerHurt { source, .. }
+        self.player_hurts > 0
+            && self.events.iter().any(|event| {
+                matches!(event, EntityEvent::PlayerHurt { source, .. }
                 if source.direct == entity || source.causing == entity)
-        })
+            })
     }
 
     /// Keeps `entity`, which left the store while [`Self::hurt_names`] it.
@@ -503,6 +513,7 @@ impl EntityEvents {
 
     /// Removes and returns every event, in push order.
     pub fn take(&mut self) -> Vec<EntityEvent> {
+        self.player_hurts = 0;
         std::mem::take(&mut self.events)
     }
 
@@ -518,6 +529,7 @@ impl EntityEvents {
                 left.push(event);
             }
         }
+        self.player_hurts = left.iter().filter(|event| is_player_hurt(event)).count();
         self.events = left;
         taken
     }
