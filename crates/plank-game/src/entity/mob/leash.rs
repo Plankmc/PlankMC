@@ -445,6 +445,15 @@ fn mark_resolved(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// A saved lead to a fence finds its knot (`restoreLeashFromSave`): the viewers get the link,
+/// which the pairing could not send while the knot did not exist.
+fn restore_knot_link(world: &mut dyn BlockWorld, id: i32, knot: i32) {
+    if !holder_resolved(world.as_dyn(), id) {
+        queue_link(world, id, Some(knot));
+        mark_resolved(world, id);
+    }
+}
+
 /// Stores the leashable `id`'s leash data (`None` clears it): a mob's or a vehicle's.
 fn store_leash(world: &mut dyn BlockWorld, id: i32, data: Option<LeashData>) {
     let Some(entity) = world.context().entities.get_mut(id) else {
@@ -607,6 +616,9 @@ pub fn can_have_leash_attached_to(world: &dyn BlockWorld, id: i32, holder: &Hold
     let Some(entity) = world.context_ref().entities.get(id) else {
         return false;
     };
+    if is_boat(world, id) {
+        return boat_reaches(&entity.base, holder);
+    }
     let EntityKind::Mob(mob) = &entity.kind else {
         return false;
     };
@@ -615,8 +627,27 @@ pub fn can_have_leash_attached_to(world: &dyn BlockWorld, id: i32, holder: &Hold
         && can_be_leashed(world, &entity.base, mob)
 }
 
-/// [`can_be_leashed`] of the stored mob `id`.
+/// Whether the stored entity `id` is a boat or raft, the leashable vehicles (`AbstractBoat`
+/// is the only one; a minecart takes no lead).
+fn is_boat(world: &dyn BlockWorld, id: i32) -> bool {
+    use crate::entity::vehicle::record::VehicleKind;
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Vehicle(vehicle)
+            if matches!(vehicle.kind, VehicleKind::Boat { .. }))
+    })
+}
+
+/// `canHaveALeashAttachedTo` of a boat: not itself, and no farther than where its lead breaks.
+fn boat_reaches(base: &entity::EntityBase, holder: &HolderView) -> bool {
+    holder.holder.id() != base.id
+        && leash_distance_to(&base.bounding_box(), holder) <= LEASH_TOO_FAR_DIST
+}
+
+/// [`can_be_leashed`] of the stored mob `id`; a boat always is.
 fn is_leashable(world: &dyn BlockWorld, id: i32) -> bool {
+    if is_boat(world, id) {
+        return true;
+    }
     world.context_ref().entities.get(id).is_some_and(|entity| {
         matches!(&entity.kind, EntityKind::Mob(mob) if can_be_leashed(world, &entity.base, mob))
     })
@@ -626,13 +657,15 @@ fn is_leashable(world: &dyn BlockWorld, id: i32) -> bool {
 // Attach, drop, notify
 // =============================================================================================
 
-/// `setLeashedTo(holder, synch)`: attaches the mob `id` to `holder` (no leashability check; the
-/// item interaction does that) and stops it riding.
+/// `setLeashedTo(holder, synch)`: attaches the mob or boat `id` to `holder` (no leashability
+/// check; the item interaction does that) and stops it riding.
 pub fn set_leashed_to(world: &mut dyn BlockWorld, id: i32, holder_entity: EntityRef) -> bool {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return false;
     };
-    if holder_entity.id() == id || !matches!(entity.kind, EntityKind::Mob(_)) {
+    if holder_entity.id() == id
+        || !(matches!(entity.kind, EntityKind::Mob(_)) || is_boat(world.as_dyn(), id))
+    {
         return false;
     }
     let Some(holder) = holder_of_ref(world.as_dyn(), holder_entity) else {
@@ -938,7 +971,7 @@ pub fn tick(
             return;
         }
         match find_knot(world.as_dyn(), pos) {
-            Some(_) => mark_resolved(world, id),
+            Some(knot) => restore_knot_link(world, id, knot),
 
             // A live knot that was removed frees its mobs; a saved one is restored.
             None if holder_resolved(world.as_dyn(), id) => {
@@ -948,7 +981,9 @@ pub fn tick(
                 return;
             }
             None => {
-                get_or_create_knot(world, pos);
+                if let Some(knot) = get_or_create_knot(world, pos) {
+                    restore_knot_link(world, id, knot);
+                }
             }
         }
     }
@@ -1513,11 +1548,11 @@ pub fn interact(
 
     let player_ref = player_ref_of(world.as_dyn(), player);
 
-    // `player.isSecondaryUseActive()` and a leashable, alive, adult mob: attach the player's
-    // mobs to it.
+    // `player.isSecondaryUseActive()` and a leashable, alive, adult mob, or a boat: attach
+    // what the player holds to it.
     if sneaking
         && is_leashable(world.as_dyn(), id)
-        && mob_alive(world.as_dyn(), id)
+        && (mob_alive(world.as_dyn(), id) || is_boat(world.as_dyn(), id))
         && !is_baby(world.as_dyn(), id)
         && tie_held_mobs(world, id, player, player_uuid, main_hand)
     {
@@ -1527,7 +1562,7 @@ pub fn interact(
     }
 
     let item = stack.item().name();
-    if item == "minecraft:shears" && cut_all(world, id) {
+    if item == "minecraft:shears" && cut_by_hand(world, id, player) {
         return Some(LeashOutcome {
             result: InteractionResult::Success(SwingSource::Client),
             tied: false,
@@ -1716,6 +1751,60 @@ fn cut_all(world: &mut dyn BlockWorld, id: i32) -> bool {
         cut = true;
     }
     cut
+}
+
+/// A player's shears on the entity `id` (`Entity.shearOffAllLeashConnections`): cuts what it
+/// holds and its own lead. A boat or knot also snips and posts `shear`. Whether one was cut.
+fn cut_by_hand(world: &mut dyn BlockWorld, id: i32, player: EntityRef) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let (pos, block_pos) = (entity.base.pos, entity.base.block_pos());
+    let knot = match &entity.kind {
+        EntityKind::Static(stored) if stored.kind() == Some(StaticKind::LeashKnot) => {
+            stored.block_pos()
+        }
+        _ => None,
+    };
+    let announced = knot.is_some() || is_boat(world.as_dyn(), id);
+    let mut cut = cut_all(world, id);
+    // A knot holds by its block, not by its uuid.
+    if let Some(knot) = knot {
+        for held in leashables_held_by(world.as_dyn(), Holder::Knot(knot)) {
+            cut |= drop_leash(world, held, true, UnleashReason::Unknown);
+        }
+    }
+    if cut && announced {
+        play_snip(world, block_pos, SoundSource::Players);
+        post_by_player(world, GameEvent::SHEAR, pos, player);
+    }
+    cut
+}
+
+/// A player's shears on the fence knot `knot` (`LeashFenceKnotEntity.interact`, which tries
+/// them before moving leads). Whether one was cut.
+pub fn shear_knot(world: &mut dyn BlockWorld, knot: i32, player: EntityRef) -> bool {
+    cut_by_hand(world, knot, player)
+}
+
+/// A boat that is destroyed (`AbstractBoat.remove`): a live lead drops as an item, whatever
+/// the drop rules say, and what the boat held itself is let go at its next leash tick.
+pub fn destroyed_boat(world: &mut dyn BlockWorld, id: i32) {
+    if leash_of(world.as_dyn(), id).is_some_and(|data| data.is_resolved()) {
+        drop_leash(world, id, true, UnleashReason::LeashedGone);
+    }
+    let Some(uuid) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|entity| entity.base.uuid)
+    else {
+        return;
+    };
+    holders_gone(
+        &mut world.context().entities,
+        &HashSet::<u128>::from_iter([uuid]),
+    );
 }
 
 /// `Entity.shearOffAllLeashConnections(null)` for the stored entity `id` (a

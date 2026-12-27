@@ -33,6 +33,8 @@ pub mod tick;
 pub mod tnt_minecart;
 
 #[cfg(test)]
+mod leash_tests;
+#[cfg(test)]
 mod tests;
 
 pub use record::{

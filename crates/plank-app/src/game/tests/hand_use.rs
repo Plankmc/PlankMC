@@ -25,6 +25,7 @@ use super::{Channel, Recorder, join, pump, state_full, test_ports};
 
 mod adventure;
 mod anchor;
+mod boat_leash;
 mod eggs;
 mod food;
 /// The table of the other items.

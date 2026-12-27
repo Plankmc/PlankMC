@@ -832,6 +832,9 @@ impl ServerState {
             });
         if knot && !player.is_spectator() {
             let player_id = player.entity_id();
+            if self.shear_knot(connection, target.entity.id(), hand, &stack) {
+                return;
+            }
             let moved = {
                 let (mut world, _players) = self.entity_phase_parts();
                 plank_game::entity::mob::leash::interact_knot(
@@ -1038,6 +1041,10 @@ impl ServerState {
         if self.entity_use_cancelled(connection, id, hand) {
             return;
         }
+        // `Entity.interact`'s leash branches come before a boat's menu and seats.
+        if self.interact_leash(connection, id, hand, stack, sneaking) {
+            return;
+        }
         // M11d BT: a chest boat opens its menu when the player is sneaking or cannot take a
         // seat; otherwise the ride below runs.
         if self.chest_boat_use(connection, id, sneaking) {
@@ -1172,7 +1179,7 @@ impl ServerState {
         }
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
         // M11d LD: `Entity.interact`'s leash branches, before the mob's own interaction.
-        if self.interact_mob_leash(connection, id, hand, stack, sneaking) {
+        if self.interact_leash(connection, id, hand, stack, sneaking) {
             return;
         }
         // M11d HA: a sneaking player opens an adult mount's screen (`HasCustomInventoryScreen`)
@@ -1310,8 +1317,9 @@ impl ServerState {
     }
 
     /// M11d LD: the leash branches of `Entity.interact` (attach, detach, shears) and the hand's
-    /// change; whether they took the interaction.
-    fn interact_mob_leash(
+    /// change; whether they took the interaction. A vehicle they pass on stays usable: a lead
+    /// on a boat another player holds still seats the player.
+    fn interact_leash(
         &mut self,
         connection: ConnectionId,
         id: i32,
@@ -1365,6 +1373,53 @@ impl ServerState {
         {
             self.swing_for_server(connection, hand);
         }
+        outcome.result.consumes_action()
+            || !self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .is_some_and(|entity| matches!(entity.kind, EntityKind::Vehicle(_)))
+    }
+
+    /// Shears on a fence knot cut its leads (`LeashFenceKnotEntity.interact`); whether one
+    /// was cut.
+    fn shear_knot(
+        &mut self,
+        connection: ConnectionId,
+        knot: i32,
+        hand: i32,
+        stack: &ItemStack,
+    ) -> bool {
+        let Some(player_id) = self.players.get(&connection).map(Player::entity_id) else {
+            return false;
+        };
+        if stack.item().name() != "minecraft:shears" {
+            return false;
+        }
+        // The knot goes with its last lead: what the trigger reads is taken first.
+        let fact = self
+            .block_changes
+            .context
+            .entities
+            .get(knot)
+            .map(plank_game::entity::mob::tame::fact_of);
+        let cut = {
+            let (mut world, _players) = self.entity_phase_parts();
+            plank_game::entity::mob::leash::shear_knot(
+                &mut world,
+                knot,
+                EntityRef::Player(player_id),
+            )
+        };
+        if !cut {
+            return false;
+        }
+        let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        let before = self.hand_stack_of(connection, place_hand);
+        self.damage_hand_item(connection, place_hand, &before, 1);
+        self.trigger_interacted_with(connection, stack.clone(), fact);
+        self.drain_entity_events();
         true
     }
 

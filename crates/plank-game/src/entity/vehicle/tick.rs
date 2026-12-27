@@ -62,7 +62,12 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
 /// (`holds_locked_stack`), and what still discards it (`/kill`, the void) loses it.
 pub fn remove_kind(world: &mut dyn BlockWorld, id: i32) {
     match vehicle(world, id).map(|v| v.kind) {
-        Some(VehicleKind::Boat { .. }) => super::boat::on_remove(world, id),
+        // The contents first, then the lead, as `AbstractChestBoat.remove` goes on to
+        // `AbstractBoat.remove`.
+        Some(VehicleKind::Boat { .. }) => {
+            super::boat::on_remove(world, id);
+            crate::entity::mob::leash::destroyed_boat(world, id);
+        }
         Some(VehicleKind::Minecart(MinecartKind::Chest | MinecartKind::Hopper)) => {
             super::hopper_minecart::drop_contents(world, id);
         }
