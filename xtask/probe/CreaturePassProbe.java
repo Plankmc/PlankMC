@@ -11,24 +11,37 @@
 //
 // Properties: seed (the world seed), pandas (stop after this many chunks with a panda),
 // max (stop after this many chunks), others (chunks whose first group is not a panda).
+//
+// With sweep=true it walks instead every biome the overworld and the nether can hold that lists
+// creatures or water mobs, and prints the same G lines for chunks whose corner is that biome:
+// `with` chunks whose pass draws a group (`deepwith` for the biomes named in `deep`, a comma
+// separated list of paths) and `empty` chunks whose pass does not. The variant fields of these
+// lines also name the age, the other kinds' looks and the passengers. After each G line an
+// E line names the block under every mob, and an S line per biome sums up what was found.
+// `only` (biome paths, comma separated) limits the sweep to those biomes.
 
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -62,6 +75,10 @@ public final class CreaturePassProbe {
     net.minecraft.server.Main.main(new String[] {"--nogui"});
     MinecraftServer server = findServer();
     while (!server.isReady()) Thread.sleep(200);
+    if (Boolean.getBoolean("sweep")) {
+      sweep(server, seed, Path.of(args[0]));
+      Runtime.getRuntime().halt(0);
+    }
     ServerLevel level = server.overworld();
     var found = level.findClosestBiome3d(
         biome -> biome.is(Biomes.BAMBOO_JUNGLE), new BlockPos(0, 80, 0), 25600, 64, 64);
@@ -124,6 +141,176 @@ public final class CreaturePassProbe {
     }
     Files.writeString(Path.of(args[0]), output.toString());
     Runtime.getRuntime().halt(0);
+  }
+
+  /** How far from a found biome its chunks are looked for, in chunks. */
+  private static final int SWEEP_RING = 48;
+
+  /** Leave an origin after this many looks without one chunk whose corner holds the biome. */
+  private static final int SWEEP_PATIENCE = 2000;
+
+  private static void sweep(final MinecraftServer server, final long seed, final Path out)
+      throws Exception {
+    int with = Integer.parseInt(System.getProperty("with", "10"));
+    int deepWith = Integer.parseInt(System.getProperty("deepwith", "40"));
+    int empty = Integer.parseInt(System.getProperty("empty", "2"));
+    List<String> deep = List.of(System.getProperty("deep", "").split(","));
+    StringBuilder output = new StringBuilder();
+    List<int[]> used = new ArrayList<>();
+    sweepLevel(server.overworld(), "minecraft:overworld", seed, with, deepWith, empty, deep, used, output, out);
+    used.clear();
+    sweepLevel(server.getLevel(Level.NETHER), "minecraft:the_nether", seed, with, deepWith, empty, deep, used, output, out);
+  }
+
+  private static void sweepLevel(
+      final ServerLevel level, final String dimension, final long seed, final int with,
+      final int deepWith, final int empty, final List<String> deep, final List<int[]> used,
+      final StringBuilder output, final Path out) throws Exception {
+    List<Holder<Biome>> biomes = new ArrayList<>(
+        level.getChunkSource().getGenerator().getBiomeSource().possibleBiomes());
+    biomes.sort(Comparator.comparing((Holder<Biome> biome) -> biome.getRegisteredName()));
+    int[][] origins = {{0, 0}, {8000, 8000}, {-8000, 8000}, {8000, -8000}, {-8000, -8000}};
+    for (Holder<Biome> target : biomes) {
+      String name = target.getRegisteredName();
+      String only = System.getProperty("only", "");
+      if (!only.isEmpty()
+          && !List.of(only.split(",")).contains(name.substring(name.indexOf(':') + 1))) {
+        continue;
+      }
+      int wanted = deep.contains(name.substring(name.indexOf(':') + 1)) ? deepWith : with;
+      int groups = 0;
+      int empties = 0;
+      int looks = 0;
+      int hits = 0;
+      String creatures = "?";
+      boolean water = false;
+      float probability = 0.0F;
+      for (int[] origin : origins) {
+        if (creatures.equals("") && !water) break;
+        if (!creatures.equals("?") && groups >= (creatures.isEmpty() ? 0 : wanted) && empties >= empty) break;
+        int before = looks;
+        var found = level.findClosestBiome3d(
+            biome -> biome.is(target.unwrapKey().orElseThrow()),
+            new BlockPos(origin[0], 80, origin[1]), 12800, 64, 64);
+        if (found == null) continue;
+        BlockPos at = found.getFirst();
+        // The lists and the probability are read where the pass reads them: at the top of a
+        // chunk corner that holds the biome. The located position may belong to a neighbour.
+        BlockPos source = cornerNear(level, name, at.getX() >> 4, at.getZ() >> 4);
+        if (source == null) continue;
+        MobSpawnSettings settings = level.environmentAttributes()
+            .getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, source);
+        creatures = kinds(settings, MobCategory.CREATURE);
+        water = !(kinds(settings, MobCategory.WATER_CREATURE)
+            + kinds(settings, MobCategory.WATER_AMBIENT)
+            + kinds(settings, MobCategory.UNDERGROUND_WATER_CREATURE)
+            + kinds(settings, MobCategory.AXOLOTLS)).isEmpty();
+        probability = level.environmentAttributes()
+            .getValue(EnvironmentAttributes.CREATURE_WORLD_GEN_SPAWN_PROBABILITY, source);
+        if (creatures.isEmpty() && !water) break;
+        int targetGroups = creatures.isEmpty() ? 0 : wanted;
+        search:
+        for (int ring = 0; ring <= SWEEP_RING; ring++) {
+          for (int dx = -ring; dx <= ring; dx++) {
+            for (int dz = -ring; dz <= ring; dz++) {
+              if (groups >= targetGroups && empties >= empty) break search;
+              if (hits == 0 && looks - before >= SWEEP_PATIENCE) break search;
+              if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) continue;
+              int x = (at.getX() >> 4) + dx;
+              int z = (at.getZ() >> 4) + dz;
+              if (Math.abs(x) <= SPAWN_AREA && Math.abs(z) <= SPAWN_AREA) continue;
+              WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
+              random.setDecorationSeed(seed, x << 4, z << 4);
+              boolean group = !creatures.isEmpty() && random.nextFloat() < probability;
+              if (group ? groups >= targetGroups : empties >= empty) continue;
+              if (used.stream().anyMatch(u -> Math.max(Math.abs(u[0] - x), Math.abs(u[1] - z)) < SPACING)) {
+                continue;
+              }
+              looks++;
+              ChunkAccess stored = level.getChunkSource().getChunk(x, z, ChunkStatus.BIOMES, true);
+              Holder<Biome> corner = ChunkBiomes.at(stored, x << 4, level.getMaxY(), z << 4);
+              if (!corner.getRegisteredName().equals(name)) continue;
+              hits++;
+              used.add(new int[] {x, z});
+              for (int oz = -1; oz <= 1; oz++) {
+                for (int ox = -1; ox <= 1; ox++) {
+                  level.getChunkSource().getChunk(x + ox, z + oz, ChunkStatus.FEATURES, true);
+                }
+              }
+              ChunkAccess chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.SPAWN, true);
+              if (!(chunk instanceof ProtoChunk proto) || chunk instanceof ImposterProtoChunk) continue;
+              Holder<Biome> mid = ChunkBiomes.at(chunk, (x << 4) + 8, 0, (z << 4) + 8);
+              List<String> mobs = new ArrayList<>();
+              List<String> ground = new ArrayList<>();
+              for (CompoundTag tag : proto.getEntities()) {
+                mobs.add(describe(tag) + looks(tag));
+                ListTag pos = tag.getListOrEmpty("Pos");
+                BlockPos under = BlockPos.containing(
+                    pos.getDoubleOr(0, 0), pos.getDoubleOr(1, 0) - 1, pos.getDoubleOr(2, 0));
+                ground.add(tag.getStringOr("id", "") + "="
+                    + BuiltInRegistries.BLOCK.getKey(chunk.getBlockState(under).getBlock()));
+              }
+              String id = dimension + " " + seed + " " + x + " " + z + " ";
+              output.append("G ").append(id).append(name).append(' ')
+                  .append(mid.getRegisteredName()).append(" n=").append(mobs.size())
+                  .append(" mobs=").append(String.join(";", mobs)).append('\n');
+              output.append("E ").append(id).append(name)
+                  .append(" ground=").append(String.join(";", ground)).append('\n');
+              if (group) groups++;
+              else empties++;
+            }
+          }
+        }
+      }
+      output.append("S ").append(dimension).append(' ').append(name).append(" creatures=")
+          .append(creatures).append(" water=").append(water).append(" p=").append(probability)
+          .append(" groups=").append(groups).append(" empties=").append(empties)
+          .append(" looks=").append(looks).append('\n');
+      Files.writeString(out, output.toString());
+      System.out.println("swept " + dimension + " " + name);
+    }
+  }
+
+  /** The first chunk corner around the chunk that holds the biome, or null. */
+  private static BlockPos cornerNear(
+      final ServerLevel level, final String name, final int centreX, final int centreZ) {
+    for (int ring = 0; ring <= 12; ring++) {
+      for (int dx = -ring; dx <= ring; dx++) {
+        for (int dz = -ring; dz <= ring; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) continue;
+          int x = centreX + dx;
+          int z = centreZ + dz;
+          ChunkAccess stored = level.getChunkSource().getChunk(x, z, ChunkStatus.BIOMES, true);
+          if (ChunkBiomes.at(stored, x << 4, level.getMaxY(), z << 4).getRegisteredName().equals(name)) {
+            return new BlockPos(x << 4, level.getMaxY(), z << 4);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  private static String kinds(final MobSpawnSettings settings, final MobCategory category) {
+    return settings.getMobsToSpawn(category).unwrap().stream()
+        .map(entry -> BuiltInRegistries.ENTITY_TYPE.getKey(entry.value().type()).getPath())
+        .collect(Collectors.joining(","));
+  }
+
+  /** The variant fields only the sweep names, in the order the test writes them. */
+  private static String looks(final CompoundTag tag) {
+    List<String> looks = new ArrayList<>();
+    for (String key : new String[] {
+        "Age", "Variant", "Strength", "IsScreamingGoat", "HasLeftHorn", "HasRightHorn"
+    }) {
+      if (tag.contains(key)) looks.add(key + "=" + tag.getIntOr(key, 0));
+    }
+    for (String key : new String[] {"MainGene", "HiddenGene", "Type"}) {
+      if (tag.contains(key)) looks.add(key + "=" + tag.getStringOr(key, ""));
+    }
+    for (Tag passenger : tag.getListOrEmpty("Passengers")) {
+      looks.add("rider=" + ((CompoundTag) passenger).getStringOr("id", ""));
+    }
+    return looks.isEmpty() ? "" : "^" + String.join("+", looks);
   }
 
   private static String describe(final CompoundTag tag) {

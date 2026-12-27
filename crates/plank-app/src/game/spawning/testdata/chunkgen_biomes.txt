@@ -1,0 +1,115 @@
+# Chunk-generation creature passes per biome from the official 26.3 server, structures
+# off, seed 1, default dedicated-server level (easy, day 0), the 3x3 around each chunk
+# decorated rows north to south, each west to east. Written by
+# xtask/probe/CreaturePassProbe.java with sweep=true; two runs gave identical lines. Chosen
+# from the sweep: the biomes of the overworld and the nether that list creatures or water
+# mobs, with and without animals; a few come from further runs limited to some biomes with the
+# `only` and `with` properties. One G line per chunk:
+# G <dimension> <seed> <chunk x> <chunk z> <corner biome> <biome at y 0> n=<count> mobs=<entries>
+# Each mob entry is kind@x,y,z,yaw in IEEE-754 hex bits followed by | and its variant
+# fields (variant, sound, color, rabbit), or - when the kind has none; then, behind ^, its
+# age, the other kinds' looks and its passengers.
+G minecraft:overworld 1 214 675 minecraft:badlands minecraft:badlands n=1 mobs=minecraft:armadillo@40aadc0000000000,4050400000000000,40c5188000000000,425e7b80|-^Age=0
+G minecraft:overworld 1 381 -562 minecraft:badlands minecraft:badlands n=1 mobs=minecraft:armadillo@40b7d80000000000,405f400000000000,c0c18fa666668000,4353196d|-^Age=0
+G minecraft:overworld 1 -323 761 minecraft:badlands minecraft:badlands n=1 mobs=minecraft:armadillo@c0b42e0000000000,405a000000000000,40c7cd0000000000,43af3a31|-^Age=0
+G minecraft:overworld 1 -608 -297 minecraft:badlands minecraft:dripstone_caves n=1 mobs=minecraft:rabbit@c0c2f98000000000,4050000000000000,c0b2840000000000,4259c34f|rabbit=4^Age=0
+G minecraft:overworld 1 382 -554 minecraft:badlands minecraft:river n=0 mobs=
+G minecraft:overworld 1 437 421 minecraft:bamboo_jungle minecraft:bamboo_jungle n=1 mobs=minecraft:parrot@40bb520000000000,4054000000000000,40ba508000000000,430007d1|-^Variant=4
+G minecraft:overworld 1 -28 60 minecraft:bamboo_jungle minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 40 -7 minecraft:beach minecraft:beach n=2 mobs=minecraft:turtle@4084380000000000,404f800000000000,c059000000000000,42d1c086|-^Age=0;minecraft:turtle@4084400000000000,404f800000000000,c059400000000000,43454fd4|-^Age=0
+G minecraft:overworld 1 27 8 minecraft:beach minecraft:beach n=0 mobs=
+G minecraft:overworld 1 533 551 minecraft:birch_forest minecraft:dripstone_caves n=3 mobs=minecraft:sheep@40c0ad8000000000,4051400000000000,40c13b0000000000,428fb6b0|color=0^Age=0;minecraft:sheep@40c0ad0000000000,4051400000000000,40c13b8000000000,434ccb31|color=0^Age=0;minecraft:cow@40c0ab8000000000,4051800000000000,40c13a8000000000,428d5ecd|variant=minecraft:temperate+sound=minecraft:moody^Age=0
+G minecraft:overworld 1 25 0 minecraft:birch_forest minecraft:birch_forest n=0 mobs=
+G minecraft:overworld 1 74 15 minecraft:cherry_grove minecraft:cherry_grove n=1 mobs=minecraft:sheep@4092b80000000000,4059400000000000,406e800000000000,43333d44|color=0^Age=0
+G minecraft:overworld 1 645 -674 minecraft:cherry_grove minecraft:plains n=0 mobs=
+G minecraft:overworld 1 -27 -33 minecraft:cold_ocean minecraft:cold_ocean n=0 mobs=
+G minecraft:overworld 1 -44 -27 minecraft:dappled_forest minecraft:dappled_forest n=1 mobs=minecraft:fox@c085d00000000000,4050000000000000,c07ac00000000000,424f455f|-^Age=0+Type=red
+G minecraft:overworld 1 -49 -20 minecraft:dappled_forest minecraft:river n=0 mobs=
+G minecraft:overworld 1 551 580 minecraft:dark_forest minecraft:dripstone_caves n=2 mobs=minecraft:chicken@40c1383333334000,4050400000000000,40c2270000000000,42f75300|variant=minecraft:temperate+sound=minecraft:picky^Age=0;minecraft:chicken@40c13a0000000000,4051000000000000,40c2278000000000,429603a2|variant=minecraft:temperate+sound=minecraft:classic^Age=0
+G minecraft:overworld 1 -25 66 minecraft:dark_forest minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -21 -25 minecraft:deep_cold_ocean minecraft:deep_cold_ocean n=0 mobs=
+G minecraft:overworld 1 -88 -220 minecraft:deep_frozen_ocean minecraft:frozen_ocean n=1 mobs=minecraft:polar_bear@c095f00000000000,404f800000000000,c0ab6c0000000000,4326b9ec|-^Age=0
+G minecraft:overworld 1 -61 -205 minecraft:deep_frozen_ocean minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -26 39 minecraft:deep_lukewarm_ocean minecraft:lukewarm_ocean n=0 mobs=
+G minecraft:overworld 1 -25 5 minecraft:deep_ocean minecraft:deep_ocean n=0 mobs=
+G minecraft:overworld 1 307 567 minecraft:desert minecraft:desert n=2 mobs=minecraft:rabbit@40b33b0000000000,4050000000000000,40c1bd0000000000,42dd7600|rabbit=4^Age=0;minecraft:rabbit@40b33e0000000000,4050000000000000,40c1bb8000000000,436303a9|rabbit=4^Age=-24000
+G minecraft:overworld 1 308 556 minecraft:desert minecraft:desert n=0 mobs=
+G minecraft:overworld 1 -636 -227 minecraft:eroded_badlands minecraft:eroded_badlands n=1 mobs=minecraft:armadillo@c0c3db0000000000,405ec00000000000,c0ac520000000000,42f6438a|-^Age=0
+G minecraft:overworld 1 -671 -263 minecraft:eroded_badlands minecraft:river n=0 mobs=
+G minecraft:overworld 1 54 16 minecraft:flower_forest minecraft:flower_forest n=1 mobs=minecraft:pig@408b080000000000,4051400000000000,4070a00000000000,41a934da|variant=minecraft:temperate+sound=minecraft:mini^Age=0
+G minecraft:overworld 1 48 16 minecraft:flower_forest minecraft:flower_forest n=0 mobs=
+G minecraft:overworld 1 14 34 minecraft:forest minecraft:forest n=4 mobs=minecraft:sheep@406ca00000000000,4051000000000000,4081500000000000,439bfbf2|color=15^Age=0;minecraft:sheep@406c200000000000,4050800000000000,4081680000000000,4387156d|color=0^Age=0;minecraft:sheep@406ce00000000000,4051000000000000,4081480000000000,4348fdaa|color=0^Age=0;minecraft:sheep@406d000000000000,4051000000000000,4081600000000000,43afc9f5|color=0^Age=0
+G minecraft:overworld 1 31 0 minecraft:forest minecraft:forest n=0 mobs=
+G minecraft:overworld 1 2 -135 minecraft:frozen_ocean minecraft:frozen_ocean n=1 mobs=minecraft:polar_bear@4043800000000000,404f800000000000,c0a0d60000000000,435a4fc1|-^Age=0
+G minecraft:overworld 1 24 -92 minecraft:frozen_ocean minecraft:frozen_ocean n=0 mobs=
+G minecraft:overworld 1 -140 -18 minecraft:frozen_peaks minecraft:deep_dark n=1 mobs=minecraft:goat@c0a1640000000000,4061200000000000,c071800000000000,433ee983|-^Age=0+IsScreamingGoat=0+HasLeftHorn=1+HasRightHorn=1
+G minecraft:overworld 1 570 529 minecraft:frozen_peaks minecraft:deep_dark n=0 mobs=
+G minecraft:overworld 1 -40 -48 minecraft:frozen_river minecraft:river n=0 mobs=
+G minecraft:overworld 1 -120 -130 minecraft:grove minecraft:dripstone_caves n=1 mobs=minecraft:rabbit@c09df80000000000,4054c00000000000,c0a02c0000000000,4388a5b1|rabbit=0^Age=0
+G minecraft:overworld 1 -112 -112 minecraft:grove minecraft:grove n=0 mobs=
+G minecraft:overworld 1 -537 595 minecraft:ice_spikes minecraft:snowy_plains n=2 mobs=minecraft:polar_bear@c0c0c18000000000,405b800000000000,40c29e8000000000,4301a7f2|-^Age=0;minecraft:polar_bear@c0c0c18000000000,405b400000000000,40c29c8000000000,436396d2|-^Age=-24000
+G minecraft:overworld 1 20 -80 minecraft:ice_spikes minecraft:ice_spikes n=0 mobs=
+G minecraft:overworld 1 -4 -120 minecraft:jagged_peaks minecraft:deep_dark n=1 mobs=minecraft:goat@c049800000000000,4061e00000000000,c09df00000000000,4383dfac|-^Age=0+IsScreamingGoat=0+HasLeftHorn=1+HasRightHorn=1
+G minecraft:overworld 1 588 528 minecraft:jagged_peaks minecraft:deep_dark n=0 mobs=
+G minecraft:overworld 1 -112 35 minecraft:jungle minecraft:sparse_jungle n=1 mobs=minecraft:parrot@c09bd00000000000,4053000000000000,4081e80000000000,43226d29|-^Variant=0
+G minecraft:overworld 1 -104 28 minecraft:jungle minecraft:forest n=0 mobs=
+G minecraft:overworld 1 -36 36 minecraft:lukewarm_ocean minecraft:lukewarm_ocean n=0 mobs=
+G minecraft:overworld 1 489 530 minecraft:mangrove_swamp minecraft:mangrove_swamp n=1 mobs=minecraft:frog@40be920000000000,404f800000000000,40c0938000000000,41abe006|variant=minecraft:warm
+G minecraft:overworld 1 188 -152 minecraft:mangrove_swamp minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -128 -58 minecraft:meadow minecraft:meadow n=1 mobs=minecraft:donkey@c09fd80000000000,405ac00000000000,c08ca80000000000,403bd988|-^Age=0
+G minecraft:overworld 1 -100 -52 minecraft:meadow minecraft:meadow n=0 mobs=
+G minecraft:overworld 1 -41 120 minecraft:mushroom_fields minecraft:mushroom_fields n=1 mobs=minecraft:mooshroom@c084700000000000,4053c00000000000,409e380000000000,4342513f|-^Age=0+Type=red
+G minecraft:overworld 1 -48 112 minecraft:mushroom_fields minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 -9 25 minecraft:ocean minecraft:ocean n=0 mobs=
+G minecraft:overworld 1 585 504 minecraft:old_growth_birch_forest minecraft:birch_forest n=2 mobs=minecraft:sheep@40c24d0000000000,4056000000000000,40bf860000000000,412102ae|color=0^Age=0;minecraft:sheep@40c24e0000000000,4056000000000000,40bf870000000000,41a27022|color=0^Age=0
+G minecraft:overworld 1 12 93 minecraft:old_growth_birch_forest minecraft:river n=0 mobs=
+G minecraft:overworld 1 439 -405 minecraft:old_growth_pine_taiga minecraft:lush_caves n=2 mobs=minecraft:sheep@40bb750000000000,4050800000000000,c0b9490000000000,43336095|color=15^Age=0;minecraft:sheep@40bb730000000000,4050800000000000,c0b94a0000000000,42908cf9|color=15^Age=0
+G minecraft:overworld 1 130 35 minecraft:old_growth_pine_taiga minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 586 269 minecraft:old_growth_spruce_taiga minecraft:lush_caves n=1 mobs=minecraft:chicken@40c2560000000000,4051800000000000,40b0d80000000000,42f6a9ec|variant=minecraft:cold+sound=minecraft:picky^Age=0
+G minecraft:overworld 1 132 32 minecraft:old_growth_spruce_taiga minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 132 4 minecraft:pale_garden minecraft:dark_forest n=0 mobs=
+G minecraft:overworld 1 38 15 minecraft:plains minecraft:plains n=4 mobs=minecraft:horse@4083200000000000,404f800000000000,406f200000000000,4396d220|-^Age=0+Variant=0;minecraft:horse@4083380000000000,4050000000000000,406f400000000000,434fd572|-^Age=0+Variant=256;minecraft:horse@4083400000000000,4051400000000000,406f600000000000,41cd1048|-^Age=0+Variant=256;minecraft:horse@4083480000000000,4052800000000000,406fd35000000000,423ba76f|-^Age=0+Variant=256
+G minecraft:overworld 1 51 2 minecraft:plains minecraft:river n=0 mobs=
+G minecraft:overworld 1 49 -33 minecraft:river minecraft:river n=0 mobs=
+G minecraft:overworld 1 -96 81 minecraft:savanna minecraft:savanna n=2 mobs=minecraft:armadillo@c097dc0000000000,4054400000000000,4094540000000000,4378f7ff|-^Age=0;minecraft:armadillo@c097d40000000000,4054400000000000,4094540000000000,42aa91a8|-^Age=0
+G minecraft:overworld 1 -124 58 minecraft:savanna minecraft:savanna n=2 mobs=minecraft:armadillo@c09ef40000000000,4059c00000000000,408d780000000000,42dc8491|-^Age=0;minecraft:armadillo@c09ef80000000000,4059c00000000000,408d680000000000,42317f20|-^Age=0
+G minecraft:overworld 1 -84 88 minecraft:savanna minecraft:beach n=0 mobs=
+G minecraft:overworld 1 -132 55 minecraft:savanna_plateau minecraft:savanna_plateau n=4 mobs=minecraft:llama@c0a07e3333340000,405c000000000000,408b980000000000,438ab482|-^Age=0+Variant=1+Strength=3;minecraft:llama@c0a07e0000000000,405c000000000000,408b880000000000,439453f7|-^Age=-24000+Variant=1+Strength=1;minecraft:llama@c0a07e0000000000,405c000000000000,408ba80000000000,41cc3c28|-^Age=0+Variant=1+Strength=1;minecraft:llama@c0a07e0000000000,405c000000000000,408bc00000000000,40454f18|-^Age=0+Variant=1+Strength=2
+G minecraft:overworld 1 -112 92 minecraft:savanna_plateau minecraft:savanna_plateau n=0 mobs=
+G minecraft:overworld 1 21 -98 minecraft:snowy_beach minecraft:snowy_beach n=0 mobs=
+G minecraft:overworld 1 -63 -85 minecraft:snowy_plains minecraft:dripstone_caves n=1 mobs=minecraft:rabbit@c08f280000000000,4053800000000000,c0953c0000000000,43213b35|rabbit=1^Age=0
+G minecraft:overworld 1 -32 -48 minecraft:snowy_plains minecraft:snowy_plains n=0 mobs=
+G minecraft:overworld 1 -106 -114 minecraft:snowy_slopes minecraft:deep_dark n=1 mobs=minecraft:rabbit@c09a5c0000000000,4060e00000000000,c09c580000000000,423e14dd|rabbit=1^Age=0
+G minecraft:overworld 1 -511 539 minecraft:snowy_slopes minecraft:snowy_slopes n=0 mobs=
+G minecraft:overworld 1 -28 -60 minecraft:snowy_taiga minecraft:snowy_taiga n=2 mobs=minecraft:chicken@c07b700000000000,4050000000000000,c08da00000000000,434c5eed|variant=minecraft:cold+sound=minecraft:classic^Age=0;minecraft:chicken@c07bd00000000000,404f800000000000,c08dc80000000000,437cb6c7|variant=minecraft:cold+sound=minecraft:picky^Age=0
+G minecraft:overworld 1 -46 -54 minecraft:snowy_taiga minecraft:snowy_taiga n=0 mobs=
+G minecraft:overworld 1 542 469 minecraft:sparse_jungle minecraft:stony_shore n=2 mobs=minecraft:sheep@40c0f08000000000,4052000000000000,40bd530000000000,40e50d76|color=7^Age=0;minecraft:sheep@40c0f08000000000,4052000000000000,40bd530000000000,422171c6|color=8^Age=0
+G minecraft:overworld 1 -34 50 minecraft:sparse_jungle minecraft:beach n=0 mobs=
+G minecraft:overworld 1 -146 -14 minecraft:stony_peaks minecraft:deep_dark n=0 mobs=
+G minecraft:overworld 1 528 508 minecraft:stony_shore minecraft:plains n=0 mobs=
+G minecraft:overworld 1 -448 387 minecraft:sunflower_plains minecraft:sunflower_plains n=1 mobs=minecraft:sheep@c0bbfc0000000000,404f800000000000,40b8370000000000,43b3595d|color=0^Age=0
+G minecraft:overworld 1 -58 -24 minecraft:sunflower_plains minecraft:sunflower_plains n=0 mobs=
+G minecraft:overworld 1 85 216 minecraft:swamp minecraft:swamp n=1 mobs=minecraft:sheep@4095700000000000,4054800000000000,40ab01cccccc0000,42fab913|color=0^Age=0
+G minecraft:overworld 1 92 188 minecraft:swamp minecraft:swamp n=0 mobs=
+G minecraft:overworld 1 -25 -92 minecraft:taiga minecraft:dripstone_caves n=2 mobs=minecraft:fox@c078300000000000,405e000000000000,c096c80000000000,43746a83|-^Age=0+Type=snow;minecraft:fox@c078500000000000,405e000000000000,c096c40000000000,415b9ed8|-^Age=0+Type=snow
+G minecraft:overworld 1 -40 -76 minecraft:taiga minecraft:lush_caves n=0 mobs=
+G minecraft:overworld 1 324 556 minecraft:warm_ocean minecraft:warm_ocean n=0 mobs=
+G minecraft:overworld 1 657 372 minecraft:windswept_forest minecraft:windswept_forest n=2 mobs=minecraft:llama@40c48f0000000000,4051400000000000,40b7480000000000,43a9b309|-^Age=0+Variant=0+Strength=2;minecraft:llama@40c48e0000000000,4051000000000000,40b7490000000000,42b62694|-^Age=0+Variant=0+Strength=2
+G minecraft:overworld 1 -600 648 minecraft:windswept_forest minecraft:taiga n=0 mobs=
+G minecraft:overworld 1 -240 182 minecraft:windswept_gravelly_hills minecraft:dripstone_caves n=1 mobs=minecraft:sheep@c0adfe3333340000,4053000000000000,40a6d80000000000,43a6e6fd|color=0^Age=0
+G minecraft:overworld 1 578 622 minecraft:windswept_gravelly_hills minecraft:plains n=0 mobs=
+G minecraft:overworld 1 103 197 minecraft:windswept_hills minecraft:sulfur_caves n=1 mobs=minecraft:sheep@4099c39999980000,4059000000000000,40a8b40000000000,42414c12|color=15^Age=0
+G minecraft:overworld 1 86 187 minecraft:windswept_hills minecraft:sulfur_caves n=0 mobs=
+G minecraft:overworld 1 499 505 minecraft:windswept_savanna minecraft:savanna n=1 mobs=minecraft:donkey@40bf380000000000,4056400000000000,40bf940000000000,41da61a5|-^Age=0
+G minecraft:overworld 1 102 71 minecraft:windswept_savanna minecraft:ocean n=0 mobs=
+G minecraft:overworld 1 385 -578 minecraft:wooded_badlands minecraft:wooded_badlands n=2 mobs=minecraft:armadillo@40b8120000000000,4054800000000000,c0c20f8000000000,424b0acd|-^Age=0;minecraft:armadillo@40b8120000000000,4054c00000000000,c0c20e0000000000,42c745c9|-^Age=0
+G minecraft:overworld 1 -317 768 minecraft:wooded_badlands minecraft:badlands n=0 mobs=
+G minecraft:the_nether 1 15 -29 minecraft:basalt_deltas minecraft:soul_sand_valley n=1 mobs=minecraft:strider@406ec00000000000,403f000000000000,c07cd00000000000,435b046f|-^Age=0
+G minecraft:the_nether 1 2 34 minecraft:basalt_deltas minecraft:basalt_deltas n=0 mobs=
+G minecraft:the_nether 1 25 4 minecraft:crimson_forest minecraft:crimson_forest n=0 mobs=
+G minecraft:the_nether 1 -27 -31 minecraft:nether_wastes minecraft:nether_wastes n=1 mobs=minecraft:strider@c07a600000000000,403f000000000000,c07ef00000000000,430609fc|-^Age=0
+G minecraft:the_nether 1 8 30 minecraft:nether_wastes minecraft:nether_wastes n=0 mobs=
+G minecraft:the_nether 1 37 37 minecraft:soul_sand_valley minecraft:soul_sand_valley n=2 mobs=minecraft:strider@4082a80000000000,403f000000000000,4082f80000000000,43aa38a9|-^Age=0;minecraft:strider@4082900000000000,403f000000000000,4082c80000000000,4206ddf1|-^Age=0
+G minecraft:the_nether 1 -9 25 minecraft:soul_sand_valley minecraft:soul_sand_valley n=0 mobs=
+G minecraft:the_nether 1 -31 34 minecraft:warped_forest minecraft:warped_forest n=1 mobs=minecraft:strider@c07e300000000000,403f000000000000,4081200000000000,432286b0|-^Age=0
+G minecraft:the_nether 1 -25 7 minecraft:warped_forest minecraft:warped_forest n=0 mobs=

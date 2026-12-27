@@ -24,6 +24,12 @@ const ORACLE_BAMBOO: &str = include_str!("../testdata/chunkgen_bamboo.txt");
 /// The same for the official 26.4 server.
 const ORACLE_BAMBOO_26_4: &str = include_str!("../testdata/chunkgen_bamboo_26_4.txt");
 
+/// The official 26.3 server's creature passes per biome (see the fixture header).
+const ORACLE_BIOMES: &str = include_str!("../testdata/chunkgen_biomes.txt");
+
+/// The same for the official 26.4 server.
+const ORACLE_BIOMES_26_4: &str = include_str!("../testdata/chunkgen_biomes_26_4.txt");
+
 /// The oracle's chunk: fixture x and z 0..15 at world 64..79.
 const CHUNK: ChunkPos = ChunkPos::new(4, 4);
 
@@ -309,9 +315,48 @@ fn describe_compound(compound: &plank_nbt::Compound) -> String {
     format!("{kind}@{x:x},{y:x},{z:x},{yaw:x}|{}", variant_of(compound))
 }
 
+/// One passed member with, behind `^`, the fields only the per-biome oracle names: the age,
+/// the looks of the other kinds and the passengers.
+fn describe_with_looks(compound: &plank_nbt::Compound) -> String {
+    let numbers = [
+        "Age",
+        "Variant",
+        "Strength",
+        "IsScreamingGoat",
+        "HasLeftHorn",
+        "HasRightHorn",
+    ];
+    let mut looks: Vec<String> = numbers
+        .into_iter()
+        .filter_map(|key| compound.int(key).map(|value| format!("{key}={value}")))
+        .collect();
+    for key in ["MainGene", "HiddenGene", "Type"] {
+        if let Some(value) = compound.string(key) {
+            looks.push(format!("{key}={value}"));
+        }
+    }
+    for passenger in compound.list("Passengers").unwrap_or_default() {
+        let plank_nbt::Tag::Compound(passenger) = passenger else {
+            panic!("a passenger is a compound");
+        };
+        looks.push(format!("rider={}", passenger.string("id").unwrap_or("")));
+    }
+    let described = describe_compound(compound);
+    if looks.is_empty() {
+        described
+    } else {
+        format!("{described}^{}", looks.join("+"))
+    }
+}
+
 /// Generates the chunks of an official-server oracle in `version`, runs the creature pass
-/// over them and requires the corner and y-0 biomes and every member to be the oracle's.
-fn assert_matches_the_official_server(version: GameVersion, lines: &[Line26<'_>]) {
+/// over them and requires the corner and y-0 biomes and every member, as `describe` writes
+/// it, to be the oracle's.
+fn assert_matches_the_official_server(
+    version: GameVersion,
+    lines: &[Line26<'_>],
+    describe: fn(&plank_nbt::Compound) -> String,
+) {
     plank_mojang::testing::install_templates().expect("official server jar");
     plank_data::game_data::with_version(version, || {
         let mut generators: HashMap<(&str, i64), NoiseChunkGenerator> = HashMap::new();
@@ -367,7 +412,7 @@ fn assert_matches_the_official_server(version: GameVersion, lines: &[Line26<'_>]
                 Some(region) => pregenerated_creatures(&lit, dimension, line.chunk, level, region),
                 None => Vec::new(),
             };
-            let passed: Vec<String> = compounds.iter().map(describe_compound).collect();
+            let passed: Vec<String> = compounds.iter().map(describe).collect();
             let context = format!(
                 "{} seed {} chunk {},{}, corner {corner} (expected {}), y0 {mid} (expected {})",
                 line.dimension, line.seed, line.chunk.x, line.chunk.z, line.biome, line.mid_biome
@@ -395,7 +440,7 @@ fn assert_matches_the_official_server(version: GameVersion, lines: &[Line26<'_>]
 fn m11b_chunk_gen_matches_the_official_26_4_server() {
     let lines = lines_of(ORACLE_26_4);
     assert!(lines.len() >= 20, "oracle data is incomplete");
-    assert_matches_the_official_server(GameVersion::V26_4, &lines);
+    assert_matches_the_official_server(GameVersion::V26_4, &lines, describe_compound);
 }
 
 /// The pass in bamboo jungle, where bamboo's offset collision box obstructs placements
@@ -416,7 +461,30 @@ fn m11b_chunk_gen_matches_the_official_servers_in_bamboo_jungle() {
             pandas >= 10,
             "oracle data is incomplete: {pandas} panda chunks"
         );
-        assert_matches_the_official_server(version, &lines);
+        assert_matches_the_official_server(version, &lines, describe_compound);
+    }
+}
+
+/// The pass over the biomes of the overworld and the nether that list creatures or water
+/// mobs, against the official 26.3 and 26.4 servers; in the badlands and the savanna with
+/// armadillos, which stand on more than grass.
+#[test]
+fn m11b_chunk_gen_matches_the_official_servers_by_biome() {
+    for (version, oracle) in [
+        (GameVersion::V26_3, ORACLE_BIOMES),
+        (GameVersion::V26_4, ORACLE_BIOMES_26_4),
+    ] {
+        let lines = lines_of(oracle);
+        for biome in ["badlands", "eroded_badlands", "wooded_badlands", "savanna"] {
+            let biome = format!("minecraft:{biome}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.biome == biome && line.mobs.contains("minecraft:armadillo@")),
+                "oracle data is incomplete: no armadillo in {biome}"
+            );
+        }
+        assert_matches_the_official_server(version, &lines, describe_with_looks);
     }
 }
 
