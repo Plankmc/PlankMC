@@ -159,9 +159,10 @@ fn with_targets(
         argument("target", StorageArgument).suggests_shared(storage_suggestions()),
         storage_access,
     );
+    // `DataCommands.ALL_PROVIDERS`: entity, block, storage.
     literal(operation)
-        .then(literal("block").then(block))
         .then(literal("entity").then(entity))
+        .then(literal("block").then(block))
         .then(literal("storage").then(storage))
 }
 
@@ -270,7 +271,7 @@ fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone
     op: Op,
     key: &'static str,
     arg: A,
-    access: Access,
+    (target_access, access): (Access, Access),
     suggestions: Option<plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource>>,
 ) -> [Builder; 2] {
     let mut source = argument("source", arg.clone());
@@ -281,13 +282,20 @@ fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone
         literal(key).then(
             source
                 .runs(registry, move |context, exec| {
-                    manipulate(context, exec, op, SourceMode::Whole, access)
+                    manipulate(
+                        context,
+                        exec,
+                        op,
+                        SourceMode::Whole,
+                        (target_access, access),
+                    )
                 })
-                .then(
-                    argument("sourcePath", NbtPathArgument).runs(registry, move |context, exec| {
-                        manipulate(context, exec, op, SourceMode::Path, access)
-                    }),
-                ),
+                .then(argument("sourcePath", NbtPathArgument).runs(
+                    registry,
+                    move |context, exec| {
+                        manipulate(context, exec, op, SourceMode::Path, (target_access, access))
+                    },
+                )),
         ),
     );
     let mut string_source = argument("source", arg);
@@ -298,17 +306,35 @@ fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone
         literal(key).then(
             string_source
                 .runs(registry, move |context, exec| {
-                    manipulate(context, exec, op, SourceMode::StringWhole, access)
+                    manipulate(
+                        context,
+                        exec,
+                        op,
+                        SourceMode::StringWhole,
+                        (target_access, access),
+                    )
                 })
                 .then(
                     argument("sourcePath", NbtPathArgument)
                         .runs(registry, move |context, exec| {
-                            manipulate(context, exec, op, SourceMode::StringPath, access)
+                            manipulate(
+                                context,
+                                exec,
+                                op,
+                                SourceMode::StringPath,
+                                (target_access, access),
+                            )
                         })
                         .then(
                             argument("start", integer())
                                 .runs(registry, move |context, exec| {
-                                    manipulate(context, exec, op, SourceMode::StringStart, access)
+                                    manipulate(
+                                        context,
+                                        exec,
+                                        op,
+                                        SourceMode::StringStart,
+                                        (target_access, access),
+                                    )
                                 })
                                 .then(argument("end", integer()).runs(
                                     registry,
@@ -318,7 +344,7 @@ fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone
                                             exec,
                                             op,
                                             SourceMode::StringRange,
-                                            access,
+                                            (target_access, access),
                                         )
                                     },
                                 )),
@@ -337,14 +363,20 @@ fn modify_children(
 ) -> Builder {
     let mut node = path;
     for op in Op::ALL {
-        let [from_block, string_block] =
-            source_branches(registry, op, "block", BlockPosArgument, block_access, None);
+        let [from_block, string_block] = source_branches(
+            registry,
+            op,
+            "block",
+            BlockPosArgument,
+            (target_access, block_access),
+            None,
+        );
         let [from_entity, string_entity] = source_branches(
             registry,
             op,
             "entity",
             EntityArgument::entity(),
-            entity_access,
+            (target_access, entity_access),
             None,
         );
         let [from_storage, string_storage] = source_branches(
@@ -352,20 +384,26 @@ fn modify_children(
             op,
             "storage",
             StorageArgument,
-            storage_access,
+            (target_access, storage_access),
             Some(storage_suggestions()),
         );
         let sources = [
-            from_block,
             from_entity,
+            from_block,
             from_storage,
-            string_block,
             string_entity,
+            string_block,
             string_storage,
             literal("value").then(argument("value", NbtTagArgument).runs(
                 registry,
                 move |context, exec| {
-                    manipulate(context, exec, op, SourceMode::Value, target_access)
+                    manipulate(
+                        context,
+                        exec,
+                        op,
+                        SourceMode::Value,
+                        (target_access, target_access),
+                    )
                 },
             )),
         ];
@@ -392,13 +430,14 @@ fn manipulate(
     exec: &mut Exec<'_>,
     op: Op,
     mode: SourceMode,
-    access: Access,
+    (target_access, source_access): (Access, Access),
 ) -> CommandOutcome {
-    let target = access(context, exec, "target")?;
+    // `manipulateData` gets the source values as an argument: the source and its errors come
+    // before the target.
     let source = if mode == SourceMode::Value {
         vec![context.argument::<Tag>("value")?.clone()]
     } else {
-        let source = access(context, exec, "source")?;
+        let source = source_access(context, exec, "source")?;
         let data = source.get_data(exec.state())?;
         let path = || context.argument::<NbtPath>("sourcePath");
         match mode {
@@ -428,6 +467,7 @@ fn manipulate(
             SourceMode::Value => unreachable!("handled above"),
         }
     };
+    let target = target_access(context, exec, "target")?;
     let index = match op {
         Op::Insert => Some(get_integer(context, "index")?),
         _ => None,
@@ -439,7 +479,8 @@ fn manipulate(
         return Err(no_change());
     }
     target.set_data(exec.state(), data)?;
-    exec.success(target.modified_success(), true);
+    let message = target.modified_success(exec.state());
+    exec.success(message, true);
     Ok(changed.into())
 }
 
@@ -456,7 +497,8 @@ fn merge_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> Command
         return Err(no_change());
     }
     target.set_data(exec.state(), result)?;
-    exec.success(target.modified_success(), true);
+    let message = target.modified_success(exec.state());
+    exec.success(message, true);
     Ok(1.into())
 }
 
@@ -473,7 +515,8 @@ fn remove_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> Comman
         return Err(no_change());
     }
     target.set_data(exec.state(), data)?;
-    exec.success(target.modified_success(), true);
+    let message = target.modified_success(exec.state());
+    exec.success(message, true);
     Ok(count.into())
 }
 
@@ -604,8 +647,9 @@ impl Target {
         }
     }
 
-    /// `DataAccessor.getModifiedSuccess`.
-    fn modified_success(&self) -> TextComponent {
+    /// `DataAccessor.getModifiedSuccess`, built after the write: an entity is named as it is
+    /// then.
+    fn modified_success(&self, state: &crate::game::ServerState) -> TextComponent {
         match self {
             Self::Block(pos) => TextComponent::translatable_with(
                 "commands.data.block.modified",
@@ -617,7 +661,12 @@ impl Target {
             ),
             Self::Entity(target) => TextComponent::translatable(
                 "commands.data.entity.modified",
-                vec![target.display_name().clone()],
+                vec![
+                    target
+                        .entity_id()
+                        .and_then(|id| state.entity_display_name(id))
+                        .unwrap_or_else(|| target.display_name().clone()),
+                ],
             ),
             Self::Storage(id) => TextComponent::translatable_with(
                 "commands.data.storage.modified",
@@ -982,6 +1031,33 @@ mod shape {
                 == "data modify storage target targetPath append string storage source sourcePath start end"),
             "{modify:#?}"
         );
+    }
+
+    /// The providers of `/data` come in vanilla's order (entity, block, storage), which the
+    /// command tree and the help lines show.
+    #[test]
+    fn providers_are_in_the_official_order() {
+        let registry = CommandRegistry::vanilla();
+        let packet = commands_packet(registry.dispatcher(), 4);
+        let mut paths = Vec::new();
+        for root in &packet.nodes[0].children {
+            walk(&packet, *root, "", &mut paths);
+        }
+        for parent in [
+            "data merge",
+            "data get",
+            "data remove",
+            "data modify",
+            "data modify storage target targetPath set from",
+            "data modify storage target targetPath set string",
+        ] {
+            let children: Vec<&str> = paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(parent)?.strip_prefix(' '))
+                .filter(|rest| !rest.contains(' '))
+                .collect();
+            assert_eq!(children, ["entity", "block", "storage"], "{parent}");
+        }
     }
 }
 
@@ -1811,6 +1887,238 @@ mod tests {
                     "\"minecraft:icicle\""
                 );
             });
+        }
+    }
+
+    /// The three kinds of a `/data` accessor, as a target and as a source: the accessor's
+    /// words and the path of the compound the cases work on.
+    const TARGETS: [(&str, &str, &str); 3] = [
+        ("block", "block 0 -60 0", BLOCK_ROOT),
+        ("entity", "entity @e[tag=t,limit=1]", "data.d"),
+        ("storage", "storage t:t", "d"),
+    ];
+    const SOURCES: [(&str, &str, &str); 3] = [
+        ("block", "block 2 -60 0", BLOCK_ROOT),
+        ("entity", "entity @e[tag=s,limit=1]", "data.d"),
+        ("storage", "storage s:s", "d"),
+    ];
+    /// Where a chest keeps any compound through its typed round trip.
+    const BLOCK_ROOT: &str = "Items[0].components.\"minecraft:custom_data\".d";
+    const TARGET_DATA: &str = "{list:[1],num:1,strs:[\"a\"],obj:{a:1}}";
+    const SOURCE_DATA: &str = "{num:7,str:\"hello world\",obj:{b:2}}";
+
+    /// Two chests (target and source), two markers and a stone block without a block entity.
+    fn data_places() -> super::super::setblock::test_support::Server {
+        let mut server = server();
+        for pos in ["0 -60 0", "2 -60 0"] {
+            server.run(&format!(
+                "setblock {pos} chest{{Items:[{{Slot:0b,id:\"minecraft:stone\",count:1,\
+                 components:{{\"minecraft:custom_data\":{{k:1}}}}}}]}}"
+            ));
+        }
+        server.run("setblock 4 -60 0 stone");
+        for tag in ["t", "s"] {
+            server.run(&format!(
+                "summon minecraft:marker 0 -60 0 {{Tags:[\"{tag}\"],data:{{k:1}}}}"
+            ));
+        }
+        for (_, spec, root) in SOURCES {
+            server.run(&format!(
+                "data modify {spec} {root} set value {SOURCE_DATA}"
+            ));
+        }
+        server.chats();
+        server
+    }
+
+    /// The answer of one command: its translation key and last argument.
+    fn answer(
+        server: &mut super::super::setblock::test_support::Server,
+        command: &str,
+    ) -> (String, String) {
+        server.run(command);
+        let chats = server.chats();
+        assert_eq!(chats.len(), 1, "{command}: {chats:?}");
+        (key(&chats[0]), args(&chats[0]).pop().unwrap_or_default())
+    }
+
+    /// Every pair of target and source kind, with every operation, from a path, a string and
+    /// the whole source, in both versions.
+    #[test]
+    fn modify_copies_between_every_pair_of_kinds() {
+        // (operation, source form, source path, target path, value read)
+        let cases: [(&str, &str, &str, &str, &str); 14] = [
+            ("set", "from", ".num", ".num", "7"),
+            ("append", "from", ".num", ".list", "[1, 7]"),
+            ("prepend", "from", ".num", ".list", "[7, 1]"),
+            ("insert 1", "from", ".num", ".list", "[1, 7]"),
+            // The keys print in the order of Paper's compound map.
+            ("merge", "from", ".obj", ".obj", "{b: 2, a: 1}"),
+            ("set", "string", ".str", ".num", "\"hello world\""),
+            ("set", "string", ".str 6", ".num", "\"world\""),
+            ("set", "string", ".str -5 -3", ".num", "\"wo\""),
+            ("set", "string", ".str 0 5", ".num", "\"hello\""),
+            ("set", "string", ".num", ".num", "\"7\""),
+            ("append", "string", ".num", ".strs", "[\"a\", \"7\"]"),
+            ("prepend", "string", ".num", ".strs", "[\"7\", \"a\"]"),
+            ("insert 1", "string", ".num", ".strs", "[\"a\", \"7\"]"),
+            ("set", "from", "", ".w", "7"),
+        ];
+        let mut failures = Vec::new();
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = data_places();
+                for (target_kind, target, target_root) in TARGETS {
+                    let modified = format!("commands.data.{target_kind}.modified");
+                    for (_, source, source_root) in SOURCES {
+                        for (op, form, from, to, expected) in cases {
+                            server.run(&format!(
+                                "data modify {target} {target_root} set value {TARGET_DATA}"
+                            ));
+                            server.chats();
+                            // The whole source has no path; `.w` then holds the document.
+                            let (from, read) = if from.is_empty() {
+                                (String::new(), format!("{to}.{source_root}.num"))
+                            } else {
+                                (format!(" {source_root}{from}"), to.to_owned())
+                            };
+                            let command = format!(
+                                "data modify {target} {target_root}{to} {op} {form} \
+                                 {source}{from}"
+                            );
+                            let (got, _) = answer(&mut server, &command);
+                            if got != modified {
+                                failures.push(format!("{version} {command}: {got}"));
+                                continue;
+                            }
+                            let get = format!("data get {target} {target_root}{read}");
+                            let (_, value) = answer(&mut server, &get);
+                            if value != expected {
+                                failures.push(format!("{version} {command}: {value}"));
+                            }
+                        }
+                        // The whole source is a compound, which `string` refuses.
+                        for (command, expected) in [
+                            (
+                                format!(
+                                    "data modify {target} {target_root}.num set string {source}"
+                                ),
+                                "commands.data.modify.expected_value",
+                            ),
+                            (
+                                format!(
+                                    "data modify {target} {target_root}.obj merge string \
+                                     {source} {source_root}.str"
+                                ),
+                                "commands.data.modify.expected_object",
+                            ),
+                        ] {
+                            let (got, _) = answer(&mut server, &command);
+                            if got != expected {
+                                failures.push(format!("{version} {command}: {got}"));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    /// The source is read before the target (it is an argument of the official
+    /// `manipulateData`), each with the errors of its own kind.
+    #[test]
+    fn modify_errors_come_source_first() {
+        let mut server = data_places();
+        for (command, expected) in [
+            (
+                "data modify block 4 -60 0 x set from block 10000 -60 0",
+                "argument.pos.unloaded",
+            ),
+            (
+                "data modify block 10000 -60 0 x set from block 4 -60 0",
+                "commands.data.block.invalid",
+            ),
+            (
+                "data modify block 4 -60 0 x set from storage s:s d.nope",
+                "arguments.nbtpath.nothing_found",
+            ),
+            (
+                "data modify block 4 -60 0 x set from storage s:s d.num",
+                "commands.data.block.invalid",
+            ),
+            (
+                "data modify entity @e[tag=none,limit=1] x set from storage s:s d.nope",
+                "arguments.nbtpath.nothing_found",
+            ),
+            (
+                "data modify entity @e[tag=none,limit=1] x set from storage s:s d.num",
+                "argument.entity.notfound.entity",
+            ),
+            (
+                "data modify storage t:t x set from entity @e[tag=none,limit=1]",
+                "argument.entity.notfound.entity",
+            ),
+            (
+                "data modify storage t:t x set string block 2 -60 0 Items[0].count 5",
+                "commands.data.modify.invalid_substring",
+            ),
+            (
+                "data modify storage t:t x set string entity @e[tag=s,limit=1] data.d.obj",
+                "commands.data.modify.expected_value",
+            ),
+            (
+                "data modify entity Alex x set from storage s:s d.num",
+                "commands.data.entity.invalid",
+            ),
+            (
+                "data modify storage s:s d.num append from block 2 -60 0 Items[0].count",
+                "commands.data.modify.expected_list",
+            ),
+            (
+                "data modify storage s:s d.list insert 9 from entity @e[tag=s,limit=1] data.d.num",
+                "commands.data.modify.invalid_index",
+            ),
+            (
+                "data modify storage s:s d.num set from entity @e[tag=s,limit=1] data.d.num",
+                "commands.data.merge.failed",
+            ),
+            (
+                "data modify storage t:t x set from entity Alex Health",
+                "commands.data.storage.modified",
+            ),
+        ] {
+            assert_eq!(answer(&mut server, command).0, expected, "{command}");
+        }
+    }
+
+    /// `getModifiedSuccess` is built after the data is written: it names the entity as it is
+    /// then.
+    #[test]
+    fn modified_answer_names_the_entity_after_the_write() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let mut server = data_places();
+        for command in [
+            "data merge entity @e[tag=t,limit=1] {CustomName:\"Bob\"}",
+            "data modify entity @e[tag=t,limit=1] CustomName set value \"Carl\"",
+            "data remove entity @e[tag=t,limit=1] CustomName",
+        ] {
+            let (got, name) = answer(&mut server, command);
+            assert_eq!(got, "commands.data.entity.modified", "{command}");
+            let expected = match command.split(' ').nth(1) {
+                Some("merge") => "Bob",
+                Some("modify") => "Carl",
+                _ => "Marker",
+            };
+            assert_eq!(name, expected, "{command}");
         }
     }
 

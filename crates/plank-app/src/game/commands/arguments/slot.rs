@@ -98,12 +98,20 @@ pub fn slot_range(name: &str) -> Option<Vec<i32>> {
         if rest == "*" {
             return Some((0..size).map(|index| offset + index).collect());
         }
-        let index: i32 = rest.parse().ok()?;
-        if (0..size).contains(&index) {
-            return Some(vec![offset + index]);
-        }
+        // The table holds each index as written: `05` or `+5` name no range.
+        let index = (0..size).find(|index| index.to_string() == rest)?;
+        return Some(vec![offset + index]);
     }
     None
+}
+
+/// `SlotRanges.tryRead`: a range name is everything up to the next space, `*` included.
+fn read_range_name(reader: &mut StringReader) -> String {
+    let start = reader.cursor();
+    while reader.can_read() && reader.peek() != u16::from(b' ') {
+        reader.skip();
+    }
+    reader.substring(start, reader.cursor())
 }
 
 /// A parsed `slot_source`: the range's name (for the error messages) and its slot ids.
@@ -122,7 +130,7 @@ pub struct SlotSourceArgument;
 impl ArgumentType<CommandSource> for SlotSourceArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
         let start = reader.cursor();
-        let token = reader.read_unquoted_string();
+        let token = read_range_name(reader);
         if let Some(slots) = slot_range(&token) {
             return Ok(ArgumentValue::new(SlotSourceValue { name: token, slots }));
         }
@@ -136,6 +144,11 @@ impl ArgumentType<CommandSource> for SlotSourceArgument {
                 )],
             )
             .with_context(reader));
+        }
+        if reader.can_read() && reader.peek() == u16::from(b'*') {
+            return Err(
+                command_error("snbt.parser.expected_unquoted_string", vec![]).with_context(reader),
+            );
         }
         let id = read_identifier(reader)?;
         // No `minecraft:slot_source` registry data exists, so no id resolves.
@@ -511,11 +524,7 @@ pub struct SlotArgument;
 
 impl ArgumentType<CommandSource> for SlotArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        let start = reader.cursor();
-        while reader.can_read() && reader.peek() != u16::from(b' ') {
-            reader.skip();
-        }
-        let name = reader.substring(start, reader.cursor());
+        let name = read_range_name(reader);
         let Some(slots) = slot_range(&name) else {
             return Err(
                 command_error("slot.unknown", vec![text_arg(name.clone())]).with_context(reader)
@@ -550,7 +559,7 @@ impl ArgumentType<CommandSource> for SlotArgument {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{failure, value};
+    use super::super::test_support::{failure, key_at, value};
     use super::*;
 
     #[test]
@@ -575,6 +584,28 @@ mod tests {
         assert_eq!(slot_range("container.55"), None);
         assert_eq!(slot_range("hotbar.9"), None);
         assert_eq!(slot_range("nope"), None);
+    }
+
+    /// Every range name, the wildcard ones included, parses as written (`SlotRanges.tryRead`
+    /// reads up to the next space).
+    #[test]
+    fn every_range_name_parses_from_text() {
+        for name in slot_range_names() {
+            let parsed = value::<SlotSourceValue, _>(&SlotSourceArgument, &name);
+            assert_eq!(Some(parsed.slots), slot_range(&name), "{name}");
+            assert_eq!(parsed.name, name);
+        }
+        // Only the exact names are ranges; the rest is read as a registry id.
+        for name in ["container.55", "container.05", "hotbar.+1"] {
+            assert_eq!(slot_range(name), None, "{name}");
+        }
+        let (key, args, _) = failure(&SlotSourceArgument, "container.05");
+        assert_eq!(key, "argument.resource_or_id.no_such_element");
+        assert_eq!(args, ["minecraft:container.05", "minecraft:slot_source"]);
+        // A bare `*` starts neither an id nor an inline value.
+        let (key, cursor) = key_at(&SlotSourceArgument, "*");
+        assert_eq!(key, "snbt.parser.expected_unquoted_string");
+        assert_eq!(cursor, Some(0));
     }
 
     #[test]

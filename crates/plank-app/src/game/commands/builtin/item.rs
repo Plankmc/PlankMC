@@ -1537,6 +1537,61 @@ mod tests {
         );
     }
 
+    /// The wildcard ranges work in `/item` and `execute if|unless items`, in both versions.
+    #[test]
+    fn wildcard_slot_ranges_work_in_commands() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                for (slot, range) in [
+                    ("container.3", "container.*"),
+                    ("hotbar.3", "hotbar.*"),
+                    ("inventory.3", "inventory.*"),
+                    ("weapon.offhand", "weapon.*"),
+                    ("armor.head", "armor.*"),
+                ] {
+                    server.run(&format!(
+                        "item replace entity @s {slot} with minecraft:diamond"
+                    ));
+                    server.chats();
+                    server.run(&format!(
+                        "execute if items entity @s {range} minecraft:diamond"
+                    ));
+                    assert_eq!(
+                        server.only_key(),
+                        "commands.execute.conditional.pass_count",
+                        "{version} {range}"
+                    );
+                    server.run(&format!(
+                        "execute unless items entity @s {range} minecraft:diamond"
+                    ));
+                    assert_eq!(
+                        server.only_key(),
+                        "commands.execute.conditional.fail_count",
+                        "{version} {range}"
+                    );
+                    server.run(&format!("item replace entity @s {slot} with minecraft:air"));
+                    server.chats();
+                }
+                server.run("item replace entity @s hotbar.* with minecraft:stick 2");
+                assert_eq!(
+                    server.only_key(),
+                    "commands.item.entity.replace.success.single.known_item",
+                    "{version}"
+                );
+                // `replace` hands each item out once: one item fills the first slot.
+                assert_eq!(
+                    server.state.players[&1].inventory().items.stack(0),
+                    Some(stack("minecraft:stick", 2)),
+                    "{version}"
+                );
+            });
+        }
+    }
+
     #[test]
     fn modifies_with_set_count() {
         let mut server = server();
