@@ -18,7 +18,8 @@
 //! so chance drops are compared exactly, not by range; blocks whose drops are drawn are
 //! broken [`REPEATS`] more times by hand, so that the rare outcomes occur.
 //!
-//! Every block of the registry is either compared or named in [`SKIPPED`].
+//! Every block of the registry is either compared or named in [`SKIPPED`]. The few known
+//! differences are listed with both values in [`PINNED`].
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -60,6 +61,121 @@ const SKIPPED: [(&str, &str); 7] = [
         "a left click teleports it to a place drawn at random",
     ),
 ];
+
+/// A row where Plank differs from Paper (docs/known-differences.md), with both values. A
+/// change on either side, or a pinned row that is missing or equal, fails.
+struct Pin {
+    label: &'static str,
+    paper: &'static str,
+    plank: &'static str,
+    why: &'static str,
+}
+
+const PINNED: [Pin; 8] = [
+    Pin {
+        label: "hand decorated_pot[cracked=false]",
+        paper: "command gone | {components:{\"minecraft:pot_decorations\":{}},count:1,id:\"minecraft:decorated_pot\"} | tool Some(\"pickaxe\"), data id=\"minecraft:decorated_pot\" components={}",
+        plank: "command gone | {count:1,id:\"minecraft:decorated_pot\"} | tool Some(\"pickaxe\"), data id=\"minecraft:decorated_pot\" components={}",
+        why: "A pot set by command has no decorations: Paper's drop says so, Plank drops a plain pot.",
+    },
+    Pin {
+        label: "silk decorated_pot[cracked=false]",
+        paper: "command gone | {components:{\"minecraft:pot_decorations\":{}},count:1,id:\"minecraft:decorated_pot\"}",
+        plank: "command gone | {count:1,id:\"minecraft:decorated_pot\"}",
+        why: "A pot set by command has no decorations: Paper's drop says so, Plank drops a plain pot.",
+    },
+    Pin {
+        label: "shears decorated_pot[cracked=false]",
+        paper: "command gone | {components:{\"minecraft:pot_decorations\":{}},count:1,id:\"minecraft:decorated_pot\"}",
+        plank: "command gone | {count:1,id:\"minecraft:decorated_pot\"}",
+        why: "A pot set by command has no decorations: Paper's drop says so, Plank drops a plain pot.",
+    },
+    Pin {
+        label: "hand spawner",
+        paper: "player gone | nothing | tool Some(\"pickaxe\"), data id=\"minecraft:mob_spawner\" components={} SpawnPotentials=[] Delay=20s MinSpawnDelay=200s MaxSpawnDelay=800s SpawnCount=4s MaxNearbyEntities=6s RequiredPlayerRange=16s SpawnRange=4s",
+        plank: "player gone | nothing | tool Some(\"pickaxe\"), data id=\"minecraft:mob_spawner\" components={} SpawnPotentials=[{data:{entity:{}},weight:1}] Delay=20s MinSpawnDelay=200s MaxSpawnDelay=800s SpawnCount=4s MaxNearbyEntities=6s RequiredPlayerRange=16s SpawnRange=4s",
+        why: "Before the first tick of a placed spawner Paper's list is empty, Plank's has one entry.",
+    },
+    Pin {
+        label: "hand sculk_sensor",
+        paper: "player gone | nothing | tool Some(\"hoe\"), data id=\"minecraft:sculk_sensor\" components={} listener.selector.tick=<n>L listener.selector.event.game_event=\"minecraft:block_place\" listener.event_delay=0 last_vibration_frequency=0",
+        plank: "player gone | nothing | tool Some(\"hoe\"), data id=\"minecraft:sculk_sensor\" components={} listener.selector.tick=-1L listener.event_delay=0 last_vibration_frequency=0",
+        why: "Frozen game only: Paper's sensor already holds a nearby placement. Running, both hear it.",
+    },
+    Pin {
+        label: "hand calibrated_sculk_sensor",
+        paper: "player gone | nothing | tool Some(\"hoe\"), data id=\"minecraft:calibrated_sculk_sensor\" components={} listener.selector.tick=<n>L listener.selector.event.game_event=\"minecraft:block_place\" listener.event_delay=0 last_vibration_frequency=0",
+        plank: "player gone | nothing | tool Some(\"hoe\"), data id=\"minecraft:calibrated_sculk_sensor\" components={} listener.selector.tick=-1L listener.event_delay=0 last_vibration_frequency=0",
+        why: "Frozen game only: Paper's sensor already holds a nearby placement. Running, both hear it.",
+    },
+    Pin {
+        label: "hand test_block",
+        paper: "command stays | nothing | tool None, data id=\"minecraft:test_block\" components={} mode=\"start\" powered=0b",
+        plank: "command stays | nothing | tool None, data id=\"minecraft:test_block\" components={} mode=\"fail\" powered=0b",
+        why: "A test block set by command stores another mode.",
+    },
+    Pin {
+        label: "hand moving_piston",
+        // Nothing follows `data` where there is no block entity.
+        paper: "command stays | nothing | tool None, data ",
+        plank: "command stays | nothing | tool None, data id=\"minecraft:piston\" components={} facing=0b progress=0.0f extending=0b source=0b blockState=\"minecraft:air\"",
+        why: "A moving piston set by command gets a block entity in Plank only.",
+    },
+];
+
+/// `value` without the game time of a sensor's vibration candidate, which differs from run
+/// to run. A sensor without a candidate (`-1`) stays as it is.
+fn without_tick(value: &str) -> String {
+    const KEY: &str = "listener.selector.tick=";
+    let Some((head, tail)) = value.split_once(KEY) else {
+        return value.to_owned();
+    };
+    let rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == tail.len() {
+        return value.to_owned();
+    }
+    format!("{head}{KEY}<n>{rest}")
+}
+
+#[test]
+fn only_a_candidate_s_game_time_is_masked() {
+    assert_eq!(
+        without_tick("a listener.selector.tick=242L b=3"),
+        "a listener.selector.tick=<n>L b=3"
+    );
+    assert_eq!(
+        without_tick("listener.selector.tick=-1L"),
+        "listener.selector.tick=-1L"
+    );
+}
+
+/// Every row must be equal, or be a pinned one showing exactly both pinned values.
+fn compare_rows(paper: &[(String, String)], plank: &BTreeMap<&str, &str>) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut pinned = BTreeSet::new();
+    for (label, paper_value) in paper {
+        let plank_value = plank.get(label.as_str()).copied().unwrap_or("-");
+        if let Some(pin) = PINNED.iter().find(|pin| pin.label == label) {
+            pinned.insert(pin.label);
+            if without_tick(paper_value) != pin.paper || plank_value != pin.plank {
+                failures.push(format!(
+                    "PINNED DIFFERENCE CHANGED {label} ({})\n  Paper: {paper_value}\n  Plank: {plank_value}",
+                    pin.why
+                ));
+            }
+        } else if paper_value != plank_value {
+            failures.push(format!(
+                "DIFFERENT {label}\n  Paper: {paper_value}\n  Plank: {plank_value}"
+            ));
+        }
+    }
+    for pin in &PINNED {
+        if !pinned.contains(pin.label) {
+            failures.push(format!("PINNED DIFFERENCE WITHOUT A ROW {}", pin.label));
+        }
+    }
+    failures
+}
 
 /// Further hand breaks of a block whose drops are drawn.
 const REPEATS: usize = 12;
@@ -1048,14 +1164,7 @@ fn every_block(
             failures.push(format!("NOT BUILT {label}: {value}"));
         }
     }
-    for (label, paper_value) in &paper {
-        let plank_value = plank.get(label.as_str()).copied().unwrap_or("-");
-        if paper_value != plank_value {
-            failures.push(format!(
-                "DIFFERENT {label}\n  Paper: {paper_value}\n  Plank: {plank_value}"
-            ));
-        }
-    }
+    failures.extend(compare_rows(&paper, &plank));
     let paper_labels: BTreeSet<&str> = paper.iter().map(|(l, _)| l.as_str()).collect();
     for (label, value) in &plank {
         if !paper_labels.contains(label) {

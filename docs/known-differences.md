@@ -94,6 +94,7 @@ says that it has no pin.
 | Team created by command | A new team is sent as an add packet and then once more as a change with the same values | One add packet | Open |
 | Error text of an inline loot table | The text behind `argument.resource_or_id.failed_to_parse` is the official decoder's | The key is the same, the text behind it is Plank's own | Open |
 | Locator bar after a teleport onto a slab | The viewer also gets the removal of the player's waypoint | No removal is sent: the viewer keeps seeing that player's marker on the locator bar, which Paper takes away | Open |
+| Blocks set by command or just placed | A pot set by command drops with `pot_decorations: {}`; a spawner that has not run yet saves an empty `SpawnPotentials`; with the game frozen a placed sculk sensor already holds a nearby placement as a vibration candidate; `/setblock` gives a test block the mode `start` and gives a moving piston no block entity | The pot drops as a plain one; the list has one entry from the start; the frozen sensor holds no candidate (with the game running both hear it); the mode is `fail`; the moving piston gets a block entity | Later |
 
 ## Commands
 
