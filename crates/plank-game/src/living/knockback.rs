@@ -71,7 +71,8 @@ pub fn knockback(
 /// [`knockback`] applied to the entity behind `ctx` with its `knockback_resistance`, its
 /// motion and the level's entity random; raises [`LivingEvent::MotionChanged`] (the sync)
 /// also at zero scaled strength, as Paper does. Melee's extra and sweep knockback call it
-/// too (D37). Whether the entity took it: a frozen creaking refuses every knockback.
+/// too (D37). Whether the entity took it: a frozen creaking and a sitting ender dragon refuse
+/// every knockback.
 pub fn apply_knockback(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
@@ -80,7 +81,9 @@ pub fn apply_knockback(
     z: f64,
 ) -> bool {
     let id = ctx.entity_id();
-    if crate::entity::mob::kinds::creaking::refuses_knockback(ctx.world(), id) {
+    if crate::entity::mob::kinds::creaking::refuses_knockback(ctx.world(), id)
+        || crate::entity::mob::kinds::ender_dragon::refuses_knockback(ctx.world(), id)
+    {
         return false;
     }
     let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);

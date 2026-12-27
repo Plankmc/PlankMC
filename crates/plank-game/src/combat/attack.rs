@@ -101,6 +101,9 @@ pub struct TargetSnapshot {
     pub bounding_box: Aabb,
     /// A living target (players; M11a: stored mobs).
     pub living: bool,
+    /// A child hitbox of a multipart mob: `living` says so of its parent (the item's
+    /// `hurtEnemy` and wear), but the box itself takes no critical hit.
+    pub part: bool,
     /// Attackable (static entities are, and nothing happens: D38).
     pub attackable: bool,
     /// What the enchantment requirements read of the target (M11a: a mob's type and
@@ -403,6 +406,7 @@ pub fn can_critical_attack(attacker: &AttackerSnapshot, target: &TargetSnapshot)
         && !attacker.blind
         && !attacker.passenger
         && target.living
+        && !target.part
         && !attacker.sprinting
 }
 

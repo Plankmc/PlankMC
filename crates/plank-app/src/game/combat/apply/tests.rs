@@ -327,6 +327,7 @@ impl Arena {
             target: EntityRef::Player(id),
             bounding_box,
             living: true,
+            part: false,
             attackable: true,
             facts: None,
         }
@@ -767,6 +768,7 @@ fn thorns_wears_a_mobs_armour() {
         target: EntityRef::Stored(zombie),
         bounding_box,
         living: true,
+        part: false,
         attackable: true,
         facts: None,
     };
@@ -900,6 +902,7 @@ fn a_broken_thorns_piece_sends_the_break_event() {
         target: EntityRef::Stored(zombie),
         bounding_box,
         living: true,
+        part: false,
         attackable: true,
         facts: None,
     };
@@ -1237,6 +1240,7 @@ fn the_mace_smash_sound_reads_the_mob_victim_on_ground() {
         target: EntityRef::Stored(zombie),
         bounding_box,
         living: true,
+        part: false,
         attackable: true,
         facts: Some(facts),
     };
@@ -1318,6 +1322,7 @@ fn ridden_mount_knockback_syncs_to_the_rider_on_26_4() {
                 target: EntityRef::Stored(horse),
                 bounding_box,
                 living: true,
+                part: false,
                 attackable: true,
                 facts: Some(facts),
             };

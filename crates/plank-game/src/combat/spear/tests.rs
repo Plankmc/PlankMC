@@ -679,3 +679,43 @@ fn a_consumable_use_runs_the_kinetic_weapon() {
     crate::interaction::item_use::on_use_tick(&mut state, &mut ctx, &apple, duration - delay);
     assert_eq!(state.weapons.kinetic_due, Some(delay));
 }
+
+/// A player is a stab target only of a player who may harm it (`PiercingWeapon.canHitEntity`);
+/// a mob's stab knows no such rule.
+#[test]
+fn a_player_who_may_not_be_harmed_is_no_stab_target() {
+    use crate::combat::harm::settings::{SETTINGS, arrange};
+
+    for setting in SETTINGS {
+        for creative in [false, true] {
+            // No player of the arena's: the zombie takes the id the arena gives its Attacker
+            // (real levels hand players and entities ids from one counter).
+            let mut world = MemoryWorld::new();
+            let (min_y, height) = (world.min_y(), world.height());
+            world.context().entities.set_height(min_y, height);
+            let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, Y, 3.5));
+            let (own, other) = arrange(&mut world, setting);
+            let mut attacker = standing(1000, Vec3::new(0.5, Y, 0.5));
+            attacker.team = own;
+            let mut victim = standing(1001, Vec3::new(3.5, Y, 0.5));
+            victim.team = other;
+            if creative {
+                victim.game_mode = plank_types::GameMode::Creative;
+            }
+            world.add_player(attacker);
+            world.add_player(victim);
+            assert_eq!(
+                can_hit(&world, 1000, EntityRef::Player(1001)),
+                setting.allowed,
+                "{} (creative victim: {creative})",
+                setting.name
+            );
+            assert!(!can_hit(&world, 1000, EntityRef::Player(1000)), "itself");
+            assert!(
+                can_hit(&world, zombie, EntityRef::Player(1001)),
+                "{}: a mob's stab",
+                setting.name
+            );
+        }
+    }
+}

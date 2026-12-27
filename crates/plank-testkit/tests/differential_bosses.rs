@@ -43,6 +43,8 @@
 //!   and steel), each beside a fresh hovering dragon: its exact health loss, the damage
 //!   source and the explosion.
 //! * [`player_crystal_hurts_dragon_26_4`]: the healing crystal hit by Alpha on Paper 26.4.
+//! * [`dragon_part_hits`], [`dragon_part_hits_26_4`]: a sword blow on the head and on the
+//!   body of a hovering dragon and a spear jab at it: the dragon's health after each.
 //! * [`dragon_targeting`], [`dragon_targeting_26_4`]: a perched scanning dragon beside a
 //!   creative, a survival, an invisible and a hidden Alpha, near and far: each phase and the
 //!   tick it starts on, up to the takeoff or the charge.
@@ -63,7 +65,10 @@
 )]
 
 use anyhow::{Context, Result, bail, ensure};
-use plank_protocol::packets::play::InteractionHand;
+use plank_protocol::packets::play::{
+    Attack, InteractionHand, PlayerAction, PlayerActionKind, Punch,
+};
+use plank_protocol::types::VarInt;
 use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
 use plank_testkit::tick_cases::{TickSetup, command_coordinate};
 use plank_types::BlockPos;
@@ -2095,4 +2100,102 @@ async fn dragon_rotation(lab: &mut Lab<'_>) -> Result<String> {
         .split_once("data: ")
         .map(|(_, value)| value.to_owned())
         .with_context(|| format!("the dragon's rotation: {answer:?}"))
+}
+
+// =============================================================================================
+// Hits on the dragon's parts
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dragon_part_hits() {
+    differential_with(&end_setup(), "bosses_dragon_part_hits", |lab| {
+        Box::pin(dragon_part_hits_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn dragon_part_hits_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_dragon_part_hits_26_4", |lab| {
+        Box::pin(dragon_part_hits_body(lab))
+    });
+}
+
+/// Alpha strikes the parts the way a client does, by their own entity ids (the dragon's plus
+/// one for the head, plus three for the body), then jabs the neck with a spear.
+async fn dragon_part_hits_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.s
+        .commands(&[
+            "execute in minecraft:the_end run forceload add 80 -16 127 31",
+            "execute in minecraft:the_end run tp Alpha 100.5 80.0 0.5 0 0",
+        ])
+        .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run fill 90 77 -10 110 77 15 minecraft:stone",
+        "execute in minecraft:the_end run kill @e[type=ender_dragon]",
+        "gamemode survival Alpha",
+        "effect give Alpha minecraft:resistance infinite 4 true",
+        "item replace entity Alpha hotbar.0 with minecraft:iron_sword",
+        "execute in minecraft:the_end run tp Alpha 100.5 78 0.5 0 0",
+    ])
+    .await?;
+    let from = lab.s.records().len();
+    lab.s
+        .command_step(
+            "summon",
+            "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 79 5.5 \
+             {Tags:[\"d\"],DragonPhase:10,PersistenceRequired:1b,Rotation:[0f,0f]}",
+        )
+        .await?;
+    let dragon = lab
+        .record_lines(from, Style::QUIET)
+        .iter()
+        .find_map(|line| {
+            let mut words = line.strip_prefix("add_entity ")?.split(' ');
+            let label = words.next()?;
+            (words.next()? == "ender_dragon").then(|| label.to_owned())
+        })
+        .context("Alpha saw no dragon spawn")?;
+    let dragon = lab.entity_id(&dragon)?;
+    lab.steps("settle", 40).await?;
+    for (what, part) in [("head", 1), ("body", 3)] {
+        let marks = lab.s.begin();
+        let session = lab.s.session(ALPHA)?;
+        session
+            .send(&Attack {
+                entity_id: VarInt(dragon + part),
+            })
+            .await?;
+        session.send(&Punch).await?;
+        lab.s.end(what, &marks).await?;
+        lab.steps("after", 30).await?;
+        let left = health(lab, "d").await?;
+        lab.out.push(format!("sword on the {what}: health {left}"));
+    }
+    lab.cmd("item replace entity Alpha hotbar.0 with minecraft:iron_spear")
+        .await?;
+    lab.steps("spear", 40).await?;
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::Stab,
+            pos: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    lab.s.end("jab", &marks).await?;
+    lab.steps("after", 5).await?;
+    let left = health(lab, "d").await?;
+    ensure!(left < 200.0, "nothing reached the dragon");
+    lab.out.push(format!("spear jab: health {left}"));
+    Ok(())
 }

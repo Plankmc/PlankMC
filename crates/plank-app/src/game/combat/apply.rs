@@ -179,6 +179,7 @@ impl ServerState {
             target,
             bounding_box,
             living: victim.living,
+            part: false,
             attackable: true,
             facts: Some(victim.facts.clone()),
         };
@@ -754,7 +755,13 @@ impl ServerState {
 
     /// M11a: the main hurt of the mob `id` ([`ServerState::hurt_mob`]), remembering its health.
     fn attack_hurt_mob(&mut self, id: i32, source: &DamageSource, amount: f32) -> Hurt {
-        let Some(health_before) = self.mob_health(id) else {
+        // A part has no health of its own: what it takes is measured on nothing
+        // (`damageStatsAndHearts` asks a living entity).
+        let health = self.mob_health(id).or_else(|| {
+            let parent = self.block_changes.context.entities.part(id)?.parent;
+            self.mob_health(parent)
+        });
+        let Some(health_before) = health else {
             return Hurt::Refused;
         };
         let motion_before = self
@@ -763,7 +770,7 @@ impl ServerState {
             .entities
             .get(id)
             .map_or(Vec3::ZERO, |entity| entity.base.motion);
-        if self.hurt_mob(id, source, amount).hurt {
+        if self.hurt_or_part(id, source, amount) {
             Hurt::ThroughMob(MobHit {
                 id,
                 health_before,
@@ -772,6 +779,19 @@ impl ServerState {
         } else {
             Hurt::Refused
         }
+    }
+
+    /// `hurtOrSimulate` of the mob or mob part `id`: whether it returned true. A multipart
+    /// mob and its parts answer true for every hit that leaves 0.01 damage after the part's
+    /// rule unless the mob is dying, inside its hurt cooldown too (`EnderDragon.hurt`).
+    pub(super) fn hurt_or_part(&mut self, id: i32, source: &DamageSource, amount: f32) -> bool {
+        let route = self.block_changes.context.entities.part_route(id, amount);
+        let hurt = self.hurt_mob(id, source, amount).hurt;
+        hurt || route.is_some_and(|(parent, damage)| {
+            let world = self.level_blocks();
+            damage >= 0.01
+                && !plank_game::entity::mob::kinds::ender_dragon::is_dying(&world, parent)
+        })
     }
 
     /// The health of the mob `id`, if it is one.

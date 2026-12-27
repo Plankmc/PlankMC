@@ -37,6 +37,7 @@ use super::attack::{
     AttackEffect, AttackerSnapshot, StabHit, extra_knockback, item_damage_source, sound_id,
     weapon_damage, yaw_direction,
 };
+use crate::combat::harm::may_harm_player;
 use crate::enchant::condition::{EntityFacts, PlayerFactsPart};
 use crate::enchant::effects::{PiercingEffect, post_piercing_attack};
 use crate::enchant::location::facts_from_world;
@@ -147,7 +148,7 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 /// piercing weapon (`invulnerable_to_piercing_weapon`); then any live interaction, else
 /// alive, pickable (players not
 /// spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
-/// teams always allow the hit (M10 D4); nothing sharing the attacker's root vehicle (26.3,
+/// no player whom a jabbing player may not harm ([`may_harm_player`]); nothing sharing the attacker's root vehicle (26.3,
 /// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
 /// part's graph root is its parent's).
 pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool {
@@ -173,7 +174,25 @@ pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool
             can_be_hit_by_projectile(world, &NoPlayers, target) && !dying(world, target)
         }
     };
+    if let EntityRef::Player(id) = target
+        && world.players().iter().any(|p| p.entity_id == attacker)
+        && !may_harm_player(world, attacker, id)
+    {
+        return false;
+    }
     hit && !same_stack(world, attacker, target.id())
+}
+
+/// The multipart mob a part belongs to, with its box; any other target unchanged.
+fn parent_of_part(world: &dyn BlockWorld, hit: (EntityRef, Aabb)) -> (EntityRef, Aabb) {
+    let store = &world.context_ref().entities;
+    let parent = match hit.0 {
+        EntityRef::Stored(id) => store.part(id).map(|part| part.parent),
+        EntityRef::Player(_) => None,
+    };
+    parent
+        .and_then(|id| Some((EntityRef::Stored(id), store.get(id)?.bounding_box())))
+        .unwrap_or(hit)
 }
 
 /// `!LivingEntity.isAlive`: a mob (or the parent of a part) with no health left, which stays
@@ -198,6 +217,8 @@ fn invulnerable_to_piercing_weapon(world: &dyn BlockWorld, target: EntityRef) ->
             .iter()
             .find(|facts| facts.entity_id == id)
             .is_some_and(|facts| facts.invulnerable || facts.invulnerable_time > 0),
+        // A part's own flag and window are never set (`EnderDragonPart`).
+        EntityRef::Stored(id) if world.context_ref().entities.is_part(id) => false,
         EntityRef::Stored(id) => {
             let store = &world.context_ref().entities;
             let Some(entity) = store.resolve(id).and_then(|record| store.get(record)) else {
@@ -298,11 +319,13 @@ pub fn targets(
 fn attackable(world: &dyn BlockWorld, target: EntityRef) -> bool {
     match target {
         EntityRef::Player(_) => true,
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_some_and(|entity| !matches!(entity.kind, EntityKind::FallingBlock(_))),
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            store
+                .resolve(id)
+                .and_then(|record| store.get(record))
+                .is_some_and(|entity| !matches!(entity.kind, EntityKind::FallingBlock(_)))
+        }
     }
 }
 
@@ -310,11 +333,14 @@ fn attackable(world: &dyn BlockWorld, target: EntityRef) -> bool {
 fn is_living(world: &dyn BlockWorld, target: EntityRef) -> bool {
     match target {
         EntityRef::Player(_) => true,
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_))),
+        // A part's hit is its parent's `hurtEnemy` (`Player.itemAttackInteraction`).
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            store
+                .resolve(id)
+                .and_then(|record| store.get(record))
+                .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
+        }
     }
 }
 
@@ -322,8 +348,10 @@ fn is_living(world: &dyn BlockWorld, target: EntityRef) -> bool {
 /// Arthropods and Impaling read its type), a player's type otherwise.
 fn victim_facts(world: &dyn BlockWorld, target: EntityRef) -> EntityFacts {
     let mut facts = EntityFacts::of_ref(target);
+    // A part has its parent's type.
     if let EntityRef::Stored(id) = target
-        && let Some(entity) = world.context_ref().entities.get(id)
+        && let store = &world.context_ref().entities
+        && let Some(entity) = store.resolve(id).and_then(|record| store.get(record))
         && let EntityKind::Mob(mob) = &entity.kind
     {
         let base = &entity.base;
@@ -784,7 +812,9 @@ pub fn kinetic_hits(
     };
     let attacker_speed = speed(attacker.stab.known_speed);
     let mut out = Vec::new();
-    for (target, target_box) in targets(world, &attacker.stab, stack) {
+    for hit in targets(world, &attacker.stab, stack) {
+        // `KineticWeapon.damageEntities` takes a dragon part's parent before its memory.
+        let (target, target_box) = parent_of_part(world, hit);
         if memory.was_recently_stabbed(target, now, kinetic.contact_cooldown_ticks) {
             continue;
         }

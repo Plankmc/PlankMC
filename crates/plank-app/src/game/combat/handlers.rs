@@ -327,6 +327,7 @@ impl ServerState {
     fn attack_target(&mut self, connection: ConnectionId, target: i32) {
         let Some(target) = self
             .combat_target(target)
+            .or_else(|| self.part_target(target))
             .filter(|t| within_world_border(&self.world.border(), t.block_pos))
         else {
             return;
@@ -386,14 +387,25 @@ impl ServerState {
                     return;
                 };
                 // M11a: a mob's type and equipment reach the damage enchantments.
+                // A part has its parent's type and equipment.
+                let parent = match target.entity {
+                    EntityRef::Stored(id) => {
+                        let store = &self.block_changes.context.entities;
+                        store.part(id).map(|part| part.parent)
+                    }
+                    EntityRef::Player(_) => None,
+                };
                 let facts = match target.entity {
-                    EntityRef::Stored(id) => self.mob_facts(id).map(|(facts, _)| facts),
+                    EntityRef::Stored(id) => {
+                        self.mob_facts(parent.unwrap_or(id)).map(|(facts, _)| facts)
+                    }
                     EntityRef::Player(_) => None,
                 };
                 let target = TargetSnapshot {
                     target: target.entity,
                     bounding_box: target.bounding_box,
                     living: true,
+                    part: parent.is_some(),
                     attackable: true,
                     facts,
                 };
@@ -1650,6 +1662,26 @@ impl ServerState {
 
     /// The entity `id` as a combat target: an online player whose body is still there, or a
     /// loaded, living record of the entity store.
+    /// `getEntityOrPart` for an attack: a child hitbox of a loaded multipart mob, with its
+    /// own box. The client aims at these; the mob itself is not pickable.
+    fn part_target(&self, id: i32) -> Option<Target> {
+        let store = &self.block_changes.context.entities;
+        let part = store.part(id)?;
+        if !store
+            .visibility(part.parent)
+            .is_some_and(Visibility::is_loaded)
+        {
+            return None;
+        }
+        store.get(part.parent).filter(|e| e.base.is_alive())?;
+        Some(Target {
+            entity: EntityRef::Stored(id),
+            kind: TargetKind::Mob,
+            bounding_box: part.bounds,
+            block_pos: block_of(part.pos),
+        })
+    }
+
     fn combat_target(&self, id: i32) -> Option<Target> {
         if let Some((connection, player)) = self
             .players

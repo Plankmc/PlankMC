@@ -58,6 +58,7 @@ use super::mount::root_vehicle;
 use super::players::PlayerPort;
 use super::static_entity::{StaticKind, armor_stand};
 use super::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::combat::harm::may_harm_player;
 use crate::interaction::rules::{SpawnProtection, adventure_matches};
 use crate::world::BlockWorld;
 use crate::world::game_event::{GameEvent, GameEventContext};
@@ -645,7 +646,8 @@ pub fn can_be_hit_by_projectile(
 /// not left it, nor anything sharing the owner's root vehicle (26.3,
 /// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
 /// part's graph root is its parent's); arrows and tridents also skip the entities they
-/// already pierced (teams always allow the hit, M10 D4).
+/// already pierced, and a player's pass through a player that owner may not harm
+/// ([`may_harm_player`], `AbstractArrow.canHitEntity`).
 pub fn can_hit_entity(
     world: &dyn BlockWorld,
     players: &dyn PlayerPort,
@@ -658,10 +660,16 @@ pub fn can_hit_entity(
     let Some(projectile) = get(world, id) else {
         return false;
     };
-    if let Some(arrow) = projectile.kind.arrow()
-        && arrow.pierced.contains(&target.id())
-    {
-        return false;
+    if let Some(arrow) = projectile.kind.arrow() {
+        if arrow.pierced.contains(&target.id()) {
+            return false;
+        }
+        if let EntityRef::Player(hit) = target
+            && let Some(EntityRef::Player(shooter)) = owner(world, players, id)
+            && !may_harm_player(world, shooter, hit)
+        {
+            return false;
+        }
     }
     projectile.common.left_owner
         || owner(world, players, id).is_none_or(|owner| {

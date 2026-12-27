@@ -61,6 +61,7 @@ fn victim() -> TargetSnapshot {
         target: EntityRef::Player(2),
         bounding_box: player_box(Vec3::new(2.5, -60.0, 0.5)),
         living: true,
+        part: false,
         attackable: true,
         facts: None,
     }

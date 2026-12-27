@@ -6,6 +6,7 @@
 //! there.
 
 use super::{Flags, JUMP, LOOK, MOVE, TARGET, adjusted_tick_delay};
+use crate::combat::harm::may_harm_player;
 use crate::entity::EntityRef;
 use crate::entity::ai::goal::target::{TargetBase, dist_sqr};
 use crate::entity::ai::targeting::TargetingConditions;
@@ -636,7 +637,8 @@ impl OwnerHurtTargetGoal {
 
 /// `TamableAnimal.wantsToAttack(target, owner)` of the wolf (the only pet with these goals):
 /// never a creeper, ghast or armor stand; another wolf only when untamed or owned by someone else; a
-/// player only when the owner is a player and may harm it (teams are not modelled, so always);
+/// player other than the owner, but none that an owning player may not harm
+/// ([`may_harm_player`]);
 /// never a tamed horse or a tamed tamable animal.
 fn wants_to_attack(cx: &MobCtx<'_>, target: &LivingFacts, owner: EntityRef) -> bool {
     let name = crate::entity::types::type_name(target.type_id);
@@ -647,8 +649,14 @@ fn wants_to_attack(cx: &MobCtx<'_>, target: &LivingFacts, owner: EntityRef) -> b
         return false;
     }
     if target.is_player {
-        // `Player.canHarmPlayer`: the same player is never attacked; teams are not modelled.
-        return owner != target.entity;
+        // The owner is never attacked (`TamableAnimal.canAttack`).
+        let allowed = match (owner, target.entity) {
+            (EntityRef::Player(owner), EntityRef::Player(prey)) => {
+                may_harm_player(&*cx.world, owner, prey)
+            }
+            _ => true,
+        };
+        return allowed && owner != target.entity;
     }
     let EntityRef::Stored(id) = target.entity else {
         return true;
@@ -810,5 +818,42 @@ mod tests {
             assert!(!wolf_wants(type_name, false), "{type_name}");
         }
         assert!(wolf_wants("minecraft:cow", false));
+    }
+
+    /// A wolf goes for a player only when its owner may harm that player
+    /// (`Wolf.wantsToAttack`).
+    #[test]
+    fn a_wolf_leaves_a_player_its_owner_may_not_harm() {
+        use crate::combat::harm::settings::{SETTINGS, arrange};
+        use crate::world::PlayerFacts;
+
+        for setting in SETTINGS {
+            let mut world = MemoryWorld::new();
+            let wolf = world.add_mob("minecraft:wolf", Vec3::new(0.5, 64.0, 0.5));
+            let (own, other) = arrange(&mut world, setting);
+            let mut owner = PlayerFacts::standing(7, Vec3::new(2.5, 64.0, 0.5));
+            owner.team = own;
+            let mut victim = PlayerFacts::standing(8, Vec3::new(4.5, 64.0, 0.5));
+            victim.team = other;
+            world.add_player(owner);
+            world.add_player(victim);
+            let mut players = NoPlayers;
+            let cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id: wolf,
+            };
+            let facts = |id| cx.living(EntityRef::Player(id)).expect("a player");
+            assert_eq!(
+                wants_to_attack(&cx, &facts(8), EntityRef::Player(7)),
+                setting.allowed,
+                "{}",
+                setting.name
+            );
+            assert!(
+                !wants_to_attack(&cx, &facts(7), EntityRef::Player(7)),
+                "never its owner"
+            );
+        }
     }
 }

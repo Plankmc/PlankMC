@@ -301,6 +301,11 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     }
 }
 
+/// Whether the dragon `id` is in its dying phase, where its parts refuse every hit.
+pub fn is_dying(world: &dyn BlockWorld, id: i32) -> bool {
+    record::of(world, id).is_some_and(|data| data.phases.current == phases::DragonPhase::Dying)
+}
+
 /// `EnderDragon.knockback`'s override: a sitting dragon (the sitting phases and the hover)
 /// refuses the knockback, so the hurt keeps its motion.
 pub fn refuses_knockback(world: &dyn BlockWorld, id: i32) -> bool {

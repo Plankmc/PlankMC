@@ -6,6 +6,7 @@
 //! ([`spear`]).
 
 pub mod attack;
+pub mod harm;
 pub mod mace;
 pub mod shield;
 pub mod spear;

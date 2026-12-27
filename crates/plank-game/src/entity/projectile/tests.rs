@@ -1801,3 +1801,48 @@ fn eye_death_drops_or_shatters() {
         }
     }
 }
+
+/// A player's arrow or trident passes through a player its owner may not harm, the owner
+/// itself included (`AbstractArrow.canHitEntity`); other projectiles and a mob's arrow do not
+/// ask.
+#[test]
+fn a_players_arrow_passes_through_a_player_it_may_not_harm() {
+    use crate::combat::harm::settings::{SETTINGS, Teams, arrange};
+
+    for setting in SETTINGS {
+        for name in [
+            "minecraft:arrow",
+            "minecraft:spectral_arrow",
+            "minecraft:trident",
+        ] {
+            let mut world = world();
+            let (own, other) = arrange(&mut world, setting);
+            let mut owner = PlayerFacts::standing(500, v(0.5, 64.0, 0.5));
+            owner.team = own;
+            let mut victim = PlayerFacts::standing(501, v(3.5, 64.0, 0.5));
+            victim.team = other;
+            world.add_player(owner);
+            world.add_player(victim);
+            let shot = projectile(&mut world, name, v(1.5, 80.0, 0.5), Vec3::ZERO);
+            set_owner(&mut world, shot, Some(500));
+            get_mut(&mut world, shot).unwrap().common.left_owner = true;
+            let ball = projectile(
+                &mut world,
+                "minecraft:snowball",
+                v(1.5, 80.0, 0.5),
+                Vec3::ZERO,
+            );
+            set_owner(&mut world, ball, Some(500));
+            let stray = projectile(&mut world, name, v(1.5, 80.0, 0.5), Vec3::ZERO);
+            let players = players(&world);
+            let hits = |id, target| can_hit_entity(&world, &players, id, EntityRef::Player(target));
+            let what = format!("{name}, {}", setting.name);
+            assert_eq!(hits(shot, 501), setting.allowed, "{what}");
+            // Its own owner: one team with itself.
+            let itself = setting.pvp && !matches!(setting.teams, Teams::Same(false) | Teams::Other);
+            assert_eq!(hits(shot, 500), itself, "{what}: the owner");
+            assert!(hits(ball, 501), "{what}: a snowball");
+            assert!(hits(stray, 501), "{what}: no owner");
+        }
+    }
+}

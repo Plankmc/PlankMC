@@ -999,3 +999,80 @@ fn a_stab_or_a_hit_on_a_block_attached_entity_only_hurts_it() {
             .is_none()
     );
 }
+
+/// A hovering dragon facing +x with its parts placed, its head at the attacker's side.
+fn dragon_in_front(arena: &mut Arena, at: Vec3) -> i32 {
+    let mut nbt = plank_nbt::Compound::new();
+    nbt.insert(
+        "Rotation",
+        plank_nbt::Tag::List(vec![
+            plank_nbt::Tag::Float(-90.0),
+            plank_nbt::Tag::Float(0.0),
+        ]),
+    );
+    let dragon = arena
+        .state
+        .summon_entity("minecraft:ender_dragon", at, Some(&nbt))
+        .unwrap();
+    arena.ticks(3);
+    // The parts' contact with the attacker is none of these tests' business.
+    let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+    player.living_mut().health = 20.0;
+    player.living_mut().invulnerable_time = 0;
+    player.living_mut().damage_cooldown = 0;
+    arena.take_all();
+    dragon
+}
+
+/// The head (at x 3.5) and the neck (round x 4.5) lie on the stab's ray.
+const DRAGON_ON_THE_RAY: Vec3 = Vec3::new(10.0, -58.0, 0.5);
+
+fn weapon_damage(arena: &Arena) -> i32 {
+    arena.state.players[&ATTACKER].main_hand_stack().damage()
+}
+
+/// A jab reaches the dragon through every part on its ray (`PiercingWeapon.attack`), each
+/// with the part's rule and inside one hurt cooldown: the head's whole damage counts.
+#[test]
+fn a_jab_hurts_the_dragon_through_its_parts() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 30.5);
+    let dragon = dragon_in_front(&mut arena, DRAGON_ON_THE_RAY);
+    let before = arena.state.mob_health(dragon).unwrap();
+    arena.stab();
+    assert_eq!(before - arena.state.mob_health(dragon).unwrap(), 3.0);
+    // Each part hit is a `stabAttack` of its own and wears the spear.
+    assert_eq!(weapon_damage(&arena), 2);
+}
+
+/// A charge takes the dragon itself, once, by the body's rule (`KineticWeapon`,
+/// `EnderDragon.hurtServer`), however many parts it touches, and remembers the dragon.
+#[test]
+fn a_charge_hurts_the_dragon_once_by_the_body_rule() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 30.5);
+    let dragon = dragon_in_front(&mut arena, DRAGON_ON_THE_RAY);
+    let before = arena.state.mob_health(dragon).unwrap();
+    let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+    player.vitals_mut().known_movement = Vec3::new(0.8, 0.0, 0.0);
+    let living = player.living_mut();
+    living.use_state.start(
+        plank_game::interaction::place_context::Hand::Main,
+        stack("minecraft:iron_spear", &[]),
+        72_000,
+    );
+    living.weapons.kinetic_due = Some(13);
+    arena.state.kinetic_charge(ATTACKER);
+    // 1 + floor(16 x 0.95) = 16, the body taking a quarter and one.
+    assert_eq!(before - arena.state.mob_health(dragon).unwrap(), 5.0);
+    assert_eq!(weapon_damage(&arena), 1);
+}
+
+/// A melee hit on a part hurts the dragon by the part's rule.
+#[test]
+fn an_attack_on_a_dragon_part_hurts_the_dragon() {
+    let mut arena = Arena::new(stack("minecraft:iron_sword", &[]), 30.5);
+    let dragon = dragon_in_front(&mut arena, Vec3::new(9.0, -58.0, 0.5));
+    let head = arena.state.block_changes.context.entities.part_ids(dragon)[0];
+    let before = arena.state.mob_health(dragon).unwrap();
+    arena.attack(head);
+    assert_eq!(before - arena.state.mob_health(dragon).unwrap(), 6.0);
+}

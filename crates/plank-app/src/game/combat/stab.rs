@@ -300,6 +300,9 @@ impl ServerState {
         if self.mob_health(id).is_some() {
             return self.stab_mob(connection, id, hit);
         }
+        if self.block_changes.context.entities.is_part(id) {
+            return self.stab_part(connection, id, hit);
+        }
         // `skipAttackInteraction`: an interaction records the stab, and only one with a
         // response takes the rest of it.
         let interaction = self
@@ -380,7 +383,7 @@ impl ServerState {
             .map_or(Vec3::ZERO, |entity| entity.base.motion);
         let hurt = hit
             .damage
-            .is_some_and(|amount| self.hurt_mob(id, &hit.source, amount).hurt);
+            .is_some_and(|amount| self.hurt_or_part(id, &hit.source, amount));
         let knocked = hit.knockback.is_some();
         if let Some(extra) = hit.knockback {
             let (x, z) = hit.direction;
@@ -409,6 +412,33 @@ impl ServerState {
         let health = self.mob_health(id).unwrap_or(0.0);
         self.damage_dealt_stat(connection, health_before - health);
         self.indicators_for(health_before - health, mid_height(&hit.target_box));
+        self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
+        true
+    }
+
+    /// `stabAttack` on a child hitbox of a multipart mob: the parent takes the part's damage
+    /// and the weapon's use; the box is no living entity, so a knockback only slows the
+    /// attacker and nothing is dismounted or counted as damage dealt.
+    fn stab_part(&mut self, connection: ConnectionId, id: i32, hit: &StabHit) -> bool {
+        let hurt = hit
+            .damage
+            .is_some_and(|amount| self.hurt_or_part(id, &hit.source, amount));
+        if let Some(extra) = hit.knockback {
+            for strength in [f64::from(STAB_KNOCKBACK), extra] {
+                if strength > 0.0 {
+                    self.slow_attacker(connection);
+                }
+            }
+        }
+        if !hurt && hit.knockback.is_none() {
+            return false;
+        }
+        if hit.magic {
+            self.animate(connection, hit.target, 2);
+        }
+        if let Some(amount) = hit.weapon_damage {
+            self.damage_equipment(connection, hit.slot, amount);
+        }
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
         true
     }
