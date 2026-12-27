@@ -778,20 +778,41 @@ impl EntityStore {
     }
 
     /// The chunk at `chunk` unloads: its records leave the store (`UNLOADED_TO_CHUNK`) and
-    /// are returned in the chunk's insertion order for the application to save (D9). The
-    /// chunk's level is the caller's to push.
+    /// are returned in the chunk's insertion order, each vehicle followed by its riders, for
+    /// the application to save (D9). The chunk's level is the caller's to push.
     pub fn unload_chunk(&mut self, chunk: ChunkPos) -> Vec<Entity> {
-        let mut leaving = self.entities_in_chunk(chunk);
-        // A stack that travels with its player stays (`ChunkEntitySlices.unload` removes
-        // only what it saves).
-        leaving.retain(|id| {
-            self.get(*id)
-                .is_none_or(|entity| !self.travels_with_player(entity))
-        });
+        let mut leaving = Vec::new();
+        for id in self.entities_in_chunk(chunk) {
+            let Some(entity) = self.get(id) else {
+                continue;
+            };
+            // A rider is saved in its vehicle: it goes when the vehicle does. A stack that
+            // travels with its player stays (`ChunkEntitySlices.unload` removes only what it
+            // saves).
+            let rides = entity
+                .base
+                .vehicle
+                .is_some_and(|vehicle| self.get(vehicle).is_some());
+            if !rides && !self.travels_with_player(entity) {
+                self.stack_ids(id, &mut leaving);
+            }
+        }
         leaving
             .into_iter()
             .filter_map(|id| self.remove(id, RemovalReason::UnloadedToChunk))
             .collect()
+    }
+
+    /// `id` and every stored rider of it, riders of riders included, wherever they stand
+    /// (`getIndirectPassengers`).
+    pub fn stack_ids(&self, id: i32, out: &mut Vec<i32>) {
+        let Some(entity) = self.get(id) else {
+            return;
+        };
+        out.push(id);
+        for &rider in &entity.base.passenger_ids {
+            self.stack_ids(rider, out);
+        }
     }
 
     /// The visibility changes of existing records since the last call, in order.

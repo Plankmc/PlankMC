@@ -468,6 +468,66 @@ fn hidden_in_unloaded_chunk() {
     assert_eq!(entities.hidden_chunks(), [ChunkPos::new(2, 0)]);
 }
 
+/// Adds a record per `(id, chunk, vehicle)`, the vehicles before their riders.
+fn stack_of(records: &[(i32, ChunkPos, Option<i32>)]) -> EntityStore {
+    let mut store = EntityStore::new();
+    for &(id, chunk, vehicle) in records {
+        store.set_chunk_level(chunk, Visibility::Ticking);
+        let x = f64::from(chunk.x) * 16.0 + 8.0;
+        let mut record = tnt(id, at(x, 64.0, 1.0));
+        if let Some(vehicle) = vehicle {
+            super::mount::link(&mut record, store.get_mut(vehicle).unwrap());
+        }
+        store.add(record);
+    }
+    store
+}
+
+/// The ids that leave with `chunk`, sorted, and those that stay.
+fn unloaded(store: &mut EntityStore, chunk: ChunkPos) -> (Vec<i32>, Vec<i32>) {
+    let sorted = |entities: &mut dyn Iterator<Item = i32>| {
+        let mut ids: Vec<i32> = entities.collect();
+        ids.sort_unstable();
+        ids
+    };
+    let left = store.unload_chunk(chunk);
+    assert!(
+        left.iter()
+            .all(|entity| entity.base.removal == Some(RemovalReason::UnloadedToChunk))
+    );
+    (
+        sorted(&mut left.iter().map(Entity::id)),
+        sorted(&mut store.iter().map(Entity::id)),
+    )
+}
+
+/// `ChunkEntitySlices.unload`: a rider is saved in its vehicle, so it stays with a vehicle
+/// that stays, even when the rider's own chunk leaves.
+#[test]
+fn a_rider_stays_with_a_vehicle_in_another_chunk() {
+    // 2 rides 1 across the border, 3 rides 2, 4 stands beside them on its own.
+    let mut store = stack_of(&[(1, B, None), (2, A, Some(1)), (3, A, Some(2)), (4, A, None)]);
+    assert_eq!(unloaded(&mut store, A), (vec![4], vec![1, 2, 3]));
+    assert_eq!(store.get(1).unwrap().base.passenger_ids, [2]);
+    // Then the vehicle's chunk leaves too, and everyone with it.
+    assert_eq!(unloaded(&mut store, B), (vec![1, 2, 3], vec![]));
+}
+
+/// A vehicle that leaves takes every rider, riders of riders included, wherever they stand:
+/// they were saved in it.
+#[test]
+fn a_vehicle_takes_its_riders_from_other_chunks() {
+    let mut store = stack_of(&[
+        (1, A, None),
+        (2, B, Some(1)),
+        (3, C, Some(2)),
+        (4, B, None),
+        (5, A, Some(1)),
+    ]);
+    assert_eq!(unloaded(&mut store, A), (vec![1, 2, 3, 5], vec![4]));
+    assert_eq!(unloaded(&mut store, B), (vec![4], vec![]));
+}
+
 // =============================================================================================
 // Disk codecs (D9)
 // =============================================================================================

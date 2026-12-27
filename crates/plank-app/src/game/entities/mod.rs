@@ -2727,3 +2727,5 @@ mod tests_mount;
 mod tests_save_latest;
 #[cfg(test)]
 mod tests_steered;
+#[cfg(test)]
+mod tests_unload_riders;

@@ -4,7 +4,6 @@
 //! once for every such chunk.
 
 use plank_game::entity::nbt;
-use plank_game::entity::store::EntityStore;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{ChunkGenerator, EntityLoadResult, EntitySave, WorldStorage};
 use plank_types::ChunkPos;
@@ -133,7 +132,7 @@ impl ChunkManager {
             }
             if let Some(record) = nbt::encode_root(entity, &|id| store.get(id)) {
                 records.push(record);
-                stack_ids(store, id, &mut ids);
+                store.stack_ids(id, &mut ids);
             }
         }
         if records.is_empty() {
@@ -184,17 +183,6 @@ impl ChunkManager {
             self.write_strays(pos, &[], stored, ctx);
         }
         self.strays.clear();
-    }
-}
-
-/// `id` and every stored rider of it.
-fn stack_ids(store: &EntityStore, id: i32, out: &mut Vec<i32>) {
-    let Some(entity) = store.get(id) else {
-        return;
-    };
-    out.push(id);
-    for &rider in &entity.base.passenger_ids {
-        stack_ids(store, rider, out);
     }
 }
 
