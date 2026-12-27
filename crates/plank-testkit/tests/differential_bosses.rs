@@ -44,7 +44,8 @@
 //!   source and the explosion.
 //! * [`player_crystal_hurts_dragon_26_4`]: the healing crystal hit by Alpha on Paper 26.4.
 //! * [`dragon_part_hits`], [`dragon_part_hits_26_4`]: a sword blow on the head and on the
-//!   body of a hovering dragon and a spear jab at it: the dragon's health after each.
+//!   body of a hovering dragon and a spear jab at it: the dragon's health after each; then a
+//!   Wind Burst mace from a fall onto its head: the burst, the smash and the dragon.
 //! * [`dragon_targeting`], [`dragon_targeting_26_4`]: a perched scanning dragon beside a
 //!   creative, a survival, an invisible and a hidden Alpha, near and far: each phase and the
 //!   tick it starts on, up to the takeoff or the charge.
@@ -66,7 +67,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::{
-    Attack, InteractionHand, PlayerAction, PlayerActionKind, Punch,
+    Attack, ClientTickEnd, InteractionHand, MovePlayerPos, PlayerAction, PlayerActionKind, Punch,
 };
 use plank_protocol::types::VarInt;
 use plank_testkit::comparison_rules::{sound_shape, without_mob_flags};
@@ -2197,5 +2198,69 @@ async fn dragon_part_hits_body(lab: &mut Lab<'_>) -> Result<()> {
     let left = health(lab, "d").await?;
     ensure!(left < 200.0, "nothing reached the dragon");
     lab.out.push(format!("spear jab: health {left}"));
+    mace_on_the_head(lab, dragon).await
+}
+
+/// An `explode` line without its count of blocks: the burst's rays draw their strength from the
+/// level's random, which the two servers do not share.
+fn without_block_count(l: &str) -> String {
+    let Some((before, rest)) = l.split_once(" blocks ") else {
+        return l.to_owned();
+    };
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    format!("{before} blocks <random>{after}")
+}
+
+/// Alpha falls three blocks beside the head and strikes it with a Wind Burst mace: what it
+/// and the level were told (its own motion, the smash's event, the burst), and the dragon's
+/// motion and health.
+async fn mace_on_the_head(lab: &mut Lab<'_>, dragon: i32) -> Result<()> {
+    lab.cmd(
+        "item replace entity Alpha hotbar.0 with minecraft:mace[minecraft:enchantments=\
+         {\"minecraft:wind_burst\":1}]",
+    )
+    .await?;
+    // Charged on the ground; a hovering client is soon kicked for flying.
+    lab.steps("mace ready", 40).await?;
+    lab.cmd("execute in minecraft:the_end run tp Alpha 100.5 83 0.5 0 0")
+        .await?;
+    lab.steps("up", 2).await?;
+    for y in [82.0, 81.0, 80.0] {
+        let session = lab.s.session(ALPHA)?;
+        session
+            .send(&MovePlayerPos {
+                x: 100.5,
+                y,
+                z: 0.5,
+                flags: 0,
+            })
+            .await?;
+        session.send(&ClientTickEnd).await?;
+        lab.steps("fall", 1).await?;
+    }
+    let from = lab.s.records().len();
+    let marks = lab.s.begin();
+    let session = lab.s.session(ALPHA)?;
+    session
+        .send(&Attack {
+            entity_id: VarInt(dragon + 1),
+        })
+        .await?;
+    session.send(&Punch).await?;
+    lab.s.end("mace", &marks).await?;
+    lab.steps("after the mace", 3).await?;
+    let burst = |l: &str| {
+        l.starts_with("motion @Alpha") || l.starts_with("level_event ") || l.contains("explode")
+    };
+    lab.require_lines(from, "the mace's smash", |l| l.starts_with("level_event "))?;
+    lab.window("mace on the head", from, Style::FULL, &|l| {
+        burst(l).then(|| without_block_count(l))
+    });
+    let left = health(lab, "d").await?;
+    let motion = lab
+        .cmd("execute in minecraft:the_end run data get entity @e[tag=d,limit=1] Motion")
+        .await?;
+    let motion = motion.split_once("data: ").map_or("", |(_, value)| value);
+    lab.out.push(format!("mace: health {left} motion {motion}"));
     Ok(())
 }

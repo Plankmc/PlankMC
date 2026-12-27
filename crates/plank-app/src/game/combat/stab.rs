@@ -420,6 +420,7 @@ impl ServerState {
     /// and the weapon's use; the box is no living entity, so a knockback only slows the
     /// attacker and nothing is dismounted or counted as damage dealt.
     fn stab_part(&mut self, connection: ConnectionId, id: i32, hit: &StabHit) -> bool {
+        let stack = self.stabbing_stack(connection, hit.slot);
         let hurt = hit
             .damage
             .is_some_and(|amount| self.hurt_or_part(id, &hit.source, amount));
@@ -435,6 +436,9 @@ impl ServerState {
         }
         if hit.magic {
             self.animate(connection, hit.target, 2);
+        }
+        if hurt {
+            self.post_attack(connection, hit.target, &hit.source, &stack);
         }
         if let Some(amount) = hit.weapon_damage {
             self.damage_equipment(connection, hit.slot, amount);

@@ -1076,3 +1076,48 @@ fn an_attack_on_a_dragon_part_hurts_the_dragon() {
     arena.attack(head);
     assert_eq!(before - arena.state.mob_health(dragon).unwrap(), 6.0);
 }
+
+/// A mace smash on the dragon's head, seen by the dragon in front of the attacker after a
+/// fall of three blocks; returns the arena, the dragon and what the attacker was sent.
+fn smash_on_the_head(weapon: ItemStack) -> (Arena, i32, Vec<Outbound>) {
+    let mut arena = Arena::new(weapon, 30.5);
+    let dragon = dragon_in_front(&mut arena, Vec3::new(9.0, -58.0, 0.5));
+    let head = arena.state.block_changes.context.entities.part_ids(dragon)[0];
+    let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+    player.living_mut().fall_distance = 3.0;
+    arena.attack(head);
+    let sent = arena.take(ATTACKER);
+    (arena, dragon, sent)
+}
+
+/// `Player.itemAttackInteraction` runs the weapon's effects with the part as the victim:
+/// Wind Burst, the attacker's own, bursts, and Fire Aspect burns the part, not the dragon.
+#[test]
+fn wind_burst_bursts_on_a_dragon_part() {
+    let weapon = stack(
+        "minecraft:mace",
+        &[("minecraft:wind_burst", 1), ("minecraft:fire_aspect", 1)],
+    );
+    let (arena, dragon, sent) = smash_on_the_head(weapon);
+    assert_eq!(decoded::<Explode>(&sent).len(), 1);
+    let entities = &arena.state.block_changes.context.entities;
+    assert_eq!(entities.get(dragon).unwrap().base.remaining_fire_ticks, 0);
+}
+
+/// `MaceItem.hurtEnemy` gets the dragon, not the part: the event and the 3.5 blocks are
+/// measured from the dragon, and its own smash does not push it.
+#[test]
+fn a_smash_on_a_dragon_part_is_the_dragons() {
+    let (mut arena, dragon, sent) = smash_on_the_head(stack("minecraft:mace", &[]));
+    let events = decoded::<LevelEvent>(&sent);
+    let smashes: Vec<_> = events.iter().filter(|e| e.event == 2013).collect();
+    assert_eq!(smashes.len(), 1);
+    assert_eq!(smashes[0].pos, BlockPos::new(9, -59, 0));
+    let entities = &arena.state.block_changes.context.entities;
+    assert_eq!(entities.get(dragon).unwrap().base.motion, Vec3::ZERO);
+    // The Observer is beside the head and far from the dragon.
+    let observer = arena.id(OBSERVER);
+    let pushed = arena.take(OBSERVER);
+    assert!(Arena::motions(&pushed, observer).is_empty());
+    arena.ticks(1);
+}

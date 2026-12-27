@@ -157,6 +157,24 @@ impl ServerState {
         }
     }
 
+    /// `itemAttackInteraction` hands `hurtEnemy` a part's parent: the smash's event, area and
+    /// ground are the multipart mob's, and it leaves itself out.
+    fn smash_of_the_parent(&self, smash: Smash) -> Smash {
+        let store = &self.block_changes.context.entities;
+        let parent = match smash.target {
+            EntityRef::Stored(id) => store.part(id).map(|part| part.parent),
+            EntityRef::Player(_) => None,
+        };
+        match parent.and_then(|id| Some((id, store.get(id)?.bounding_box()))) {
+            Some((id, target_box)) => Smash {
+                target: EntityRef::Stored(id),
+                target_box,
+                ..smash
+            },
+            None => smash,
+        }
+    }
+
     /// `Player.attack` of the stored entity `id` that is no mob (an armor stand, a boat, a
     /// minecart, an end crystal, a shulker bullet): the resolver's effects, with the hurt by
     /// the record's kind. A hurt that returns false leaves only the `nodamage` sound. The
@@ -435,6 +453,7 @@ impl ServerState {
                 }
             }
             AttackEffect::Smash(smash) => {
+                let smash = self.smash_of_the_parent(smash);
                 let on_ground = match smash.target {
                     EntityRef::Player(id) => self
                         .connection_of(id)
@@ -1257,10 +1276,10 @@ impl ServerState {
             }
             // M11a: a mob victim's facts and equipment.
             EntityRef::Stored(id) => {
-                let Some((facts, equipment)) = self.mob_facts(id) else {
+                let Some(victim) = self.mob_facts(id).or_else(|| self.part_facts(id)) else {
                     return;
                 };
-                (facts, equipment)
+                victim
             }
         };
         self.post_attack_on(connection, target, victim, source, weapon);
@@ -1452,6 +1471,17 @@ impl ServerState {
         );
         *self.interaction.level_random() = level_random.into_inner();
         self.block_changes.context.entity_random = entity_random;
+    }
+
+    /// The enchantment facts of the child hitbox `id` as a victim: its parent's type, its own
+    /// place and no equipment (`EnderDragonPart` is no living entity), so what the weapon
+    /// does to the victim stays on the part and what it does to the attacker runs.
+    fn part_facts(&self, id: i32) -> Option<(EntityFacts, Vec<plank_items::ItemStack>)> {
+        let store = &self.block_changes.context.entities;
+        let part = store.part(id)?;
+        let mut facts = EntityFacts::at(EntityRef::Stored(id), part.pos);
+        facts.type_id = u32::try_from(store.get(part.parent)?.base.type_id).ok();
+        Some((facts, Vec::new()))
     }
 
     /// M11a: the enchantment facts of the mob `id` (its type, position, flags, non-empty
