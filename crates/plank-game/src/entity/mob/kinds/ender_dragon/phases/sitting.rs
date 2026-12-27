@@ -14,8 +14,9 @@
     reason = "vanilla's float math casts and rounds explicitly"
 )]
 
+use crate::entity::ai::sensing::Sensing;
 use crate::entity::mob::kinds::ender_dragon::phases::{
-    DragonPhase, PhaseCx, PhaseOutcome, nearest_player_below,
+    DragonPhase, PhaseCx, PhaseOutcome, nearest_player_in_sight,
 };
 use crate::interaction::place_context::{mth_cos, mth_sin};
 use crate::world::BlockWorld;
@@ -129,6 +130,9 @@ const SITTING_CHARGE_RANGE: f64 = 150.0;
 pub struct ScanningPhase {
     /// `scanningTime`.
     pub scanning_time: i32,
+    /// The dragon's sensing as the scan and the charge search fill it (never cleared, not
+    /// saved).
+    pub sight: Sensing,
 }
 
 impl ScanningPhase {
@@ -146,11 +150,11 @@ impl ScanningPhase {
     /// seen and turned toward, an absent one ends the spell after the long idle.
     fn watch_passersby(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
         self.scanning_time += 1;
-        let passerby = nearest_player_below(
+        let passerby = nearest_player_in_sight(
             cx,
-            cx.body.pos,
             SITTING_ATTACK_RANGE,
             SITTING_ATTACK_Y_RANGE,
+            &mut self.sight,
         );
         match passerby {
             Some(close_visitor) => {
@@ -164,7 +168,7 @@ impl ScanningPhase {
             }
             None if self.scanning_time >= SITTING_SCANNING_IDLE_TICKS => {
                 let far_visitor =
-                    nearest_player_below(cx, cx.body.pos, SITTING_CHARGE_RANGE, f64::MAX);
+                    nearest_player_in_sight(cx, SITTING_CHARGE_RANGE, f64::MAX, &mut self.sight);
                 let mut verdict = PhaseOutcome::to(DragonPhase::Takeoff);
                 if let Some(charger) = far_visitor {
                     verdict.then = Some(DragonPhase::ChargingPlayer);

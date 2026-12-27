@@ -43,6 +43,9 @@
 //!   and steel), each beside a fresh hovering dragon: its exact health loss, the damage
 //!   source and the explosion.
 //! * [`player_crystal_hurts_dragon_26_4`]: the healing crystal hit by Alpha on Paper 26.4.
+//! * [`dragon_targeting`], [`dragon_targeting_26_4`]: a perched scanning dragon beside a
+//!   creative, a survival, an invisible and a hidden Alpha, near and far: each phase and the
+//!   tick it starts on, up to the takeoff or the charge.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -1885,4 +1888,211 @@ fn blast_damage_line(l: &str, source: Option<&str>) -> Option<String> {
         name(cause),
         name(direct)
     ))
+}
+
+// =============================================================================================
+// The perched dragon's choice of targets
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dragon_targeting() {
+    differential_with(&end_setup(), "bosses_dragon_targeting", |lab| {
+        Box::pin(dragon_targeting_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn dragon_targeting_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_dragon_targeting_26_4", |lab| {
+        Box::pin(dragon_targeting_body(lab))
+    });
+}
+
+/// `DragonPhase` ids that end a case: takeoff and charging.
+const TAKEOFF: i32 = 4;
+const CHARGING: i32 = 8;
+
+/// One player beside the perched dragon.
+struct TargetingCase {
+    name: &'static str,
+    mode: &'static str,
+    /// Alpha's distance from the dragon along x.
+    distance: u32,
+    invisible: bool,
+    /// A wall between the dragon and Alpha until this tick (0: no wall).
+    wall_until: u32,
+}
+
+const fn targeting_case(name: &'static str, mode: &'static str, distance: u32) -> TargetingCase {
+    TargetingCase {
+        name,
+        mode,
+        distance,
+        invisible: false,
+        wall_until: 0,
+    }
+}
+
+async fn dragon_targeting_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_drops false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+    ])
+    .await?;
+    lab.s
+        .commands(&[
+            "execute in minecraft:the_end run forceload add 80 -16 159 31",
+            "execute in minecraft:the_end run tp Alpha 110.5 80.0 5.5 0 0",
+        ])
+        .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run fill 90 77 0 155 77 10 minecraft:stone",
+        "execute in minecraft:the_end run kill @e[type=ender_dragon]",
+        // The breath of the survival case must not kill him.
+        "effect give Alpha minecraft:resistance infinite 4 true",
+    ])
+    .await?;
+    let cases = [
+        targeting_case("creative near", "creative", 10),
+        targeting_case("survival near", "survival", 10),
+        TargetingCase {
+            invisible: true,
+            ..targeting_case("invisible near", "survival", 10)
+        },
+        // The wall goes at tick 50: the dragon's sensing keeps its first answer.
+        TargetingCase {
+            wall_until: 50,
+            ..targeting_case("hidden near", "survival", 10)
+        },
+        targeting_case("creative far", "creative", 50),
+        targeting_case("survival far", "survival", 50),
+    ];
+    for case in &cases {
+        let line = perched_case(lab, case)
+            .await
+            .with_context(|| case.name.to_owned())?;
+        println!("{line}");
+        lab.out.push(line);
+    }
+    Ok(())
+}
+
+/// Puts a fresh scanning dragon beside Alpha and steps until it takes off or charges: every
+/// phase with the tick it began on.
+async fn perched_case(lab: &mut Lab<'_>, case: &TargetingCase) -> Result<String> {
+    lab.cmd("execute in minecraft:the_end run kill @e[type=ender_dragon]")
+        .await?;
+    lab.cmd(&format!("gamemode {} Alpha", case.mode)).await?;
+    let x = 100.5 + f64::from(case.distance);
+    lab.cmd(&format!(
+        "execute in minecraft:the_end run tp Alpha {x} 78 5.5 0 0"
+    ))
+    .await?;
+    if case.invisible {
+        lab.cmd("effect give Alpha minecraft:invisibility infinite 0 true")
+            .await?;
+    } else {
+        lab.cmd("effect clear Alpha minecraft:invisibility").await?;
+    }
+    if case.wall_until > 0 {
+        lab.cmd("execute in minecraft:the_end run fill 105 78 2 105 88 8 minecraft:stone")
+            .await?;
+    }
+    lab.s.run_ticks("case settle", 5).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .command_step(
+            "summon",
+            "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 78 5.5 \
+             {DragonPhase:6,PersistenceRequired:1b,Rotation:[0f,0f]}",
+        )
+        .await?;
+    let label = lab
+        .record_lines(from, Style::QUIET)
+        .iter()
+        .find_map(|line| {
+            let mut words = line.strip_prefix("add_entity ")?.split(' ');
+            let label = words.next()?;
+            (words.next()? == "ender_dragon").then(|| label.to_owned())
+        })
+        .context("Alpha saw no dragon spawn")?;
+    let data = format!("entity_data {label} [");
+    // The `DragonPhase` (metadata 16) of the newest record, if it sent one.
+    let sent_phase = |lab: &Lab<'_>| {
+        lab.record_lines(lab.s.records().len() - 1, Style::QUIET)
+            .iter()
+            .filter_map(|line| line.strip_prefix(&data))
+            .flat_map(|entries| entries.trim_end_matches(']').split(", "))
+            .filter_map(|entry| entry.strip_prefix("16=")?.parse::<i32>().ok())
+            .last()
+    };
+    let mut phase = 6;
+    let mut phases = vec![format!("{phase}@0")];
+    // Which way the scan turns: the saved rotation, exact, tick by tick through each scan's
+    // opening and then every tenth tick.
+    let mut turns = Vec::new();
+    let mut entered = 0;
+    let mut tick = 0;
+    while tick < 1200 {
+        tick += 1;
+        if tick == case.wall_until {
+            lab.cmd("execute in minecraft:the_end run fill 105 78 2 105 88 8 minecraft:air")
+                .await?;
+        }
+        lab.s.step(&format!("{} {tick}", case.name)).await?;
+        let new = sent_phase(lab).filter(|new| *new != phase);
+        if phase == 6 && (tick - entered <= 30 || tick % 10 == 0) {
+            turns.push(format!("{tick}:{}", dragon_rotation(lab).await?));
+        }
+        let Some(new) = new else {
+            continue;
+        };
+        phase = new;
+        entered = tick;
+        phases.push(format!("{phase}@{tick}"));
+        if phase == TAKEOFF || phase == CHARGING {
+            return Ok(format!(
+                "{}: {}\n  turns {}",
+                case.name,
+                phases.join(" "),
+                turns.join(" ")
+            ));
+        }
+        // The roar (7) and the breath (5) have no choice to make: run to a few ticks before
+        // their end at once, and step over the change again.
+        let skip = match phase {
+            7 => 36,
+            5 => 195,
+            _ => continue,
+        };
+        lab.s
+            .run_ticks(&format!("{} {phase} from {tick}", case.name), skip)
+            .await?;
+        tick += skip;
+        if let Some(early) = sent_phase(lab).filter(|early| *early != phase) {
+            bail!("phase {phase} ended early, to {early}, before tick {tick}: {phases:?}");
+        }
+    }
+    bail!("neither takeoff nor charge within 1200 ticks: {phases:?}")
+}
+
+/// The saved `Rotation` of the only dragon in the end, as the server words it.
+async fn dragon_rotation(lab: &mut Lab<'_>) -> Result<String> {
+    let answer = lab
+        .cmd("execute in minecraft:the_end run data get entity @e[type=ender_dragon,limit=1] Rotation")
+        .await?;
+    answer
+        .split_once("data: ")
+        .map(|(_, value)| value.to_owned())
+        .with_context(|| format!("the dragon's rotation: {answer:?}"))
 }

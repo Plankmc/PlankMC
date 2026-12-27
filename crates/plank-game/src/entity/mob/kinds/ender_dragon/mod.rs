@@ -48,8 +48,9 @@ use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
 use super::super::sounds::MobSoundSet;
-use super::super::{Mob, MobCtx};
+use super::super::{Mob, MobCtx, player_facts};
 use crate::entity::EntityRef;
+use crate::entity::ai::targeting::can_be_seen_as_enemy;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::SynchedData;
 use crate::entity::lightning::ThunderOutcome;
@@ -317,9 +318,9 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
 /// phase reacts (the holding pattern strafes at that player when it can attack them).
 ///
 /// `player` is the one who destroyed the crystal. Without one, the nearest player to the
-/// crystal counts (`getNearestPlayer(CRYSTAL_DESTROY_TARGETING, ...)`: alive, not a spectator,
-/// not invulnerable, and none in a peaceful level; the 64 block range is not applied because
-/// the call passes no targeter, so `TargetingConditions.test` skips its range check).
+/// crystal counts (`getNearestPlayer(CRYSTAL_DESTROY_TARGETING, ...)`: one that can be seen
+/// as an enemy, and none in a peaceful level; the 64 block range is not applied because the
+/// call passes no targeter, so `TargetingConditions.test` skips its range check).
 pub fn on_crystal_destroyed(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -371,7 +372,7 @@ fn nearest_player(world: &dyn BlockWorld, pos: BlockPos) -> Option<i32> {
     world
         .players()
         .iter()
-        .filter(|p| p.alive && !p.spectator && p.game_mode != plank_types::GameMode::Creative)
+        .filter(|p| can_attack_player(&player_facts(p)))
         .min_by(|a, b| {
             a.feet
                 .distance_squared(at)
@@ -388,7 +389,7 @@ fn crystal_phase_reaction(world: &mut dyn BlockWorld, id: i32, player: Option<i3
     let attackable = world
         .players()
         .iter()
-        .any(|p| p.entity_id == player && p.alive && !p.spectator);
+        .any(|p| p.entity_id == player && can_attack_player(&player_facts(p)));
     if !attackable {
         return;
     }
@@ -447,7 +448,13 @@ pub fn remove_dragon(world: &mut dyn BlockWorld, id: i32) {
 /// `canAttack(target)`: `target.canBeSeenAsEnemy()`.
 pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
     let _ = cx;
-    !target.spectator && target.alive && !target.invulnerable
+    can_attack_player(target)
+}
+
+/// [`can_attack`] without the mob's context, for the phases' searches: not switched off on
+/// peaceful, and never a creative, spectator, dead or invulnerable target.
+pub(crate) fn can_attack_player(target: &LivingFacts) -> bool {
+    can_be_seen_as_enemy(target)
 }
 
 /// `canUseNonMeleeWeapon(stack)`: false.

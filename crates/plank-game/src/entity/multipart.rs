@@ -16,6 +16,8 @@
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;
 
+use crate::interaction::place_context::{mth_cos, mth_sin};
+
 use crate::living::damage::DamageSource;
 
 /// The most parts a multipart entity has (the ender dragon's eight).
@@ -202,9 +204,8 @@ impl<const N: usize> PartList<N> {
     /// Places every part from the parent's position and yaw, its recent flight and the
     /// parent's hurt time (`EnderDragon.aiStep`'s `tickPart` calls; see the research note).
     ///
-    /// `yaw` is the parent's head-facing yaw in degrees. Vanilla also offsets the head by
-    /// `yRotA * 0.01`, the head's yaw lag, which the seam keeps at zero: DE can nudge the
-    /// head and neck afterwards with [`PartList::get_mut`].
+    /// `yaw` is the parent's head-facing yaw in degrees and `turn` its turn speed (`yRotA`):
+    /// the head and the neck are set back from the yaw by `turn * 0.01` radians.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -214,6 +215,7 @@ impl<const N: usize> PartList<N> {
         &mut self,
         parent_pos: Vec3,
         yaw: f32,
+        turn: f32,
         history: &dyn FlightHistory,
         hurt_flash: i32,
     ) {
@@ -223,8 +225,9 @@ impl<const N: usize> PartList<N> {
         let rot = yaw.to_radians();
         let ss1 = rot.sin();
         let cc1 = rot.cos();
-        let ss2 = rot.sin();
-        let cc2 = rot.cos();
+        let trailing = f64::from(yaw * (std::f32::consts::PI / 180.0) - turn * 0.01);
+        let ss2 = mth_sin(trailing);
+        let cc2 = mth_cos(trailing);
         let p1 = history.sample(5);
         let y_offset = if history.sitting() {
             -1.0
@@ -486,7 +489,7 @@ mod tests {
     #[test]
     fn m11c2_mp_still_flight_places_the_parts() {
         let mut list = dragon(10);
-        list.update(at(0.0, 64.0, 0.0), 0.0, &Still::at(64.0), 0);
+        list.update(at(0.0, 64.0, 0.0), 0.0, 0.0, &Still::at(64.0), 0);
         // Yaw 0: forward is -Z, the body sits half a block forward, the wings to the sides.
         close(list.get(12).unwrap().pos, at(0.0, 64.0, -0.5));
         close(list.get(16).unwrap().pos, at(4.5, 66.0, 0.0));
@@ -502,7 +505,7 @@ mod tests {
     #[test]
     fn m11c2_mp_yaw_turns_the_layout() {
         let mut list = dragon(10);
-        list.update(at(0.0, 64.0, 0.0), 90.0, &Still::at(64.0), 0);
+        list.update(at(0.0, 64.0, 0.0), 90.0, 0.0, &Still::at(64.0), 0);
         // A quarter turn: the forward axis is now +X, the wings along +-Z.
         close(list.get(12).unwrap().pos, at(0.5, 64.0, 0.0));
         close(list.get(16).unwrap().pos, at(0.0, 66.0, 4.5));
@@ -523,7 +526,7 @@ mod tests {
             }
         }
         let mut list = dragon(10);
-        list.update(at(0.0, 64.0, 0.0), 0.0, &Slope, 0);
+        list.update(at(0.0, 64.0, 0.0), 0.0, 0.0, &Slope, 0);
         let tilt = ((64.5 - 65.0) * 10.0_f64).to_radians() as f32;
         let y_offset = (64.5 - 64.0) as f32;
         let expected = at(
@@ -542,7 +545,7 @@ mod tests {
             yaw: 0.0,
             sitting: true,
         };
-        list.update(at(0.0, 64.0, 0.0), 0.0, &sitting, 0);
+        list.update(at(0.0, 64.0, 0.0), 0.0, 0.0, &sitting, 0);
         close(list.get(10).unwrap().pos, at(0.0, 63.0, -6.5));
     }
 
@@ -560,7 +563,7 @@ mod tests {
             }
         }
         let mut list = dragon(10);
-        list.update(at(0.0, 64.0, 0.0), 0.0, &Bend, 0);
+        list.update(at(0.0, 64.0, 0.0), 0.0, 0.0, &Bend, 0);
         // rot = 0 + 90 degrees; dd = 2; tilt 0.
         close(list.get(13).unwrap().pos, at(-2.0, 64.5, 1.5));
     }
@@ -568,7 +571,7 @@ mod tests {
     #[test]
     fn m11c2_mp_bounds_and_old_pos_follow_the_part() {
         let mut list = dragon(10);
-        list.update(at(0.0, 64.0, 0.0), 0.0, &Still::at(64.0), 0);
+        list.update(at(0.0, 64.0, 0.0), 0.0, 0.0, &Still::at(64.0), 0);
         let body = *list.get(12).unwrap();
         let bounds = Part::box_at(body.pos, body.size);
         assert_eq!(body.bounds, bounds);
@@ -578,7 +581,7 @@ mod tests {
         assert_eq!(bounds[4], body.pos.y + 3.0);
         // The next update keeps the previous position as the old one.
         let before = body.pos;
-        list.update(at(10.0, 64.0, 0.0), 0.0, &Still::at(64.0), 0);
+        list.update(at(10.0, 64.0, 0.0), 0.0, 0.0, &Still::at(64.0), 0);
         assert_eq!(list.get(12).unwrap().old_pos, before);
         close(list.get(12).unwrap().pos, at(10.0, 64.0, -0.5));
     }
@@ -587,7 +590,7 @@ mod tests {
     fn m11c2_mp_hurt_flash_is_kept() {
         let mut list = dragon(10);
         assert_eq!(list.hurt_flash(), 0);
-        list.update(at(0.0, 64.0, 0.0), 0.0, &Still::at(64.0), 7);
+        list.update(at(0.0, 64.0, 0.0), 0.0, 0.0, &Still::at(64.0), 7);
         assert_eq!(list.hurt_flash(), 7);
     }
 
@@ -633,7 +636,7 @@ mod tests {
         let parent = world.add_mob("minecraft:ender_dragon", at(0.5, 64.0, 0.5));
         let first = world.context_ref().entity_ids.reserve_ids(8);
         let mut parts = dragon(first);
-        parts.update(at(0.5, 64.0, 0.5), 0.0, &Still::at(64.0), 0);
+        parts.update(at(0.5, 64.0, 0.5), 0.0, 0.0, &Still::at(64.0), 0);
         world.context().entities.sync_parts(parent, &parts);
         (world, parent, parts)
     }
@@ -682,7 +685,7 @@ mod tests {
         let head = parts.by_name("head").unwrap().id;
         let before = world.context_ref().entities.part(head).unwrap().pos;
         let old_box = parts.by_name("head").unwrap().bounds;
-        parts.update(at(0.5, 64.0, 40.5), 0.0, &Still::at(64.0), 0);
+        parts.update(at(0.5, 64.0, 40.5), 0.0, 0.0, &Still::at(64.0), 0);
         world.context().entities.sync_parts(parent, &parts);
         let after = world.context_ref().entities.part(head).unwrap().pos;
         assert_ne!(before, after);
@@ -776,7 +779,7 @@ mod tests {
         let parent = world.add_mob("minecraft:ender_dragon", at(0.5, 64.0, 0.5));
         let first = world.context_ref().entity_ids.reserve_ids(8);
         let mut parts = dragon(first);
-        parts.update(at(0.5, 64.0, 0.5), 0.0, &Lifted, 0);
+        parts.update(at(0.5, 64.0, 0.5), 0.0, 0.0, &Lifted, 0);
         world.context().entities.sync_parts(parent, &parts);
         let tail = *parts.by_name("tail").unwrap();
         // The level's query returns the part; the parent's box is far below and not there.

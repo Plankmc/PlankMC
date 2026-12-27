@@ -1142,6 +1142,7 @@ fn dragon(world: &mut MemoryWorld, pos: Vec3) -> i32 {
         id,
         pos,
         0.0,
+        0.0,
         &flight::DragonFlightHistory::default(),
         false,
         0,

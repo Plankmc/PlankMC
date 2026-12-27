@@ -53,11 +53,16 @@ pub fn ensure(world: &mut dyn BlockWorld, id: i32) -> bool {
 }
 
 /// Places the parts for this tick (`tickPart` calls).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the dragon's own state as `tickPart` reads it"
+)]
 pub fn update(
     world: &mut dyn BlockWorld,
     id: i32,
     parent_pos: Vec3,
     yaw: f32,
+    turn: f32,
     history: &DragonFlightHistory,
     sitting: bool,
     hurt_flash: i32,
@@ -72,7 +77,7 @@ pub fn update(
         return;
     };
     let parts_history = PartsHistory { history, sitting };
-    parts.update(parent_pos, yaw, &parts_history, hurt_flash);
+    parts.update(parent_pos, yaw, turn, &parts_history, hurt_flash);
 }
 
 /// The head's position (the phases read it for their aim).

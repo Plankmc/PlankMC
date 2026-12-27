@@ -347,7 +347,7 @@ fn dragon_has_line_of_sight(cx: &PhaseCx<'_>, target: EntityRef) -> bool {
 }
 
 /// The dragon's eye position at its current body position.
-fn dragon_eye(cx: &PhaseCx<'_>) -> Vec3 {
+pub(super) fn dragon_eye(cx: &PhaseCx<'_>) -> Vec3 {
     let eye = cx
         .world
         .context_ref()

@@ -6,6 +6,7 @@
     clippy::float_cmp,
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
+    clippy::large_types_passed_by_value,
     reason = "test data"
 )]
 
@@ -1983,6 +1984,359 @@ fn strafe_next_node_follows_the_flip_draw_and_the_ring() {
             sim.next_float();
             assert_eq!(phase.clockwise, turned);
             assert_eq!(cx.random().next_int(1000), sim.next_int(1000));
+        }
+    }
+}
+
+// =============================================================================================
+// The player searches: `TargetingConditions.forCombat()` as each caller sets it
+// =============================================================================================
+
+use crate::world::PlayerFacts;
+use plank_types::GameMode;
+
+/// A survival player at `feet`.
+fn survivor(feet: Vec3) -> PlayerFacts {
+    PlayerFacts::standing(1, feet)
+}
+
+/// The players a combat search never takes: creative, spectator, dead and `Invulnerable`.
+fn never_targets(feet: Vec3) -> [(&'static str, PlayerFacts); 4] {
+    let mut creative = survivor(feet);
+    creative.game_mode = GameMode::Creative;
+    let mut spectator = survivor(feet);
+    spectator.game_mode = GameMode::Spectator;
+    spectator.spectator = true;
+    let mut dead = survivor(feet);
+    dead.alive = false;
+    let mut invulnerable = survivor(feet);
+    invulnerable.invulnerable = true;
+    [
+        ("creative", creative),
+        ("spectator", spectator),
+        ("dead", dead),
+        ("invulnerable", invulnerable),
+    ]
+}
+
+/// `survivor` with the invisibility effect and every armour slot filled or none.
+fn unseen(feet: Vec3, armoured: bool) -> PlayerFacts {
+    let mut player = survivor(feet);
+    player.invisible = true;
+    if armoured {
+        player.armor =
+            [plank_items::ItemId::from_name("minecraft:iron_helmet").expect("helmet"); 4];
+    }
+    player
+}
+
+/// A sneaking survival player.
+fn sneaker(feet: Vec3) -> PlayerFacts {
+    let mut player = survivor(feet);
+    player.sneaking = true;
+    player
+}
+
+/// The dragon of the search tests: in the sitting scanning phase at `(0.5, 64, 0.5)`, with
+/// `player` in the level.
+fn perched(player: PlayerFacts, difficulty: i32) -> PhaseHarness {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, 64.0, 0.5));
+    h.world.context().environment.difficulty = difficulty;
+    h.world.add_player(player);
+    h.set_phase(phases::DragonPhase::SittingScanning);
+    h
+}
+
+/// What the perched dragon does about a player: it attacks (tick 26), or leaves at tick 100
+/// and charges, or leaves at tick 100.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Verdict {
+    Attacks,
+    Charges,
+    Leaves,
+}
+
+/// Runs the scan out and names what came of it.
+fn verdict_of(h: &mut PhaseHarness) -> Verdict {
+    for _ in 0..25 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::SittingScanning);
+    h.tick();
+    if h.states.current == phases::DragonPhase::SittingAttacking {
+        return Verdict::Attacks;
+    }
+    for _ in 26..99 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::SittingScanning);
+    h.tick();
+    match h.states.current {
+        phases::DragonPhase::ChargingPlayer => Verdict::Charges,
+        phases::DragonPhase::Takeoff => Verdict::Leaves,
+        other => panic!("after 100 ticks: {other:?}"),
+    }
+}
+
+fn verdict(player: PlayerFacts) -> Verdict {
+    verdict_of(&mut perched(player, 2))
+}
+
+/// Ten blocks away (within the scan's 20) and fifty (within the charge's 150 only).
+const NEAR: Vec3 = Vec3::new(10.5, 64.0, 0.5);
+const FAR: Vec3 = Vec3::new(50.5, 64.0, 0.5);
+
+/// The scan and the charge never take a creative, spectator, dead or invulnerable player.
+#[test]
+fn dragon_targeting_scan_and_charge_skip_unattackable_players() {
+    for feet in [NEAR, FAR] {
+        for (name, player) in never_targets(feet) {
+            assert_eq!(verdict(player), Verdict::Leaves, "{name} at {feet:?}");
+        }
+    }
+    assert_eq!(verdict(survivor(NEAR)), Verdict::Attacks);
+    assert_eq!(verdict(survivor(FAR)), Verdict::Charges);
+    // `EnderDragon.canAttack` has no peaceful exception.
+    assert_eq!(
+        verdict_of(&mut perched(survivor(NEAR), 0)),
+        Verdict::Attacks
+    );
+    assert_eq!(verdict_of(&mut perched(survivor(FAR), 0)), Verdict::Charges);
+    // The scan alone looks at most ten blocks up or down; the charge does not.
+    let below = Vec3::new(10.5, 53.0, 0.5);
+    assert_eq!(verdict(survivor(below)), Verdict::Charges);
+}
+
+/// The scan's 20 blocks and the charge's 150 shrink with invisibility and sneaking, never
+/// below two.
+#[test]
+fn dragon_targeting_scan_and_charge_scale_the_range_by_visibility() {
+    let at = |x: f64| Vec3::new(0.5 + x, 64.0, 0.5);
+    // Invisible without armour: 20 * 0.07 (so 2) and 150 * 0.07 = 10.5.
+    assert_eq!(verdict(unseen(at(1.9), false)), Verdict::Attacks);
+    assert_eq!(verdict(unseen(at(10.0), false)), Verdict::Charges);
+    assert_eq!(verdict(unseen(at(12.0), false)), Verdict::Leaves);
+    // Invisible in full armour: 20 * 0.7 = 14 and 150 * 0.7 = 105.
+    assert_eq!(verdict(unseen(at(13.0), true)), Verdict::Attacks);
+    assert_eq!(verdict(unseen(at(16.0), true)), Verdict::Charges);
+    assert_eq!(verdict(unseen(at(110.0), true)), Verdict::Leaves);
+    // Sneaking: 16 and 120.
+    assert_eq!(verdict(sneaker(at(15.0))), Verdict::Attacks);
+    assert_eq!(verdict(sneaker(at(18.0))), Verdict::Charges);
+    assert_eq!(verdict(sneaker(at(125.0))), Verdict::Leaves);
+}
+
+/// A wall between the dragon's eye and the player's.
+fn wall(world: &mut crate::world::memory::MemoryWorld, block: &str) {
+    for y in 60..76 {
+        for z in -2..3 {
+            world.put(BlockPos::new(5, y, z), fixture::state(block));
+        }
+    }
+}
+
+/// The scan and the charge need line of sight, and the dragon's sensing is never cleared
+/// (`EnderDragon.aiStep` runs no `serverAiStep`): the first answer about a player stays.
+#[test]
+fn dragon_targeting_scan_keeps_its_first_line_of_sight() {
+    for feet in [NEAR, FAR] {
+        let mut h = perched(survivor(feet), 2);
+        wall(&mut h.world, "stone");
+        assert_eq!(verdict_of(&mut h), Verdict::Leaves, "hidden at {feet:?}");
+        wall(&mut h.world, "air");
+        h.set_phase(phases::DragonPhase::SittingScanning);
+        assert_eq!(verdict_of(&mut h), Verdict::Leaves, "still unseen");
+    }
+    let mut h = perched(survivor(NEAR), 2);
+    assert_eq!(verdict_of(&mut h), Verdict::Attacks);
+    wall(&mut h.world, "stone");
+    h.set_phase(phases::DragonPhase::SittingScanning);
+    assert_eq!(verdict_of(&mut h), Verdict::Attacks, "still seen");
+}
+
+/// The phases a perched dragon goes through, with the ticks each lasted, up to the takeoff.
+fn perched_cycle(player: PlayerFacts) -> (Vec<(phases::DragonPhase, u32)>, phases::DragonPhase) {
+    let mut h = perched(player, 2);
+    let mut seen = Vec::new();
+    let mut ticks = 0;
+    while h.states.is_sitting() && seen.len() < 20 {
+        let phase = h.states.current;
+        h.tick();
+        ticks += 1;
+        if h.states.current != phase {
+            seen.push((phase, ticks));
+            ticks = 0;
+        }
+    }
+    (seen, h.states.current)
+}
+
+/// Beside a creative player the perched dragon scans 100 ticks and takes off without a
+/// charge; a survival player gets four rounds of scan, roar and flame first.
+#[test]
+fn dragon_targeting_perched_cycle() {
+    use phases::DragonPhase::{SittingAttacking, SittingFlaming, SittingScanning, Takeoff};
+    let mut creative = survivor(NEAR);
+    creative.game_mode = GameMode::Creative;
+    assert_eq!(
+        perched_cycle(creative),
+        (vec![(SittingScanning, 100)], Takeoff)
+    );
+    let round = [
+        (SittingScanning, 26),
+        (SittingAttacking, 41),
+        (SittingFlaming, 200),
+    ];
+    assert_eq!(perched_cycle(survivor(NEAR)), (round.repeat(4), Takeoff));
+}
+
+/// The holding pattern's and the landing approach's search from the podium block `(0, 64, 0)`.
+fn podium_visitor(players: &[PlayerFacts], difficulty: i32, sealed: bool) -> Option<i32> {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, 90.0, 0.5));
+    h.world.context().environment.difficulty = difficulty;
+    for player in players {
+        h.world.add_player(*player);
+    }
+    if sealed {
+        wall(&mut h.world, "stone");
+    }
+    let cx = phases::PhaseCx {
+        world: &mut h.world,
+        id: 0,
+        body: &mut h.body,
+        history: &h.history,
+        nodes: &mut h.nodes,
+        fight: None,
+        fight_origin: (0, 0, 0),
+    };
+    phases::nearest_player_to(&cx, (0, 64, 0)).map(|(who, _)| who.id())
+}
+
+/// The podium search is combat targeting with no range and no line of sight: invisible,
+/// sneaking, hidden and faraway players count, peaceful ones too.
+#[test]
+fn dragon_targeting_podium_search() {
+    for (name, player) in never_targets(NEAR) {
+        assert_eq!(podium_visitor(&[player], 2, false), None, "{name}");
+    }
+    let found = [
+        ("survival", survivor(NEAR)),
+        ("invisible", unseen(NEAR, false)),
+        ("armoured", unseen(NEAR, true)),
+        ("sneaking", sneaker(NEAR)),
+        ("faraway", survivor(Vec3::new(900.5, 64.0, 0.5))),
+    ];
+    for (name, player) in found {
+        assert_eq!(podium_visitor(&[player], 2, false), Some(1), "{name}");
+    }
+    assert_eq!(podium_visitor(&[survivor(NEAR)], 2, true), Some(1));
+    assert_eq!(podium_visitor(&[survivor(NEAR)], 0, false), Some(1));
+}
+
+/// The nearest is measured from the podium block's coordinates, not its centre; the first
+/// in join order wins a tie.
+#[test]
+fn dragon_targeting_podium_search_order() {
+    let mut first = survivor(Vec3::new(-2.0, 64.0, 0.0));
+    first.entity_id = 1;
+    let mut second = survivor(Vec3::new(2.4, 64.0, 0.0));
+    second.entity_id = 2;
+    assert_eq!(podium_visitor(&[first, second], 2, false), Some(1));
+    let mut mirrored = survivor(Vec3::new(2.0, 64.0, 0.0));
+    mirrored.entity_id = 3;
+    assert_eq!(podium_visitor(&[first, mirrored], 2, false), Some(1));
+    assert_eq!(podium_visitor(&[mirrored, first], 2, false), Some(3));
+}
+
+/// A destroyed crystal beside a holding dragon, broken by `by` (no player: the nearest one
+/// counts): who is credited and whether the dragon turns to strafe.
+fn crystal_broken(
+    player: PlayerFacts,
+    difficulty: i32,
+    by: Option<i32>,
+) -> (Option<EntityRef>, bool) {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    world.context().environment.difficulty = difficulty;
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    world.add_player(player);
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(crystal);
+    record::set_phase(&mut world, id, phases::DragonPhase::HoldingPattern);
+    on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), by);
+    let source = last_damage_source(&world, id).expect("a damage event");
+    let phase = record::of(&world, id).unwrap().phases.current;
+    (source.causing, phase == phases::DragonPhase::StrafePlayer)
+}
+
+/// The crystal's nearest-player search has no targeter: combat rules of the target and no
+/// player on peaceful. The holding pattern's reaction asks `dragon.canAttack(player)`.
+#[test]
+fn dragon_targeting_destroyed_crystal() {
+    for (name, player) in never_targets(NEAR) {
+        assert_eq!(crystal_broken(player, 2, None), (None, false), "{name}");
+        let (_, strafes) = crystal_broken(player, 2, Some(1));
+        assert!(!strafes, "{name} breaks the crystal");
+    }
+    let one = Some(EntityRef::Player(1));
+    assert_eq!(crystal_broken(survivor(NEAR), 2, None), (one, true));
+    assert_eq!(crystal_broken(unseen(NEAR, false), 2, None), (one, true));
+    assert_eq!(crystal_broken(survivor(NEAR), 0, None), (None, false));
+    assert_eq!(crystal_broken(survivor(NEAR), 0, Some(1)), (one, true));
+}
+
+/// `EnderDragon.canAttack`: `canBeSeenAsEnemy`, on every difficulty.
+#[test]
+fn dragon_targeting_can_attack() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    world.context().environment.difficulty = 0;
+    let mut players = crate::entity::players::NoPlayers;
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    for (name, player) in never_targets(NEAR) {
+        let facts = crate::entity::mob::player_facts(&player);
+        assert!(!can_attack(&cx, &facts), "{name}");
+    }
+    let facts = crate::entity::mob::player_facts(&survivor(NEAR));
+    assert!(
+        can_attack(&cx, &facts),
+        "a survival player, on peaceful too"
+    );
+}
+
+/// The head and the neck are set back from the body's yaw by `yRotA * 0.01` radians
+/// (`EnderDragon.aiStep`), in the flight as on the podium, in both versions.
+#[test]
+fn dragon_head_and_neck_trail_the_turn() {
+    use crate::interaction::place_context::{mth_cos, mth_sin};
+    use phases::DragonPhase::{Landing, SittingScanning};
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        for phase in [SittingScanning, Landing] {
+            game_data::with_version(version, || {
+                let mut world = crate::world::memory::MemoryWorld::new();
+                world.put(BlockPos::new(0, 0, 0), fixture::state("stone"));
+                let id = world.add_mob(TYPE, Vec3::new(20.5, 80.0, 20.5));
+                record::set_phase(&mut world, id, phase);
+                record::of_mut(&mut world, id).unwrap().y_rot_a = 40.0;
+                world.step(1);
+                let lag = record::of(&world, id).unwrap().y_rot_a;
+                assert!(lag.abs() > 1.0, "{version:?} {phase:?}: still turning");
+                let base = &world.context_ref().entities.get(id).unwrap().base;
+                let angle = base.yaw * (std::f32::consts::PI / 180.0) - lag * 0.01;
+                let parts = mob(&world, id).mob.parts.as_ref().unwrap();
+                for (name, reach) in [("head", 6.5_f32), ("neck", 5.5)] {
+                    let part = parts.by_name(name).unwrap().pos;
+                    let x = base.pos.x + f64::from(mth_sin(f64::from(angle)) * reach);
+                    let z = base.pos.z + f64::from(-mth_cos(f64::from(angle)) * reach);
+                    assert!(
+                        (part.x - x).abs() < 1.0e-9 && (part.z - z).abs() < 1.0e-9,
+                        "{version:?} {phase:?} {name}: {part:?}, expected x {x} z {z}"
+                    );
+                }
+            });
         }
     }
 }

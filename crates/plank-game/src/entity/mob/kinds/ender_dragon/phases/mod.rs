@@ -29,9 +29,14 @@ pub mod takeoff;
 use plank_types::Vec3;
 
 use crate::entity::EntityRef;
+use crate::entity::ai::LivingFacts;
+use crate::entity::ai::sensing::{Sensing, line_of_sight};
+use crate::entity::ai::targeting::{TargetingConditions, visibility_percent_with};
 use crate::entity::mob::kinds::ender_dragon::flight::{
     DragonFlightHistory, DragonNodes, DragonPath,
 };
+use crate::entity::mob::kinds::ender_dragon::{TYPE, can_attack_player};
+use crate::entity::mob::player_facts;
 use crate::world::BlockWorld;
 /// The eleven dragon phases (`EnderDragonPhase`), in id order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,6 +128,9 @@ impl DragonPhase {
             })
     }
 }
+
+/// `TargetingConditions.MIN_VISIBILITY_DISTANCE_FOR_INVISIBLE_TARGET`.
+const MIN_VISIBILITY_DISTANCE: f64 = 2.0;
 
 /// The dragon's body during its own tick, as the phases read and write it
 /// (`EnderDragon`'s position, motion, rotation and health).
@@ -235,40 +243,73 @@ impl PhaseCx<'_> {
     }
 }
 
-/// The nearest player to a block position (`getNearestPlayer(TargetingConditions, ...)`),
-/// as the position vanilla measures from: alive, not spectator, within the combat range.
-/// Returns the player's reference and feet position.
-pub fn nearest_player_to(cx: &PhaseCx<'_>, block: (i32, i32, i32)) -> Option<(EntityRef, Vec3)> {
+/// `getNearestPlayer(conditions, dragon, x, y, z)`, the one player search of the phases: of
+/// the players the dragon can attack ([`can_attack_player`]), inside the conditions' range of
+/// the dragon (scaled by their visibility to it, never below two blocks) and that `passes`
+/// (the selector and the line of sight, asked last), the one nearest to `from`; the first in
+/// join order wins a tie. Returns the player's reference and feet position.
+fn nearest_player(
+    cx: &PhaseCx<'_>,
+    conditions: TargetingConditions,
+    from: Vec3,
+    mut passes: impl FnMut(&LivingFacts) -> bool,
+) -> Option<(EntityRef, Vec3)> {
+    let dragon_type = crate::entity::types::type_id(TYPE).unwrap_or(-1);
     let mut best: Option<(f64, EntityRef, Vec3)> = None;
     for player in cx.world.players() {
-        if !player.alive || player.spectator {
+        let target = player_facts(player);
+        if !can_attack_player(&target) {
             continue;
         }
-        let dist = center_dist_sqr(block, player.feet);
-        if dist < 512.0 * 512.0 && best.is_none_or(|(d, _, _)| dist < d) {
-            best = Some((dist, EntityRef::Player(player.entity_id), player.feet));
+        if let Some(range) = conditions.range {
+            let worn = player.armor.iter().filter(|item| !item.is_air()).count();
+            #[allow(clippy::cast_precision_loss, reason = "at most four slots")]
+            let cover = worn as f32 / 4.0;
+            let visibility = visibility_percent_with(&target, cover, dragon_type);
+            let allowed = (range * visibility).max(MIN_VISIBILITY_DISTANCE);
+            if target.pos.distance_squared(cx.body.pos) > allowed * allowed {
+                continue;
+            }
+        }
+        if !passes(&target) {
+            continue;
+        }
+        let dist = target.pos.distance_squared(from);
+        if best.is_none_or(|(d, _, _)| dist < d) {
+            best = Some((dist, target.entity, target.pos));
         }
     }
     best.map(|(_, reference, pos)| (reference, pos))
 }
 
-/// The nearest player within `range` of `from` (squared distance) and at most `max_dy` away
-/// vertically: the sitting phases' scans.
-pub fn nearest_player_below(cx: &PhaseCx<'_>, from: Vec3, range: f64, max_dy: f64) -> Option<Vec3> {
-    let mut best: Option<(f64, Vec3)> = None;
-    for player in cx.world.players() {
-        if !player.alive || player.spectator {
-            continue;
-        }
-        if (player.feet.y - from.y).abs() > max_dy {
-            continue;
-        }
-        let dist = player.feet.distance_squared(from);
-        if dist <= range * range && best.is_none_or(|(d, _)| dist < d) {
-            best = Some((dist, player.feet));
-        }
-    }
-    best.map(|(_, pos)| pos)
+/// The holding pattern's and the landing approach's search around the podium: no range and no
+/// line of sight, nearest to the podium block's coordinates.
+pub fn nearest_player_to(cx: &PhaseCx<'_>, block: (i32, i32, i32)) -> Option<(EntityRef, Vec3)> {
+    let conditions = TargetingConditions::combat().ignore_line_of_sight();
+    let from = Vec3::new(f64::from(block.0), f64::from(block.1), f64::from(block.2));
+    nearest_player(cx, conditions, from, |_| true)
+}
+
+/// The sitting phases' searches around the dragon: within `range`, at most `max_dy` above or
+/// below it, and in line of sight as `sight` remembers it. The dragon's `aiStep` runs no
+/// `serverAiStep`, so its sensing is never cleared: the first answer about a player stays for
+/// as long as the dragon is loaded.
+pub fn nearest_player_in_sight(
+    cx: &PhaseCx<'_>,
+    range: f64,
+    max_dy: f64,
+    sight: &mut Sensing,
+) -> Option<Vec3> {
+    let conditions = TargetingConditions::combat().range(range);
+    let eye = combat::dragon_eye(cx);
+    nearest_player(cx, conditions, cx.body.pos, |target| {
+        (target.pos.y - cx.body.pos.y).abs() <= max_dy
+            && sight.cached(target.entity.id(), || {
+                let to = Vec3::new(target.pos.x, target.eye_pos.y, target.pos.z);
+                Some(line_of_sight(&*cx.world, eye, to))
+            })
+    })
+    .map(|(_, pos)| pos)
 }
 
 /// `Vec3i.distToCenterSqr(Vec3)`: the squared distance from the block's centre to `pos`.

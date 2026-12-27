@@ -251,6 +251,7 @@ fn finish_step(
         id,
         body.pos,
         body.yaw,
+        body.y_rot_a,
         &data.history,
         data.phases.is_sitting(),
         body.hurt_time,
