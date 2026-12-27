@@ -12,6 +12,9 @@
 //! * writes create no block entities: the capture keeps them out of the world, so a tree's
 //!   beehive decorator finds no hive to fill (the capture's replay adds the bees);
 //! * ticks the tree's shape updates schedule go to the world directly;
+//! * entities a feature adds (an end spike's crystal) join the world between the writes
+//!   made before and after them;
+//! * a feature that reads the world seed (`end_spike`, geodes) reads the level's;
 //! * the feature draws from the caller's random (the level random for bone meal, the random
 //!   of random ticks for a sapling's tick), taken from the world and stored back afterwards;
 //!   `level.getRandom()` is the level random, except under bone meal, where the feature
@@ -25,17 +28,24 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use plank_data::dimension::dimension_type;
+use plank_game::entity::item::uuid_tag;
+use plank_game::entity::nbt::Decoded;
+use plank_game::entity::{EntityKind, add_fresh_entity};
 use plank_game::environment::biome_zoom::noise_biome;
+use plank_game::util::uuid::insecure_uuid;
 use plank_game::world::BlockWorld;
+use plank_game::world::end_spikes::{END_SPIKE_Y, EndSpike};
 use plank_game::world::features::{FeaturePlacer, FeatureRandom};
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
+use plank_nbt::Compound;
 use plank_ports::PlaceLevel;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, SavedTick};
 use serde_json::Value;
 
 use crate::feature::decorate::{biome_lists, biome_name};
+use crate::feature::end::place_spike;
 use crate::feature::level::{FeatureLevel, ProtoChunk};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureContext, FeatureError, FeatureSet};
@@ -115,9 +125,10 @@ impl LiveFeatures {
             sea_level: world.context_ref().environment.sea_level,
         };
         let zoom_seed = world.context_ref().environment.biome_zoom_seed;
+        let world_seed = world.context_ref().environment.world_seed;
         let mut chunks = snapshot(world.as_dyn(), origin.chunk());
         let mut writes = Vec::new();
-        let placed = {
+        let (placed, entities) = {
             let view = world.as_dyn();
             let fallback = |x: i32, y: i32, z: i32| noise_biome(view, x, y, z);
             // The live level's own facts (one source with the generation regions').
@@ -131,6 +142,7 @@ impl LiveFeatures {
             let mut level =
                 FeatureLevel::new(&mut chunks, origin.chunk(), 0, heights.sea_level, &fallback)
                     .with_facts(facts)
+                    .with_world_seed(world_seed)
                     .live(&mut writes, zoom_seed, region_random.clone());
             let mut context = FeatureContext {
                 level: &mut level,
@@ -138,7 +150,7 @@ impl LiveFeatures {
             };
             let placed = place(&mut context, &mut feature_random);
             region_random = level.region_random().clone();
-            placed
+            (placed, level.take_live_entities())
         };
         match &mut random {
             FeatureRandom::Level => {
@@ -155,9 +167,7 @@ impl LiveFeatures {
                 }
             }
         }
-        for (pos, state, flags) in writes {
-            world.set_block(pos, state, UpdateFlags(flags), UPDATE_LIMIT);
-        }
+        replay(world, writes, entities);
         for proto in chunks.into_values() {
             for tick in proto.block_ticks {
                 schedule(world, TickKind::Block, &tick);
@@ -168,6 +178,43 @@ impl LiveFeatures {
         }
         placed
     }
+}
+
+/// Replays a feature's writes into the live world, with each entity at its place among them.
+fn replay(
+    world: &mut dyn BlockWorld,
+    writes: Vec<(BlockPos, u16, u32)>,
+    entities: Vec<(usize, Compound)>,
+) {
+    let mut entities = entities.into_iter().peekable();
+    for (index, (pos, state, flags)) in writes.into_iter().enumerate() {
+        while let Some((_, entity)) = entities.next_if(|(before, _)| *before <= index) {
+            add_saved_entity(world, &entity);
+        }
+        world.set_block(pos, state, UpdateFlags(flags), UPDATE_LIMIT);
+    }
+    for (_, entity) in entities {
+        add_saved_entity(world, &entity);
+    }
+}
+
+/// `addFreshEntity` of an entity a feature made, from its saved form.
+fn add_saved_entity(world: &mut dyn BlockWorld, saved: &Compound) {
+    let Decoded::Record(record) =
+        plank_game::entity::nbt::decode_with(saved, &mut world.context().entity_random)
+    else {
+        return;
+    };
+    let mut entity = *record;
+    if entity.base.uuid == 0 {
+        entity.base.uuid = insecure_uuid(&mut world.context().entity_random);
+        // A static record keeps its compound as its disk form.
+        if let EntityKind::Static(stored) = &mut entity.kind {
+            stored.raw.insert("UUID", uuid_tag(entity.base.uuid));
+        }
+    }
+    entity.base.id = world.context().entity_ids.next();
+    add_fresh_entity(world, entity);
 }
 
 /// Schedules a tick a feature's shape updates asked for in the live world.
@@ -242,6 +289,21 @@ impl FeaturePlacer for LiveFeatures {
         };
         Self::run(world, origin, random, |context, random| {
             feature.place(context, random, origin)
+        })
+    }
+
+    fn place_end_spike(
+        &self,
+        world: &mut dyn BlockWorld,
+        spike: EndSpike,
+        invulnerable: bool,
+        beam_target: Option<BlockPos>,
+        random: FeatureRandom<'_>,
+    ) -> bool {
+        let origin = BlockPos::new(spike.center_x, END_SPIKE_Y, spike.center_z);
+        Self::run(world, origin, random, |context, random| {
+            place_spike(context.level, random, &spike, invulnerable, beam_target);
+            true
         })
     }
 

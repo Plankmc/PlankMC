@@ -28,6 +28,8 @@ impl EndSpike {
     }
 }
 
+/// The Y of the origin the spike feature is placed at (only its chunk matters).
+pub const END_SPIKE_Y: i32 = 45;
 /// The number of spikes.
 const SPIKE_COUNT: i32 = 10;
 /// The spikes' distance from the origin.

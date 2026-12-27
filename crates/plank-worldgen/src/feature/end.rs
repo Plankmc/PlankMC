@@ -186,7 +186,7 @@ impl Placer for EndSpikeFeature {
 
 /// `EndSpikeFeature.placeSpike`: the obsidian column (clearing the air above Y 65 around it),
 /// the cage when guarded, and the crystal on a bedrock block with fire.
-fn place_spike(
+pub(crate) fn place_spike(
     level: &mut FeatureLevel<'_>,
     random: &mut Random,
     spike: &EndSpike,

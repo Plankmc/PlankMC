@@ -40,7 +40,7 @@ use plank_game::hooks::SpawnReason;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::explosion::{self, ExplosionDamage, ExplosionParams, ExplosionVisuals};
 use plank_game::world::features::FeatureRandom;
-use plank_game::world::{BlockWorld, EndFightEvent};
+use plank_game::world::{BlockWorld, EndFightEvent, remove_block};
 use plank_ports::{DragonRespawnStage, EndFightState, LevelId};
 use plank_types::{BlockPos, Vec3};
 use plank_world::HeightmapKind;
@@ -65,8 +65,6 @@ const MAX_TICKS_BEFORE_DRAGON_RESPAWN: i32 = 1200;
 const TIME_BETWEEN_PLAYER_SCANS: u32 = 20;
 /// The interval of the pillar ritual (`DragonRespawnStage.SUMMONING_PILLARS`).
 const PILLAR_INTERVAL: i32 = 40;
-/// The configured feature that regenerates one spike with its crystal.
-const END_SPIKE: &str = "minecraft:end_spike";
 /// The configured feature of a delayed gateway (its frame, no exit).
 const END_GATEWAY_DELAYED: &str = "minecraft:end_gateway_delayed";
 /// The block entity event of the gateway's beam (`spawnNewGateway`'s level event 3000).
@@ -831,15 +829,12 @@ impl ServerState {
         // survives, a vulnerable one is destroyed by the blast.
         {
             let mut world = self.level_blocks();
-            let air = 0;
-            for x in spike.center_x - 10..=spike.center_x + 10 {
+            // `BlockPos.betweenClosed` walks x fastest, then y, then z; `removeBlock`
+            // leaves a block's fluid behind.
+            for z in spike.center_z - 10..=spike.center_z + 10 {
                 for y in spike.height - 10..=spike.height + 10 {
-                    for z in spike.center_z - 10..=spike.center_z + 10 {
-                        world.set_block_default(
-                            BlockPos::new(x, y, z),
-                            air,
-                            plank_game::world::flags::UpdateFlags::ALL,
-                        );
+                    for x in spike.center_x - 10..=spike.center_x + 10 {
+                        remove_block(&mut world, BlockPos::new(x, y, z), false);
                     }
                 }
             }
@@ -861,8 +856,7 @@ impl ServerState {
             );
         }
         // `new EndSpikeFeature(List.of(spike), true, Optional.of(new BlockPos(0, 128, 0)))
-        // .place(...)`: the configured feature places the world's spike of that chunk.
-        let origin = BlockPos::new(spike.center_x, 45, spike.center_z);
+        // .place(...)`: this spike, its crystal invulnerable and beaming to the fountain.
         let mut world = self.level_blocks();
         let features = std::sync::Arc::clone(&world.context_ref().features);
         // A fresh random, like vanilla's `RandomSource.create()`; seeded by the spike so the
@@ -870,10 +864,11 @@ impl ServerState {
         let mut random = plank_game::world::random::SimpleRandom::new(
             i64::from(spike.center_x) << 32 | i64::from(spike.center_z),
         );
-        features.place_configured(
+        features.place_end_spike(
             &mut world,
-            END_SPIKE,
-            origin,
+            spike,
+            true,
+            Some(BlockPos::new(0, 128, 0)),
             FeatureRandom::Tick(&mut random),
         );
     }

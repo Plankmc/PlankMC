@@ -16,6 +16,7 @@
 use plank_types::BlockPos;
 
 use super::BlockWorld;
+use super::end_spikes::{END_SPIKE_Y, EndSpike};
 use super::random::SimpleRandom;
 use crate::loot::random::RandomSource;
 
@@ -72,6 +73,22 @@ pub trait FeaturePlacer: std::fmt::Debug + Send + Sync {
         origin: BlockPos,
         random: FeatureRandom<'_>,
     ) -> bool;
+
+    /// The `end_spike` feature configured with the one `spike`, its crystal's
+    /// invulnerability and beam target (the dragon's respawn ritual). The default, for
+    /// placers that only know configured features, asks for the world's spike of that chunk.
+    fn place_end_spike(
+        &self,
+        world: &mut dyn BlockWorld,
+        spike: EndSpike,
+        invulnerable: bool,
+        beam_target: Option<BlockPos>,
+        random: FeatureRandom<'_>,
+    ) -> bool {
+        let _ = (invulnerable, beam_target);
+        let origin = BlockPos::new(spike.center_x, END_SPIKE_Y, spike.center_z);
+        self.place_configured(world, "minecraft:end_spike", origin, random)
+    }
 
     /// `BiomeGenerationSettings.getBoneMealFeatures` of `biome` (a `minecraft:worldgen/biome`
     /// id): the configured features of its decoration, nested ones included, that are in

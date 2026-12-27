@@ -69,7 +69,8 @@ impl ServerState {
         let clock_ticks = |clock: &str| level.clock(clock).map_or(0, |c| c.total_ticks);
         let values = attributes::level_attributes(dimension, &clock_ticks, levels);
         let difficulty = i32::from(level.difficulty().id());
-        let biome_zoom_seed = hashed_seed(level.seed());
+        let world_seed = level.seed();
+        let biome_zoom_seed = hashed_seed(world_seed);
         let sea_level = self.world.generator().sea_level();
         let environment: &mut Environment = &mut self.block_changes.context.environment;
         environment.level_id = self.world.name();
@@ -79,6 +80,7 @@ impl ServerState {
         environment.thunder_level = levels.thunder_level;
         environment.difficulty = difficulty;
         environment.sea_level = sea_level;
+        environment.world_seed = world_seed;
         environment.biome_zoom_seed = biome_zoom_seed;
         environment.sky_darken = values.sky_darken;
         environment.sun_angle = values.sun_angle;

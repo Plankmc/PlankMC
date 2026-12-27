@@ -751,6 +751,8 @@ pub struct Environment {
     pub sea_level: i32,
     /// The hashed world seed of the biome zoom (`BiomeManager.obfuscateSeed`).
     pub biome_zoom_seed: i64,
+    /// The world seed (`getSeed`), read by the features placed into the live world.
+    pub world_seed: i64,
     /// `skyDarken`: `(int) (15 − gameplay/sky_light_level)` (M9b D6; 0 until the attribute
     /// layers are evaluated).
     pub sky_darken: i32,
@@ -820,6 +822,7 @@ impl Default for Environment {
             infiniburn: "minecraft:infiniburn_overworld",
             sea_level: 63,
             biome_zoom_seed: 0,
+            world_seed: 0,
             sky_darken: 0,
             sun_angle: 0.0,
             eyeblossom_open: None,

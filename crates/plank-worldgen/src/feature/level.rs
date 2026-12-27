@@ -253,6 +253,8 @@ pub struct FeatureLevel<'a> {
     /// Live placement: writes create and remove no block entities (Paper's tree capture keeps
     /// them out of the world until the replay).
     live: bool,
+    /// The entities a live placement added, each with the number of writes made before it.
+    live_entities: Vec<(usize, plank_nbt::Compound)>,
     /// The ticks the block behaviours schedule while [`FeatureLevel::capturing_ticks`] runs
     /// (`ScheduledTickAccess` of a `WorldGenRegion`); no ticks are taken otherwise.
     captured_ticks: Option<plank_world::ScheduledTicks>,
@@ -400,6 +402,7 @@ impl<'a> FeatureLevel<'a> {
             region_random: region_random(seed, center),
             writes: None,
             live: false,
+            live_entities: Vec::new(),
             captured_ticks: None,
             facts: plank_ports::GenerationFacts::default(),
             ore_tested: Vec::new(),
@@ -516,6 +519,21 @@ impl<'a> FeatureLevel<'a> {
         self.zoom_seed = zoom_seed;
         self.region_random = region_random;
         self
+    }
+
+    /// Gives a live placement the level's seed, which [`FeatureLevel::seed`] answers. The
+    /// randoms the constructor derives from its own seed stay as they are: a live placement
+    /// replaces those a feature draws from.
+    #[must_use]
+    pub const fn with_world_seed(mut self, seed: i64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// The entities a [`FeatureLevel::live`] placement added, in order, each with the number
+    /// of writes recorded before it.
+    pub(crate) fn take_live_entities(&mut self) -> Vec<(usize, plank_nbt::Compound)> {
+        std::mem::take(&mut self.live_entities)
     }
 
     /// Placement that records every accepted write into `writes` with its flags while
@@ -976,8 +994,17 @@ impl<'a> FeatureLevel<'a> {
     /// (`Pos` floored), like `WorldGenRegion` does through `ProtoChunk.addEntity`. An entity
     /// without a usable `Pos`, or outside the generated neighbourhood, is dropped.
     pub fn add_entity(&mut self, entity: plank_nbt::Compound) {
-        if let Some(proto) = entity_chunk(&entity).and_then(|chunk| self.proto_mut(chunk)) {
-            proto.entities.push(entity);
+        let written = self.writes.as_deref().map_or(0, Vec::len);
+        let live = self.live;
+        let Some(chunk) = entity_chunk(&entity) else {
+            return;
+        };
+        if let Some(proto) = self.proto_mut(chunk) {
+            if live {
+                self.live_entities.push((written, entity));
+            } else {
+                proto.entities.push(entity);
+            }
         }
     }
 

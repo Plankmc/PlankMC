@@ -74,6 +74,7 @@ mod differential_recipes;
 mod differential_redstone;
 mod differential_resource_pack;
 mod differential_respawn;
+mod differential_ritual;
 mod differential_save;
 mod differential_sculk;
 mod differential_signed_chat;

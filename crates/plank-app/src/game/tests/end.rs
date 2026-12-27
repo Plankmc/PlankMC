@@ -1476,3 +1476,5 @@ fn a_death_names_the_chunk_that_will_not_be_saved() {
         "{logs:?}"
     );
 }
+
+mod real_ritual;
