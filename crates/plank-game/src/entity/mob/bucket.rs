@@ -22,7 +22,7 @@ use super::species::Species;
 use super::{Mob, MobCtx};
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
 use crate::entity::{Entity, EntityBase, EntityKind, RemovalReason};
-use crate::hooks::{BucketEntity, Decision, ItemRef};
+use crate::hooks::{BucketEntity, Decision, ItemRef, UnleashReason};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::loot::random::RandomSource;
@@ -161,6 +161,8 @@ pub fn mob_bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
         cx.sound(sound, 1.0, 1.0);
     }
     cx.fill_bucket_with_mob(bucket);
+    // `Bucketable.bucketMobPickup`: the lead drops before the creature leaves.
+    super::leash::drop_leash(cx.world, cx.id, true, UnleashReason::Unknown);
     super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
 }

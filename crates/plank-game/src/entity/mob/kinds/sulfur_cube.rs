@@ -81,7 +81,9 @@ use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
 use crate::entity::riding;
 use crate::entity::{Entity, EntityKind, RemovalReason};
-use crate::hooks::{BucketEntity, Decision, ExplosionPrime, ItemRef, ShearEntity, SpawnReason};
+use crate::hooks::{
+    BucketEntity, Decision, ExplosionPrime, ItemRef, ShearEntity, SpawnReason, UnleashReason,
+};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
@@ -894,6 +896,12 @@ fn tick_fuse(cx: &mut MobCtx<'_>) -> bool {
     }
 }
 
+/// The cube whose fuse ran out drops its lead and is dead, before any blast.
+fn die_off_lead(cx: &mut MobCtx<'_>) {
+    super::super::leash::drop_leash(cx.world, cx.id, true, UnleashReason::LeashedGone);
+    cx.mob_mut().living.dead = true;
+}
+
 /// The explosion of a cube whose fuse ran out (Paper's `ExplosionPrimeEvent` first: a cancel
 /// resets the fuse). The cube dies, its on-death effects trigger and it leaves the level.
 fn explode(cx: &mut MobCtx<'_>, explosion: ExplosionData) -> bool {
@@ -916,7 +924,7 @@ fn explode(cx: &mut MobCtx<'_>, explosion: ExplosionData) -> bool {
             Decision::Modify(changed) => changed,
             Decision::Allow => (event.radius, event.fire),
         };
-        cx.mob_mut().living.dead = true;
+        die_off_lead(cx);
         let me = EntityRef::Stored(cx.id);
         let feet = cx.base().pos;
         let centre = Vec3::new(
@@ -946,7 +954,7 @@ fn explode(cx: &mut MobCtx<'_>, explosion: ExplosionData) -> bool {
         params.damage_source = Some(source);
         explosion::explode(cx.world, params);
     } else {
-        cx.mob_mut().living.dead = true;
+        die_off_lead(cx);
     }
     // `triggerOnDeathMobEffects(KILLED)`, then `discard()`.
     super::super::oozing_on_removed(cx.world, cx.id);
@@ -1773,6 +1781,8 @@ fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> 
         cx.sound(sound, 1.0, 1.0);
     }
     cx.fill_bucket_with_mob(bucket);
+    // `Bucketable.bucketMobPickup`: the lead drops before the creature leaves.
+    super::super::leash::drop_leash(cx.world, cx.id, true, UnleashReason::Unknown);
     super::super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
 }

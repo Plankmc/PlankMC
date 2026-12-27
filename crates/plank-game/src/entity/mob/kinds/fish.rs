@@ -68,7 +68,7 @@ use crate::entity::ai::path::types::{PathMode, is_pathfindable};
 use crate::entity::ai::{AiCx, MobAi, Navigator, random_pos};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason};
-use crate::hooks::{BucketEntity, Decision, ItemRef};
+use crate::hooks::{BucketEntity, Decision, ItemRef, UnleashReason};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::loot::random::RandomSource;
@@ -879,6 +879,8 @@ pub fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Interactio
         cx.sound(sound, 1.0, 1.0);
     }
     cx.fill_bucket_with_mob(bucket);
+    // `Bucketable.bucketMobPickup`: the lead drops before the creature leaves.
+    super::super::leash::drop_leash(cx.world, cx.id, true, UnleashReason::Unknown);
     super::super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     InteractionResult::Success(SwingSource::Client)
 }

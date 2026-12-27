@@ -2399,6 +2399,71 @@ mod tests {
         }
     }
 
+    /// A creature that goes into a bucket leaves its lead (`Bucketable.bucketMobPickup` drops
+    /// the leash before the creature leaves): on a fence, held by another player, and none
+    /// for a creature that was not on a lead.
+    #[test]
+    fn a_leashed_axolotl_taken_with_a_bucket_leaves_its_lead() {
+        use crate::entity::mob::MobCtx;
+        use crate::entity::mob::bucket::mob_bucket_pickup;
+        use crate::entity::players::NoPlayers;
+        use crate::interaction::place_context::Hand;
+        use plank_data::GameVersion;
+        use plank_data::game_data::select_version;
+
+        const TAKER: i32 = 1;
+        const OTHER: i32 = 2;
+        // Every case in both releases, all of them reported.
+        let cases = [("no lead", 0), ("fence", 1), ("another player", 1)];
+        let versions = [GameVersion::V26_3, GameVersion::V26_4];
+        let mut found = Vec::new();
+        let mut expected = Vec::new();
+        for (version, (case, leads)) in versions
+            .into_iter()
+            .flat_map(|version| cases.map(|case| (version, case)))
+        {
+            let _selection = select_version(version);
+            let mut world = flat();
+            world.put(BlockPos::new(2, 64, 2), fence());
+            let mob = spawn(&mut world, "minecraft:axolotl", 1.5, 1.5);
+            drop_goals(&mut world, mob);
+            let mut taker = PlayerFacts::standing(TAKER, Vec3::new(3.5, 64.0, 0.5));
+            taker.uuid = 41;
+            taker.hands[0] = plank_items::ItemId::from_name("minecraft:water_bucket").unwrap();
+            world.add_player(taker);
+            let mut other = PlayerFacts::standing(OTHER, Vec3::new(3.5, 64.0, 1.5));
+            other.uuid = 42;
+            world.add_player(other);
+            let holder = match case {
+                "fence" => Some(EntityRef::Stored(
+                    get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap(),
+                )),
+                "another player" => Some(EntityRef::Player(OTHER)),
+                _ => None,
+            };
+            if let Some(holder) = holder {
+                assert!(set_leashed_to(&mut world, mob, holder), "{case}");
+                world.step(1);
+                assert!(leash_of(&world, mob).is_some(), "{case}");
+            }
+            let taken = mob_bucket_pickup(
+                &mut MobCtx {
+                    world: &mut world,
+                    players: &mut NoPlayers,
+                    id: mob,
+                },
+                TAKER,
+                Hand::Main,
+            );
+            assert!(taken.consumes_action(), "{case}: {taken:?}");
+            world.step(5);
+            assert!(world.context_ref().entities.get(mob).is_none(), "{case}");
+            expected.push((version, case, leads));
+            found.push((version, case, dropped_leads(&world)));
+        }
+        assert_eq!(found, expected, "leads on the ground");
+    }
+
     #[test]
     fn a_dead_holder_drops_the_lead() {
         let mut world = flat();

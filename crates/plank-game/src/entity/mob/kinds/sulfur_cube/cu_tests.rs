@@ -12,6 +12,8 @@
 
 use std::sync::Arc;
 
+use plank_data::GameVersion;
+use plank_data::game_data::select_version;
 use plank_items::components::ComponentValue;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ItemId, ItemStack};
@@ -1332,4 +1334,77 @@ fn a_sulfur_cube_is_pushed_by_the_known_speed_of_a_player_or_its_vehicle() {
             "{ridden} {pushed:?} {expected}"
         );
     }
+}
+
+/// A cube on a lead that holds `item`, the lead tied to a fence.
+fn tied_sulfur(world: &mut MemoryWorld, item: &str) -> i32 {
+    let post = BlockPos::new(2, 64, 2);
+    world.put(
+        post,
+        plank_data::blocks::default_state("minecraft:oak_fence").unwrap(),
+    );
+    let id = sulfur_holding(world, item);
+    let knot = crate::entity::mob::leash::get_or_create_knot(world, post).unwrap();
+    assert!(crate::entity::mob::leash::set_leashed_to(
+        world,
+        id,
+        crate::entity::EntityRef::Stored(knot)
+    ));
+    id
+}
+
+fn leads(world: &MemoryWorld) -> usize {
+    count_items(world, "minecraft:lead")
+}
+
+fn count_items(world: &MemoryWorld, name: &str) -> usize {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            crate::entity::EntityKind::Item(item) => item.stack().item().name() == name,
+            _ => false,
+        })
+        .count()
+}
+
+/// `Bucketable.bucketMobPickup` drops the leash before the cube goes into the bucket.
+#[test]
+fn a_leashed_sulfur_cube_taken_with_a_bucket_leaves_its_lead() {
+    let mut found = Vec::new();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        let _selection = select_version(version);
+        let mut world = MemoryWorld::new();
+        let id = tied_sulfur(&mut world, "minecraft:stone");
+        let mut taker = PlayerFacts::standing(1, AT);
+        taker.hands[0] = item_id("minecraft:bucket");
+        world.add_player(taker);
+        let taken = run(&mut world, id, |cx| {
+            bucket_pickup(cx, 1, Hand::Main, item_id("minecraft:bucket"))
+        });
+        assert!(taken.consumes_action(), "{taken:?}");
+        assert!(world.context_ref().entities.get(id).is_none());
+        found.push((version, leads(&world)));
+    }
+    assert_eq!(found, [(GameVersion::V26_3, 1), (GameVersion::V26_4, 1)]);
+}
+
+/// `SulfurCube.tickFuse` drops the leash when the fuse runs out, with or without the blast.
+#[test]
+fn a_leashed_sulfur_cube_whose_fuse_runs_out_leaves_its_lead() {
+    let mut found = Vec::new();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        let _selection = select_version(version);
+        let mut world = MemoryWorld::new();
+        let id = tied_sulfur(&mut world, "minecraft:tnt");
+        world.context().rules.tnt_explodes = false;
+        if let Species::SulfurCube(data) = &mut mob_mut(&mut world, id).species {
+            data.fuse = 0;
+        }
+        assert!(run(&mut world, id, tick_fuse));
+        assert!(world.context_ref().entities.get(id).is_none());
+        found.push((version, leads(&world)));
+    }
+    assert_eq!(found, [(GameVersion::V26_3, 1), (GameVersion::V26_4, 1)]);
 }
