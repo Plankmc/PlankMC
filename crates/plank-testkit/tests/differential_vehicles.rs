@@ -31,6 +31,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use plank_protocol::packets::play::InteractionHand;
+
 /// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
 async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
     let answer = lab
@@ -1172,6 +1174,68 @@ async fn explode_cart(lab: &mut Lab<'_>, x: f64, y: f64, nbt: &str, ticks: u32) 
     lab.require_lines(from, "the cart exploded", |l| l.starts_with("explode "))
 }
 
+/// Alpha in survival behind a raised shield on obsidian, facing north: a TNT cart and a
+/// falling large fireball go off in front of it. Health, shield wear, the block sound, the
+/// damage packets and the knockback.
+async fn blasts_at_a_shield(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "kill @e[type=!minecraft:player]",
+        "gamerule mob_griefing false",
+        "fill 46 -61 0 54 -61 9 minecraft:obsidian",
+        "tp Alpha 50.5 -60 5.5 180 0",
+        "item replace entity Alpha weapon.offhand with minecraft:shield",
+    ])
+    .await?;
+    lab.steps("shield settle", 5).await?;
+    lab.cmd("gamemode survival Alpha").await?;
+    lab.s
+        .session(ALPHA)?
+        .use_item(InteractionHand::OffHand, 180.0, 0.0)
+        .await?;
+    lab.steps("shield raised", 10).await?;
+    let blasts = [
+        (
+            "cart",
+            "tnt_minecart",
+            [50.5, -60.0, 3.5],
+            "{Tags:[\"s\"],fuse:2}",
+        ),
+        (
+            "fireball",
+            "fireball",
+            [50.5, -59.5, 4.2],
+            "{Tags:[\"s\"],Motion:[0.0d,-1.0d,0.0d],acceleration_power:0.0d}",
+        ),
+    ];
+    for (name, kind, at, nbt) in blasts {
+        let from = lab.s.records().len();
+        lab.summon(name, kind, at, nbt).await?;
+        lab.steps("shielded blast", 8).await?;
+        lab.require_lines(from, "the blast", |l| l.starts_with("explode "))?;
+        lab.window(
+            &format!("{name} on a raised shield"),
+            from,
+            Style::QUIET,
+            &|l| {
+                let kept = l.starts_with("explode ")
+                    || l.starts_with("damage_event ")
+                    || l.starts_with("add_entity_motion ")
+                    || (l.starts_with("sound ") && l.contains("shield"));
+                kept.then(|| l.to_owned())
+            },
+        );
+        for query in [
+            "data get entity Alpha Health",
+            "data get entity Alpha equipment.offhand.components",
+        ] {
+            let answer = lab.cmd(query).await?;
+            lab.out.push(format!("  {name}: {answer}"));
+        }
+    }
+    lab.cmd("gamerule mob_griefing true").await?;
+    Ok(())
+}
+
 /// A primed cart leaves the rails and what is under them, and breaks the rest; a cart that
 /// is not primed breaks a rail like any other block. Rays draw random powers, so only the
 /// blocks that every draw leaves or breaks are probed.
@@ -1217,6 +1281,7 @@ async fn tnt_minecart_track_body(lab: &mut Lab<'_>) -> Result<()> {
     expect_block(lab, [35, -60, 0], "rail").await?;
     expect_block(lab, [35, -61, 0], "stone").await?;
     expect_block(lab, [34, -61, 0], "air").await?;
+    blasts_at_a_shield(lab).await?;
     Ok(())
 }
 

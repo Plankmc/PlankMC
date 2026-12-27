@@ -2233,6 +2233,8 @@ impl ServerState {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
         self.refresh_environment();
+        // Entities kept for a player's hurt are let go once it has been applied.
+        self.block_changes.context.events.entities.forget_departed();
         // The level's sleep check (vanilla at the top of `ServerLevel.tick`): enough players
         // sleeping and deeply asleep skip the night.
         self.tick_level_sleep();

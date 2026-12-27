@@ -450,6 +450,10 @@ pub enum EntityEvent {
 #[derive(Debug, Default)]
 pub struct EntityEvents {
     events: Vec<EntityEvent>,
+    /// The entities a queued player's hurt names that left the store before the hurt was
+    /// applied: the official damage source holds the entity itself, so its name, kind and
+    /// the rest can still be read.
+    departed: Vec<super::Entity>,
 }
 
 impl EntityEvents {
@@ -461,6 +465,35 @@ impl EntityEvents {
     /// Appends an event.
     pub fn push(&mut self, event: EntityEvent) {
         self.events.push(event);
+    }
+
+    /// Whether a queued player's hurt has the stored entity `id` as its direct or causing
+    /// entity.
+    pub(super) fn hurt_names(&self, id: i32) -> bool {
+        let entity = Some(super::EntityRef::Stored(id));
+        self.events.iter().any(|event| {
+            matches!(event, EntityEvent::PlayerHurt { source, .. }
+                if source.direct == entity || source.causing == entity)
+        })
+    }
+
+    /// Keeps `entity`, which left the store while [`Self::hurt_names`] it.
+    pub(super) fn keep_departed(&mut self, entity: super::Entity) {
+        self.departed.push(entity);
+    }
+
+    /// The entity `id` as it left the store, when a player's hurt queued before named it. A
+    /// live entity is read from the store instead.
+    pub fn departed(&self, id: i32) -> Option<&super::Entity> {
+        self.departed.iter().find(|entity| entity.base.id == id)
+    }
+
+    /// Lets the departed entities go whose hurts are no longer queued; a level asks once a
+    /// tick, so they stay readable for whatever a hurt leads to (a death and its credit).
+    pub fn forget_departed(&mut self) {
+        let mut departed = std::mem::take(&mut self.departed);
+        departed.retain(|entity| self.hurt_names(entity.base.id));
+        self.departed = departed;
     }
 
     /// The events not drained yet, in push order.

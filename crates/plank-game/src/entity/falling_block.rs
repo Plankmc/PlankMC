@@ -569,6 +569,9 @@ pub fn cause_fall_damage(world: &mut dyn BlockWorld, id: i32, fall_distance: f64
         block.fall_damage_max,
     );
     let falling_state = block.state;
+    // The source's position is the block entity's: a player's hurt is applied after the
+    // entity is gone.
+    let at = base.pos;
     let aabb = base.bounding_box();
     // `level.getEntities(this, box, NO_CREATIVE_OR_SPECTATOR and LIVING_ENTITY_STILL_ALIVE)`:
     // every living entity in the box in query order; players keep their filter and their
@@ -601,6 +604,7 @@ pub fn cause_fall_damage(world: &mut dyn BlockWorld, id: i32, fall_distance: f64
     let source = DamageSource {
         direct: Some(EntityRef::Stored(id)),
         causing: Some(EntityRef::Stored(id)),
+        position: Some(at),
         ..DamageSource::of(damage_kind(falling_state))
     };
     for target in targets {

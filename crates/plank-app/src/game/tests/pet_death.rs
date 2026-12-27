@@ -238,6 +238,53 @@ fn a_creeper_that_exploded_is_still_named() {
     );
 }
 
+/// The same for a player: the creeper is gone when the queued hurt is applied, and it is
+/// named all the same, in the message and in the statistic. The zombie is the control.
+#[test]
+fn a_player_killed_by_a_creeper_reads_its_name() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let mut wrong = Vec::new();
+    for (kind, nbt, message) in [
+        ("zombie", "NoAI:1b,CustomName:\"Boom\"", "death.attack.mob"),
+        (
+            "creeper",
+            "NoAI:1b,Fuse:5,ignited:1b,CustomName:\"Boom\"",
+            "death.attack.explosion.player",
+        ),
+    ] {
+        let (mut state, storage, rx, alex, _steve) = two_players();
+        state.handle_packet(1, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+        console(&mut state, "gamemode survival Alex");
+        console(&mut state, "tp Alex 0.5 -60 0.5");
+        run(&mut state, &storage, &rx, 2);
+        let player = state.players.get_mut(&1).unwrap();
+        player.living_mut().health = 1.0;
+        player.living_mut().invulnerable_time = 0;
+        console(
+            &mut state,
+            &format!("summon minecraft:{kind} 1.5 -60 0.5 {{{nbt}}}"),
+        );
+        if kind == "zombie" {
+            console(
+                &mut state,
+                "damage Alex 100 minecraft:mob_attack by @e[type=zombie,limit=1]",
+            );
+        }
+        run(&mut state, &storage, &rx, 20);
+        let messages = deaths(&alex);
+        if messages.len() != 1 || !messages[0].contains(message) || !messages[0].contains("Boom") {
+            wrong.push(format!("{kind}: {messages:?}"));
+        }
+        let killed_by = StatKey::new(StatKind::KilledBy, format!("minecraft:{kind}"));
+        let count = state.players[&1].stats().get(&killed_by);
+        if count != 1 {
+            wrong.push(format!("{kind}: killed_by {count}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_mob_and_its_named_weapon_are_named() {
     let (mut state, storage, rx, alex, _steve) = two_players();

@@ -402,6 +402,83 @@ fn a_creeper_explosion_kill_names_the_creeper() {
     );
 }
 
+/// A creeper's own blast: it has left the level when Bravo's hurt is applied, yet the hurt
+/// still knows it, as the official damage source holds the entity. The message names both,
+/// the creeper is the attacker of the fight and the death counts it.
+#[test]
+fn a_gone_creepers_blast_still_names_it() {
+    use plank_game::stat::{StatKey, StatKind};
+    use plank_protocol::packets::play::PlayerCombatKill;
+
+    for lethal in [false, true] {
+        let mut scene = Scene::new(2.5);
+        if lethal {
+            scene.console("damage Bravo 19 minecraft:generic");
+            scene.ticks(25);
+        }
+        scene.console("summon minecraft:creeper 4 -60 0 {ignited:1b,Fuse:1s}");
+        scene.bravo.0.lock().unwrap().clear();
+        scene.ticks(4);
+        let bravo = &scene.state.players[&2];
+        if !lethal {
+            assert!(!bravo.is_dead());
+            assert!(bravo.living().health < 20.0, "the blast hurt");
+            assert!(bravo.living().combat.in_combat, "the fight");
+            continue;
+        }
+        assert!(bravo.is_dead());
+        let creeper = StatKey::new(StatKind::KilledBy, "minecraft:creeper".to_owned());
+        assert_eq!(bravo.stats().get(&creeper), 1, "killed_by");
+        let screen = decoded::<PlayerCombatKill>(&scene.bravo);
+        let message = format!("{:?}", screen.first().expect("the death screen").message);
+        for part in ["death.attack.explosion.player", "entity.minecraft.creeper"] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+}
+
+/// A falling block's hurt reaches the player after the block entity has gone. With the entity
+/// still known, the message is the block's plain one even after a fight with a player, not
+/// the `.player` form of a source nobody stands behind.
+#[test]
+fn a_gone_falling_blocks_hurt_keeps_its_message() {
+    use plank_protocol::packets::play::PlayerCombatKill;
+
+    // Each falls onto Bravo from six blocks up: an anvil set into the air, and a stalactite
+    // whose ceiling is taken away.
+    let anvil: &[&str] = &["setblock 2 -54 0 minecraft:anvil"];
+    let stalactite: &[&str] = &[
+        "setblock 2 -53 0 minecraft:stone",
+        "setblock 2 -54 0 minecraft:pointed_dripstone[vertical_direction=down]",
+        "setblock 2 -53 0 minecraft:air",
+    ];
+    for (commands, key) in [
+        (anvil, "death.attack.anvil"),
+        (stalactite, "death.attack.fallingStalactite"),
+    ] {
+        let mut scene = Scene::new(2.5);
+        // Something to land on: the scene's world is empty.
+        scene.console("setblock 2 -61 0 minecraft:stone");
+        scene.console("damage Bravo 19 minecraft:generic");
+        scene.ticks(25);
+        // A blow of Alpha's gives it the kill credit, which the `.player` form would name.
+        let bravo = scene.id(2);
+        scene.console("effect give Bravo minecraft:resistance 1 4 true");
+        scene.attack(bravo);
+        scene.ticks(25);
+        scene.bravo.0.lock().unwrap().clear();
+        for command in commands {
+            scene.console(command);
+        }
+        scene.ticks(40);
+        assert!(scene.state.players[&2].is_dead(), "{key} did not kill");
+        let screen = decoded::<PlayerCombatKill>(&scene.bravo);
+        let message = format!("{:?}", screen.first().expect("the death screen").message);
+        assert!(message.contains(key), "{message}");
+        assert!(!message.contains(&format!("{key}.player")), "{message}");
+    }
+}
+
 /// A zombie that hurt Bravo and was killed before Bravo dies to fire within the
 /// memory window leaves no killer.
 #[test]

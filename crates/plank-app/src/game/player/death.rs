@@ -149,7 +149,18 @@ impl ServerState {
                     .filter(|(_, stamp)| game_time - stamp <= 100)
                     .map(|(entity, _)| entity),
             })
-            .filter(|entity| self.is_loaded_anywhere(*entity));
+            // `getKillCredit` holds the entity itself: one that left while the killing hurt
+            // was queued still counts.
+            .filter(|entity| {
+                self.is_loaded_anywhere(*entity)
+                    || self
+                        .block_changes
+                        .context
+                        .events
+                        .entities
+                        .departed(entity.id())
+                        .is_some()
+            });
         let killer_type = killer.and_then(|entity| self.entity_type_name(entity));
         let killer_id = killer.map(plank_game::entity::EntityRef::id);
         // The killing blow was recorded without the players of other levels.

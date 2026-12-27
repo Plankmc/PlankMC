@@ -498,22 +498,32 @@ pub fn indirect_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> O
 
 /// The explosion's damage source: the given one, else `damageSources().explosion(this)`:
 /// `player_explosion` when both a direct and an indirect source exist, else `explosion`.
+///
+/// A source without a position of its own carries its direct entity's
+/// (`DamageSource.getSourcePosition` reads it from the entity object, which keeps it after
+/// its removal): a player's hurt is applied after a fireball, wither skull or cart has left
+/// the store. The `damage_event` packet of a source with entities sends no position.
 pub fn damage_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> DamageSource {
-    if let Some(source) = &explosion.damage_source {
-        return source.clone();
+    let mut source = explosion.damage_source.clone().unwrap_or_else(|| {
+        let causing = indirect_source(world, explosion);
+        let kind = if explosion.source.is_some() && causing.is_some() {
+            "minecraft:player_explosion"
+        } else {
+            "minecraft:explosion"
+        };
+        DamageSource {
+            kind: kind.to_owned(),
+            direct: explosion.source,
+            causing,
+            position: None,
+        }
+    });
+    if source.position.is_none()
+        && let Some(EntityRef::Stored(id)) = source.direct
+    {
+        source.position = world.context_ref().entities.get(id).map(|e| e.base.pos);
     }
-    let causing = indirect_source(world, explosion);
-    let kind = if explosion.source.is_some() && causing.is_some() {
-        "minecraft:player_explosion"
-    } else {
-        "minecraft:explosion"
-    };
-    DamageSource {
-        kind: kind.to_owned(),
-        direct: explosion.source,
-        causing,
-        position: None,
-    }
+    source
 }
 
 /// `ServerExplosion.explode` (D19); see the module documentation.

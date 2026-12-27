@@ -578,7 +578,12 @@ impl LivingCtx for PlayerCtx<'_> {
         match entity {
             EntityRef::Player(id) => self.sources.get(id),
             EntityRef::Stored(id) => {
-                let stored = self.world.context_ref().entities.get(id)?;
+                // A queued hurt may name an entity that has left since (`departed`).
+                let context = self.world.context_ref();
+                let stored = context
+                    .entities
+                    .get(id)
+                    .or_else(|| context.events.entities.departed(id))?;
                 let hurt_knockback = self
                     .direct_knockback
                     .or_else(|| plank_game::entity::projectile::hurt_knockback(stored));

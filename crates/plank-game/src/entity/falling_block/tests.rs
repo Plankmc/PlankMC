@@ -916,3 +916,25 @@ fn fall_damage_hurts_mobs_in_the_box() {
         "the cow took the stalactite's damage"
     );
 }
+
+/// A player's hurt from a falling block is applied after the block entity is gone, so the
+/// source carries the block's position (`DamageSource.getSourcePosition` reads it from the
+/// entity object).
+#[test]
+fn a_players_hurt_carries_the_falling_blocks_position() {
+    let mut world = floor_world();
+    world.add_player(PlayerFacts::standing(1000, Vec3::new(0.5, 61.0, 0.5)));
+    let id = summon(&mut world, s("anvil"), p(0, 61, 0));
+    with_falling(&mut world, id, |_, block| block.set_hurts_entities(2.0, 40));
+    let at = base_of(&world, id).pos;
+    outbox(&mut world);
+    cause_fall_damage(&mut world, id, 5.0);
+    let positions: Vec<Option<Vec3>> = outbox(&mut world)
+        .into_iter()
+        .filter_map(|event| match event {
+            EntityEvent::PlayerHurt { source, .. } => Some(source.position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positions, [Some(at)]);
+}

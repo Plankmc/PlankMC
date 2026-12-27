@@ -73,7 +73,8 @@ pub fn prime(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// [`prime`] with the source that ignited the cart (`MinecartTNT.primeFuse`): the first
-/// source wins, like vanilla's `ignitionSource` field.
+/// one wins, like vanilla's `ignitionSource` field, and what is kept is the blast's own
+/// source (`cart_blast`) with the hit's cause.
 pub fn prime_with(world: &mut dyn BlockWorld, id: i32, source: Option<&DamageSource>) {
     if !world.context_ref().rules.tnt_explodes {
         return;
@@ -82,7 +83,7 @@ pub fn prime_with(world: &mut dyn BlockWorld, id: i32, source: Option<&DamageSou
         && let Some(data) = minecart_data_mut(world, id)
         && data.ignition_source.is_none()
     {
-        data.ignition_source = Some(source.clone());
+        data.ignition_source = Some(cart_blast(id, source.causing));
     }
     set_fuse(world, id, PRIME_TICKS);
     let pos = world
@@ -120,13 +121,22 @@ pub fn on_hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         return;
     };
     let speed_sqr = arrow;
-    let ignition = DamageSource {
-        kind: "minecraft:explosion".to_owned(),
-        direct: Some(crate::entity::EntityRef::Stored(id)),
-        causing: source.causing,
-        position: None,
+    explode_with(world, id, Some(&cart_blast(id, source.causing)), speed_sqr);
+}
+
+/// `damageSources().explosion(cart, causing)`: the cart direct, `player_explosion` when
+/// someone caused it.
+fn cart_blast(id: i32, causing: Option<crate::entity::EntityRef>) -> DamageSource {
+    let kind = if causing.is_some() {
+        "minecraft:player_explosion"
+    } else {
+        "minecraft:explosion"
     };
-    explode_with(world, id, Some(&ignition), speed_sqr);
+    DamageSource {
+        direct: Some(crate::entity::EntityRef::Stored(id)),
+        causing,
+        ..DamageSource::of(kind)
+    }
 }
 
 /// The speed squared of a flaming arrow behind `source`, if the direct entity is one.
@@ -247,9 +257,8 @@ pub fn explode_with(
         sets_impulse: false,
         indirect_source: None,
     };
-    params.damage_source = ignition
-        .cloned()
-        .or_else(|| Some(explosion::damage_source(world.as_dyn(), &params)));
+    params.damage_source = ignition.cloned();
+    params.damage_source = Some(explosion::damage_source(world.as_dyn(), &params));
     explosion::explode(world, params);
     remove_entity(world, id, RemovalReason::Discarded);
 }

@@ -1035,6 +1035,9 @@ pub fn remove_entity(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason)
         .visibility(id)
         .is_some_and(Visibility::is_loaded);
     let removed = context.entities.remove(id, reason)?;
+    if context.events.entities.hurt_names(id) {
+        context.events.entities.keep_departed(removed.clone());
+    }
     if visible {
         context
             .events

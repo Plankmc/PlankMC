@@ -94,7 +94,8 @@ fn an_explosion_removes_the_cart() {
 }
 
 /// A fire source primes the cart instead of destroying it: the fuse is the entity random's
-/// `nextInt(20) + nextInt(20)`, and the ignition source is kept.
+/// `nextInt(20) + nextInt(20)`, and the blast's source is kept (an explosion, not the fire:
+/// `MinecartTNT.primeFuse`).
 #[test]
 fn fire_primes_instead_of_dropping() {
     let mut world = MemoryWorld::new();
@@ -112,7 +113,7 @@ fn fire_primes_instead_of_dropping() {
     let source = ignition(&world, id);
     assert_eq!(
         source.as_ref().map(|s| s.kind.as_str()),
-        Some("minecraft:on_fire")
+        Some("minecraft:explosion")
     );
 }
 
@@ -309,4 +310,43 @@ fn a_waterlogged_rail_does_not_stop_a_primed_cart() {
     let (mut world, id) = on_a_track(waterlogged);
     explode(&mut world, id, 0.0);
     assert_eq!(name_at(&world, 0, 64, 1), "minecraft:glass");
+}
+
+/// `MinecartTNT.primeFuse`: whatever hit lit the cart, its blast is an explosion with the
+/// cart as the direct entity and the hitter as the cause, never the hit itself (a cart lit
+/// by its own burning is no `on_fire`, one lit by a player's blow no `player_attack`).
+#[test]
+fn a_cart_lit_by_a_hit_blows_up_as_an_explosion_of_its_own() {
+    let hitter = crate::entity::EntityRef::Player(1000);
+    for (hit, causing, kind) in [
+        ("minecraft:on_fire", None, "minecraft:explosion"),
+        ("minecraft:in_fire", None, "minecraft:explosion"),
+        ("minecraft:explosion", None, "minecraft:explosion"),
+        (
+            "minecraft:player_attack",
+            Some(hitter),
+            "minecraft:player_explosion",
+        ),
+    ] {
+        let mut world = MemoryWorld::new();
+        // Fast enough that a blow lights it too.
+        let id = cart(
+            &mut world,
+            Vec3::new(0.5, 64.0, 0.5),
+            Vec3::new(0.2, 0.0, 0.0),
+        );
+        let source = DamageSource {
+            causing,
+            direct: causing,
+            ..DamageSource::of(hit)
+        };
+        destroy(&mut world, id, &source);
+        let lit = ignition(&world, id).expect("lit");
+        let cart = Some(crate::entity::EntityRef::Stored(id));
+        assert_eq!(
+            (lit.kind.as_str(), lit.direct, lit.causing),
+            (kind, cart, causing),
+            "lit by {hit}"
+        );
+    }
 }

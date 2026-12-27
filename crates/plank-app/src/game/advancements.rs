@@ -931,6 +931,8 @@ impl ServerState {
             return Some("minecraft:player".to_owned());
         }
         self.stored_in_any_level(entity.id())
+            // The killer of a queued hurt may have left the level since.
+            .or_else(|| self.block_changes.context.events.entities.departed(entity.id()))
             .and_then(|entity| plank_game::entity::types::type_name(entity.base.type_id))
             .map(str::to_owned)
     }

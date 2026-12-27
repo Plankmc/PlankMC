@@ -4,7 +4,9 @@
 
 use std::time::Instant;
 
+use plank_game::world::BlockWorld;
 use plank_game::world::explosion::{ExplosionOutcome, ExplosionVisuals};
+use plank_game::world::flags::UpdateFlags;
 use plank_nbt::Compound;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::SoundEventRef;
@@ -472,4 +474,308 @@ fn shield_facing_tnt_blocks_explosion() {
     let sent = blast(&mut state, 180.0);
     assert!(state.players[&1].living().health < 20.0);
     assert!(sent.iter().any(|(kind, _)| *kind == cb::DAMAGE_EVENT));
+}
+
+/// The same for every other blast whose source leaves the store before the player's hurt is
+/// applied: a fireball, a wither skull and a TNT minecart that go off in front of a raised
+/// shield are blocked like a TNT (the source stays where its entity was, even once the
+/// entity is gone), and hurt a player who looks away. The TNT is the control.
+#[test]
+fn a_shield_stops_every_blast_in_front_of_it() {
+    use plank_game::interaction::item_use::LONG_USE;
+    use plank_game::interaction::place_context::Hand;
+    use plank_items::{ItemId, ItemSlot, ItemStack};
+    use plank_nbt::Tag;
+    use plank_protocol::packets::play::relative;
+
+    let down = || Tag::List(vec![Tag::Double(0.0), Tag::Double(-1.0), Tag::Double(0.0)]);
+    let falling = || {
+        Compound::new()
+            .with("Motion", down())
+            .with("acceleration_power", 0.0_f64)
+    };
+    // The entity, its data, and how far in front and above the player's feet it starts.
+    let sources = [
+        (
+            "minecraft:tnt",
+            Compound::new().with("fuse", 1_i16).with("NoGravity", true),
+            2.0,
+            0.0,
+        ),
+        ("minecraft:fireball", falling(), 1.3, 0.5),
+        ("minecraft:wither_skull", falling(), 1.3, 0.5),
+        (
+            "minecraft:tnt_minecart",
+            Compound::new().with("fuse", 1_i32),
+            2.0,
+            0.0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, nbt, ahead, above) in sources {
+        for (yaw, facing) in [(0.0, true), (180.0, false)] {
+            let (mut state, _storage, _channel, recorder) = ready(|_| {});
+            let feet = state.players[&1].pos();
+            let player = state.players.get_mut(&1).unwrap();
+            player.command_teleport(
+                Vec3::ZERO,
+                yaw,
+                0.0,
+                relative::X | relative::Y | relative::Z,
+            );
+            let shield = ItemStack::of(ItemId::from_name("minecraft:shield").unwrap(), 1);
+            player
+                .inventory_mut()
+                .items
+                .set(40, ItemSlot::from_stack(shield.clone()));
+            let living = player.living_mut();
+            living.invulnerable_time = 0;
+            living.last_hurt = 0.0;
+            living.damage_cooldown = 0;
+            living.health = 20.0;
+            living.use_state.stop();
+            living.use_state.start(Hand::Off, shield, LONG_USE);
+            living.use_state.remaining = LONG_USE - 10;
+            let at = Vec3::new(feet.x, feet.y + above, feet.z + ahead);
+            // Ground for the two that fly down.
+            #[allow(clippy::cast_possible_truncation, reason = "small coordinates")]
+            let ground = BlockPos::new(
+                at.x.floor() as i32,
+                feet.y.floor() as i32 - 1,
+                at.z.floor() as i32,
+            );
+            state.level_blocks().set_block_default(
+                ground,
+                plank_data::blocks::default_state("minecraft:stone").unwrap(),
+                UpdateFlags::ALL,
+            );
+            state.summon_entity(kind, at, Some(&nbt)).unwrap();
+            recorder.0.lock().unwrap().clear();
+            let mut blasts = 0;
+            for _ in 0..5 {
+                state.tick(Instant::now());
+                blasts = explodes(&packets(&recorder)).len();
+                if blasts > 0 {
+                    break;
+                }
+            }
+            if blasts != 1 {
+                wrong.push(format!("{kind}: {blasts} blasts"));
+                continue;
+            }
+            let health = state.players[&1].living().health;
+            if (health >= 20.0) != facing {
+                let side = if facing { "in front" } else { "behind" };
+                wrong.push(format!("{kind} {side}: health {health}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Who holds the shield and how the blast in front of them is set off.
+struct Blast {
+    name: &'static str,
+    kind: &'static str,
+    /// The player is the projectile's owner.
+    owned: bool,
+    /// What sets a cart off; `None` leaves the fuse its data gave.
+    cart: Option<CartSetOff>,
+}
+
+#[derive(Clone, Copy)]
+enum CartSetOff {
+    /// A player's blow on a rolling cart.
+    Blow,
+    /// Its own burning.
+    Burning,
+    /// A fall or a crash at speed (`explode` with the squared speed).
+    Fall,
+}
+
+/// Sets the summoned cart `id` off as `how` says, player 1 giving the blow.
+fn set_off(state: &mut super::super::super::ServerState, id: i32, how: CartSetOff) {
+    use plank_game::entity::EntityRef;
+    use plank_game::entity::vehicle::tnt_minecart;
+    use plank_game::living::damage::DamageSource;
+
+    let roll = |state: &mut super::super::super::ServerState, motion: Vec3| {
+        let cart = state.block_changes.context.entities.get_mut(id);
+        cart.expect("the cart").base.motion = motion;
+    };
+    match how {
+        CartSetOff::Blow => {
+            let me = EntityRef::Player(state.players[&1].entity_id());
+            let blow = DamageSource {
+                direct: Some(me),
+                causing: Some(me),
+                ..DamageSource::of("minecraft:player_attack")
+            };
+            roll(state, Vec3::new(0.2, 0.0, 0.0));
+            tnt_minecart::destroy(&mut state.level_blocks(), id, &blow);
+            roll(state, Vec3::ZERO);
+        }
+        CartSetOff::Burning => {
+            let burning = DamageSource::of("minecraft:on_fire");
+            tnt_minecart::destroy(&mut state.level_blocks(), id, &burning);
+        }
+        CartSetOff::Fall => tnt_minecart::explode(&mut state.level_blocks(), id, 1.0),
+    }
+}
+
+/// The player's health and the shield's wear after `blast`, the shield raised in `hand`
+/// (none without one) and the player looking at `yaw` (0 faces the blast). Fails unless the
+/// blast really happened.
+fn after_blast(
+    blast: &Blast,
+    hand: Option<plank_game::interaction::place_context::Hand>,
+    yaw: f32,
+) -> (f32, i32) {
+    use plank_game::interaction::item_use::LONG_USE;
+    use plank_game::interaction::place_context::Hand;
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ItemId, ItemSlot, ItemStack};
+    use plank_nbt::Tag;
+    use plank_protocol::packets::play::relative;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let feet = state.players[&1].pos();
+    let uuid = state.players[&1].uuid().as_u128();
+    let player = state.players.get_mut(&1).unwrap();
+    player.command_teleport(
+        Vec3::ZERO,
+        yaw,
+        0.0,
+        relative::X | relative::Y | relative::Z,
+    );
+    let living = player.living_mut();
+    living.invulnerable_time = 0;
+    living.health = 20.0;
+    let worn = match hand {
+        Some(Hand::Main) | None => EquipmentSlot::Mainhand,
+        Some(Hand::Off) => EquipmentSlot::Offhand,
+    };
+    if let Some(hand) = hand {
+        let shield = ItemStack::of(ItemId::from_name("minecraft:shield").unwrap(), 1);
+        let slot = if hand == Hand::Main { 0 } else { 40 };
+        player
+            .inventory_mut()
+            .items
+            .set(slot, ItemSlot::from_stack(shield.clone()));
+        let living = player.living_mut();
+        living.use_state.start(hand, shield, LONG_USE);
+        living.use_state.remaining = LONG_USE - 10;
+    }
+
+    let mut nbt = Compound::new();
+    let (ahead, above) = if blast.cart.is_some() || blast.kind == "minecraft:tnt_minecart" {
+        nbt = nbt.with("NoGravity", true);
+        if blast.cart.is_none() {
+            nbt = nbt.with("fuse", 1_i32);
+        }
+        (2.0, 0.0)
+    } else {
+        let down = vec![Tag::Double(0.0), Tag::Double(-1.0), Tag::Double(0.0)];
+        nbt = nbt
+            .with("Motion", Tag::List(down))
+            .with("acceleration_power", 0.0_f64);
+        (1.3, 0.5)
+    };
+    if blast.owned {
+        #[allow(clippy::cast_possible_truncation, reason = "the UUID's four halves")]
+        let words: Vec<i32> = (0..4)
+            .map(|word| (uuid >> (96 - 32 * word)) as i32)
+            .collect();
+        nbt = nbt.with("Owner", Tag::IntArray(words));
+    }
+    let at = Vec3::new(feet.x, feet.y + above, feet.z + ahead);
+    // A block under the blast: what flies down has something to hit, what rests has a floor.
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let under = BlockPos::new(floor(at.x), floor(feet.y) - 1, floor(at.z));
+    state
+        .level_blocks()
+        .set_block_default(under, stone, UpdateFlags::CLIENTS);
+    let id = state.summon_entity(blast.kind, at, Some(&nbt)).unwrap();
+    recorder.0.lock().unwrap().clear();
+    if let Some(how) = blast.cart {
+        set_off(&mut state, id, how);
+    }
+    let mut blasts = explodes(&packets(&recorder)).len();
+    for _ in 0..45 {
+        if blasts > 0 {
+            break;
+        }
+        state.tick(Instant::now());
+        blasts = explodes(&packets(&recorder)).len();
+    }
+    // A blast from outside the tick leaves its hurt for the next one.
+    state.tick(Instant::now());
+    let total = explodes(&packets(&recorder)).len();
+    assert_eq!(total, 1, "{}", blast.name);
+    let player = &state.players[&1];
+    let wear = player
+        .inventory()
+        .items
+        .equipment_slot(worn)
+        .stack()
+        .map_or(0, ItemStack::damage);
+    (player.living().health, wear)
+}
+
+/// The block coordinate of `value`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "block coordinates near spawn"
+)]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+/// Every blast whose source is gone when the player's hurt is applied, with the shield in
+/// either hand: blocked and charging the shield from the front, taken from behind.
+#[test]
+fn a_shield_in_either_hand_stops_a_blast_from_the_front_only() {
+    use plank_game::interaction::place_context::Hand;
+
+    let case = |name, kind, owned, cart| Blast {
+        name,
+        kind,
+        owned,
+        cart,
+    };
+    let cart = "minecraft:tnt_minecart";
+    let blasts = [
+        case("fireball", "minecraft:fireball", false, None),
+        case("a player's fireball", "minecraft:fireball", true, None),
+        case("wither skull", "minecraft:wither_skull", false, None),
+        case("cart by fuse", cart, false, None),
+        case("cart by a blow", cart, false, Some(CartSetOff::Blow)),
+        case("cart by fire", cart, false, Some(CartSetOff::Burning)),
+        case("cart by a fall", cart, false, Some(CartSetOff::Fall)),
+    ];
+    // The control first: without a shield every one of these blasts happens and hurts.
+    for blast in &blasts {
+        let (health, _) = after_blast(blast, None, 0.0);
+        assert!(health < 20.0, "{}: the control took no damage", blast.name);
+    }
+    let mut wrong = Vec::new();
+    for blast in &blasts {
+        for hand in [Hand::Main, Hand::Off] {
+            let (health, wear) = after_blast(blast, Some(hand), 0.0);
+            if health < 20.0 || wear == 0 {
+                wrong.push(format!(
+                    "{} {hand:?} in front: health {health}, wear {wear}",
+                    blast.name
+                ));
+            }
+            let (health, wear) = after_blast(blast, Some(hand), 180.0);
+            if health >= 20.0 || wear != 0 {
+                wrong.push(format!(
+                    "{} {hand:?} behind: health {health}, wear {wear}",
+                    blast.name
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
