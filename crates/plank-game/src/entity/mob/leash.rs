@@ -982,7 +982,8 @@ pub fn tick(
         view.yaw = living.yaw;
     }
     mark_resolved(world, id);
-    if !view.alive {
+    // `canInteractWithLevel` of both ends: a dying leashed mob drops its lead too.
+    if !view.alive || !leashee_alive(world.as_dyn(), id) {
         cut_holder_gone(world, id);
         return;
     }
@@ -2239,6 +2240,74 @@ mod tests {
         world.step(1);
         assert!(leash_of(&world, mob).is_none());
         assert_eq!(dropped_leads(&world), 1);
+    }
+
+    /// The base tick of a dying mob runs its leash: the lead drops, one for every holder,
+    /// and no second one when the mob is removed or the holder leaves later. The mob-drops
+    /// rule has no part in it; with entity drops off the leash clears without a lead.
+    #[test]
+    fn a_dying_leashed_mob_drops_its_lead_once() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum By {
+            Mob,
+            Player,
+            Knot,
+        }
+        for (by, mob_drops, entity_drops, leads) in [
+            (By::Mob, true, true, 1),
+            (By::Player, true, true, 1),
+            (By::Knot, true, true, 1),
+            (By::Player, false, true, 1),
+            (By::Player, true, false, 0),
+            (By::Knot, true, false, 0),
+        ] {
+            let case = format!("{by:?} mob_drops {mob_drops} entity_drops {entity_drops}");
+            let mut world = flat();
+            world.context().rules.mob_drops = mob_drops;
+            world.context().rules.entity_drops = entity_drops;
+            world.put(BlockPos::new(2, 64, 2), fence());
+            let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+            drop_goals(&mut world, mob);
+            let holder = match by {
+                By::Mob => EntityRef::Stored(holder_at(
+                    &mut world,
+                    "minecraft:chicken",
+                    Vec3::new(3.5, 64.0, 0.5),
+                )),
+                By::Player => {
+                    // An entity id that no spawned mob has.
+                    let mut facts = PlayerFacts::standing(100_000, Vec3::new(3.5, 64.0, 0.5));
+                    facts.uuid = 42;
+                    world.add_player(facts);
+                    EntityRef::Player(100_000)
+                }
+                By::Knot => EntityRef::Stored(
+                    get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap(),
+                ),
+            };
+            assert!(set_leashed_to(&mut world, mob, holder), "{case}");
+            world.step(1);
+            assert!(leash_of(&world, mob).is_some(), "{case}");
+
+            with_mob(&mut world, mob, |mob| mob.living.health = 0.0);
+            world.step(1);
+            assert!(leash_of(&world, mob).is_none(), "{case}");
+            assert_eq!(dropped_leads(&world), leads, "{case}");
+            if by == By::Knot {
+                assert!(
+                    find_knot(&world, BlockPos::new(2, 64, 2)).is_none(),
+                    "{case}"
+                );
+            }
+            if let EntityRef::Stored(holder) = holder
+                && by == By::Mob
+            {
+                with_mob(&mut world, holder, |holder| holder.living.health = 0.0);
+            }
+            world.step(25);
+            assert!(world.context_ref().entities.get(mob).is_none(), "{case}");
+            assert_eq!(dropped_leads(&world), leads, "{case}");
+        }
     }
 
     #[test]

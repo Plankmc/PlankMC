@@ -25,6 +25,7 @@ use super::equipment::{DropChances, Equipment};
 use crate::enchant::condition::{EntityFacts, block_containing};
 use crate::enchant::location::facts_from_world;
 use crate::enchant::{EQUIPMENT_ORDER, prevents_equipment_drop, process_equipment_drop_chance};
+use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, EntityRef};
 use crate::inventory::durability::is_damageable;
 use crate::living::damage::DamageSource;
@@ -56,10 +57,8 @@ struct SpeciesKind {
     animal: bool,
     zombie: bool,
     jockey: bool,
-    /// ES: a slime's `xpReward` (its size); a slime is an `AgeableMob` but not an `Animal`.
-    cube: Option<i32>,
-    /// M11c1 PG: the piglin's `getBaseExperienceReward` (its `xpReward`, no equipment bonus).
-    fixed: Option<i32>,
+    /// `Tadpole.shouldDropExperience`: never.
+    tadpole: bool,
 }
 
 /// The facts of the dying mob that the drops read.
@@ -88,17 +87,10 @@ impl Dying {
         let monster = mob.species.is_monster()
             || crate::entity::types::info(entity.base.type_id)
                 .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster);
-        // M11c1: a cube's size, the endermite's and the hoglin's `xpReward` replace the animal reward.
-        let cube = super::kinds::slime::xp_reward(&mob.species)
-            .or_else(|| super::kinds::endermite::xp_reward(&mob.species))
-            .or_else(|| super::kinds::hoglin::xp_reward(mob))
-            .or_else(|| super::kinds::spellcaster::xp_reward(&mob.species))
-            .or_else(|| super::kinds::piglin_brute::xp_reward(mob));
         // A `WaterAnimal`'s reward is an adult animal's (FI: the fish).
-        let animal = cube.is_none()
-            && (mob.species.is_ageable()
-                || mob.mob.ageable.is_some()
-                || super::kinds::fish::is_fish(&mob.species));
+        let animal = mob.species.is_ageable()
+            || mob.mob.ageable.is_some()
+            || super::kinds::fish::is_fish(&mob.species);
         Some(Self {
             name,
             kind: SpeciesKind {
@@ -108,8 +100,7 @@ impl Dying {
                 animal,
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
-                cube,
-                fixed: super::kinds::piglin::xp_reward(mob),
+                tadpole: matches!(&mob.species, super::species::Species::Tadpole(_)),
             },
             baby: mob.is_baby(),
             equipment: mob.mob.equipment.clone(),
@@ -135,10 +126,10 @@ impl Dying {
         self.kind.monster_class || !self.baby
     }
 
-    /// `shouldDropExperience`: a `Monster` and the hoglin always, any other mob (a slime
-    /// too) unless it is a baby.
+    /// `shouldDropExperience`: a `Monster` and the hoglin always, a tadpole never, any other
+    /// mob (a slime too) unless it is a baby.
     const fn should_drop_experience(&self) -> bool {
-        self.kind.monster_class || self.kind.hoglin || !self.baby
+        !self.kind.tadpole && (self.kind.monster_class || self.kind.hoglin || !self.baby)
     }
 }
 
@@ -394,22 +385,25 @@ pub fn experience(world: &mut dyn BlockWorld, id: i32) -> i32 {
     {
         return 0;
     }
-    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
-    let amount = base_reward(&dying, &mut random);
-    world.context().entity_random = random;
-    amount
+    kind_reward(world, id)
 }
 
 /// `LivingEntity.getExperienceReward`: the mob's reward, drawn from the entity random, with
 /// no player-credit or game-rule gate (a sculk catalyst consumes it when it hears the death).
 pub fn experience_reward(world: &mut dyn BlockWorld, id: i32) -> i32 {
-    let Some(dying) = Dying::read(world.as_dyn(), id) else {
+    if Dying::read(world.as_dyn(), id).is_none() {
         return 0;
-    };
-    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
-    let amount = base_reward(&dying, &mut random);
-    world.context().entity_random = random;
-    amount
+    }
+    kind_reward(world, id)
+}
+
+/// `getBaseExperienceReward` as the kind of the stored mob `id` has it.
+fn kind_reward(world: &mut dyn BlockWorld, id: i32) -> i32 {
+    super::kinds::experience_reward(&mut MobCtx {
+        world,
+        players: &mut NoPlayers,
+        id,
+    })
 }
 
 /// `Mob.shouldDropExperience`: a monster always, any other mob unless it is a baby.
@@ -417,44 +411,54 @@ pub fn should_drop_experience(world: &dyn BlockWorld, id: i32) -> bool {
     Dying::read(world, id).is_none_or(|dying| dying.should_drop_experience())
 }
 
-/// `getBaseExperienceReward` of the mob `cx` is running for: a `Monster` 5 plus 1 to 3 per
-/// worn item that is not preserved (a baby zombie's 5 first becomes 12, `(int) (5 × 2.5)`),
-/// an animal 1 to 3 (a chicken jockey 10). The species files' `experience_reward` delegate
-/// here when the base reward applies.
+/// `getBaseExperienceReward` of the mob `cx` is running for, when its class adds nothing of
+/// its own: an animal 1 to 3 (a chicken jockey 10), a `Monster` [`mob_experience_reward`]
+/// of 5 (a baby zombie's 5 first becomes 12, `(int) (5 × 2.5)`), any other mob 0.
 pub fn base_experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     let Some(dying) = Dying::read(cx.world.as_dyn(), cx.id) else {
         return 0;
     };
-    base_reward(&dying, cx.e())
-}
-
-fn base_reward(dying: &Dying, random: &mut JavaRandom) -> i32 {
     let kind = &dying.kind;
-    if let Some(fixed) = kind.fixed {
-        return fixed;
-    }
     if kind.animal {
         return if kind.jockey {
             10
         } else if dying.baby {
             0
         } else {
-            1 + random.next_int(3)
+            1 + cx.e().next_int(3)
         };
     }
     if !kind.monster {
         return 0;
     }
-    let mut reward = kind.cube.unwrap_or(5);
-    if kind.zombie && dying.baby {
-        // `xpReward` is multiplied by 2.5 in place and truncated.
-        reward = 12;
+    let reward = if kind.zombie && dying.baby { 12 } else { 5 };
+    with_equipment_bonus(reward, &dying.equipment, dying.chances, cx.e())
+}
+
+/// `Mob.getBaseExperienceReward` for a class whose `xpReward` is `reward`.
+pub fn mob_experience_reward(cx: &mut MobCtx<'_>, reward: i32) -> i32 {
+    let Some(dying) = Dying::read(cx.world.as_dyn(), cx.id) else {
+        return 0;
+    };
+    with_equipment_bonus(reward, &dying.equipment, dying.chances, cx.e())
+}
+
+/// A reward above zero grows by 1 to 3 for each worn item that is not preserved (the saddle
+/// aside).
+fn with_equipment_bonus(
+    mut reward: i32,
+    equipment: &Equipment,
+    chances: DropChances,
+    random: &mut JavaRandom,
+) -> i32 {
+    if reward <= 0 {
+        return reward;
     }
     for slot in EQUIPMENT_ORDER {
         if slot == EquipmentSlot::Saddle {
             continue;
         }
-        if !dying.equipment.get(slot).is_empty() && dying.chances.get(slot) <= 1.0 {
+        if !equipment.get(slot).is_empty() && chances.get(slot) <= 1.0 {
             reward += 1 + random.next_int(3);
         }
     }
@@ -1284,5 +1288,260 @@ mod tests {
                 assert_eq!(count_of(&drops.items, rare), 1, "{seed}");
             }
         }
+    }
+
+    /// A chested donkey, mule, llama or trader llama drops the chest it wears after its cargo;
+    /// one without a chest drops none.
+    #[test]
+    fn a_chested_animal_drops_its_chest() {
+        use super::super::species::Species;
+        for name in ["donkey", "mule", "llama", "trader_llama"] {
+            for chested in [true, false] {
+                let mut world = world(0);
+                let id = world.add_mob(&format!("minecraft:{name}"), AT);
+                match &mut mob(&mut world, id).species {
+                    Species::Donkey(data) => data.chest.chested = chested,
+                    Species::Mule(data) => data.chest.chested = chested,
+                    Species::Llama(data) => data.chested = chested,
+                    Species::TraderLlama(data) => data.llama.chested = chested,
+                    _ => panic!("{name}"),
+                }
+                hurt_by_player(&mut world, id);
+                let drops = capture(&mut world, id, &by_player(), None);
+                assert_eq!(
+                    count_of(&drops.items, "minecraft:chest"),
+                    i32::from(chested),
+                    "{name} chested {chested}"
+                );
+            }
+        }
+    }
+
+    /// An inclusive range of experience points.
+    type Points = (i32, i32);
+
+    /// What each mob of either release gives a player that kills it, grown and as a baby
+    /// (`None`: the kind has no baby), from the official classes' `xpReward`,
+    /// `getBaseExperienceReward` and `shouldDropExperience`.
+    const EXPERIENCE: &[(&str, Points, Option<Points>)] = &[
+        ("allay", (0, 0), None),
+        ("armadillo", (1, 3), Some((0, 0))),
+        ("axolotl", (1, 3), Some((0, 0))),
+        ("bat", (0, 0), None),
+        ("bee", (1, 3), Some((0, 0))),
+        ("blaze", (10, 10), None),
+        ("bogged", (5, 5), None),
+        ("breeze", (10, 10), None),
+        ("camel", (1, 3), Some((0, 0))),
+        ("camel_husk", (1, 3), None),
+        ("cat", (1, 3), Some((0, 0))),
+        ("cave_spider", (5, 5), None),
+        ("chicken", (1, 3), Some((0, 0))),
+        ("cod", (1, 3), None),
+        ("copper_golem", (0, 0), None),
+        ("cow", (1, 3), Some((0, 0))),
+        ("creaking", (0, 0), None),
+        ("creeper", (5, 5), None),
+        ("dolphin", (1, 3), Some((0, 0))),
+        ("donkey", (1, 3), Some((0, 0))),
+        ("drowned", (5, 5), Some((12, 12))),
+        ("elder_guardian", (10, 10), None),
+        ("ender_dragon", (0, 0), None),
+        ("enderman", (5, 5), None),
+        ("endermite", (3, 3), None),
+        ("evoker", (10, 10), None),
+        ("fox", (1, 3), Some((0, 0))),
+        ("frog", (1, 3), None),
+        ("frostbite", (5, 5), Some((12, 12))),
+        ("ghast", (5, 5), None),
+        ("giant", (5, 5), None),
+        ("glow_squid", (1, 3), Some((0, 0))),
+        ("goat", (1, 3), Some((0, 0))),
+        ("guardian", (10, 10), None),
+        ("happy_ghast", (1, 3), Some((0, 0))),
+        ("hoglin", (5, 5), Some((3, 3))),
+        ("horse", (1, 3), Some((0, 0))),
+        ("husk", (5, 5), Some((12, 12))),
+        ("illusioner", (5, 5), None),
+        ("iron_golem", (0, 0), None),
+        ("llama", (1, 3), Some((0, 0))),
+        ("magma_cube", (1, 1), None),
+        ("mooshroom", (1, 3), Some((0, 0))),
+        ("mule", (1, 3), Some((0, 0))),
+        ("nautilus", (1, 3), Some((0, 0))),
+        ("ocelot", (1, 3), Some((0, 0))),
+        ("panda", (1, 3), Some((0, 0))),
+        ("parched", (5, 5), None),
+        ("parrot", (1, 3), None),
+        ("phantom", (5, 5), None),
+        ("pig", (1, 3), Some((0, 0))),
+        ("piglin", (5, 5), Some((5, 5))),
+        ("piglin_brute", (20, 20), None),
+        ("pillager", (5, 5), None),
+        ("polar_bear", (1, 3), Some((0, 0))),
+        ("pufferfish", (1, 3), None),
+        ("rabbit", (1, 3), Some((0, 0))),
+        ("ravager", (20, 20), None),
+        ("salmon", (1, 3), None),
+        ("sheep", (1, 3), Some((0, 0))),
+        ("shulker", (5, 5), None),
+        ("silverfish", (5, 5), None),
+        ("skeleton", (5, 5), None),
+        ("skeleton_horse", (1, 3), Some((0, 0))),
+        ("slime", (1, 1), Some((0, 0))),
+        ("sniffer", (1, 3), Some((0, 0))),
+        ("snow_golem", (0, 0), None),
+        ("spider", (5, 5), None),
+        ("squid", (1, 3), Some((0, 0))),
+        ("stray", (5, 5), None),
+        ("strider", (1, 3), Some((0, 0))),
+        ("sulfur_cube", (1, 2), Some((0, 0))),
+        ("tadpole", (0, 0), Some((0, 0))),
+        ("trader_llama", (1, 3), Some((0, 0))),
+        ("tropical_fish", (1, 3), None),
+        ("turtle", (1, 3), Some((0, 0))),
+        ("vex", (3, 3), None),
+        ("villager", (0, 0), Some((0, 0))),
+        ("vindicator", (5, 5), None),
+        ("wandering_trader", (0, 0), Some((0, 0))),
+        ("warden", (5, 5), None),
+        ("witch", (5, 5), None),
+        ("wither", (50, 50), None),
+        ("wither_skeleton", (5, 5), None),
+        ("wolf", (1, 3), Some((0, 0))),
+        ("zoglin", (5, 5), Some((5, 5))),
+        ("zombie", (5, 5), Some((12, 12))),
+        ("zombie_horse", (1, 3), Some((0, 0))),
+        ("zombie_nautilus", (1, 3), None),
+        ("zombie_villager", (5, 5), Some((12, 12))),
+        ("zombified_piglin", (5, 5), Some((12, 12))),
+    ];
+
+    /// The lowest and highest of many experience draws of the mob `id`.
+    fn points(world: &mut MemoryWorld, id: i32) -> Points {
+        let draws: Vec<i32> = (0..60).map(|_| experience(world, id)).collect();
+        let low = draws.iter().copied().min().unwrap_or_default();
+        let high = draws.iter().copied().max().unwrap_or_default();
+        (low, high)
+    }
+
+    /// Makes the mob a baby where its kind has one.
+    fn make_baby(mob: &mut super::super::Mob) -> bool {
+        use super::super::species::Species;
+        if let Some(zombie) = mob.species.zombie_mut() {
+            zombie.baby = true;
+            return true;
+        }
+        let can = mob.species.can_be_a_baby();
+        match &mut mob.species {
+            Species::Zoglin(data) => data.baby = true,
+            Species::Piglin(data) => data.baby = true,
+            _ => match &mut mob.mob.ageable {
+                Some(ageable) if can => ageable.age = -24_000,
+                _ => return false,
+            },
+        }
+        true
+    }
+
+    /// Every entity type of the registry that is a mob has its own experience, in both
+    /// releases; a new type fails until it is listed.
+    #[test]
+    fn every_mob_gives_its_own_experience() {
+        use super::super::species::Species;
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let mut wrong = Vec::new();
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut seen = 0;
+                for ty in 0.. {
+                    let Some(name) = crate::entity::types::type_name(ty) else {
+                        break;
+                    };
+                    let short = name.trim_start_matches("minecraft:");
+                    if Species::for_type(ty) == Species::Generic {
+                        let living = crate::entity::types::info(ty).is_some_and(|t| t.living);
+                        assert!(
+                            !living || ["armor_stand", "mannequin", "player"].contains(&short),
+                            "{name} is not listed"
+                        );
+                        continue;
+                    }
+                    let Some(&(_, grown, baby)) =
+                        EXPERIENCE.iter().find(|(listed, ..)| *listed == short)
+                    else {
+                        panic!("{name} is not listed");
+                    };
+                    seen += 1;
+                    let mut world = world(1);
+                    let id = world.add_mob(name, AT);
+                    hurt_by_player(&mut world, id);
+                    let got = points(&mut world, id);
+                    if got != grown {
+                        wrong.push(format!("{version:?} {short}: {got:?}, not {grown:?}"));
+                    }
+                    let young = make_baby(mob(&mut world, id)).then(|| points(&mut world, id));
+                    if young != baby {
+                        wrong.push(format!("{version:?} baby {short}: {young:?}, not {baby:?}"));
+                    }
+                }
+                assert_eq!(seen, EXPERIENCE.len(), "{version:?}: a listed type is gone");
+            });
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Worn items that may drop add 1 to 3 each, for a mob whose own reward is above zero;
+    /// the cubes' reward is their size.
+    #[test]
+    fn equipment_and_size_change_the_experience() {
+        use super::super::species::Species;
+        let sword = ItemStack::of(item("minecraft:iron_sword"), 1);
+        for (name, expected) in [
+            ("skeleton", (6, 8)),
+            ("blaze", (11, 13)),
+            ("breeze", (11, 13)),
+            ("warden", (6, 8)),
+            ("piglin_brute", (21, 23)),
+            ("evoker", (11, 13)),
+            ("vex", (4, 6)),
+            ("creaking", (0, 0)),
+            ("piglin", (5, 5)),
+            ("cow", (1, 3)),
+        ] {
+            let mut world = world(1);
+            let id = world.add_mob(&format!("minecraft:{name}"), AT);
+            hurt_by_player(&mut world, id);
+            let equipment = &mut mob(&mut world, id).mob.equipment;
+            for slot in EQUIPMENT_ORDER {
+                equipment.set(slot, ItemStack::EMPTY);
+            }
+            equipment.set(EquipmentSlot::Mainhand, sword.clone());
+            assert_eq!(points(&mut world, id), expected, "{name}");
+        }
+        for (name, size) in [("slime", 4), ("magma_cube", 2)] {
+            let mut world = world(1);
+            let id = world.add_mob(&format!("minecraft:{name}"), AT);
+            hurt_by_player(&mut world, id);
+            match &mut mob(&mut world, id).species {
+                Species::Slime(data) => data.size = size,
+                Species::MagmaCube(data) => data.cube.size = size,
+                _ => panic!("{name}"),
+            }
+            assert_eq!(points(&mut world, id), (size, size), "{name}");
+        }
+    }
+
+    /// A sculk catalyst asks for the reward with no player's credit: a tadpole has one, of an
+    /// ordinary water animal, but never drops it.
+    #[test]
+    fn a_tadpole_has_a_reward_it_never_drops() {
+        let mut world = world(1);
+        let id = world.add_mob("minecraft:tadpole", AT);
+        assert!((1..=3).contains(&experience_reward(&mut world, id)));
+        assert!(!should_drop_experience(&world, id));
     }
 }

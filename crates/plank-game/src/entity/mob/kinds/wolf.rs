@@ -160,6 +160,10 @@ fn read_variant(nbt: &Compound, key: &str, known: &[&'static str], current: &mut
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {
+    fn experience_reward(&self, cx: &mut crate::entity::mob::MobCtx<'_>) -> i32 {
+        super::super::drops::base_experience_reward(cx)
+    }
+
     fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
         register_goals(ai, type_id);
     }

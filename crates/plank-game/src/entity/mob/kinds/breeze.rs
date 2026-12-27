@@ -464,8 +464,7 @@ pub fn remove_when_far_away(
 
 /// `getBaseExperienceReward`: `xpReward` 10.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
-    let _ = cx;
-    XP_REWARD
+    super::super::drops::mob_experience_reward(cx, XP_REWARD)
 }
 
 /// `Breeze.xpReward`.

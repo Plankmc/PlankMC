@@ -445,7 +445,8 @@ pub fn stop_eating(cx: &mut crate::entity::mob::MobCtx<'_>) {
 }
 
 /// `AbstractHorse.dropEquipment`'s inventory: every non-empty stack of the horse's chest
-/// inventory that is not protected from dropping.
+/// inventory that is not protected from dropping; then
+/// `AbstractChestedHorse.dropEquipment`'s chest itself.
 pub fn capture_inventory_drops(
     world: &mut dyn crate::world::BlockWorld,
     id: i32,
@@ -467,6 +468,11 @@ pub fn capture_inventory_drops(
             continue;
         }
         out.push(stack.clone());
+    }
+    if super::abstract_chested_horse::has_chest(mob)
+        && let Some(chest) = plank_items::ItemId::from_name("minecraft:chest")
+    {
+        out.push(plank_items::ItemStack::of(chest, 1));
     }
 }
 

@@ -107,6 +107,16 @@ impl ChestData {
     }
 }
 
+/// `hasChest()` of any chested horse: the donkey, the mule and both llamas.
+pub fn has_chest(mob: &super::super::Mob) -> bool {
+    use super::super::species::Species;
+    match &mob.species {
+        Species::Llama(data) => data.chested,
+        Species::TraderLlama(data) => data.llama.chested,
+        _ => chest_of(mob).is_some_and(|chest| chest.chested),
+    }
+}
+
 /// The chest of the donkey or mule `mob`.
 pub fn chest_of(mob: &super::super::Mob) -> Option<&ChestData> {
     match &mob.species {

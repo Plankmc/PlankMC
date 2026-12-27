@@ -555,9 +555,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
 
 /// `getBaseExperienceReward`.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
-    // `xpReward = 20` instead of a monster's 5.
-    let reward = super::super::drops::base_experience_reward(cx);
-    if reward > 0 { reward + 15 } else { reward }
+    super::super::drops::mob_experience_reward(cx, 20)
 }
 
 /// `getMaxHeadYRot`.

@@ -186,6 +186,12 @@ pub fn xp_reward(species: &Species) -> Option<i32> {
     }
 }
 
+/// `getBaseExperienceReward`: `Mob`'s, of the size.
+pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
+    let size = xp_reward(&cx.mob().species).unwrap_or(0);
+    super::super::drops::mob_experience_reward(cx, size)
+}
+
 /// The type's dimensions scaled by the size (`EntityDimensions.scale`).
 #[allow(clippy::cast_precision_loss, reason = "a size of at most 127")]
 pub fn scaled(slime: &SlimeData, (width, height, eye): (f32, f32, f32)) -> (f32, f32, f32) {

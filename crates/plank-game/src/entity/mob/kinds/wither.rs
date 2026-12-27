@@ -981,8 +981,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
 
 /// `getBaseExperienceReward`: `xpReward` 50 plus the worn items (the shared monster base is 5).
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
-    let base = super::super::drops::base_experience_reward(cx);
-    if base > 0 { base + 45 } else { base }
+    super::super::drops::mob_experience_reward(cx, 50)
 }
 
 /// `getMaxHeadYRot`.

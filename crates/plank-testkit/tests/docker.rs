@@ -33,6 +33,7 @@ mod differential_conversions;
 mod differential_creeper;
 mod differential_custom_spawners;
 mod differential_data_copy;
+mod differential_death_loot;
 mod differential_dimensions;
 mod differential_dispensers;
 mod differential_display;

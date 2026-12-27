@@ -948,7 +948,7 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
     }
 }
 
-/// `getBaseExperienceReward`: Monster, Animal, the baby zombie, the chicken jockey.
+/// `getBaseExperienceReward`: each kind's own.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::experience_reward(cx),
@@ -958,7 +958,8 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
-        Which::Enderman | Which::Slime => super::drops::base_experience_reward(cx),
+        Which::Enderman => super::drops::base_experience_reward(cx),
+        Which::Slime => slime::experience_reward(cx),
         Which::Creeper => creeper::experience_reward(cx),
         Which::Spider => spider::experience_reward(cx),
         Which::CaveSpider => cave_spider::experience_reward(cx),

@@ -1341,8 +1341,7 @@ pub fn remove_when_far_away(
 
 /// `getBaseExperienceReward`: `xpReward` 5.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
-    let _ = cx;
-    XP_REWARD
+    super::super::drops::mob_experience_reward(cx, XP_REWARD)
 }
 
 /// `causeFallDamage`: nothing of its own.

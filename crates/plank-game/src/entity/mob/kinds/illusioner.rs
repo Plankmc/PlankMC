@@ -216,7 +216,8 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
 
 /// `getBaseExperienceReward`.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
-    super::super::drops::base_experience_reward(cx)
+    let reward = super::spellcaster::xp_reward(&cx.mob().species).unwrap_or(0);
+    super::super::drops::mob_experience_reward(cx, reward)
 }
 
 /// `getMaxHeadYRot`.

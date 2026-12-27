@@ -406,7 +406,8 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
 /// `getBaseExperienceReward`: 20 plus the equipment bonus (the death path reads
 /// [`xp_reward`]).
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
-    super::super::drops::base_experience_reward(cx)
+    let reward = xp_reward(cx.mob()).unwrap_or(0);
+    super::super::drops::mob_experience_reward(cx, reward)
 }
 
 /// `getMaxHeadYRot`.
