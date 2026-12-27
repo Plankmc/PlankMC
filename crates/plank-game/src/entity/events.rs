@@ -18,6 +18,7 @@
 
 use plank_items::ItemStack;
 use plank_types::{BlockPos, ChunkPos, Vec3};
+use rustc_hash::FxHashSet;
 
 use super::RemovalReason;
 use super::physics::movement::MoverType;
@@ -450,18 +451,24 @@ pub enum EntityEvent {
 #[derive(Debug, Default)]
 pub struct EntityEvents {
     events: Vec<EntityEvent>,
-    /// How many of [`Self::events`] are players' hurts: every removal of an entity asks for
-    /// them, and mostly there is none.
-    player_hurts: usize,
+    /// The stored entities the players' hurts among [`Self::events`] name: every removal of
+    /// an entity asks for them.
+    hurt_by: FxHashSet<i32>,
     /// The entities a queued player's hurt names that left the store before the hurt was
     /// applied: the official damage source holds the entity itself, so its name, kind and
     /// the rest can still be read.
     departed: Vec<super::Entity>,
 }
 
-/// Whether the event is a player's queued hurt.
-const fn is_player_hurt(event: &EntityEvent) -> bool {
-    matches!(event, EntityEvent::PlayerHurt { .. })
+/// Adds the stored entities `event` names as direct or causing entity of a player's hurt.
+fn note_hurt(hurt_by: &mut FxHashSet<i32>, event: &EntityEvent) {
+    if let EntityEvent::PlayerHurt { source, .. } = event {
+        for entity in [source.direct, source.causing].into_iter().flatten() {
+            if let super::EntityRef::Stored(id) = entity {
+                hurt_by.insert(id);
+            }
+        }
+    }
 }
 
 impl EntityEvents {
@@ -472,19 +479,14 @@ impl EntityEvents {
 
     /// Appends an event.
     pub fn push(&mut self, event: EntityEvent) {
-        self.player_hurts += usize::from(is_player_hurt(&event));
+        note_hurt(&mut self.hurt_by, &event);
         self.events.push(event);
     }
 
     /// Whether a queued player's hurt has the stored entity `id` as its direct or causing
     /// entity.
     pub(super) fn hurt_names(&self, id: i32) -> bool {
-        let entity = Some(super::EntityRef::Stored(id));
-        self.player_hurts > 0
-            && self.events.iter().any(|event| {
-                matches!(event, EntityEvent::PlayerHurt { source, .. }
-                if source.direct == entity || source.causing == entity)
-            })
+        self.hurt_by.contains(&id)
     }
 
     /// Keeps `entity`, which left the store while [`Self::hurt_names`] it.
@@ -513,7 +515,7 @@ impl EntityEvents {
 
     /// Removes and returns every event, in push order.
     pub fn take(&mut self) -> Vec<EntityEvent> {
-        self.player_hurts = 0;
+        self.hurt_by.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -529,7 +531,10 @@ impl EntityEvents {
                 left.push(event);
             }
         }
-        self.player_hurts = left.iter().filter(|event| is_player_hurt(event)).count();
+        self.hurt_by.clear();
+        for event in &left {
+            note_hurt(&mut self.hurt_by, event);
+        }
         self.events = left;
         taken
     }
@@ -537,5 +542,42 @@ impl EntityEvents {
     /// Whether nothing is queued.
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::EntityRef;
+    use super::*;
+
+    fn hurt(target: i32, direct: i32, causing: i32) -> EntityEvent {
+        EntityEvent::PlayerHurt {
+            target,
+            source: DamageSource {
+                direct: Some(EntityRef::Stored(direct)),
+                causing: Some(EntityRef::Stored(causing)),
+                ..DamageSource::of("minecraft:explosion")
+            },
+            amount: 1.0,
+        }
+    }
+
+    /// The names of the queued hurts follow every way in and out of the outbox.
+    #[test]
+    fn a_hurt_names_its_entities_while_it_is_queued() {
+        let mut events = EntityEvents::new();
+        events.push(hurt(1, 10, 11));
+        events.push(hurt(2, 10, 12));
+        assert!([10, 11, 12].iter().all(|id| events.hurt_names(*id)));
+        assert!(!events.hurt_names(1), "the hurt player is not its source");
+
+        let first = events
+            .take_matching(|event| matches!(event, EntityEvent::PlayerHurt { target: 1, .. }));
+        assert_eq!(first.len(), 1);
+        assert!(events.hurt_names(10) && events.hurt_names(12));
+        assert!(!events.hurt_names(11));
+
+        assert_eq!(events.take().len(), 1);
+        assert!(!events.hurt_names(10) && !events.hurt_names(12));
     }
 }
