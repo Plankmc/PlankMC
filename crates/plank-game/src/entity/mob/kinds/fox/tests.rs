@@ -1120,13 +1120,20 @@ fn m11d_fo_avoid_predicates() {
     });
 }
 
-#[test]
-fn m11d_fo_mouth_pickup_takes_one_and_keeps_the_rest() {
+/// A fox with `mouth` in its mouth (having eaten since) beside a dropped stack of `count`
+/// sweet berries; the fox and the item entity's ids.
+fn beside_a_stack(world: &mut MemoryWorld, mouth: Option<&str>, count: i32) -> (i32, i32) {
     use crate::entity::item::{self, SpawnSpec};
-    use crate::entity::players::NoPlayers;
-    let at = Vec3::new(0.5, 64.0, 0.5);
-    let mut world = MemoryWorld::new();
-    let fox = world.add_mob("minecraft:fox", at);
+    let fox = world.add_mob("minecraft:fox", Vec3::new(0.5, 64.0, 0.5));
+    if let Some(mouth) = mouth
+        && let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind
+    {
+        let held = ItemStack::of(ItemId::from_name(mouth).unwrap(), 1);
+        mob.mob.equipment.set(EquipmentSlot::Mainhand, held);
+        if let Species::Fox(data) = &mut mob.species {
+            data.ticks_since_eaten = 5;
+        }
+    }
     let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
     let spec = SpawnSpec {
         pos: [1.2, 64.0, 0.5],
@@ -1135,29 +1142,124 @@ fn m11d_fo_mouth_pickup_takes_one_and_keeps_the_rest() {
         thrower: None,
     };
     let item_id = world.context().entity_ids.next();
-    crate::entity::add_fresh_entity(
-        &mut world,
-        item::new_entity(item_id, 1, ItemStack::of(berries, 2), &spec, 0.0),
-    );
-    let mut players = NoPlayers;
+    let entity = item::new_entity(item_id, 1, ItemStack::of(berries, count), &spec, 0.0);
+    crate::entity::add_fresh_entity(world, entity);
+    (fox, item_id)
+}
+
+fn tick_pickup(world: &mut MemoryWorld, fox: i32) {
+    let mut players = crate::entity::players::NoPlayers;
     let mut cx = MobCtx {
-        world: &mut world,
+        world,
         players: &mut players,
         id: fox,
     };
     crate::entity::mob::pickup::tick(&mut cx);
-    let mob = cx.mob();
-    assert_eq!(
-        mob.mob.equipment.get(EquipmentSlot::Mainhand).count(),
-        1,
-        "one berry to the mouth"
-    );
-    assert!(mob.mob.drop_chances.get(EquipmentSlot::Mainhand) > 1.0);
-    let left = match &cx.world.context_ref().entities.get(item_id).unwrap().kind {
-        EntityKind::Item(item) => item.stack().count(),
+}
+
+/// Every item there is: the dropped stacks and what the fox holds.
+fn items_in_the_world(world: &MemoryWorld) -> i32 {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .map(|entity| match &entity.kind {
+            EntityKind::Item(item) => item.stack().count(),
+            EntityKind::Mob(mob) => {
+                let held = mob.mob.equipment.get(EquipmentSlot::Mainhand);
+                if held.is_empty() { 0 } else { held.count() }
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+/// `Fox.pickUpItem` (26.3 Fox.java:536-551, 26.4 :534-549): the stack is split, all but one
+/// dropped anew, one taken to the mouth, `take` with what is left (nothing) and the item
+/// entity discarded.
+#[test]
+fn m11d_fo_mouth_pickup_takes_one_and_discards_the_item_it_took_from() {
+    let mut world = MemoryWorld::new();
+    let (fox, item_id) = beside_a_stack(&mut world, None, 2);
+    world.context().events.entities.take();
+    tick_pickup(&mut world, fox);
+    let held = match &world.context_ref().entities.get(fox).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            assert!(mob.mob.drop_chances.get(EquipmentSlot::Mainhand) > 1.0);
+            mob.mob.equipment.get(EquipmentSlot::Mainhand).count()
+        }
         _ => unreachable!(),
     };
-    assert_eq!(left, 1, "the rest stays on the ground entity");
+    assert_eq!(held, 1, "one berry to the mouth");
+    assert!(world.context_ref().entities.get(item_id).is_none());
+    let takes: Vec<i32> = world
+        .context()
+        .events
+        .entities
+        .take()
+        .into_iter()
+        .filter_map(|event| match event {
+            EntityEvent::TakeItem { item, amount, .. } if item == item_id => Some(amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(takes, [0]);
+}
+
+/// A pickup, a refused one and the fox's death leave as many items as there were.
+#[test]
+fn m11d_fo_mouth_pickup_keeps_the_count_of_items() {
+    for count in [1, 2, 64] {
+        for mouth in [
+            None,
+            Some("minecraft:emerald"),
+            Some("minecraft:sweet_berries"),
+        ] {
+            let mut world = MemoryWorld::new();
+            let (fox, _) = beside_a_stack(&mut world, mouth, count);
+            let before = items_in_the_world(&world);
+            tick_pickup(&mut world, fox);
+            assert_eq!(items_in_the_world(&world), before, "{count} {mouth:?}");
+            crate::entity::physics::inside::hurt_stored(
+                &mut world,
+                fox,
+                &crate::living::damage::DamageSource::generic_kill(),
+                f32::MAX,
+            );
+            world.step(40);
+            assert!(world.context_ref().entities.get(fox).is_none());
+            assert_eq!(
+                items_in_the_world(&world),
+                before,
+                "{count} {mouth:?}, the fox dead"
+            );
+        }
+    }
+}
+
+/// `Fox.pickUpItem` asks the pickup event with all but one left (Paper's patch); a refusal
+/// leaves the stack and the mouth as they were.
+#[test]
+fn m11d_fo_a_refused_mouth_pickup_changes_nothing() {
+    let mut world = MemoryWorld::new();
+    let hooks = std::sync::Arc::new(crate::hooks::recording::RecordingHooks::new());
+    hooks.answer(
+        crate::hooks::HookId::EntityPickupItem,
+        crate::hooks::recording::Answer::Cancel,
+    );
+    world.context().hooks = hooks.clone();
+    let (fox, item_id) = beside_a_stack(&mut world, None, 64);
+    tick_pickup(&mut world, fox);
+    let calls = hooks.calls_of(crate::hooks::HookId::EntityPickupItem);
+    let [crate::hooks::recording::Call::EntityPickupItem(_, event)] = calls.as_slice() else {
+        panic!("one pickup call: {calls:?}");
+    };
+    assert_eq!(event.remaining, 63);
+    match &world.context_ref().entities.get(item_id).unwrap().kind {
+        EntityKind::Item(item) => assert_eq!(item.stack().count(), 64),
+        _ => unreachable!(),
+    }
+    assert_eq!(items_in_the_world(&world), 64);
 }
 
 #[test]

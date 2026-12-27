@@ -208,12 +208,9 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
     let Some(stack) = item_stack(cx, item_entity) else {
         return;
     };
-    // FO: `Fox.pickUpItem` takes one item to its mouth (the rest drops) and spits the old
-    // one out; the take animation follows.
+    // FO: `Fox.pickUpItem` splits the stack itself and discards the item entity.
     if matches!(cx.mob().species, super::species::Species::Fox(_)) {
-        if super::kinds::fox::pick_up_item(cx, &stack) {
-            finish_take(cx, item_entity, &stack, 1);
-        }
+        super::kinds::fox::pick_up_item(cx, item_entity, &stack);
         return;
     }
     // CU: `SulfurCube.pickUpItem` swallows one item instead of equipping.
@@ -251,6 +248,29 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
 /// `take(item, amount)`: the take animation, the pickup observation, the shrink and the
 /// discard of an emptied item.
 pub(crate) fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack, count: i32) {
+    announce_take(cx, item_entity, stack, count);
+    thrown_item_picked_up(cx, item_entity, stack);
+    let emptied = match cx
+        .world
+        .context()
+        .entities
+        .get_mut(item_entity)
+        .map(|e| &mut e.kind)
+    {
+        Some(EntityKind::Item(item)) => {
+            item.stack_mut().shrink(count);
+            item.stack().is_empty()
+        }
+        _ => false,
+    };
+    if emptied {
+        remove_entity(cx.world, item_entity, RemovalReason::Discarded);
+    }
+}
+
+/// The take animation of `amount` items and the observation of `stack`, the item entity's
+/// stack before the pickup.
+pub(crate) fn announce_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack, amount: i32) {
     let collector = cx.id;
     cx.world
         .context()
@@ -259,7 +279,7 @@ pub(crate) fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemSta
         .push(EntityEvent::TakeItem {
             item: item_entity,
             collector,
-            amount: count,
+            amount,
         });
     cx.world
         .context()
@@ -268,8 +288,12 @@ pub(crate) fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemSta
             item_entity,
             item: ItemRef::of(stack),
         });
-    // `LivingEntity.onItemPickup`: a player-thrown item taken by a mob fires the
-    // thrown-item trigger for the thrower, with this mob as the entity.
+}
+
+/// `LivingEntity.onItemPickup`: a player-thrown item taken by a mob fires the thrown-item
+/// trigger for the thrower, with this mob as the entity and `stack` as the item's stack at
+/// that moment.
+pub(crate) fn thrown_item_picked_up(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack) {
     let thrower = cx
         .world
         .context_ref()
@@ -297,22 +321,6 @@ pub(crate) fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemSta
                 ..crate::award::TriggerFacts::default()
             },
         );
-    }
-    let emptied = match cx
-        .world
-        .context()
-        .entities
-        .get_mut(item_entity)
-        .map(|e| &mut e.kind)
-    {
-        Some(EntityKind::Item(item)) => {
-            item.stack_mut().shrink(count);
-            item.stack().is_empty()
-        }
-        _ => false,
-    };
-    if emptied {
-        remove_entity(cx.world, item_entity, RemovalReason::Discarded);
     }
 }
 
@@ -498,8 +506,14 @@ fn slot_this_can_take(cx: &MobCtx<'_>, stack: &ItemStack) -> Option<(EquipmentSl
     may_swap.then_some((wear_slot, displaced))
 }
 
-/// Whether the pickup hook refuses `stack` from `item_entity`: no item entity asks nothing.
-fn pickup_refused_by_hook(cx: &MobCtx<'_>, item_entity: Option<i32>, stack: &ItemStack) -> bool {
+/// Whether the pickup hook refuses `stack` from `item_entity`, `remaining` of it staying on
+/// the ground: no item entity asks nothing.
+pub(crate) fn pickup_refused_by_hook(
+    cx: &MobCtx<'_>,
+    item_entity: Option<i32>,
+    stack: &ItemStack,
+    remaining: i32,
+) -> bool {
     let Some(item_entity) = item_entity else {
         return false;
     };
@@ -507,7 +521,7 @@ fn pickup_refused_by_hook(cx: &MobCtx<'_>, item_entity: Option<i32>, stack: &Ite
         entity: cx.id,
         item_entity,
         item: ItemRef::of(stack),
-        remaining: 0,
+        remaining,
     };
     let hooks = cx.hooks();
     let scope = cx.world.context_ref().hook_scope();
@@ -521,7 +535,7 @@ fn equip(cx: &mut MobCtx<'_>, item_entity: Option<i32>, mut stack: ItemStack) ->
     let Some((wear_slot, displaced)) = slot_this_can_take(cx, &stack) else {
         return ItemStack::EMPTY;
     };
-    if pickup_refused_by_hook(cx, item_entity, &stack) {
+    if pickup_refused_by_hook(cx, item_entity, &stack, 0) {
         return ItemStack::EMPTY;
     }
     // The roll is drawn only for a displaced item, and before it drops.

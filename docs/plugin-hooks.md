@@ -87,7 +87,7 @@ planned.
 | `EntityTransformEvent` | `entity.transform` | yes: no conversion, timer reset | none | `Transformed` | Wired | ZS, `entity/mob/convert.rs` `convert_to` |
 | `EntityCombustEvent`, `EntityCombustByEntityEvent` | `entity.combust` | yes: no fire | seconds | none | Wired | LT sunburn (`entity/mob/tick.rs`); DR the burning zombie's ignite (`entity/mob/attack.rs`) |
 | `EntityDropItemEvent` | `entity.drop_item` | yes: the item is not added | none | `ItemDroppedByEntity` | Wired | CC eggs and scutes (`kinds/chicken.rs`, `kinds/armadillo.rs`); ZS the pickup swap (`entity/mob/pickup.rs`) |
-| `EntityPickupItemEvent` (mob) | `entity.pickup_item` | yes: the item stays | none | `ItemPickedUpByEntity` | Wired | ZS, `pickup.rs` `equip_item_if_possible` (asked only when vanilla accepts; forcing is a gap) |
+| `EntityPickupItemEvent` (mob) | `entity.pickup_item` | yes: the item stays | none | `ItemPickedUpByEntity` | Wired | ZS, `pickup.rs` `equip_item_if_possible`; FO, the fox's mouth (`kinds/fox.rs`) (asked only when vanilla accepts; forcing is a gap) |
 | `EntityBreakDoorEvent` | `entity.break_door` | yes: the door stays, the goal restarts | none | none | Wired | GL, `BreakDoorGoal::tick` (`entity/ai/goal/door.rs`) |
 | `EntityInteractEvent` (turtle egg) | `entity.interact` | yes: retried next tick | none | none | Wired | GL, `RemoveBlockGoal` (`entity/ai/goal/block.rs`) |
 | `EntityShootBowEvent` | `entity.shoot_bow` | yes: arrow discarded, no sound | none | none | Wired | ZS, the skeleton's shot (`entity/projectile/mob_shot.rs`), before `projectile.launch` |

@@ -286,7 +286,7 @@ fn a_saddle_put_on_a_pig_posts_equip() {
 fn a_fox_mouth_item_posts_unequip() {
     let mut h = listening("minecraft:fox");
     let source = Some(EntityRef::Stored(h.id));
-    assert!(h.mob(|cx| fox::pick_up_item(cx, &stack("minecraft:sweet_berries"))));
+    assert!(h.mob(|cx| fox::pick_up_item(cx, 999, &stack("minecraft:sweet_berries"))));
     assert_eq!(seen(&mut h.world), [(GameEvent::UNEQUIP, AT, source)]);
 }
 

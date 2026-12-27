@@ -774,15 +774,32 @@ pub fn can_hold_item(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
     ticks > 0 && is_consumable_food(stack) && !is_consumable_food(&held)
 }
 
-/// `Fox.pickUpItem`'s fox part: one item to the mouth, the rest of the stack dropped, the
-/// old mouth item spat out, the main-hand drop chance guaranteed and the eat counter reset.
-/// Whether the fox took the item (the caller then runs `take`).
-pub fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
-    if !can_hold_item(cx, stack) {
+/// `Fox.pickUpItem` of the item entity `item_entity` holding `stack`: all but one of the
+/// stack is split off and dropped anew, the old mouth item is spat out, one goes to the
+/// mouth with a guaranteed drop, `take` carries what is left (nothing) and the item entity is
+/// discarded. Paper asks the pickup hook first, and a refusal changes nothing. Whether the
+/// fox took from the stack.
+pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack) -> bool {
+    use super::super::pickup;
+
+    let count = stack.count();
+    if !can_hold_item(cx, stack)
+        || pickup::pickup_refused_by_hook(cx, Some(item_entity), stack, count - 1)
+    {
         return false;
     }
-    let count = stack.count();
+    let mut one = stack.clone();
+    one.set_count(1);
     if count > 1 {
+        if let Some(EntityKind::Item(item)) = cx
+            .world
+            .context()
+            .entities
+            .get_mut(item_entity)
+            .map(|entity| &mut entity.kind)
+        {
+            item.stack_mut().shrink(count - 1);
+        }
         let extra = ItemStack::new(stack.item(), count - 1, stack.patch().clone());
         let pos = cx.base().pos;
         super::chicken::spawn_at(cx, extra, pos);
@@ -791,14 +808,19 @@ pub fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
     if !old.is_empty() {
         spit_out_item(cx, old);
     }
-    let mut one = stack.clone();
-    one.set_count(1);
-    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, one);
+    pickup::thrown_item_picked_up(cx, item_entity, &one);
+    pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, one);
     // `setGuaranteedDrop(MAINHAND)`.
     cx.mob_mut()
         .mob
         .drop_chances
         .set(EquipmentSlot::Mainhand, 2.0);
+    pickup::announce_take(cx, item_entity, stack, 0);
+    crate::entity::remove_entity(
+        cx.world,
+        item_entity,
+        crate::entity::RemovalReason::Discarded,
+    );
     if let Some(data) = fox_of_mut(cx) {
         data.ticks_since_eaten = 0;
     }
