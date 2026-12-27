@@ -47,6 +47,7 @@ use crate::entity::ai::brain::memory::{
     Access, Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
 };
 use crate::entity::ai::brain::sensor::SensorKind;
+use crate::entity::ai::brain::sensors::players::is_entity_attackable;
 use crate::entity::ai::brain::{Brain, BrainSpec};
 use crate::entity::mob::species::Species;
 use crate::living::effects::{self, MobEffectInstance};
@@ -195,6 +196,7 @@ pub fn brain_spec(type_id: i32) -> BrainSpec {
             ),
         ],
     )
+    .with_requirements(vec![(MemoryId::AttackTarget, MemoryStatus::ValuePresent)])
     .with_erase_on_stop(vec![MemoryId::AttackTarget]);
     let play_dead = ActivitySpec::new(
         Activity::PlayDead,
@@ -276,26 +278,22 @@ pub fn chasing_speed(cx: &mut AiCx<'_, '_>) -> f32 {
 // Attackables sensor
 // =============================================================================================
 
-/// `AxolotlAttackablesSensor`: the nearest visible entity within 8 blocks that is in water
-/// and either always hostile or a hunt target while the hunting cooldown is gone.
+/// `AxolotlAttackablesSensor`: the nearest visible entity within 8 blocks that is itself in
+/// water, that the axolotl may attack, and that is either always hostile or a hunt target
+/// while the hunting cooldown is gone.
 pub fn scan_attackables(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
-    if !memories.has(MemoryId::NearestVisibleLivingEntities) {
-        return;
-    }
     let pos = cx.mob.base().pos;
-    let in_water_now = cx.mob.base().physics.in_water;
-    let hunting = memories.has(MemoryId::HasHuntingCooldown);
-    let mut found = None;
-    memories.find_visible(cx, &mut |facts| {
+    let cooling_down = memories.has(MemoryId::HasHuntingCooldown);
+    let attack_target = memories.entity(MemoryId::AttackTarget);
+    let prey = memories.find_all_visible(cx, &mut |facts| {
         let (dx, dy, dz) = (
             facts.pos.x - pos.x,
             facts.pos.y - pos.y,
             facts.pos.z - pos.z,
         );
-        if dx * dx + dy * dy + dz * dz >= TARGET_DETECTION_DISTANCE * TARGET_DETECTION_DISTANCE {
-            return false;
-        }
-        if !in_water_now {
+        if dx * dx + dy * dy + dz * dz > TARGET_DETECTION_DISTANCE * TARGET_DETECTION_DISTANCE
+            || !facts.in_water
+        {
             return false;
         }
         let type_id = u32::try_from(facts.type_id).unwrap_or(u32::MAX);
@@ -303,15 +301,16 @@ pub fn scan_attackables(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
             plank_data::tags::registry_tag("minecraft:entity_type", tag)
                 .is_some_and(|tag| tag.contains(type_id))
         };
-        if tagged("minecraft:axolotl_always_hostiles")
-            || (!hunting && tagged("minecraft:axolotl_hunt_targets"))
-        {
-            found = Some(facts.entity);
-            return false;
-        }
-        false
+        tagged("minecraft:axolotl_always_hostiles")
+            || (!cooling_down && tagged("minecraft:axolotl_hunt_targets"))
     });
-    memories.set_optional(MemoryId::NearestAttackable, found.map(MemoryValue::Entity));
+    let nearest = prey
+        .into_iter()
+        .find(|facts| is_entity_attackable(cx.mob, cx.sensing, attack_target, facts));
+    memories.set_optional(
+        MemoryId::NearestAttackable,
+        nearest.map(|facts| MemoryValue::Entity(facts.entity)),
+    );
 }
 
 // =============================================================================================
@@ -393,7 +392,7 @@ impl PlayDead {
 }
 
 /// `ValidatePlayDead` (a one-shot): counts the play-dead memory down and, at 0, erases it and
-/// the hurt-by entity.
+/// the hurt-by entity and goes back to the default activity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ValidatePlayDead;
 
@@ -420,6 +419,8 @@ impl ValidatePlayDead {
         } else {
             memories.erase(MemoryId::PlayDeadTicks);
             memories.erase(MemoryId::HurtByEntity);
+            // `useDefaultActivity`: the default is idle, which needs no memory.
+            memories.request_activity(Activity::Idle);
         }
         true
     }

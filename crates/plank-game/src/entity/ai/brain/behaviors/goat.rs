@@ -14,7 +14,9 @@ use plank_types::{BlockPos, Vec3};
 
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{BehaviorKind, BehaviorNode};
-use crate::entity::ai::brain::behaviors::{block_distance_manhattan, block_distance_sqr};
+use crate::entity::ai::brain::behaviors::{
+    block_distance_manhattan, block_distance_sqr, walk_to_point,
+};
 use crate::entity::ai::brain::memory::{
     Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
 };
@@ -336,7 +338,7 @@ impl RamTarget {
         memories.has(MemoryId::RamTarget)
     }
 
-    /// `start`: the direction away from the ram target, and a walk target at it.
+    /// `start`: the direction away from the ram target, and a walk target at its block.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _time: i64) {
         let Some(MemoryValue::Vec(ram_target)) = memories.get(MemoryId::RamTarget) else {
             return;
@@ -350,11 +352,7 @@ impl RamTarget {
         ));
         memories.set(
             MemoryId::WalkTarget,
-            MemoryValue::WalkTarget(WalkTarget {
-                target: PositionTracker::Point(ram_target),
-                speed: RAM_SPEED,
-                close_enough: 0,
-            }),
+            walk_to_point(ram_target, RAM_SPEED, 0),
         );
     }
 

@@ -876,3 +876,43 @@ fn a_wardens_pose_changes_are_synched() {
         );
     }
 }
+
+/// `WardenAi.updateActivity`: roar, investigate and sniff each run only while the memory that
+/// they erase at their end is there (`ActivityData.create`), so a warden without any is idle.
+#[test]
+fn a_warden_is_idle_until_something_happens() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
+
+    let mut h = Harness::new("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    let brain = brain_of(&mut h);
+    brain
+        .memories
+        .set(MemoryId::DigCooldown, MemoryValue::Bool(true));
+    super::super::warden_ai::update_activity(brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::Idle));
+    for (memory, value, activity) in [
+        (
+            MemoryId::IsSniffing,
+            MemoryValue::Bool(true),
+            Activity::Sniff,
+        ),
+        (
+            MemoryId::DisturbanceLocation,
+            MemoryValue::Pos(plank_types::BlockPos::new(4, 64, 0)),
+            Activity::Investigate,
+        ),
+        (
+            MemoryId::RoarTarget,
+            MemoryValue::Entity(EntityRef::Stored(7)),
+            Activity::Roar,
+        ),
+    ] {
+        brain.memories.set(memory, value);
+        super::super::warden_ai::update_activity(brain);
+        assert_eq!(brain.active_non_core(), Some(activity));
+        brain.memories.erase(memory);
+        super::super::warden_ai::update_activity(brain);
+        assert_eq!(brain.active_non_core(), Some(Activity::Idle), "{memory:?}");
+    }
+}

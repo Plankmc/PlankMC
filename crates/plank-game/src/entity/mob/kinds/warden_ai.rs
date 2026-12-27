@@ -335,14 +335,20 @@ pub fn brain_spec() -> BrainSpec {
             ),
         ],
     )
+    .with_requirements(vec![(
+        MemoryId::DisturbanceLocation,
+        MemoryStatus::ValuePresent,
+    )])
     .with_erase_on_stop(vec![MemoryId::DisturbanceLocation]);
     let sniff = ActivitySpec::from_priority(
         Activity::Sniff,
         5,
         vec![SetRoarTarget::node(), Sniffing::node(SNIFFING_DURATION)],
     )
+    .with_requirements(vec![(MemoryId::IsSniffing, MemoryStatus::ValuePresent)])
     .with_erase_on_stop(vec![MemoryId::IsSniffing]);
     let roar = ActivitySpec::from_priority(Activity::Roar, 10, vec![Roar::node()])
+        .with_requirements(vec![(MemoryId::RoarTarget, MemoryStatus::ValuePresent)])
         .with_erase_on_stop(vec![MemoryId::RoarTarget]);
     let fight = ActivitySpec::from_priority(
         Activity::Fight,

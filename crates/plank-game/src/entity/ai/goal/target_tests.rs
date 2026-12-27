@@ -437,3 +437,31 @@ fn a_wither_strikes_back_at_the_undead() {
     h.run(|cx| goal.start(cx));
     assert_eq!(h.mob(|mob| mob.target()), Some(EntityRef::Stored(skeleton)));
 }
+
+/// `NearestAttackableTargetGoal` of `LivingEntity`: the nearest of all living entities, the
+/// players among them, but no creative one.
+#[test]
+fn a_wither_searches_players_too() {
+    let mut h = harness("wither", Vec3::new(0.5, 64.0, 0.5));
+    let mut creative = crate::world::PlayerFacts::standing(100, Vec3::new(3.5, 64.0, 0.5));
+    creative.game_mode = plank_types::GameMode::Creative;
+    h.world.add_player(creative);
+    add_player(&mut h, 101, Vec3::new(8.5, 64.0, 0.5), ItemId::AIR);
+    add_mob(&mut h, "pig", Vec3::new(14.5, 64.0, 0.5));
+    let search = || {
+        NearestAttackableTargetGoal::new(
+            EntityClass::Living,
+            0,
+            false,
+            false,
+            TargetSelector::NotWitherFriends,
+        )
+    };
+    let mut goal = search();
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(EntityRef::Player(101)));
+    let near = add_mob(&mut h, "pig", Vec3::new(5.5, 64.0, 0.5));
+    let mut goal = search();
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(EntityRef::Stored(near)));
+}

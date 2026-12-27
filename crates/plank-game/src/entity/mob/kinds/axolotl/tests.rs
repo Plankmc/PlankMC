@@ -1110,3 +1110,112 @@ fn m11d_ax_brain_trace_prefix_matches_the_oracle() {
     });
     assert!(matched >= 1, "first divergence at tick {matched}{detail}");
 }
+
+/// `AxolotlAi.updateActivity`: the fight runs only while there is an attack target, so an
+/// axolotl without one is idle.
+#[test]
+fn an_axolotl_is_idle_without_an_attack_target() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::MemoryValue;
+
+    let mut brain = crate::entity::ai::brain::Brain::new(
+        &super::ai::brain_spec(axolotl_type()),
+        &mut JavaRandom::new(0),
+    );
+    super::ai::update_activity(&mut brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::Idle));
+    brain.memories.set(
+        MemoryId::AttackTarget,
+        MemoryValue::Entity(EntityRef::Stored(7)),
+    );
+    super::ai::update_activity(&mut brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::Fight));
+    brain.memories.erase(MemoryId::AttackTarget);
+    super::ai::update_activity(&mut brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::Idle));
+}
+
+/// `ValidatePlayDead`: at the end of the count the axolotl goes back to its default activity,
+/// as nothing else ends the playing dead.
+#[test]
+fn an_axolotl_gets_up_after_playing_dead() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::MemoryValue;
+
+    let mut h = Harness::new("minecraft:axolotl", AT);
+    let mut brain = crate::entity::ai::brain::Brain::new(
+        &super::ai::brain_spec(axolotl_type()),
+        &mut JavaRandom::new(0),
+    );
+    brain
+        .memories
+        .set(MemoryId::PlayDeadTicks, MemoryValue::Int(1));
+    brain.memories.set(
+        MemoryId::HurtByEntity,
+        MemoryValue::Entity(EntityRef::Stored(7)),
+    );
+    super::ai::update_activity(&mut brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::PlayDead));
+    h.run(|cx| brain.tick(cx));
+    super::ai::update_activity(&mut brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::PlayDead));
+    h.run(|cx| brain.tick(cx));
+    super::ai::update_activity(&mut brain);
+    assert_eq!(brain.active_non_core(), Some(Activity::Idle));
+    assert!(!brain.memories.has(MemoryId::PlayDeadTicks));
+    assert!(!brain.memories.has(MemoryId::HurtByEntity));
+}
+
+/// `AxolotlAttackablesSensor`: the nearest visible prey that is itself in water, wherever the
+/// axolotl is.
+#[test]
+fn an_axolotl_takes_the_nearest_prey_it_sees_in_water() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::{Memories, MemoryValue, NearestVisible};
+
+    let mut h = Harness::new("minecraft:axolotl", AT);
+    let mut drowned = |x: f64, z: f64, in_water: bool| {
+        let id = h.world.add_mob("minecraft:drowned", Vec3::new(x, 64.0, z));
+        let entity = h.world.context().entities.get_mut(id).unwrap();
+        entity.base.physics.in_water = in_water;
+        EntityRef::Stored(id)
+    };
+    let on_land = drowned(9.5, 8.5, false);
+    let behind_a_wall = drowned(8.5, 10.5, true);
+    let near = drowned(5.5, 8.5, true);
+    let far = drowned(3.5, 8.5, true);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for y in 63..68 {
+        h.world.put(plank_types::BlockPos::new(8, y, 9), stone);
+    }
+    for in_water in [true, false] {
+        h.world
+            .context()
+            .entities
+            .get_mut(h.id)
+            .unwrap()
+            .base
+            .physics
+            .in_water = in_water;
+        let mut memories = Memories::default();
+        for memory in [
+            MemoryId::NearestVisibleLivingEntities,
+            MemoryId::NearestAttackable,
+            MemoryId::HasHuntingCooldown,
+            MemoryId::AttackTarget,
+        ] {
+            memories.register(memory);
+        }
+        memories.set(
+            MemoryId::NearestVisibleLivingEntities,
+            MemoryValue::Visible(NearestVisible::new(vec![on_land, behind_a_wall, near, far])),
+        );
+        h.sensing.clear();
+        h.run(|cx| super::ai::scan_attackables(cx, &mut memories));
+        assert_eq!(
+            memories.entity(MemoryId::NearestAttackable),
+            Some(near),
+            "the axolotl in water: {in_water}"
+        );
+    }
+}

@@ -769,7 +769,8 @@ impl NearestAttackableTargetGoal {
     }
 
     /// `findTarget`: the nearest player (join order) or entity of the class in the follow
-    /// range box (index order), measured from the mob's (x, eye y, z).
+    /// range box (index order; players only for `LivingEntity`), measured from the mob's
+    /// (x, eye y, z).
     pub(crate) fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
         let follow = cx.mob.attribute(FOLLOW_RANGE) * f64::from(scale);
         let conditions = self.conditions(follow);
@@ -782,7 +783,9 @@ impl NearestAttackableTargetGoal {
             let class = self.class;
             cx.mob.living_in_of(
                 &area,
-                &|type_id, is_player| !is_player && class.matches(type_id),
+                &|type_id, is_player| {
+                    (!is_player || class == EntityClass::Living) && class.matches(type_id)
+                },
                 &mut |_| true,
             )
         };

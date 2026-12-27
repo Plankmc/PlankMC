@@ -799,3 +799,38 @@ fn a_goat_in_a_protected_cell_is_not_milked() {
     };
     assert_eq!(interact(&mut cx, 1, Hand::Main), InteractionResult::Pass);
 }
+
+/// `RamTarget.start` walks to the block of the ram target, whose centre the ram target at its
+/// edge is never near: the ram goes on until the goat hits something or gives up.
+#[test]
+fn a_ram_goes_on_until_it_hits() {
+    use crate::entity::ai::brain::behaviors::goat::RamTarget;
+    use crate::entity::ai::brain::memory::{Memories, MemoryValue};
+
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:goat", AT);
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::RamCooldownTicks,
+        MemoryId::RamTarget,
+        MemoryId::WalkTarget,
+    ] {
+        memories.register(memory);
+    }
+    // The near edge of the block that a target six blocks to the east stands in.
+    memories.set(
+        MemoryId::RamTarget,
+        MemoryValue::Vec(Vec3::new(15.0, 64.0, 8.5)),
+    );
+    let mut behavior = RamTarget {
+        ram_direction: Vec3::ZERO,
+    };
+    h.run(|cx| behavior.start(cx, &mut memories, 0));
+    for time in 1..=3 {
+        h.run(|cx| behavior.tick(cx, &mut memories, time));
+        assert!(
+            memories.has(MemoryId::RamTarget),
+            "the ram ended at tick {time}"
+        );
+    }
+    assert!(!memories.has(MemoryId::RamCooldownTicks));
+}
