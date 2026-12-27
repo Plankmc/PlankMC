@@ -1660,8 +1660,6 @@ impl ServerState {
         );
     }
 
-    /// The entity `id` as a combat target: an online player whose body is still there, or a
-    /// loaded, living record of the entity store.
     /// `getEntityOrPart` for an attack: a child hitbox of a loaded multipart mob, with its
     /// own box. The client aims at these; the mob itself is not pickable.
     fn part_target(&self, id: i32) -> Option<Target> {
@@ -1682,6 +1680,8 @@ impl ServerState {
         })
     }
 
+    /// The entity `id` as a combat target: an online player whose body is still there, or a
+    /// loaded, living record of the entity store.
     fn combat_target(&self, id: i32) -> Option<Target> {
         if let Some((connection, player)) = self
             .players
