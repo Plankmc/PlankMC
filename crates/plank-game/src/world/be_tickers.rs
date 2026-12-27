@@ -428,11 +428,14 @@ pub fn run(world: &mut dyn BlockWorld) {
 /// `Level.tickBlockEntities` with another dispatch (tests).
 pub fn run_with(world: &mut dyn BlockWorld, tick: &mut dyn FnMut(&mut dyn BlockWorld, Ticker)) {
     let count = world.context().tickers.begin_pass();
+    // `LevelChunk.isTicking`: nothing ticks outside the world border.
+    let border = world.world_border();
     for index in 0..count {
         let Some(ticker) = world.context_ref().tickers.at(index) else {
             continue;
         };
-        if !world.is_block_ticking(ticker.pos.chunk()) {
+        if !border.is_within_bounds_block(ticker.pos) || !world.is_block_ticking(ticker.pos.chunk())
+        {
             continue;
         }
         if !plank_world::is_valid_for(ticker.kind, world.state(ticker.pos)) {

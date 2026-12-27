@@ -255,9 +255,21 @@ fn bounds_and_unloaded_chunks_refuse_writes() {
     let stone = state("minecraft:stone");
     assert!(!world.set_block_default(BlockPos::new(0, 320, 0), stone, UpdateFlags::ALL));
     assert!(!world.set_block_default(BlockPos::new(0, -65, 0), stone, UpdateFlags::ALL));
-    assert!(!world.set_block_default(BlockPos::new(30_000_000, 0, 0), stone, UpdateFlags::ALL));
-    assert!(!world.set_block_default(BlockPos::new(29_999_984, 0, 0), stone, UpdateFlags::ALL));
-    assert!(world.set_block_default(BlockPos::new(29_999_983, 0, 0), stone, UpdateFlags::ALL));
+    // `Level.setBlock` asks `isInValidBounds`: a chunk a level can hold (up to 2,097,061 on
+    // either side), not the world border and not the 30,000,000 of `isInWorldBounds`.
+    let chunk = 2_097_061;
+    for x in [chunk * 16 + 16, -chunk * 16 - 1] {
+        assert!(!world.set_block_default(BlockPos::new(x, 0, 0), stone, UpdateFlags::ALL));
+    }
+    for x in [
+        chunk * 16 + 15,
+        -chunk * 16,
+        30_000_000,
+        29_999_984,
+        29_999_983,
+    ] {
+        assert!(world.set_block_default(BlockPos::new(x, 0, 0), stone, UpdateFlags::ALL));
+    }
     world.unload(P.chunk());
     assert!(!world.set_block_default(P, stone, UpdateFlags::ALL));
     assert_eq!(world.state(P), 0);
@@ -568,4 +580,146 @@ fn lockstep_seeds_the_shuffle_random() {
     for _ in 0..16 {
         assert_eq!(a.shuffle_random.next_long(), b.shuffle_random.next_long());
     }
+}
+
+/// A level whose border is 16 blocks wide, around the origin.
+fn small_border(world: &mut MemoryWorld) {
+    let mut border = crate::world::WorldBorder::new();
+    let _ = border.set_size(16.0);
+    world.set_border(border);
+}
+
+/// `Level.setBlock` asks for the build height and the coordinate limit, not for the world
+/// border: a block just outside it changes like any other.
+#[test]
+fn blocks_outside_the_border_change_like_any_other() {
+    let mut world = MemoryWorld::new();
+    let stone = state("minecraft:stone");
+    let torch = plank_data::blocks::block("minecraft:wall_torch")
+        .unwrap()
+        .state_with(&[("facing", "east")])
+        .unwrap();
+    let (support, outside) = (BlockPos::new(7, 64, 0), BlockPos::new(8, 64, 0));
+    world.set_block_default(support, stone, UpdateFlags::CLIENTS);
+    world.set_block_default(outside, torch, UpdateFlags::CLIENTS);
+    small_border(&mut world);
+    world.context().events.drain().for_each(drop);
+    world.set_block_default(support, 0, UpdateFlags::ALL);
+    let drops = world
+        .context()
+        .events
+        .drain()
+        .filter(|e| matches!(e, WorldEvent::DropResources { pos, .. } if *pos == outside))
+        .count();
+    assert_eq!((drops, world.state(outside)), (1, 0));
+}
+
+/// The same for a block that starts to fall: it leaves its place.
+#[test]
+fn a_block_outside_the_border_leaves_its_place_when_it_falls() {
+    let mut world = MemoryWorld::new();
+    let sand = state("minecraft:sand");
+    let outside = BlockPos::new(8, 64, 0);
+    world.set_block_default(outside, sand, UpdateFlags::CLIENTS);
+    small_border(&mut world);
+    crate::entity::falling_block::fall(&mut world, outside, sand);
+    assert_eq!(world.state(outside), 0);
+}
+
+/// Borders off centre and on the move change nothing for a write either.
+#[test]
+fn writes_ignore_borders_of_every_shape() {
+    let stone = state("minecraft:stone");
+    let mut off_centre = crate::world::WorldBorder::new();
+    let _ = off_centre.set_center(1000.0, -1000.0);
+    let _ = off_centre.set_size(16.0);
+    let mut shrinking = crate::world::WorldBorder::new();
+    let _ = shrinking.lerp_size_between(64.0, 2.0, 100, 0);
+    for _ in 0..80 {
+        shrinking.tick();
+    }
+    for (border, pos) in [
+        (off_centre, BlockPos::new(0, 64, 0)),
+        (shrinking, BlockPos::new(20, 64, 0)),
+    ] {
+        assert!(!border.is_within_bounds_block(pos));
+        let mut world = MemoryWorld::new();
+        world.set_border(border);
+        assert!(world.set_block_default(pos, stone, UpdateFlags::ALL));
+        assert_eq!(world.state(pos), stone);
+    }
+    // The default border ends before the coordinate limit does.
+    let mut world = MemoryWorld::new();
+    let beyond = BlockPos::new(29_999_990, 64, 0);
+    assert!(world.set_block_default(beyond, stone, UpdateFlags::ALL));
+}
+
+#[test]
+fn water_flows_outside_the_border() {
+    let mut world = MemoryWorld::new();
+    let water = state("minecraft:water");
+    // A level floor wider than the water looks for a way down.
+    for x in -4..=18 {
+        for z in -11..=11 {
+            world.put(BlockPos::new(x, 63, z), state("minecraft:stone"));
+        }
+    }
+    small_border(&mut world);
+    let source = BlockPos::new(7, 64, 0);
+    world.put(source, water);
+    crate::fluids::flow::tick(&mut world, source, water, crate::fluids::WATER);
+    assert_ne!(world.state(BlockPos::new(8, 64, 0)), 0);
+}
+
+#[test]
+fn an_explosion_destroys_blocks_outside_the_border() {
+    use crate::world::explosion::{
+        BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals, explode,
+    };
+    let mut world = MemoryWorld::new();
+    let outside = BlockPos::new(9, 64, 0);
+    world.put(outside, state("minecraft:dirt"));
+    small_border(&mut world);
+    explode(
+        &mut world,
+        ExplosionParams {
+            center: Vec3::new(10.5, 64.5, 0.5),
+            radius: 4.0,
+            fire: false,
+            interaction: BlockInteraction::Destroy,
+            source: None,
+            damage_source: None,
+            damage: ExplosionDamage::DEFAULT,
+            particles: ExplosionVisuals::DEFAULT,
+            sets_impulse: false,
+            indirect_source: None,
+        },
+    );
+    assert_eq!(world.state(outside), 0);
+}
+
+/// `LevelChunk.isTicking`: a block entity outside the border does not tick.
+#[test]
+fn block_entities_outside_the_border_do_not_tick() {
+    let mut world = MemoryWorld::new();
+    let furnace = state("minecraft:furnace");
+    let (inside, outside) = (BlockPos::new(7, 64, 0), BlockPos::new(8, 64, 0));
+    world.set_block_default(inside, furnace, UpdateFlags::ALL);
+    world.set_block_default(outside, furnace, UpdateFlags::ALL);
+    small_border(&mut world);
+    let mut ticked = Vec::new();
+    crate::world::be_tickers::run_with(&mut world, &mut |_, ticker| ticked.push(ticker.pos));
+    assert_eq!(ticked, [inside]);
+}
+
+/// `Level.getHeight` gives the column's height up to the coordinate limit; snow and ice ask it.
+#[test]
+fn a_column_outside_the_border_keeps_its_height() {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(20, 80, 0), state("minecraft:stone"));
+    small_border(&mut world);
+    assert_eq!(
+        crate::world::weather::motion_blocking_height(&world, 20, 0),
+        81
+    );
 }

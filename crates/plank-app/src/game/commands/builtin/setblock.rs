@@ -78,7 +78,7 @@ pub(super) fn loaded_block_pos(
         return Err(BlockPosArgument::not_loaded());
     }
     let world = exec.state().level_blocks();
-    if !world.in_bounds(pos) {
+    if !world.in_world_bounds(pos) {
         return Err(BlockPosArgument::out_of_world());
     }
     Ok(pos)

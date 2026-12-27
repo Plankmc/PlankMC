@@ -35,7 +35,10 @@ use crate::entity::EntityKind;
 use crate::entity::EntityRef;
 use crate::entity::mob::species::Species;
 use crate::interaction::place_context::{Hand, Hit};
-use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use crate::interaction::rules::within_world_border;
+use crate::interaction::use_on::{
+    InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
+};
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
@@ -153,6 +156,13 @@ pub fn use_on(
     } else {
         UpdateFlags::ALL
     };
+    // Paper's place event (`canBuild`): no fire is set outside the world border.
+    if !within_world_border(&world.world_border(), pos) {
+        return Some(UseOutcome {
+            result: InteractionResult::Fail,
+            replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+        });
+    }
     world.set_block_default(pos, new_state, flags);
     // `gameEvent(player, lights ? BLOCK_CHANGE : BLOCK_PLACE, ...)`: the flint and steel
     // reports the clicked position, the fire charge the block it set.

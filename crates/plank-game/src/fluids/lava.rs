@@ -131,7 +131,7 @@ pub fn ignite(world: &mut dyn BlockWorld, pos: BlockPos, random: &mut dyn Random
         return;
     }
     let reachable =
-        |world: &dyn BlockWorld, at: BlockPos| world.in_bounds(at) && world.is_loaded(at);
+        |world: &dyn BlockWorld, at: BlockPos| world.in_valid_bounds(at) && world.is_loaded(at);
     let climbing_passes = random.next_int_bounded(3);
     if climbing_passes > 0 {
         // The probe climbs from where the last attempt left it. Draw order is pinned: the

@@ -224,7 +224,7 @@ pub fn can_be_placed_at(
     }
     // 26.4 also requires the position to be inside the build bounds (for the survive test).
     let survives = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-        world.in_bounds(pos) && can_survive(world, get_state(world, pos), pos)
+        world.in_valid_bounds(pos) && can_survive(world, get_state(world, pos), pos)
     } else {
         can_survive(world, get_state(world, pos), pos)
     };

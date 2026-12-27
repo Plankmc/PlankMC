@@ -57,6 +57,7 @@ use plank_types::{BlockPos, GameMode};
 
 use super::clip::{self, ClipFluid};
 use super::place_context::{Hand, Hit, Placer};
+use super::rules::within_world_border;
 use super::use_on::{
     GiveItem, InteractionResult, ItemUse, SwingSource, UseContext, UseOutcome, can_place_on,
     may_interact,
@@ -361,6 +362,10 @@ fn use_sulfur_bucket(
         return UseOutcome::of(InteractionResult::Fail);
     }
     let target = relative(pos, hit.face);
+    // Paper's `PlayerBucketEmptyEvent`, also for a mob without a fluid.
+    if !within_world_border(&world.world_border(), target) {
+        return UseOutcome::of(InteractionResult::Fail);
+    }
     play_sound(
         world,
         "minecraft:item.bucket.empty_sulfur_cube",
@@ -425,11 +430,15 @@ fn pour(
             )
         });
     }
+    // Paper's `PlayerBucketEmptyEvent`: a player's bucket empties nothing outside the border.
+    if user.is_some() && !within_world_border(&world.world_border(), pos) {
+        return false;
+    }
     let except = user.map(|u| u.entity_id);
     if is_water_type(content) && world.context_ref().environment.water_evaporates {
         // 26.4: only inside the level's valid bounds; outside, the bucket keeps its water.
         if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-            && !world.in_bounds(pos)
+            && !world.in_valid_bounds(pos)
         {
             return false;
         }
@@ -505,7 +514,7 @@ fn play_empty_sound(
 /// `SolidBucketItem.emptyContents`: powder snow into air inside the world (flags 3), then its
 /// sound.
 fn place_powder_snow(world: &mut dyn BlockWorld, user: Option<&Placer>, pos: BlockPos) -> bool {
-    if !world.in_bounds(pos) || !plank_data::blocks::is_air(world.state(pos)) {
+    if !world.in_world_bounds(pos) || !plank_data::blocks::is_air(world.state(pos)) {
         return false;
     }
     let snow = default_of("minecraft:powder_snow").unwrap_or(0);
@@ -1478,5 +1487,30 @@ mod tests {
             InteractionResult::Fail
         );
         assert_eq!(world.state(p(0, 0, 0)), 0);
+    }
+
+    /// Paper's bucket events refuse a cell outside the border: the bucket keeps its content.
+    #[test]
+    fn a_bucket_empties_nothing_outside_the_border() {
+        for name in [
+            "minecraft:water_bucket",
+            "minecraft:lava_bucket",
+            "minecraft:cod_bucket",
+        ] {
+            let mut world = MemoryWorld::new();
+            world.put(p(7, 1, 0), s("stone"));
+            let mut border = crate::world::WorldBorder::new();
+            let _ = border.set_size(16.0);
+            world.set_border(border);
+            // From outside, at the side of the block that faces out.
+            let mut who = looking_down(GameMode::Survival, 9.5, 0.5);
+            who.yaw = 90.0;
+            who.pitch = 0.0;
+            let mut stack = item(name, 1);
+            let (result, give) = click(&mut world, &who, &mut stack);
+            assert_eq!(result, InteractionResult::Fail, "{name}");
+            assert_eq!(world.state(p(8, 1, 0)), 0, "{name}");
+            assert_eq!((stack, give), (item(name, 1), None), "{name}");
+        }
     }
 }

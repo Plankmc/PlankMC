@@ -1293,8 +1293,8 @@ pub fn use_item_with(
 /// capture and without a place sound (Paper plays it only from `ItemStack.useOn`'s replay).
 /// The block must survive where it goes, so it lands on water sources and ice.
 ///
-/// Paper then fires its `BlockPlaceEvent`, whose `canBuild` is the spawn protection of the
-/// placed block (not the world border): on protected ground the block is reverted
+/// Paper then fires its `BlockPlaceEvent`, whose `canBuild` is `mayInteract` of the placed
+/// block (spawn protection and world border): where it refuses the block is reverted
 /// ([`REVERT_PLACE_FLAGS`]), the held slot is resent (`forceHeldSlot`) and the use fails
 /// without using the item.
 fn place_on_water(
@@ -1316,11 +1316,8 @@ fn place_on_water(
     let target = PlaceContext::new(world.as_dyn(), placer, hand, &held, hit).clicked_pos();
     let previous = world.state(target);
     let placed = place_block_item(world, placer, hand, stack, hit, context.signs, false);
-    let protected = item_use
-        .protection
-        .as_ref()
-        .is_some_and(|p| p.protects(target));
-    if placed.result.consumes_action() && protected {
+    let refused = !may_interact(item_use.protection.as_ref(), &world.world_border(), target);
+    if placed.result.consumes_action() && refused {
         world.set_block_default(target, previous, REVERT_PLACE_FLAGS);
         *stack = held;
         return UseOutcome {
@@ -1694,6 +1691,97 @@ mod tests {
         let events = level_events(&world);
         assert!(events.contains(&(1503, clicked, 0, false)), "{events:?}");
         assert!(events.contains(&(1038, p(2, -1, 2), 0, true)), "{events:?}");
+    }
+
+    fn small_border(world: &mut MemoryWorld) {
+        let mut border = crate::world::WorldBorder::new();
+        let _ = border.set_size(16.0);
+        world.set_border(border);
+    }
+
+    /// The side of `pos` that faces out of a border ending east of it.
+    fn east(pos: BlockPos) -> Hit {
+        Hit {
+            pos,
+            face: Direction::East,
+            location: Vec3::new(
+                f64::from(pos.x) + 1.0,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ),
+            inside: false,
+        }
+    }
+
+    /// `name` used on the outward side of a block just inside the border: the result, what
+    /// stands outside afterwards and the stack.
+    fn use_outward(name: &str) -> (InteractionResult, u16, ItemStack) {
+        let mut world = MemoryWorld::new();
+        let (clicked, target) = (p(7, 0, 0), p(8, 0, 0));
+        world.put(clicked, s("stone"));
+        world.put(p(8, -1, 0), s("stone"));
+        small_border(&mut world);
+        let who = looking_down(GameMode::Survival, 7.5, 0.5);
+        let mut stack = item(name, 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                east(clicked),
+            )
+        });
+        (outcome.result, world.state(target), stack)
+    }
+
+    /// Paper's place event refuses a cell outside the border (`canBuild`).
+    #[test]
+    fn nothing_is_built_outside_the_border() {
+        for name in [
+            "minecraft:stone",
+            "minecraft:oak_door",
+            "minecraft:torch",
+            "minecraft:flint_and_steel",
+            "minecraft:fire_charge",
+            "minecraft:powder_snow_bucket",
+        ] {
+            let (result, state, stack) = use_outward(name);
+            assert_ne!(result, SUCCESS, "{name}");
+            assert_eq!(state, 0, "{name}");
+            assert_eq!(stack, item(name, 1), "{name}");
+        }
+    }
+
+    /// The portal is part of the use of the eye: Paper's place event takes all of it back
+    /// when one of its cells is outside the border.
+    #[test]
+    fn no_portal_is_opened_across_the_border() {
+        let mut world = MemoryWorld::new();
+        let clicked = p(2, -1, 0);
+        frame_ring(&mut world, clicked);
+        let before = world.state(clicked);
+        let mut border = crate::world::WorldBorder::new();
+        let _ = border.set_center(-5.5, 0.0);
+        let _ = border.set_size(16.0);
+        world.set_border(border);
+        let who = looking_down(GameMode::Survival, 2.5, 2.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(clicked),
+            )
+        });
+        assert_ne!(outcome.result, SUCCESS);
+        assert_eq!(world.state(clicked), before);
+        assert_eq!(world.state(p(1, -1, 1)), 0);
+        assert_eq!(stack.count(), 1);
     }
 
     /// A ring missing another eye stays closed: the clicked frame fills, the interior is

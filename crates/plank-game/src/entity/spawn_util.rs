@@ -54,8 +54,8 @@ pub fn try_spawn_mob(
             start.y + range_y,
             start.z.wrapping_add(dz),
         );
-        // `getWorldBorder().isWithinBounds(searchPos)` (the build height is checked too).
-        if !world.in_bounds(search) {
+        // `getWorldBorder().isWithinBounds(searchPos)`.
+        if !world.world_border().is_within_bounds_block(search) {
             continue;
         }
         let Some(pos) = move_to_possible_spawn_position(world.as_dyn(), search, range_y, strategy)

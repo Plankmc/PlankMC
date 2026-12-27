@@ -492,7 +492,7 @@ fn ensure_loaded(exec: &mut Exec<'_>, region: &Region) -> Result<(), CommandSynt
         }
     }
     let world = exec.state().level_blocks();
-    if !world.in_bounds(region.min) || !world.in_bounds(region.max) {
+    if !world.in_world_bounds(region.min) || !world.in_world_bounds(region.max) {
         return Err(BlockPosArgument::out_of_world());
     }
     Ok(())

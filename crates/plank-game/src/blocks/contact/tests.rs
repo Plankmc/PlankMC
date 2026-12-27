@@ -932,3 +932,21 @@ fn a_boat_breaks_a_lily_pad() {
     tick(&mut host, &mut boat);
     assert_eq!(host.world.state(at), pad);
 }
+
+/// `mayInteract` of a player: outside the border a burning one neither melts powder snow
+/// nor lowers a cauldron.
+#[test]
+fn a_burning_player_outside_the_border_changes_no_block() {
+    let cauldron = state_with("minecraft:water_cauldron", &[("level", "3")]);
+    for block in [state_with("minecraft:powder_snow", &[]), cauldron] {
+        let mut host = world_with(block);
+        let mut border = crate::world::WorldBorder::new();
+        let _ = border.set_center(100.0, 0.0);
+        let _ = border.set_size(16.0);
+        host.world.set_border(border);
+        let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+        body.remaining_fire_ticks = 100;
+        tick(&mut host, &mut body);
+        assert_eq!(host.world.state(BlockPos::new(0, 0, 0)), block);
+    }
+}

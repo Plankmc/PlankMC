@@ -111,7 +111,7 @@ pub fn tick_tracker(world: &mut dyn BlockWorld, stack: &mut ItemStack) {
     let pos = plank_types::BlockPos::new(target.pos.x, target.pos.y, target.pos.z);
     // A target of another dimension is left alone.
     if target.dimension.as_str() != world.context_ref().environment.level_id
-        || !in_world_bounds(world, pos)
+        || !world.in_world_bounds(pos)
     {
         return;
     }
@@ -129,16 +129,6 @@ pub fn tick_tracker(world: &mut dyn BlockWorld, stack: &mut ItemStack) {
             })),
         );
     }
-}
-
-/// `Level.isInWorldBounds`: inside the build height and the hard ±30,000,000 block limit (not
-/// the world border, which [`BlockWorld::in_bounds`] uses).
-fn in_world_bounds(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
-    let min_y = i64::from(world.min_y());
-    let y = i64::from(pos.y);
-    (min_y..min_y + i64::from(world.height())).contains(&y)
-        && (-30_000_000..30_000_000).contains(&pos.x)
-        && (-30_000_000..30_000_000).contains(&pos.z)
 }
 
 #[cfg(test)]

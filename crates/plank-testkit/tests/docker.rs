@@ -93,6 +93,7 @@ mod differential_vehicles;
 mod differential_villages;
 mod differential_weather;
 mod differential_workstations;
+mod differential_world_border;
 mod differential_worlds;
 mod local_services;
 mod paper_log;

@@ -1290,13 +1290,34 @@ pub trait BlockWorld {
         game_event::route_delivery(self.as_dyn_mut(), delivery, event, context, origin)
     }
 
-    /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
-    fn in_bounds(&self, pos: BlockPos) -> bool {
-        let y = i64::from(pos.y) - i64::from(self.min_y());
-        (0..i64::from(self.height())).contains(&y)
-            && self.world_border().is_within_bounds_block(pos)
+    /// `Level.isInsideBuildHeight`.
+    fn inside_build_height(&self, y: i32) -> bool {
+        let above_floor = i64::from(y) - i64::from(self.min_y());
+        (0..i64::from(self.height())).contains(&above_floor)
+    }
+
+    /// `Level.isInValidBounds`: inside the build height, in a chunk a level can hold. Block
+    /// reads and writes ask this; the world border is no part of it.
+    fn in_valid_bounds(&self, pos: BlockPos) -> bool {
+        let valid = |block: i32| (block >> 4).unsigned_abs() <= MAX_CHUNK_COORDINATE;
+        self.inside_build_height(pos.y) && valid(pos.x) && valid(pos.z)
+    }
+
+    /// `Level.isInWorldBounds`: inside the build height and the fixed limit of 30,000,000
+    /// blocks. Commands, explosion rays and a few items ask this; the world border is no
+    /// part of it either.
+    fn in_world_bounds(&self, pos: BlockPos) -> bool {
+        let limit = -WORLD_LIMIT..WORLD_LIMIT;
+        self.inside_build_height(pos.y) && limit.contains(&pos.x) && limit.contains(&pos.z)
     }
 }
+
+/// `Level.MAX_LEVEL_SIZE`.
+pub const WORLD_LIMIT: i32 = 30_000_000;
+
+/// `ChunkPyramid.MAX_CHUNK_COORDINATE_VALUE`: the last chunk of the packed block coordinates
+/// (2,097,151) less the margin generation needs, (32 + 12 + 1) × 2 chunks.
+const MAX_CHUNK_COORDINATE: u32 = 2_097_061;
 
 /// `ServerLevel.canSpreadFireAround` (M9b design D4; FL §1.14): `fire_spread_radius_around_player`
 /// −1 allows it everywhere; otherwise some player who is not a spectator must stand closer
@@ -1397,7 +1418,7 @@ pub fn set_block(
     flags: UpdateFlags,
     limit: i32,
 ) -> bool {
-    if !world.in_bounds(pos) || !world.is_loaded(pos) {
+    if !world.in_valid_bounds(pos) || !world.is_loaded(pos) {
         return false;
     }
     let Some(write) = world.write_state(pos, state) else {

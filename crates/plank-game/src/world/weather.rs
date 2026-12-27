@@ -30,10 +30,8 @@ const FREEZE_BLOCK_LIGHT: i32 = 10;
 /// while the stored ones are stale); the minimum Y in a chunk that is not loaded; sea level + 1
 /// outside the horizontal world limit.
 pub fn motion_blocking_height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
-    if !world
-        .world_border()
-        .is_within_bounds(f64::from(x), f64::from(z))
-    {
+    let limit = -super::WORLD_LIMIT..super::WORLD_LIMIT;
+    if !limit.contains(&x) || !limit.contains(&z) {
         return world.context_ref().environment.sea_level + 1;
     }
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {

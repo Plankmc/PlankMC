@@ -168,6 +168,11 @@ pub(crate) fn use_on(
         pos,
         crate::world::block_id(state),
     );
+    // Paper takes the whole use back when a portal cell it opens is outside the world border.
+    if find_portal_shape(world, pos).is_some_and(|front| portal_leaves_border(world, front)) {
+        world.set_block_default(pos, state, crate::interaction::place::REVERT_PLACE_FLAGS);
+        return Some(UseOutcome::of(InteractionResult::Fail));
+    }
     stack.shrink(1);
     world
         .context()
@@ -180,7 +185,7 @@ pub(crate) fn use_on(
             except: None,
         });
     if let Some(front) = find_portal_shape(world, pos) {
-        let base = BlockPos::new(front.x - 3, front.y, front.z - 3);
+        let base = portal_base(front);
         let portal = plank_data::blocks::default_state("minecraft:end_portal").unwrap_or(0);
         for dx in 0..3 {
             for dz in 0..3 {
@@ -209,6 +214,21 @@ pub(crate) fn use_on(
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))
+}
+
+/// The first of the 3 × 3 portal cells of the ring found at `front`.
+fn portal_base(front: BlockPos) -> BlockPos {
+    BlockPos::new(front.x - 3, front.y, front.z - 3)
+}
+
+/// Whether one of the portal cells of the ring found at `front` is outside the world border.
+fn portal_leaves_border(world: &dyn BlockWorld, front: BlockPos) -> bool {
+    let (border, base) = (world.world_border(), portal_base(front));
+    (0..3).any(|dx| {
+        (0..3).any(|dz| {
+            !border.is_within_bounds_block(BlockPos::new(base.x + dx, base.y, base.z + dz))
+        })
+    })
 }
 
 /// The portal shape's pattern rows (`EndPortalFrameBlock.getOrCreatePortalShape`): `?`

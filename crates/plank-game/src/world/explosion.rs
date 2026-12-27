@@ -656,7 +656,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                 let step = f64::from(0.3_f32);
                 while power > 0.0 {
                     let pos = containing(x, y, z);
-                    if !world.in_bounds(pos) {
+                    if !world.in_world_bounds(pos) {
                         break;
                     }
                     let state = world.state(pos);
@@ -692,7 +692,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
 fn rail_at_or_above(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
     let is_rail = |state| crate::blocks::families::state::in_tag(state, "minecraft:rails");
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
-    is_rail(state) || (world.in_bounds(above) && is_rail(world.state(above)))
+    is_rail(state) || (world.in_valid_bounds(above) && is_rail(world.state(above)))
 }
 
 /// Paper's headless-piston fix: a moving piston that is its piston's own part adds the

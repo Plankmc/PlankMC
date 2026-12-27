@@ -539,6 +539,11 @@ pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
     can_target(cx, target.entity)
 }
 
+/// `WorldBorder.isWithinBounds(pos)`, which the warden's own rules ask.
+fn inside_border(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    world.world_border().is_within_bounds_block(pos)
+}
+
 /// `Warden.canTargetEntity(entity)`: a living entity of this level that is not creative or
 /// spectator, invulnerable, dead or a warden or armor stand (no teams in Plank).
 pub fn can_target(cx: &MobCtx<'_>, entity: EntityRef) -> bool {
@@ -552,8 +557,8 @@ pub fn can_target(cx: &MobCtx<'_>, entity: EntityRef) -> bool {
         && !facts.invulnerable
         && name != "minecraft:armor_stand"
         && name != "minecraft:warden"
-        && cx.world.in_bounds(block_of(facts.pos))
-        && cx.world.in_bounds(cx.base().block_pos())
+        && inside_border(cx.world.as_dyn(), block_of(facts.pos))
+        && inside_border(cx.world.as_dyn(), cx.base().block_pos())
 }
 
 /// [`can_target`] from the level and the warden's id (the anger table's filter).
@@ -750,7 +755,7 @@ pub fn set_disturbance_location_in(
     mut detached: Option<&mut Memories>,
     position: BlockPos,
 ) {
-    if !cx.world.in_bounds(position) {
+    if !inside_border(cx.world.as_dyn(), position) {
         return;
     }
     if get_entity_angry_at(cx).is_some() {
@@ -875,7 +880,7 @@ impl VibrationUser for WardenVibrationUser {
         let Some(data) = data(mob) else {
             return false;
         };
-        if data.pose.is_digging_or_emerging() || !world.in_bounds(pos) {
+        if data.pose.is_digging_or_emerging() || !inside_border(world.as_dyn(), pos) {
             return false;
         }
         let on_cooldown = mob.ai.as_deref().is_some_and(|ai| {

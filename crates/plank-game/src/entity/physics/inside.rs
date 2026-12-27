@@ -1359,6 +1359,12 @@ pub fn inside_shape(state: u16) -> Option<Vec<Aabb>> {
     ]])
 }
 
+/// `Entity.mayInteract(level, pos)` as far as the world border goes: a player changes nothing
+/// outside it, other entities are not held by it.
+fn may_change(world: &dyn BlockWorld, entity: EntityRef, pos: BlockPos) -> bool {
+    !matches!(entity, EntityRef::Player(_)) || world.world_border().is_within_bounds_block(pos)
+}
+
 /// Runs one action of the pass on `body`.
 fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &ContactAction) {
     match action {
@@ -1377,7 +1383,7 @@ fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &Conta
             }
         }
         ContactAction::LowerCauldron(pos) => {
-            if body.is_on_fire() {
+            if body.is_on_fire() && may_change(host.world(), body.entity, *pos) {
                 crate::blocks::contact::lower_cauldron_on_fire(host.world(), *pos);
             }
         }
@@ -1385,6 +1391,7 @@ fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &Conta
             let world = host.world();
             if body.is_on_fire()
                 && (world.context_ref().rules.mob_griefing || body.entity.is_player())
+                && may_change(world, body.entity, *pos)
             {
                 crate::world::destroy_block(
                     world,

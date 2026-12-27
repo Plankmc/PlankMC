@@ -38,7 +38,7 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_types::BlockPos;
 
 use super::place_context::{Hand, Hit, PlaceContext, Placer};
-use super::rules::{can_use_game_master_blocks, is_game_master_block};
+use super::rules::{can_use_game_master_blocks, is_game_master_block, within_world_border};
 use super::use_on::{InteractionResult, SwingSource, UseReply};
 use crate::blocks::families::state::{self, same_block};
 use crate::blocks::families::{self, Family, attach, block_entity, double, family};
@@ -271,7 +271,7 @@ fn scaffolding_redirect(
     let mut placement_pos = relative(clicked, direction);
     let mut horizontal_distance = 0;
     while horizontal_distance < 7 {
-        if !world.in_bounds(placement_pos) {
+        if !world.in_world_bounds(placement_pos) {
             let max_y = world.min_y() + world.height() - 1;
             return Err(if placement_pos.y > max_y {
                 Some(max_y)
@@ -425,7 +425,10 @@ pub fn place_block_item(
     }
 
     // ADR 0022: `block.place`, on the captured writes.
-    if capturing && place_cancelled(world.as_dyn(), placer, hand, hit.pos, &capture) {
+    let refused = capturing
+        && (place_cancelled(world.as_dyn(), placer, hand, hit.pos, &capture)
+            || builds_outside_border(world.as_dyn(), &capture));
+    if refused {
         for (pos, old, _) in std::mem::take(&mut capture.entries) {
             world.set_block_default(pos, old, REVERT_PLACE_FLAGS | UpdateFlags::SKIP_POI);
         }
@@ -483,6 +486,15 @@ pub fn place_block_item(
         replies,
         refused: false,
     }
+}
+
+/// The `canBuild` of Paper's place event as far as the world border goes: one of the written
+/// cells is outside it. (A powder snow bucket has its event inside `BlockItem.place`, to the
+/// same effect.)
+fn builds_outside_border(world: &dyn BlockWorld, capture: &Capture) -> bool {
+    let border = world.world_border();
+    let outside = |(pos, _, _): &(BlockPos, u16, UpdateFlags)| !within_world_border(&border, *pos);
+    capture.entries.iter().any(outside)
 }
 
 /// Asks the `block.place` hook about the captured writes (ADR 0022).
