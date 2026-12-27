@@ -850,12 +850,19 @@ pub(super) fn with_block_storage<R>(
 ) -> Option<R> {
     let mut world = state.level_blocks();
     block_entity::ensure(&mut world, pos)?;
-    let result = {
+    let (result, changed) = {
         let store = &mut world.context().block_entities;
         let live = store.get_mut(pos)?;
-        let mut storage = live.storage()?;
-        f(&mut storage)
+        let before = live.state.clone();
+        let result = f(&mut live.storage()?);
+        (result, live.state != before)
     };
+    // A furnace's `setItem` counts a change for a new input only: what the command wrote
+    // into the other slots goes to the block entity's saved form all the same, which is what
+    // a break and a save read.
+    if changed {
+        block_entity::write_through(&mut world, pos);
+    }
     block_entity::commit(&mut world, pos);
     Some(result)
 }
@@ -1687,6 +1694,56 @@ mod tests {
             contents.slots().first().and_then(ItemSlot::stack),
             Some(&stack("minecraft:stone", 7))
         );
+    }
+
+    /// The items a broken block left, by name: in the outbox or already in the level.
+    fn left_behind(
+        server: &crate::game::commands::builtin::setblock::test_support::Server,
+    ) -> Vec<(&'static str, i32)> {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::events::WorldEvent;
+
+        let context = &server.state.block_changes.context;
+        let mut left: Vec<(&'static str, i32)> = context
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::SpawnItem { stack, .. } => Some((stack.item().name(), stack.count())),
+                _ => None,
+            })
+            .chain(context.entities.iter().filter_map(|e| match &e.kind {
+                EntityKind::Item(item) => Some((item.stack().item().name(), item.stack().count())),
+                _ => None,
+            }))
+            .collect();
+        left.sort_unstable();
+        left
+    }
+
+    /// A furnace's `setItem` counts no change for its fuel, its result or a new count of the
+    /// same input; the command's write stands in the block entity all the same.
+    #[test]
+    fn a_broken_furnace_gives_what_a_command_put_into_it() {
+        for kind in ["furnace", "smoker", "blast_furnace"] {
+            let mut server = server();
+            server.run(&format!("setblock 0 -60 0 {kind}"));
+            server.run("item replace block 0 -60 0 container.0 with minecraft:cobblestone 1");
+            for (slot, item) in [(0, "cobblestone 7"), (1, "coal 3"), (2, "stone 2")] {
+                server.run(&format!(
+                    "item replace block 0 -60 0 container.{slot} with minecraft:{item}"
+                ));
+            }
+            server.run("setblock 0 -60 0 air destroy");
+            let left = left_behind(&server);
+            for stack in [
+                ("minecraft:coal", 3),
+                ("minecraft:cobblestone", 7),
+                ("minecraft:stone", 2),
+            ] {
+                assert!(left.contains(&stack), "{kind}: {left:?}");
+            }
+        }
     }
 
     /// A target in another level is read and written there, not in the command's level.
