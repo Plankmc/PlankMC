@@ -34,6 +34,7 @@ use plank_data::registry::static_registry;
 use plank_game::attribute::equipment::apply_change;
 use plank_game::enchant::EQUIPMENT_ORDER;
 use plank_game::entity::EntityRef;
+use plank_game::entity::item::{DEFAULT_PICKUP_DELAY, SpawnSpec};
 use plank_game::interaction::rules::STANDING_EYE_HEIGHT;
 use plank_game::inventory::use_state::AfterUse;
 use plank_game::living::damage::DamageSource;
@@ -1473,13 +1474,17 @@ impl ServerState {
 
     /// The equipment stacks rules with no player port queued for a player (a dispenser's
     /// equip behaviour): each goes into its slot (`LivingEntity.setItemSlot`), in the tick
-    /// the rule queued it.
+    /// the rule queued it. What happened to the player since then never costs the piece: a
+    /// slot that was filled stays as it is, and the piece of a player who died is not put
+    /// on the body; either way it lies at the player's feet. With `keep_inventory` a dead
+    /// player keeps it on, as one dressed at once would.
     pub(in crate::game) fn drain_player_equipment_updates(&mut self) {
         let updates = std::mem::take(&mut self.block_changes.context.player_equipment_updates);
         if updates.is_empty() {
             return;
         }
         let facts = self.player_facts();
+        let keep_inventory = self.world.level_state.rules().get_bool("keep_inventory");
         for update in updates {
             let Some(connection) = self.connection_of(update.player) else {
                 continue;
@@ -1488,6 +1493,23 @@ impl ServerState {
                 continue;
             };
             let worn = player.inventory().items.equipment_slot(update.slot);
+            let alive = facts
+                .iter()
+                .any(|facts| facts.entity_id == update.player && facts.alive);
+            if !worn.is_empty() || !(alive || keep_inventory) {
+                let pos = player.pos();
+                let level = self.player_level(connection);
+                let spec = SpawnSpec {
+                    pos: [pos.x, pos.y, pos.z],
+                    motion: [0.0; 3],
+                    pickup_delay: DEFAULT_PICKUP_DELAY,
+                    thrower: None,
+                };
+                if let Some(level) = level {
+                    self.in_level(level, true, |state| state.spawn_item(update.stack, &spec));
+                }
+                continue;
+            }
             let old = worn.stack().cloned().unwrap_or_default();
             let new = update.stack.clone();
             let outcome = self.with_player_living(connection, &facts, |_, _, ctx| {

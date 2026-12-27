@@ -749,6 +749,109 @@ mod tests {
         assert_eq!(posted(&mut state), [(GameEvent::EQUIP, true)]);
     }
 
+    /// Two pieces for the same slot of one player in one tick: both are still there
+    /// afterwards, on the player or on the ground.
+    #[test]
+    fn two_dispensed_helmets_are_both_kept() {
+        let mut state = capturing();
+        let player = state.players[&1].entity_id();
+        for _ in 0..2 {
+            state
+                .block_changes
+                .context
+                .player_equipment_updates
+                .push(PlayerEquipmentUpdate {
+                    player,
+                    slot: EquipmentSlot::Head,
+                    stack: helmet(),
+                });
+        }
+        state.drain_player_equipment_updates();
+        let items = &state.players[&1].inventory().items;
+        let on_the_player: i32 = (0..41)
+            .filter_map(|index| items.get(index).stack())
+            .map(ItemStack::count)
+            .sum();
+        let on_the_ground = state
+            .block_changes
+            .context
+            .entities
+            .values()
+            .filter(|entity| matches!(entity.kind, plank_game::entity::EntityKind::Item(_)))
+            .count();
+        assert_eq!(
+            (on_the_player, on_the_ground),
+            (1, 1),
+            "(helmets on the player, on the ground)"
+        );
+    }
+
+    /// A slot filled after the piece was dispensed is not overwritten, and a piece for a
+    /// player who died in between is not put on the body: it lies on the ground. With
+    /// `keep_inventory` the dead player keeps it on.
+    #[test]
+    fn a_dispensed_piece_that_cannot_go_on_is_on_the_ground() {
+        for (worn, dead, keep, on_ground) in [
+            (true, false, false, 1),
+            (false, true, false, 1),
+            (false, true, true, 0),
+        ] {
+            let mut state = capturing();
+            let player = state.players[&1].entity_id();
+            let pumpkin = ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:carved_pumpkin").unwrap(),
+                1,
+            );
+            if worn {
+                // Window slot 5 is the head.
+                give(&mut state, 0, pumpkin.clone());
+                click(&mut state, 36, ClickType::QuickMove);
+            }
+            if keep {
+                state.handle(
+                    Inbound::Console {
+                        line: "gamerule keep_inventory true".to_owned(),
+                    },
+                    Instant::now(),
+                );
+            }
+            state
+                .block_changes
+                .context
+                .player_equipment_updates
+                .push(PlayerEquipmentUpdate {
+                    player,
+                    slot: EquipmentSlot::Head,
+                    stack: helmet(),
+                });
+            if dead {
+                state
+                    .players
+                    .get_mut(&1)
+                    .expect("player")
+                    .living_mut()
+                    .health = 0.0;
+            }
+            state.drain_player_equipment_updates();
+            let items = &state.players[&1].inventory().items;
+            let head = items.equipment_slot(EquipmentSlot::Head).stack().cloned();
+            let expected = if worn { pumpkin } else { helmet() };
+            assert_eq!(
+                head,
+                (worn || keep).then_some(expected),
+                "worn {worn}, dead {dead}, keep {keep}"
+            );
+            let lying = state
+                .block_changes
+                .context
+                .entities
+                .values()
+                .filter(|entity| matches!(entity.kind, plank_game::entity::EntityKind::Item(_)))
+                .count();
+            assert_eq!(lying, on_ground, "worn {worn}, dead {dead}, keep {keep}");
+        }
+    }
+
     #[test]
     fn pick_range_is_measured_to_the_block_box() {
         let eye = [0.5, 1.62, 0.5];

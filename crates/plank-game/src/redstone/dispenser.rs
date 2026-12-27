@@ -2188,12 +2188,7 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
     for entry in entries {
         let take = match entry {
             IndexEntry::Player(id) => {
-                let can = world
-                    .players()
-                    .iter()
-                    .find(|facts| facts.entity_id == id)
-                    .is_some_and(|facts| player_can_equip(facts, &equippable, slot));
-                can.then_some(Take::Player(id))
+                player_takes(world, id, &equippable, slot).then_some(Take::Player(id))
             }
             IndexEntry::Entity(id) => {
                 let Some(id) = world.context_ref().entities.resolve(id) else {
@@ -2268,6 +2263,27 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
         }
     }
     false
+}
+
+/// Whether the player `id` takes the piece into `slot`: it can wear it, and no piece for the
+/// slot still waits for the application (officially that one sits at once).
+fn player_takes(
+    world: &dyn BlockWorld,
+    id: i32,
+    equippable: &Equippable,
+    slot: EquipmentSlot,
+) -> bool {
+    let waiting = world
+        .context_ref()
+        .player_equipment_updates
+        .iter()
+        .any(|update| update.player == id && update.slot == slot);
+    !waiting
+        && world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .is_some_and(|facts| player_can_equip(facts, equippable, slot))
 }
 
 /// `Equippable.canBeEquippedBy(Holder<EntityType>)` for a type id.
@@ -2767,6 +2783,39 @@ mod tests {
 
     fn events(world: &MemoryWorld) -> Vec<i32> {
         level_events(world).into_iter().map(|(e, _, _)| e).collect()
+    }
+
+    /// Two dispensers that face the same player and go off in one tick, each with a
+    /// chestplate: the first dresses the player, the second finds the slot taken and throws
+    /// its piece out. None of the two is lost.
+    #[test]
+    fn two_dispensers_at_one_player_lose_no_armour() {
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("iron_chestplate", 1))]);
+        let other = BlockPos::new(0, 64, -2);
+        container(
+            &mut world,
+            other,
+            sw("dispenser", &[("facing", "south")]),
+            "dispenser",
+            &[(0, stack("golden_chestplate", 1))],
+        );
+        world.add_player(crate::world::PlayerFacts::standing(
+            5,
+            Vec3::new(0.5, 64.0, -0.5),
+        ));
+        fire(&mut world);
+        let state = world.state(other);
+        tick(&mut world, state, other);
+        assert!(summary(&mut world, P).is_empty(), "the first is empty");
+        assert!(summary(&mut world, other).is_empty(), "the second is empty");
+        let worn = world.context_ref().player_equipment_updates.len();
+        let thrown = spawned(&world).len();
+        assert_eq!(
+            (worn, thrown),
+            (1, 1),
+            "(pieces put on the chest, pieces on the ground)"
+        );
     }
 
     #[test]
