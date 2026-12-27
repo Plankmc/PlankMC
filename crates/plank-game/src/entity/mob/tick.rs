@@ -1968,7 +1968,7 @@ pub(crate) fn freeze_immune_wearer(mob: &super::Mob) -> bool {
 
 /// `Mob.burnUndead` for the mob in `cx` (design D10): a type of `#minecraft:burn_in_daylight`
 /// (Paper: whose `ShouldBurnInDay` is set) burns on a sun-burn tick. A damageable piece in
-/// the slot that protects ([`sun_protection_slot`]) takes `nextInt(2)` damage instead; an
+/// the slot that protects (`sun_protection_slot`) takes `nextInt(2)` damage instead; an
 /// empty slot sets it on fire for 8 seconds through the `entity.combust` hook.
 pub fn sunburn(cx: &mut MobCtx<'_>) {
     let type_id = cx.type_id();
