@@ -10,6 +10,7 @@ use std::sync::Arc;
 use plank_game::entity::pick_result::pick_result;
 use plank_game::entity::store::Visibility;
 use plank_game::interaction::rules::can_use_game_master_blocks;
+use plank_game::inventory::player::ItemDrop;
 use plank_game::menu::{Click, ClickInput, MenuOutput};
 use plank_game::world::BlockWorld;
 use plank_items::components::records::BlockStateProperties;
@@ -159,13 +160,23 @@ fn set_creative_mode_slot(
     let valid_data = is_valid_data(&stack);
     if plank_items::creative::is_valid_slot(slot) && valid_data {
         let mut out = MenuOutput::default();
+        let slot = usize::try_from(slot).unwrap_or_default();
         let inv = player.inventory_mut();
-        inv.menus.set_creative_slot(
-            &mut inv.items,
-            usize::try_from(slot).unwrap_or_default(),
-            stack,
-            &mut out,
-        );
+        // What the client was not shown is not lost to its click: it is thrown at its feet.
+        let unshown = inv.unshown_stack(slot, &stack);
+        if inv
+            .menus
+            .set_creative_slot(&mut inv.items, slot, stack, &mut out)
+        {
+            inv.client_filled(slot);
+            if let Some(unshown) = unshown {
+                out.drops.push(ItemDrop {
+                    stack: unshown,
+                    thrown_from_hand: false,
+                    predicted: true,
+                });
+            }
+        }
         deliver_now(state, connection, out);
         state.detect_equipment_updates(connection);
     } else if slot < 0 && valid_data {

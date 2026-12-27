@@ -248,6 +248,8 @@ pub fn nbt_size(tag: &Tag) -> usize {
 pub struct Writer<'a> {
     out: &'a mut Vec<u8>,
     translation: Option<IdTranslation>,
+    /// The length of `out` past which a stack is given up.
+    cap: usize,
 }
 
 impl<'a> Writer<'a> {
@@ -256,6 +258,16 @@ impl<'a> Writer<'a> {
         Self {
             out,
             translation: None,
+            cap: usize::MAX,
+        }
+    }
+
+    /// A writer appending to `out` that stops a stack once `out` has passed `cap` bytes.
+    pub fn capped(out: &'a mut Vec<u8>, cap: usize) -> Self {
+        Self {
+            out,
+            translation: None,
+            cap,
         }
     }
 
@@ -265,12 +277,22 @@ impl<'a> Writer<'a> {
         Self {
             out,
             translation: Some(translation),
+            cap: usize::MAX,
         }
     }
 
     /// The id translation this writer applies, if any.
     pub const fn translation(&self) -> Option<IdTranslation> {
         self.translation
+    }
+
+    /// Fails once `out` is past the cap of a [`Writer::capped`] writer. A stack asks after
+    /// each component, so it stops one component past the cap at most.
+    pub(crate) fn check_cap(&self) -> Result<()> {
+        if self.out.len() > self.cap {
+            return Err(Error::invalid("over the writer's cap"));
+        }
+        Ok(())
     }
 
     /// Raw bytes.
@@ -566,6 +588,16 @@ pub fn encode_optional_stack(stack: &ItemStack) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// [`encode_optional_stack`], giving up (`None`) on a stack of more than `cap` bytes.
+pub fn encode_optional_stack_capped(stack: &ItemStack, cap: usize) -> Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    let written = write_optional_stack(stack, &mut Writer::capped(&mut out, cap));
+    if out.len() > cap {
+        return Ok(None);
+    }
+    written.map(|()| Some(out))
+}
+
 /// Writes a stack with `OPTIONAL_STREAM_CODEC`.
 pub fn write_optional_stack(stack: &ItemStack, w: &mut Writer<'_>) -> Result<()> {
     if stack.is_empty() {
@@ -657,6 +689,57 @@ mod tests {
         Writer::new(&mut out).var_int(-1);
         assert_eq!(out, [0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
         assert!(Reader::new(&[0xFF; 6]).var_int().is_err());
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the owner's form is what is under test"
+    )]
+    fn a_stack_over_the_cap_is_not_built_past_it() {
+        use plank_nbt::{Compound, Tag};
+
+        const PAGE: usize = 8 * 1024;
+        const CAP: usize = 64 * 1024;
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let paper = Compound::new()
+            .with("id", "minecraft:paper")
+            .with("count", 1)
+            .with(
+                "components",
+                Compound::new().with(
+                    "minecraft:custom_data",
+                    Compound::new().with("page", "x".repeat(PAGE).as_str()),
+                ),
+            );
+        let slots: Vec<Tag> = (0..27)
+            .map(|slot| {
+                Tag::Compound(
+                    Compound::new()
+                        .with("slot", slot)
+                        .with("item", paper.clone()),
+                )
+            })
+            .collect();
+        let shulker = Compound::new()
+            .with("id", "minecraft:shulker_box")
+            .with("count", 1)
+            .with(
+                "components",
+                Compound::new().with("minecraft:container", Tag::List(slots)),
+            );
+        let shulker = ItemStack::from_nbt(&shulker).unwrap();
+        let whole = encode_optional_stack(&shulker).unwrap();
+        assert!(whole.len() > 27 * PAGE);
+        assert_eq!(encode_optional_stack_capped(&shulker, CAP).unwrap(), None);
+        assert_eq!(
+            encode_optional_stack_capped(&shulker, whole.len()).unwrap(),
+            Some(whole)
+        );
+        let mut out = Vec::new();
+        assert!(write_optional_stack(&shulker, &mut Writer::capped(&mut out, CAP)).is_err());
+        // The writer gives up at the component that passes the cap.
+        assert!(out.len() < CAP + 2 * PAGE, "built {} bytes", out.len());
     }
 
     #[test]

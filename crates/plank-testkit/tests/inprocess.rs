@@ -19,6 +19,7 @@ mod golden_codec;
 mod growth_e2e;
 mod hostiles_e2e;
 mod inventory_e2e;
+mod large_contents_e2e;
 mod light_relight;
 mod living_e2e;
 mod mobs_e2e;

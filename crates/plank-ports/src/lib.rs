@@ -349,6 +349,13 @@ pub struct SinkClosed;
 pub trait ClientSink: Send {
     /// Queues a message.
     fn send(&self, message: Outbound) -> Result<(), SinkClosed>;
+
+    /// Whether a slot packet of `packet_len` bytes would be queued now, asked before a
+    /// large one is built. A sink that leaves none out need not answer.
+    fn has_room(&self, packet_len: usize) -> bool {
+        let _ = packet_len;
+        true
+    }
 }
 
 /// Produces new chunks for a dimension.

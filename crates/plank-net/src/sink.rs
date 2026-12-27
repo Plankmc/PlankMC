@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use plank_ports::{ClientSink, Outbound, SinkClosed};
-use plank_protocol::frame::MAX_UNCOMPRESSED_LEN;
+use plank_protocol::frame::{MAX_FRAME_LEN, MAX_UNCOMPRESSED_LEN, split_packet_id};
+use plank_protocol::ids::play::clientbound as cb;
+use tokio::sync::oneshot;
 use tracing::warn;
 
 /// Maximum messages per connection that are unflushed or queued in the channel before the
@@ -21,13 +23,18 @@ pub(crate) const QUEUE_CAPACITY: usize = 16_384;
 /// container), and that is not the client's lateness.
 pub(crate) const QUEUE_BYTES_CAPACITY: usize = 16 * 1024 * 1024;
 
-/// The most encoded packet bytes a connection may hold untaken, the current tick included,
-/// so that the memory of a reader that does not read stays bounded.
+/// The most encoded packet bytes a connection may hold that are not yet written to the
+/// socket, the current tick included, so that the memory of a reader that does not read
+/// stays bounded.
 ///
-/// The largest tick of a menu is an open double chest with the player's own inventory: 54
-/// and 36 slots and the carried stack, 91 stacks. A shulker box full of written books is
-/// about 5.1 MB on the wire, so 91 of them are about 463 MB; the ceiling is above that.
-pub(crate) const QUEUE_BYTES_CEILING: usize = 512 * 1024 * 1024;
+/// The largest join is below it. Window 0 goes twice within one tick, 84 stacks with the off
+/// hand: those that fit a frame are at most 84 frames, about 176 MB, and the larger ones are
+/// held only up to [`QUEUE_BYTES_LARGE_SLOTS`] (64 MiB), 232 MiB together.
+pub(crate) const QUEUE_BYTES_CEILING: usize = 256 * 1024 * 1024;
+
+/// The held bytes past which a slot packet over the frame limit ([`MAX_FRAME_LEN`]) is left
+/// out instead of queued. Only packets of a single slot are left out.
+const QUEUE_BYTES_LARGE_SLOTS: usize = 64 * 1024 * 1024;
 
 /// The most messages one queue item carries without a flush: a burst is handed over as it
 /// grows, so a healthy client never hits [`QUEUE_CAPACITY`] within one tick and its encoding
@@ -40,6 +47,16 @@ pub(crate) const BATCH_MESSAGES: usize = 512;
 /// lock-free send and a possible wake of the writer) is paid once per flush rather than once
 /// per packet, while the writer still walks the messages one by one in the same order.
 pub(crate) type Batch = Vec<Outbound>;
+
+/// Whether the packet carries the stack of one slot: the menu packets that can be left out.
+fn is_slot_packet(packet: &[u8]) -> bool {
+    split_packet_id(packet).is_ok_and(|(id, _)| {
+        matches!(
+            id,
+            cb::CONTAINER_SET_SLOT | cb::SET_CURSOR_ITEM | cb::SET_PLAYER_INVENTORY
+        )
+    })
+}
 
 /// Sends outbound messages to a connection's writer task without blocking.
 pub(crate) struct QueueSink {
@@ -57,15 +74,34 @@ pub(crate) struct QueueSink {
     /// size still counts as its messages.
     pending: Arc<AtomicUsize>,
     /// The packet bytes handed to the channel but not yet taken by the writer, subtracted
-    /// by the writer with each batch. Together with `queued_bytes` this is the byte bound.
+    /// by the writer with each batch. Together with `queued_bytes` this is what the reader
+    /// is late by.
     pending_bytes: Arc<AtomicUsize>,
+    /// The packet bytes handed to the channel and neither written to the socket nor dropped,
+    /// subtracted by the writer after each write: a batch it is working on still counts.
+    /// Together with `queued_bytes` this is what the connection holds.
+    held_bytes: Arc<AtomicUsize>,
+    /// Whether a packet over the protocol's limit was already logged.
+    warned_oversized: Cell<bool>,
+    /// Whether a slot packet left out for [`QUEUE_BYTES_LARGE_SLOTS`] was already logged.
+    warned_left_out: Cell<bool>,
+    /// Dropped with the sink: what [`QueueSink::removed`] waits for.
+    dropping: Option<oneshot::Sender<()>>,
 }
 
 impl QueueSink {
+    /// The one rule of [`QUEUE_BYTES_LARGE_SLOTS`], for [`ClientSink::send`] and
+    /// [`ClientSink::has_room`] alike: whether a slot packet of `len` bytes is queued with
+    /// `held` bytes held.
+    const fn large_slot_fits(held: usize, len: usize) -> bool {
+        len <= MAX_FRAME_LEN || held + len <= QUEUE_BYTES_LARGE_SLOTS
+    }
+
     pub(crate) fn new(
         tx: flume::Sender<Batch>,
         pending: Arc<AtomicUsize>,
         pending_bytes: Arc<AtomicUsize>,
+        held_bytes: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             tx,
@@ -74,7 +110,19 @@ impl QueueSink {
             tick_bytes: Cell::new(0),
             pending,
             pending_bytes,
+            held_bytes,
+            warned_oversized: Cell::new(false),
+            warned_left_out: Cell::new(false),
+            dropping: None,
         }
+    }
+
+    /// Resolves once the sink is dropped: the game removed the player.
+    /// What was queued is handed over first. For one caller.
+    pub(crate) fn removed(&mut self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.dropping = Some(tx);
+        rx
     }
 
     /// Hands the locally queued messages to the channel, moving both counts with them.
@@ -83,10 +131,12 @@ impl QueueSink {
         let bytes = std::mem::take(queued_bytes);
         self.pending.fetch_add(batch.len(), Ordering::Relaxed);
         self.pending_bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.held_bytes.fetch_add(bytes, Ordering::Relaxed);
         if let Err(err) = self.tx.try_send(batch) {
             let rejected = err.into_inner();
             self.pending.fetch_sub(rejected.len(), Ordering::Relaxed);
             self.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+            self.held_bytes.fetch_sub(bytes, Ordering::Relaxed);
             return false;
         }
         true
@@ -94,6 +144,11 @@ impl QueueSink {
 }
 
 impl ClientSink for QueueSink {
+    fn has_room(&self, packet_len: usize) -> bool {
+        let held = self.held_bytes.load(Ordering::Relaxed) + *self.queued_bytes.borrow();
+        Self::large_slot_fits(held, packet_len)
+    }
+
     fn send(&self, message: Outbound) -> Result<(), SinkClosed> {
         // The writer is gone: fail on this packet, as a per-message queue did, instead of
         // only at the next flush.
@@ -116,15 +171,30 @@ impl ClientSink for QueueSink {
         // A packet no client accepts is left out alone, before it counts: the connection
         // stays. (One that is only too large once compressed is left out by the writer.)
         if message_bytes > MAX_UNCOMPRESSED_LEN {
-            warn!("dropping a packet of {message_bytes} bytes: over the protocol's limit");
+            if !self.warned_oversized.replace(true) {
+                warn!("dropping a packet of {message_bytes} bytes: over the protocol's limit");
+            }
             return Ok(());
         }
         if message_bytes > 0 {
-            let held = self.pending_bytes.load(Ordering::Relaxed) + *queued_bytes;
-            // The writer takes batches in order, so what is held beyond this tick's bytes
+            let untaken = self.pending_bytes.load(Ordering::Relaxed) + *queued_bytes;
+            // The writer takes batches in order, so what is untaken beyond this tick's bytes
             // is what it has not taken of earlier flushes.
-            let earlier = held.saturating_sub(self.tick_bytes.get());
-            if earlier > QUEUE_BYTES_CAPACITY || held + message_bytes > QUEUE_BYTES_CEILING {
+            let earlier = untaken.saturating_sub(self.tick_bytes.get());
+            let held = self.held_bytes.load(Ordering::Relaxed) + *queued_bytes;
+            if earlier > QUEUE_BYTES_CAPACITY {
+                return Err(SinkClosed);
+            }
+            if matches!(&message, Outbound::Packet(packet) if is_slot_packet(packet))
+                && !Self::large_slot_fits(held, message_bytes)
+            {
+                // The game asks first: this is for what reaches the sink unasked.
+                if !self.warned_left_out.replace(true) {
+                    warn!("leaving a slot of {message_bytes} bytes out: too much is queued");
+                }
+                return Ok(());
+            }
+            if held + message_bytes > QUEUE_BYTES_CEILING {
                 return Err(SinkClosed);
             }
         }
@@ -174,8 +244,9 @@ mod tests {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
         let pending = Arc::new(AtomicUsize::new(0));
         let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let held_bytes = Arc::new(AtomicUsize::new(0));
         (
-            QueueSink::new(tx, Arc::clone(&pending), pending_bytes),
+            QueueSink::new(tx, Arc::clone(&pending), pending_bytes, held_bytes),
             rx,
             pending,
         )
@@ -348,30 +419,148 @@ mod tests {
         flume::Receiver<Batch>,
         Arc<AtomicUsize>,
         Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
     ) {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
         let pending = Arc::new(AtomicUsize::new(0));
         let pending_bytes = Arc::new(AtomicUsize::new(0));
-        let sink = QueueSink::new(tx, Arc::clone(&pending), Arc::clone(&pending_bytes));
-        (sink, rx, pending, pending_bytes)
+        let held_bytes = Arc::new(AtomicUsize::new(0));
+        let sink = QueueSink::new(
+            tx,
+            Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
+            Arc::clone(&held_bytes),
+        );
+        (sink, rx, pending, pending_bytes, held_bytes)
     }
 
-    /// The writer takes everything handed over so far, messages and bytes.
+    /// What `write_loop` does when it takes a batch, before writing it: its messages and
+    /// bytes are no longer untaken. Returns the batch's packet bytes.
+    fn writer_takes_bytes(
+        rx: &flume::Receiver<Batch>,
+        pending: &AtomicUsize,
+        pending_bytes: &AtomicUsize,
+    ) -> Option<usize> {
+        let batch = writer_takes(rx, pending)?;
+        let bytes: usize = batch
+            .iter()
+            .map(|message| match message {
+                Outbound::Packet(bytes) => bytes.len(),
+                Outbound::Flush | Outbound::Close => 0,
+            })
+            .sum();
+        pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        Some(bytes)
+    }
+
+    /// The writer takes and writes everything handed over so far.
     fn writer_drains(
         rx: &flume::Receiver<Batch>,
         pending: &AtomicUsize,
         pending_bytes: &AtomicUsize,
+        held_bytes: &AtomicUsize,
     ) {
-        while let Some(batch) = writer_takes(rx, pending) {
-            let bytes: usize = batch
-                .iter()
-                .map(|message| match message {
-                    Outbound::Packet(bytes) => bytes.len(),
-                    Outbound::Flush | Outbound::Close => 0,
-                })
-                .sum();
-            pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        while let Some(bytes) = writer_takes_bytes(rx, pending, pending_bytes) {
+            held_bytes.fetch_sub(bytes, Ordering::Relaxed);
         }
+    }
+
+    /// A packet of `len` bytes that carries one slot of a menu. Clones share the bytes.
+    fn slot(len: usize) -> Bytes {
+        let mut bytes = vec![0; len];
+        bytes[0] = u8::try_from(cb::CONTAINER_SET_SLOT).expect("a one-byte id");
+        Bytes::from(bytes)
+    }
+
+    /// The packets of `len` bytes among the batches the writer is handed.
+    fn arrived(rx: &flume::Receiver<Batch>, len: usize) -> usize {
+        rx.try_iter()
+            .flatten()
+            .filter(|message| matches!(message, Outbound::Packet(bytes) if bytes.len() == len))
+            .count()
+    }
+
+    /// The stacks of a join that fit a frame always go, however many large ones share the
+    /// tick, before or after them.
+    #[test]
+    fn stacks_that_fit_a_frame_go_beside_any_number_of_large_ones() {
+        let (small, large) = (slot(MAX_FRAME_LEN), slot(5_090_047));
+        for large_first in [false, true] {
+            let (sink, rx, _pending) = sink();
+            let mut loads = [(&small, 84), (&large, 91)];
+            if large_first {
+                loads.reverse();
+            }
+            for (packet, count) in loads {
+                for _ in 0..count {
+                    sink.send(Outbound::Packet(packet.clone())).unwrap();
+                }
+            }
+            sink.send(Outbound::Flush).unwrap();
+            assert_eq!(
+                arrived(&rx, MAX_FRAME_LEN),
+                84,
+                "large first: {large_first}"
+            );
+        }
+    }
+
+    /// Large slot packets are held up to 64 MiB and the rest are left out; what follows
+    /// still goes.
+    #[test]
+    fn large_slot_packets_are_held_only_up_to_their_budget() {
+        let (sink, rx, pending, pending_bytes, held_bytes) = sink_counting_bytes();
+        let large = slot(5_090_047);
+        for _ in 0..91 {
+            sink.send(Outbound::Packet(large.clone())).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+        let held = held_bytes.load(Ordering::Relaxed);
+        assert!(held <= 64 * MIB, "held {held}");
+        // The writer takes the tick, so the reader is not late.
+        writer_takes_bytes(&rx, &pending, &pending_bytes).unwrap();
+        sink.send(packet(1)).unwrap();
+        sink.send(Outbound::Flush).unwrap();
+        assert_eq!(arrived(&rx, 1), 1);
+    }
+
+    #[test]
+    fn the_question_for_room_answers_as_the_send_rule_does() {
+        let (sink, rx, pending, pending_bytes, _held_bytes) = sink_counting_bytes();
+        let large = slot(5_090_047);
+        let mut queued = 0;
+        for _ in 0..20 {
+            let room = sink.has_room(large.len());
+            sink.send(Outbound::Packet(large.clone())).unwrap();
+            sink.send(Outbound::Flush).unwrap();
+            // The writer takes each tick, so the reader is not late, and writes nothing.
+            let taken = writer_takes_bytes(&rx, &pending, &pending_bytes).unwrap();
+            assert_eq!(room, taken == large.len(), "after {queued}");
+            queued += usize::from(room);
+        }
+        assert!(queued < 20);
+        assert!(sink.has_room(MAX_FRAME_LEN));
+    }
+
+    #[test]
+    fn one_large_slot_packet_on_an_empty_queue_arrives() {
+        let (sink, rx, _pending) = sink();
+        sink.send(Outbound::Packet(slot(MAX_UNCOMPRESSED_LEN)))
+            .unwrap();
+        sink.send(Outbound::Flush).unwrap();
+        assert_eq!(arrived(&rx, MAX_UNCOMPRESSED_LEN), 1);
+    }
+
+    /// A chunk can be as large as a box of books and must not be missing: only slot packets
+    /// are left out.
+    #[test]
+    fn a_large_packet_that_is_no_slot_is_not_left_out() {
+        let (sink, rx, _pending) = sink();
+        for _ in 0..20 {
+            sink.send(sized(5_090_047)).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+        assert_eq!(arrived(&rx, 5_090_047), 20);
     }
 
     /// The bound counts bytes as well as messages: a client that stops reading is refused,
@@ -418,14 +607,14 @@ mod tests {
     /// tick; one that stops is refused at the next tick that has something to send.
     #[test]
     fn a_steady_reader_takes_large_ticks_and_a_stopped_one_is_refused() {
-        let (sink, rx, pending, pending_bytes) = sink_counting_bytes();
+        let (sink, rx, pending, pending_bytes, held_bytes) = sink_counting_bytes();
         for _ in 0..5 {
             for _ in 0..40 {
                 sink.send(sized(MIB)).unwrap();
             }
             sink.send(Outbound::Flush).unwrap();
             // The reader has the large tick before the next one.
-            writer_drains(&rx, &pending, &pending_bytes);
+            writer_drains(&rx, &pending, &pending_bytes, &held_bytes);
             sink.send(sized(1)).unwrap();
             sink.send(Outbound::Flush).unwrap();
         }
@@ -436,14 +625,35 @@ mod tests {
         assert_eq!(sink.send(sized(1)), Err(SinkClosed));
     }
 
-    /// The largest legitimate tick ([`QUEUE_BYTES_CEILING`]) is taken whole.
+    /// The most stacks a menu sends in a tick, all large, refuse nobody.
     #[test]
     fn the_largest_menu_of_a_tick_fits_below_the_ceiling() {
         let (sink, _rx, _pending) = sink();
+        let large = slot(5_090_047);
         for _ in 0..=54 + 36 {
-            sink.send(sized(5_090_047)).unwrap();
+            sink.send(Outbound::Packet(large.clone())).unwrap();
         }
         sink.send(Outbound::Flush).unwrap();
+    }
+
+    /// The join of a player who carries 41 shulker boxes full of books (window 0 is sent
+    /// twice, each time the boxes and the off hand again) is accepted, the large ones past
+    /// the budget left out, and the reader is not refused while the writer is busy with it.
+    #[test]
+    fn the_join_of_an_inventory_of_books_fits_and_the_reader_stays() {
+        let (sink, rx, pending, pending_bytes, _held_bytes) = sink_counting_bytes();
+        let shulker = slot(5_090_047);
+        for _ in 0..2 * 42 {
+            sink.send(Outbound::Packet(shulker.clone())).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+        // The writer has the batch and is writing it.
+        writer_takes_bytes(&rx, &pending, &pending_bytes).unwrap();
+        for _ in 0..100 {
+            sink.send(sized(1024)).unwrap();
+            sink.send(Outbound::Flush).unwrap();
+            writer_takes_bytes(&rx, &pending, &pending_bytes).unwrap();
+        }
     }
 
     /// A packet over the protocol's limit is left out alone and counts for nothing.

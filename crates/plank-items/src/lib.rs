@@ -23,6 +23,7 @@ pub mod creative;
 pub mod defaults;
 pub mod embedded;
 pub mod hash;
+pub mod identity;
 pub mod ops;
 pub mod patch;
 pub mod raw;

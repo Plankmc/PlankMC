@@ -23,6 +23,7 @@
 //! [`ErrorKind::Unsupported`](crate::codec::ErrorKind) error, which the caller turns into a
 //! locked slot (D19). No 26.3 type uses it.
 
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -686,6 +687,89 @@ pub(crate) fn read_optional_sound(r: &mut Reader<'_>) -> Result<Option<SoundHold
 type LoreWire = List<Same, 256>;
 
 impl ComponentValue {
+    /// The shared allocation of the value, if it is one that is shared (a new reference to
+    /// it, not a copy). Every variant is named: a new one has to say which it is.
+    pub(crate) fn shared(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        let shared: Arc<dyn Any + Send + Sync> = match self {
+            Self::Unit
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Bool(_)
+            | Self::Id(_)
+            | Self::Enum(_)
+            | Self::Ref(_)
+            | Self::Enchantable(_)
+            | Self::Swing(_)
+            | Self::VillagerFood(_) => return None,
+            Self::Text(value) => value.clone(),
+            Self::Lore(value) => value.clone(),
+            Self::Nbt(value) => value.clone(),
+            Self::EntityData(value) => value.clone(),
+            Self::BlockEntityData(value) => value.clone(),
+            Self::Bees(value) => value.clone(),
+            Self::UseEffects(value) => value.clone(),
+            Self::Enchantments(value) => value.clone(),
+            Self::CustomModelData(value) => value.clone(),
+            Self::TooltipDisplay(value) => value.clone(),
+            Self::UseCooldown(value) => value.clone(),
+            Self::DamageResistant(value) => value.clone(),
+            Self::AttackRange(value) => value.clone(),
+            Self::Repairable(value) => value.clone(),
+            Self::Compostable(value) => value.clone(),
+            Self::CookingFuel(value) => value.clone(),
+            Self::BrewingFuel(value) => value.clone(),
+            Self::MobVisibility(value) => value.clone(),
+            Self::LodestoneTracker(value) => value.clone(),
+            Self::BlockState(value) => value.clone(),
+            Self::PotDecorations(value) => value.clone(),
+            Self::SulfurCubeContent(value) | Self::UseRemainder(value) => value.clone(),
+            Self::SignText(value) => value.clone(),
+            Self::MapDecorations(value) => value.clone(),
+            Self::DebugStickState(value) => value.clone(),
+            Self::Recipes(value) => value.clone(),
+            Self::ContainerLoot(value) => value.clone(),
+            Self::Lock(value) | Self::Raw(value) => value.clone(),
+            Self::Sound(value) => value.clone(),
+            Self::Instrument(value) => value.clone(),
+            Self::TrimMaterial(value) => value.clone(),
+            Self::BannerPatternSet(value) => value.clone(),
+            Self::AttributeModifiers(value) => value.clone(),
+            Self::AdventurePredicate(value) => value.clone(),
+            Self::Food(value) => value.clone(),
+            Self::Consumable(value) => value.clone(),
+            Self::Tool(value) => value.clone(),
+            Self::Weapon(value) => value.clone(),
+            Self::Equippable(value) => value.clone(),
+            Self::DeathProtection(value) => value.clone(),
+            Self::BlocksAttacks(value) => value.clone(),
+            Self::PiercingWeapon(value) => value.clone(),
+            Self::KineticWeapon(value) => value.clone(),
+            Self::ChargedProjectiles(value) => value.clone(),
+            Self::BundleContents(value) => value.clone(),
+            Self::PotionContents(value) => value.clone(),
+            Self::StewEffects(value) => value.clone(),
+            Self::WritableBook(value) => value.clone(),
+            Self::WrittenBook(value) => value.clone(),
+            Self::Trim(value) => value.clone(),
+            Self::FireworkExplosion(value) => value.clone(),
+            Self::Fireworks(value) => value.clone(),
+            Self::Profile(value) => value.clone(),
+            Self::BannerPatterns(value) => value.clone(),
+            Self::Container(value) => value.clone(),
+            Self::DispenseBehavior(value) => value.clone(),
+        };
+        Some(shared)
+    }
+
+    /// Whether both are one shared allocation, so equal without looking at what is in it.
+    pub(crate) fn is_same_allocation(&self, other: &Self) -> bool {
+        self.shared().is_some_and(|ours| {
+            other
+                .shared()
+                .is_some_and(|theirs| std::ptr::addr_eq(Arc::as_ptr(&ours), Arc::as_ptr(&theirs)))
+        })
+    }
+
     /// The int of [`Spec::Int`]/[`Spec::Rgb`] values.
     pub const fn as_int(&self) -> Option<i32> {
         match self {

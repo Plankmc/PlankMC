@@ -31,11 +31,20 @@ pub struct ComponentPatch {
 
 impl PartialEq for ComponentPatch {
     fn eq(&self, other: &Self) -> bool {
+        // One shared value is equal to itself at once: a large one (a box's contents) would
+        // be compared in full on every look at an unchanged stack.
         self.entries.len() == other.entries.len()
-            && self
-                .entries
-                .iter()
-                .all(|(ty, value)| other.entry(*ty) == Some(value.as_ref()))
+            && self.entries.iter().all(|(ty, value)| {
+                other
+                    .entry(*ty)
+                    .is_some_and(|theirs| match (value, theirs) {
+                        (Some(ours), Some(theirs)) => {
+                            ours.is_same_allocation(theirs) || ours == theirs
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    })
+            })
     }
 }
 
@@ -195,6 +204,7 @@ impl ComponentPatch {
         for (ty, value) in self.added() {
             ty.write(w)?;
             value.write_wire(ty, w).map_err(|e| e.at(ty))?;
+            w.check_cap()?;
         }
         for ty in self.removed() {
             ty.write(w)?;

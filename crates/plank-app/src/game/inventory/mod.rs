@@ -24,6 +24,8 @@ pub(crate) mod handlers;
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
+
 use bytes::Bytes;
 use plank_game::entity::EntityRef;
 use plank_game::entity::item::{JavaRandom, player_drop};
@@ -31,14 +33,16 @@ use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::persist::{LoadedItems, encode_items};
 use plank_game::inventory::player::{ItemDrop, PlayerInventory};
 use plank_game::loot::random::RandomSource;
+use plank_game::menu::slot::Source;
 use plank_game::menu::{MenuOutput, MenuPacket, PlayerMenus, PlayerState};
 use plank_game::world::events::{SoundSource, WorldEvent, WorldEvents};
 use plank_game::world::game_event::post_equip_event;
-use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::identity::StackIdentity;
 use plank_items::registry::Holder;
+use plank_items::{ItemSlot, ItemStack};
 use plank_ports::{ConnectionId, PlayerItems};
-use plank_protocol::frame::MAX_FRAME_LEN;
+use plank_protocol::frame::{MAX_FRAME_LEN, MAX_UNCOMPRESSED_LEN};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, SetCursorItem,
@@ -55,6 +59,46 @@ use super::player::Player;
 /// Eye height of a standing player (1.62f widened, like `getEyeY`).
 const EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 
+/// Where a packet puts a stack.
+#[derive(Clone, Copy)]
+enum Place {
+    /// On the cursor.
+    Cursor,
+    /// A slot of the menu with this container id.
+    Slot(i32, i16),
+    /// A slot of the player's inventory (`set_player_inventory`).
+    Inventory(i32),
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cursor => f.write_str("the cursor"),
+            Self::Slot(container, slot) => write!(f, "container {container} slot {slot}"),
+            Self::Inventory(slot) => write!(f, "inventory slot {slot}"),
+        }
+    }
+}
+
+/// What building a large stack came to.
+#[derive(Debug, Clone, Copy)]
+enum Measured {
+    /// Its encoded length.
+    Length(usize),
+    /// It is over what any packet carries.
+    OverLimit,
+}
+
+impl Measured {
+    /// Whether a packet with the stack is certainly larger than a frame.
+    fn is_over_a_frame(self) -> bool {
+        match self {
+            Self::Length(len) => len > MAX_FRAME_LEN,
+            Self::OverLimit => true,
+        }
+    }
+}
+
 /// A player's items and menus.
 #[derive(Debug)]
 pub(crate) struct InventoryState {
@@ -68,9 +112,82 @@ pub(crate) struct InventoryState {
     pub(crate) last_equipment: [ItemStack; 8],
     /// The player's random (`Entity.random`) for drop velocities.
     random: JavaRandom,
+    /// Whether the log already named a slot this player was not shown.
+    warned_oversized: bool,
+    /// The slots of window 0, one bit each, whose stack was left out the last time it was
+    /// to be sent.
+    unshown: u64,
+    /// What building the large stacks of this player's menus came to, oldest first, so they
+    /// are not built again for nothing.
+    measured: VecDeque<(StackIdentity, Measured)>,
 }
 
 impl InventoryState {
+    /// What was remembered of `stack`, unchanged since: see [`InventoryState::measured`].
+    fn remembered(&self, stack: &ItemStack) -> Option<Measured> {
+        self.measured
+            .iter()
+            .find(|(identity, _)| identity.is_of(stack))
+            .map(|(_, measured)| *measured)
+    }
+
+    fn remember(&mut self, stack: &ItemStack, measured: Measured) {
+        self.measured.retain(|(identity, _)| !identity.is_gone());
+        if self.measured.len() >= MEASURED_STACKS {
+            self.measured.pop_front();
+        }
+        self.measured
+            .push_back((StackIdentity::of(stack), measured));
+    }
+
+    /// The slot of window 0 that shows what is sent to `place`.
+    fn window_slot(&self, place: Place) -> Option<usize> {
+        let index = match place {
+            Place::Cursor => return None,
+            Place::Slot(0, slot) => return usize::try_from(slot).ok(),
+            Place::Slot(_, slot) => {
+                let slots = &self.menus.open_menu()?.core.slots;
+                let slot = slots.get(usize::try_from(slot).ok()?)?;
+                (slot.source == Source::Inventory).then_some(slot.index)?
+            }
+            Place::Inventory(index) => usize::try_from(index).ok()?,
+        };
+        let slots = &self.menus.inventory.core.slots;
+        slots
+            .iter()
+            .position(|slot| slot.source == Source::Inventory && slot.index == index)
+    }
+
+    /// Notes whether what belongs at `place` was left out.
+    fn note_shown(&mut self, place: Place, left_out: bool) {
+        if let Some(slot) = self.window_slot(place) {
+            self.unshown = self.unshown & !(1 << slot) | u64::from(left_out) << slot;
+        }
+    }
+
+    /// The client itself put what is in window 0's `slot` there, so it knows it.
+    pub(crate) fn client_filled(&mut self, slot: usize) {
+        self.unshown &= !(1 << slot);
+    }
+
+    /// The stack of window 0's `slot`, if the client was not shown it and `new` replaces it
+    /// with something else.
+    pub(crate) fn unshown_stack(&self, slot: usize, new: &ItemStack) -> Option<ItemStack> {
+        if self.unshown & (1 << slot) == 0 {
+            return None;
+        }
+        let menu = &self.menus.inventory;
+        let at = menu.core.slots.get(slot)?;
+        let current = match at.source {
+            Source::Inventory => self.items.stack(at.index)?,
+            _ => match menu.local.get(at.index)? {
+                ItemSlot::Stack(stack) => stack.clone(),
+                _ => return None,
+            },
+        };
+        (!current.is_empty() && current != *new).then_some(current)
+    }
+
     /// The player's random (`Entity.random`).
     pub(crate) fn random(&mut self) -> &mut JavaRandom {
         &mut self.random
@@ -84,6 +201,9 @@ impl InventoryState {
             menus: PlayerMenus::new(),
             last_equipment: Default::default(),
             random: JavaRandom::new(seed.cast_signed()),
+            warned_oversized: false,
+            unshown: 0,
+            measured: VecDeque::new(),
         }
     }
 
@@ -138,28 +258,192 @@ pub(crate) fn encode_stack(stack: &ItemStack) -> EncodedStack {
     }
 }
 
+/// The most bytes a stack may take in a packet to its owner: the protocol's limit on a
+/// packet, less room for the id and fields around the stack.
+const MAX_SENT_STACK_LEN: usize = MAX_UNCOMPRESSED_LEN - 32;
+
+#[cfg(test)]
+thread_local! {
+    /// The large stacks built for an owner on this thread (those over the limit included)
+    /// and their bytes.
+    static BUILT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Counts a large stack built for its owner, for the tests.
+fn count_built(bytes: usize) {
+    #[cfg(test)]
+    if bytes > MAX_FRAME_LEN {
+        let (stacks, built) = BUILT.get();
+        BUILT.set((stacks + 1, built + bytes));
+    }
+    #[cfg(not(test))]
+    let _ = bytes;
+}
+
+/// The most large stacks remembered per player: more than one menu shows (an open double
+/// chest with the inventory is 91 slots).
+const MEASURED_STACKS: usize = 128;
+
+/// Stacks longer than this are remembered: a shorter one's packet always fits a frame.
+const REMEMBERED_FROM: usize = MAX_FRAME_LEN - 32;
+
+/// The bytes a `var_int` of `value` takes.
+fn var_int_len(value: i32) -> usize {
+    let mut rest = value.cast_unsigned() >> 7;
+    let mut len = 1;
+    while rest != 0 {
+        rest >>= 7;
+        len += 1;
+    }
+    len
+}
+
+/// The bytes around the stack in a `container_set_slot`: the id, both numbers and the slot.
+fn slot_head(container_id: VarInt, state_id: VarInt) -> usize {
+    1 + var_int_len(container_id.0) + var_int_len(state_id.0) + 2
+}
+
+/// The stack as a packet to its owner carries it, `head` bytes of it around the stack.
+/// `None` when no packet is to be sent: no packet can carry the stack (it is not built past
+/// the limit), or it is known to be large and the connection has no room for it. The client
+/// keeps what it last saw there.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the owner's own view is the whole stack"
+)]
+fn sent_stack(player: &mut Player, stack: &ItemStack, head: usize) -> Option<EncodedStack> {
+    // Nothing reaches a connection that is gone: no work for it.
+    if player.is_disconnected() {
+        return None;
+    }
+    let remembered = player.inventory().remembered(stack);
+    match remembered {
+        Some(Measured::OverLimit) => return None,
+        Some(Measured::Length(len)) if !player.has_room(head + len) => return None,
+        _ => {}
+    }
+    match plank_items::wire::encode_optional_stack_capped(stack, MAX_SENT_STACK_LEN) {
+        Ok(Some(bytes)) => {
+            count_built(bytes.len());
+            if remembered.is_none() && bytes.len() > REMEMBERED_FROM {
+                player
+                    .inventory_mut()
+                    .remember(stack, Measured::Length(bytes.len()));
+            }
+            Some(EncodedStack::from_wire(Bytes::from(bytes)))
+        }
+        Ok(None) => {
+            count_built(MAX_SENT_STACK_LEN);
+            player.inventory_mut().remember(stack, Measured::OverLimit);
+            None
+        }
+        Err(e) => {
+            warn!("Failed to encode {stack:?}: {e}");
+            Some(EncodedStack::EMPTY)
+        }
+    }
+}
+
+/// What goes to `place` now: `built` if the connection takes it, else nothing, which is
+/// noted and logged once per player. Ask right before sending.
+fn offer(
+    player: &mut Player,
+    stack: &ItemStack,
+    place: Place,
+    built: Option<EncodedStack>,
+    head: usize,
+) -> Option<EncodedStack> {
+    if player.is_disconnected() {
+        return None;
+    }
+    let taken = built.filter(|built| player.has_room(head + built.as_bytes().len()));
+    player.inventory_mut().note_shown(place, taken.is_none());
+    if taken.is_none() && !std::mem::replace(&mut player.inventory_mut().warned_oversized, true) {
+        warn!(
+            "{}: {} at {place} not shown: very large contents",
+            log_text(player.name()),
+            stack.item().name()
+        );
+    }
+    taken
+}
+
+/// [`sent_stack`], then [`offer`].
+fn stack_for(
+    player: &mut Player,
+    stack: &ItemStack,
+    place: Place,
+    head: usize,
+) -> Option<EncodedStack> {
+    let built = sent_stack(player, stack, head);
+    offer(player, stack, place, built, head)
+}
+
 /// Sends a menu's content. Content too large for one frame goes slot by slot, as Paper
-/// sends it: every slot with the content's state id, and no carried stack.
-fn send_content(player: &mut Player, content: ContainerSetContent) {
+/// sends it: every slot with the content's state id, and no carried stack. The stacks are
+/// encoded one at a time, so no more than a frame and one stack are held here.
+fn send_content(
+    player: &mut Player,
+    container_id: VarInt,
+    state_id: VarInt,
+    items: &[ItemStack],
+    carried: &ItemStack,
+) {
     // The ids, the state id and the list's length take at most this much.
     const HEAD: usize = 20;
-    let size: usize = content
-        .items
-        .iter()
-        .chain([&content.carried])
-        .map(|stack| stack.as_bytes().len())
-        .sum();
-    if size + HEAD <= MAX_FRAME_LEN {
-        player.send(&content);
+    if player.is_disconnected() {
         return;
     }
-    for (slot, stack) in (0_i16..).zip(content.items) {
-        player.send(&ContainerSetSlot {
-            container_id: content.container_id,
-            state_id: content.state_id,
-            slot,
-            stack,
+    let head = slot_head(container_id, state_id);
+    let mut size = HEAD;
+    let mut encoded = Vec::with_capacity(items.len() + 1);
+    for stack in items.iter().chain([carried]) {
+        // A stack known to be larger than a frame settles it without being built.
+        let remembered = player.inventory().remembered(stack);
+        if remembered.is_some_and(Measured::is_over_a_frame) {
+            size = usize::MAX;
+            break;
+        }
+        let stack = sent_stack(player, stack, head);
+        size = stack.as_ref().map_or(usize::MAX, |stack| {
+            size.saturating_add(stack.as_bytes().len())
         });
+        encoded.push(stack);
+        if size > MAX_FRAME_LEN {
+            break;
+        }
+    }
+    if size <= MAX_FRAME_LEN
+        && let Some(mut stacks) = encoded.iter().cloned().collect::<Option<Vec<_>>>()
+        && let Some(carried) = stacks.pop()
+    {
+        for slot in (0_i16..).take(stacks.len()) {
+            let place = Place::Slot(container_id.0, slot);
+            player.inventory_mut().note_shown(place, false);
+        }
+        player.send(&ContainerSetContent {
+            container_id,
+            state_id,
+            items: stacks,
+            carried,
+        });
+        return;
+    }
+    // What was encoded to measure goes first; the rest is encoded as it goes.
+    let mut encoded = encoded.into_iter();
+    for (slot, stack) in (0_i16..).zip(items) {
+        let built = encoded
+            .next()
+            .unwrap_or_else(|| sent_stack(player, stack, head));
+        let place = Place::Slot(container_id.0, slot);
+        if let Some(stack) = offer(player, stack, place, built, head) {
+            player.send(&ContainerSetSlot {
+                container_id,
+                state_id,
+                slot,
+                stack,
+            });
+        }
     }
 }
 
@@ -174,27 +458,33 @@ pub(crate) fn send_packets(player: &mut Player, packets: Vec<MenuPacket>) {
                 carried,
             } => send_content(
                 player,
-                ContainerSetContent {
-                    container_id: VarInt(container_id),
-                    state_id: VarInt(state_id),
-                    items: items.iter().map(encode_stack).collect(),
-                    carried: encode_stack(&carried),
-                },
+                VarInt(container_id),
+                VarInt(state_id),
+                &items,
+                &carried,
             ),
             MenuPacket::SetSlot {
                 container_id,
                 state_id,
                 slot,
                 stack,
-            } => player.send(&ContainerSetSlot {
-                container_id: VarInt(container_id),
-                state_id: VarInt(state_id),
-                slot,
-                stack: encode_stack(&stack),
-            }),
-            MenuPacket::SetCursor(stack) => player.send(&SetCursorItem {
-                stack: encode_stack(&stack),
-            }),
+            } => {
+                let head = slot_head(VarInt(container_id), VarInt(state_id));
+                let place = Place::Slot(container_id, slot);
+                if let Some(stack) = stack_for(player, &stack, place, head) {
+                    player.send(&ContainerSetSlot {
+                        container_id: VarInt(container_id),
+                        state_id: VarInt(state_id),
+                        slot,
+                        stack,
+                    });
+                }
+            }
+            MenuPacket::SetCursor(stack) => {
+                if let Some(stack) = stack_for(player, &stack, Place::Cursor, 1) {
+                    player.send(&SetCursorItem { stack });
+                }
+            }
             MenuPacket::SetData {
                 container_id,
                 id,
@@ -204,10 +494,15 @@ pub(crate) fn send_packets(player: &mut Player, packets: Vec<MenuPacket>) {
                 id,
                 value,
             }),
-            MenuPacket::SetPlayerInventory { slot, stack } => player.send(&SetPlayerInventory {
-                slot: VarInt(slot),
-                stack: encode_stack(&stack),
-            }),
+            MenuPacket::SetPlayerInventory { slot, stack } => {
+                let head = 1 + var_int_len(slot);
+                if let Some(stack) = stack_for(player, &stack, Place::Inventory(slot), head) {
+                    player.send(&SetPlayerInventory {
+                        slot: VarInt(slot),
+                        stack,
+                    });
+                }
+            }
             // Resolved by the menu code before delivery.
             MenuPacket::OffHand => {}
             MenuPacket::Close { container_id } => player.send(&ContainerClose {

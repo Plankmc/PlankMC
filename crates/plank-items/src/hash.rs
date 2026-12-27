@@ -294,7 +294,13 @@ impl HashCache {
 
     /// The hash of `value` (see [`component_hash`]), cached.
     pub fn hash(&mut self, ty: ComponentType, value: &ComponentValue) -> Option<i32> {
-        if let Some((_, _, hash)) = self.entries.iter().find(|(t, v, _)| *t == ty && v == value) {
+        // The very value, if it is cached, before any contents are compared.
+        let found = self
+            .entries
+            .iter()
+            .find(|(t, v, _)| *t == ty && v.is_same_allocation(value))
+            .or_else(|| self.entries.iter().find(|(t, v, _)| *t == ty && v == value));
+        if let Some((_, _, hash)) = found {
             return *hash;
         }
         let hash = component_hash(ty, value);

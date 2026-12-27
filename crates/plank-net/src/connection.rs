@@ -67,6 +67,11 @@ const INBOUND_QUEUE_CAPACITY: usize = 512;
 /// the socket while the client may still be writing its last replies, and the resulting
 /// reset can destroy the disconnect packet it has not read yet.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// How long the writer of a removed player has to write what is left, its disconnect
+/// packet included, before it is ended and its queue freed.
+const WRITER_GRACE: Duration = Duration::from_secs(5);
+/// How long one write before play may take. Play has the keep-alive and [`WRITER_GRACE`].
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Tells a connection's reader that its writer closed (a kick reaches the writer as
 /// `Close`): the reader stops at once instead of delivering packets until EOF or its read
@@ -300,7 +305,9 @@ impl Conn {
         if let Some(cipher) = &mut self.cipher {
             cipher.write.encrypt(&mut frame);
         }
-        self.writer.write_all(&frame).await?;
+        tokio::time::timeout(WRITE_TIMEOUT, self.writer.write_all(&frame))
+            .await
+            .map_err(|_| ConnectionError::Timeout)??;
         Ok(())
     }
 
@@ -1695,9 +1702,10 @@ async fn play_phase(
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
     // The queue's bounds are on messages and packet bytes: the sink counts what is
-    // unflushed or queued, the writer subtracts each batch it takes.
+    // unflushed or queued, the writer subtracts each batch it takes and the bytes it writes.
     let pending = Arc::new(AtomicUsize::new(0));
     let pending_bytes = Arc::new(AtomicUsize::new(0));
+    let held_bytes = Arc::new(AtomicUsize::new(0));
     let name = profile.name.clone();
     // Also on a panic: the quit path must run to save the player.
     let mut leave = LeaveOnDrop {
@@ -1705,23 +1713,26 @@ async fn play_phase(
         connection: id,
         reason: None,
     };
+    let mut sink = QueueSink::new(
+        tx,
+        Arc::clone(&pending),
+        Arc::clone(&pending_bytes),
+        Arc::clone(&held_bytes),
+    );
+    let removed = sink.removed();
     shared.ports.game.join(JoinRequest {
         connection: id,
         profile,
         client_info: configured.client_info,
         latency_ms: configured.latency_ms,
         address: Some(peer),
-        sink: Box::new(QueueSink::new(
-            tx,
-            Arc::clone(&pending),
-            Arc::clone(&pending_bytes),
-        )),
+        sink: Box::new(sink),
     });
     let dropped = Arc::clone(&shared.dropped_packets);
     // The writer tells the reader when the game closed the connection (a kick reaches the
     // writer as `Close`): the reader then stops instead of reading on until EOF.
     let stop = Arc::new(ReaderStop::new());
-    let writer_task = tokio::spawn(write_loop(
+    let write = write_loop(
         writer,
         encoder,
         rx,
@@ -1729,9 +1740,11 @@ async fn play_phase(
         writer_adapter,
         pending,
         pending_bytes,
+        held_bytes,
         dropped,
         Arc::clone(&stop),
-    ));
+    );
+    let writer_task = tokio::spawn(run_writer(write, removed, Arc::clone(&stop)));
 
     // Decoded packets wait in this connection's own bounded queue; the forwarder hands
     // them to the game. When the queue is full the reader waits in `send_async` below
@@ -1848,7 +1861,8 @@ async fn play_phase(
         leave.reason = lost_reason(error).filter(|reason| reason != "Disconnected");
     }
     // Tell the game now: it drops the sink when it removes the player, which ends the writer
-    // waited for below. On a panic the guard still runs while unwinding.
+    // waited for below, after [`WRITER_GRACE`] at the latest. On a panic the guard still runs
+    // while unwinding.
     drop(leave);
     let _ = writer_task.await;
     if stop.is_stopped() {
@@ -1871,7 +1885,7 @@ async fn play_phase(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "one per writer input: halves, cipher, adapter, both queue counters, stop"
+    reason = "one per writer input: halves, cipher, adapter, the queue counters, stop"
 )]
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
@@ -1881,10 +1895,13 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     adapter: VersionAdapter,
     pending: Arc<AtomicUsize>,
     pending_bytes: Arc<AtomicUsize>,
+    held_bytes: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
     stop: Arc<ReaderStop>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
+    // The packet bytes of the messages in `buffer`: held until it is written.
+    let mut buffered = 0;
     'batches: while let Ok(batch) = rx.recv_async().await {
         // The batch left the queue: its messages and packet bytes no longer count against
         // the sink's bounds.
@@ -1903,6 +1920,9 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             if matches!(message, Outbound::Close) {
                 stop.stop();
             }
+            if let Outbound::Packet(packet) = &message {
+                buffered += packet.len();
+            }
             if !write_message(
                 message,
                 &mut writer,
@@ -1917,11 +1937,40 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 stop.stop();
                 break 'batches;
             }
+            // An empty buffer: everything so far was written (or dropped).
+            if buffer.is_empty() && buffered > 0 {
+                held_bytes.fetch_sub(buffered, Ordering::Relaxed);
+                buffered = 0;
+            }
         }
     }
     // The sink is gone (the game removed the player): the reader has nothing to feed.
     stop.stop();
-    let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
+    if flush_writer(&mut writer, &mut buffer, &mut cipher)
+        .await
+        .is_ok()
+    {
+        held_bytes.fetch_sub(buffered, Ordering::Relaxed);
+    }
+}
+
+/// Runs a connection's writer to its end. Once the game has removed the player (`removed`)
+/// the writer has [`WRITER_GRACE`] to finish: a client that does not read must not keep its
+/// queue. Dropping the writer frees the queue and closes its half of the socket.
+async fn run_writer(
+    writer: impl Future<Output = ()>,
+    removed: tokio::sync::oneshot::Receiver<()>,
+    stop: Arc<ReaderStop>,
+) {
+    tokio::pin!(writer);
+    tokio::select! {
+        () = &mut writer => return,
+        _ = removed => {}
+    }
+    if tokio::time::timeout(WRITER_GRACE, writer).await.is_err() {
+        debug!("a removed player's connection did not take what was left: closing it");
+        stop.stop();
+    }
 }
 
 /// The log line of a clientbound packet the version adapter could not translate: the fixed
@@ -2279,7 +2328,7 @@ mod tests {
     use plank_ports::ClientSink;
     use tokio::io::{AsyncReadExt, DuplexStream, duplex};
 
-    use crate::sink::BATCH_MESSAGES;
+    use crate::sink::{BATCH_MESSAGES, QUEUE_BYTES_CEILING};
 
     fn packet() -> Outbound {
         Outbound::Packet(Bytes::from_static(b"packet"))
@@ -2295,7 +2344,13 @@ mod tests {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
         let pending = Arc::new(AtomicUsize::new(0));
         let pending_bytes = Arc::new(AtomicUsize::new(0));
-        let sink = QueueSink::new(tx, Arc::clone(&pending), Arc::clone(&pending_bytes));
+        let held_bytes = Arc::new(AtomicUsize::new(0));
+        let sink = QueueSink::new(
+            tx,
+            Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
+            Arc::clone(&held_bytes),
+        );
         // A tiny pipe nobody reads: the writer blocks in its first flush once it is full.
         let (writer, mut reader): (DuplexStream, DuplexStream) = duplex(8 * 1024);
         let task = tokio::spawn(write_loop(
@@ -2306,6 +2361,7 @@ mod tests {
             VersionAdapter::new(plank_data::GameVersion::V26_3),
             Arc::clone(&pending),
             Arc::clone(&pending_bytes),
+            Arc::clone(&held_bytes),
             Arc::new(AtomicU64::new(0)),
             Arc::new(ReaderStop::new()),
         ));
@@ -2355,6 +2411,181 @@ mod tests {
         task.await.unwrap();
         drain.await.unwrap();
         assert_eq!(pending.load(Ordering::Relaxed), 0);
+        assert_eq!(held_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    /// An adapter and an id the canonical play table does not know: the writer frames the
+    /// packet like any opaque one.
+    fn opaque_adapter() -> VersionAdapter {
+        let version = GameVersion::parse(plank_data::version::NAME).expect("version");
+        VersionAdapter::explicit(version, version)
+    }
+
+    /// A packet the size of a shulker box full of written books, which compresses to about
+    /// a quarter: under the frame limit, far over what a pipe holds.
+    fn shulker_packet() -> Bytes {
+        let mut bytes = Vec::with_capacity(5_090_047);
+        VarInt(9999).encode(&mut bytes).expect("id");
+        let mut state = 0x2545_f491_u32;
+        while bytes.len() < 5_090_047 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            bytes.push(u8::try_from(state & 3).expect("two bits"));
+        }
+        Bytes::from(bytes)
+    }
+
+    struct Writing {
+        sink: QueueSink,
+        task: tokio::task::JoinHandle<()>,
+        client: DuplexStream,
+        stop: Arc<ReaderStop>,
+    }
+
+    /// A sink and its writer task over a pipe the test reads (or does not).
+    fn writing(encoder: FrameEncoder) -> Writing {
+        let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let held_bytes = Arc::new(AtomicUsize::new(0));
+        let mut sink = QueueSink::new(
+            tx,
+            Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
+            Arc::clone(&held_bytes),
+        );
+        let removed = sink.removed();
+        let (writer, client) = duplex(PIPE_BYTES);
+        let stop = Arc::new(ReaderStop::new());
+        let write = write_loop(
+            writer,
+            encoder,
+            rx,
+            None,
+            opaque_adapter(),
+            pending,
+            pending_bytes,
+            held_bytes,
+            Arc::new(AtomicU64::new(0)),
+            Arc::clone(&stop),
+        );
+        let task = tokio::spawn(run_writer(write, removed, Arc::clone(&stop)));
+        Writing {
+            sink,
+            task,
+            client,
+            stop,
+        }
+    }
+
+    fn compressing() -> FrameEncoder {
+        let mut encoder = FrameEncoder::new();
+        encoder.set_compression(Some(256));
+        encoder
+    }
+
+    /// A hundred resends of a box of books in each of two ticks to a reader that has
+    /// stopped: what the connection holds stays under the ceiling.
+    #[tokio::test]
+    async fn what_a_stopped_reader_is_sent_stays_under_the_ceiling_across_ticks() {
+        let writing = writing(compressing());
+        let shulker = shulker_packet();
+        let mut held = 0;
+        for _ in 0..2 {
+            for _ in 0..100 {
+                if writing
+                    .sink
+                    .send(Outbound::Packet(shulker.clone()))
+                    .is_err()
+                {
+                    break;
+                }
+                held += shulker.len();
+            }
+            let _ = writing.sink.send(Outbound::Flush);
+            // The writer takes the tick and blocks.
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+        }
+        assert!(held <= QUEUE_BYTES_CEILING, "held {held}");
+    }
+
+    /// Once the game has removed the player, a writer whose reader does not read ends and
+    /// frees what was queued, and the reader task is told to stop.
+    #[tokio::test(start_paused = true)]
+    async fn a_removed_players_writer_ends_and_frees_its_queue() {
+        let Writing {
+            sink,
+            task,
+            client: _client,
+            stop,
+        } = writing(compressing());
+        let shulker = shulker_packet();
+        for _ in 0..20 {
+            sink.send(Outbound::Packet(shulker.clone())).unwrap();
+        }
+        sink.send(Outbound::Flush).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sink.send(Outbound::Packet(shulker.clone())).unwrap();
+        sink.send(Outbound::Flush).unwrap();
+        drop(sink);
+        tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("the writer ends")
+            .unwrap();
+        assert!(shulker.is_unique(), "the queue is still held");
+        assert!(stop.is_stopped());
+    }
+
+    /// A kicked client that is reading, only late, still gets everything up to the kick.
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_that_comes_back_in_time_still_gets_the_kick() {
+        let Writing {
+            sink,
+            task,
+            mut client,
+            stop: _stop,
+        } = writing(FrameEncoder::new());
+        let mut expected = Vec::new();
+        for text in ["backlog", "kick"] {
+            let mut packet = Vec::new();
+            VarInt(9999).encode(&mut packet).expect("id");
+            packet.extend(text.repeat(4096).into_bytes());
+            FrameEncoder::new()
+                .encode(&packet, &mut expected)
+                .expect("frame");
+            sink.send(Outbound::Packet(Bytes::from(packet))).unwrap();
+        }
+        sink.send(Outbound::Close).unwrap();
+        drop(sink);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut written = Vec::new();
+        client.read_to_end(&mut written).await.expect("read");
+        assert_eq!(written, expected);
+        task.await.unwrap();
+    }
+
+    /// Before play nothing else watches a write: a client that does not read does not keep
+    /// its connection.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_before_play_to_a_client_that_does_not_read_gives_up() {
+        let (mut conn, _client) = loopback_conn().await;
+        let packet = vec![0; 1024 * 1024];
+        let writes = async {
+            for _ in 0..256 {
+                conn.write_packet(&packet).await?;
+            }
+            Ok::<_, ConnectionError>(())
+        };
+        let result = tokio::time::timeout(Duration::from_secs(600), writes)
+            .await
+            .expect("the write gives up");
+        assert!(
+            matches!(result, Err(ConnectionError::Timeout)),
+            "{result:?}"
+        );
     }
 
     /// A join-sized burst keeps every byte and its order through the writer, and the capacity

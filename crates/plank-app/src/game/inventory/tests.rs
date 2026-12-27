@@ -5,12 +5,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
+use plank_game::menu::MenuPacket;
 use plank_game::world::events::WorldEvent;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate};
 use plank_nbt::{Compound, Tag};
-use plank_ports::{JoinRequest, Outbound, PlayerData, PlayerLoadResult, StoredPlayer, WorldInfo};
+use plank_ports::{
+    ClientSink, JoinRequest, Outbound, PlayerData, PlayerLoadResult, SinkClosed, StoredPlayer,
+    WorldInfo,
+};
 use plank_protocol::Decode;
 use plank_protocol::Encode;
+use plank_protocol::frame::{MAX_FRAME_LEN, MAX_UNCOMPRESSED_LEN};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::block::{PlayerAction, PlayerActionKind};
 use plank_protocol::packets::play::inventory::{ChangedSlot, ClickType};
@@ -23,7 +28,7 @@ use plank_protocol::types::{
 };
 use plank_types::{BlockPos, Difficulty, GameMode, GameProfile};
 
-use crate::game::tests::{Channel, Recorder, pump, state_with};
+use crate::game::tests::{Channel, Recorder, pump, state_with, with_subscriber};
 use crate::game::{Inbound, ServerState};
 
 const ALEX: u64 = 1;
@@ -53,6 +58,14 @@ struct Game {
 
 impl Game {
     fn new(stored: Option<StoredPlayer>) -> Self {
+        let client = Recorder::default();
+        let mut game = Self::with_sink(stored, Box::new(client.clone()));
+        game.client = client;
+        game
+    }
+
+    /// A game whose player's packets go to `sink`; [`Game::take`] then sees nothing.
+    fn with_sink(stored: Option<StoredPlayer>, sink: Box<dyn ClientSink>) -> Self {
         let (mut state, storage, channel) = state_with(2, |_| {}, world());
         if let Some(stored) = stored {
             storage.script_player(
@@ -63,7 +76,6 @@ impl Game {
                 })),
             );
         }
-        let client = Recorder::default();
         state.handle(
             Inbound::Join(JoinRequest {
                 connection: ALEX,
@@ -71,7 +83,7 @@ impl Game {
                 client_info: None,
                 latency_ms: 0,
                 address: None,
-                sink: Box::new(client.clone()),
+                sink,
             }),
             Instant::now(),
         );
@@ -81,7 +93,7 @@ impl Game {
             state,
             storage,
             channel,
-            client,
+            client: Recorder::default(),
         }
     }
 
@@ -1718,5 +1730,340 @@ fn a_26_3_client_gets_its_own_ids_in_whole_stacks_and_in_seen_ones() {
             panic!("{sent:?}");
         };
         assert_eq!(stack.as_bytes(), stack_26_3(&seen), "{held:?}");
+    }
+}
+
+/// A stack over the protocol's packet limit is left out of every packet that would carry it;
+/// the other slots go.
+#[test]
+fn a_stack_over_the_packet_limit_is_left_out_of_every_packet() {
+    let huge = {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        large("minecraft:shulker_box", 9 * 1024)
+    };
+    let mut game = Game::new(None);
+    game.take();
+    set_slot(&mut game, 9, huge.clone());
+    set_slot(&mut game, 10, stone(1));
+    // A click with a stale state id resends the whole menu.
+    game.packet(click(20, 1, &[], &ItemStack::EMPTY));
+    let packets = game.take();
+    let largest = packets.iter().map(|(_, body)| body.len()).max().unwrap();
+    assert!(largest <= MAX_UNCOMPRESSED_LEN, "{largest}");
+    let slots: Vec<i16> = slots_of(&packets).iter().map(|slot| slot.slot).collect();
+    assert!(slots.contains(&10) && !slots.contains(&9), "{slots:?}");
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    super::send_packets(
+        player,
+        vec![
+            MenuPacket::SetSlot {
+                container_id: 0,
+                state_id: 1,
+                slot: 9,
+                stack: huge.clone(),
+            },
+            MenuPacket::SetCursor(huge.clone()),
+            MenuPacket::SetPlayerInventory {
+                slot: 9,
+                stack: huge,
+            },
+        ],
+    );
+    assert_eq!(game.take().len(), 0);
+}
+
+/// The thirteenth of many very large boxes, taken as one the client was never shown: it is
+/// picked up, put down, shift clicked and thrown by clicks that predict nothing, and stays
+/// one.
+#[test]
+fn the_thirteenth_large_box_is_neither_lost_nor_doubled() {
+    let (boxed, thirteenth) = {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        (
+            large("minecraft:shulker_box", 2100),
+            large("minecraft:red_shulker_box", 2100),
+        )
+    };
+    let mut game = Game::new(None);
+    for index in 9..21 {
+        set_slot(&mut game, index, boxed.clone());
+    }
+    set_slot(&mut game, 21, thirteenth.clone());
+    game.take();
+    // Pick up, put down, pick up again, put down elsewhere.
+    for slot in [21, 21, 21, 30] {
+        game.packet(click(slot, 1, &[], &ItemStack::EMPTY));
+        game.take();
+        assert_eq!(copies(&mut game, &thirteenth), 1);
+        assert_eq!(copies(&mut game, &boxed), 12);
+    }
+    // Shift click it into the hotbar, then throw it from there.
+    for (slot, button, input) in [(30, 0, ClickType::QuickMove), (36, 1, ClickType::Throw)] {
+        let mut packet = click(slot, 1, &[], &ItemStack::EMPTY);
+        let play::Serverbound::ContainerClick(sent) = &mut packet else {
+            panic!("a container click");
+        };
+        sent.button = button;
+        sent.input = input;
+        game.packet(packet);
+        game.take();
+        assert_eq!(copies(&mut game, &thirteenth), 1);
+        assert_eq!(copies(&mut game, &boxed), 12);
+    }
+    assert_eq!(game.inv().stack(30).unwrap(), ItemStack::EMPTY);
+    assert_eq!(game.inv().stack(0).unwrap(), ItemStack::EMPTY);
+}
+
+/// What a sink that leaves large slot packets out holds for a reader that has stopped, and
+/// the slots of the large ones it took.
+#[derive(Debug, Default)]
+struct Held {
+    bytes: usize,
+    large_slots: Vec<i16>,
+}
+
+/// The budget of the network's sink, for a reader that takes nothing until a test says so.
+#[derive(Debug, Clone, Default)]
+struct Budget(Arc<std::sync::Mutex<Held>>);
+
+const BUDGET: usize = 64 * 1024 * 1024;
+
+impl ClientSink for Budget {
+    fn send(&self, message: Outbound) -> Result<(), SinkClosed> {
+        let Outbound::Packet(bytes) = message else {
+            return Ok(());
+        };
+        if !self.has_room(bytes.len()) {
+            return Ok(());
+        }
+        let mut held = self.0.lock().unwrap();
+        held.bytes += bytes.len();
+        let mut body: &[u8] = &bytes;
+        if bytes.len() > MAX_FRAME_LEN
+            && VarInt::decode(&mut body).unwrap().0 == cb::CONTAINER_SET_SLOT
+        {
+            VarInt::decode(&mut body).unwrap();
+            VarInt::decode(&mut body).unwrap();
+            held.large_slots
+                .push(i16::from_be_bytes([body[0], body[1]]));
+        }
+        Ok(())
+    }
+
+    fn has_room(&self, packet_len: usize) -> bool {
+        packet_len <= MAX_FRAME_LEN || self.0.lock().unwrap().bytes + packet_len <= BUDGET
+    }
+}
+
+/// As many large boxes as given, each its own, in the inventory from slot `from`.
+fn give_large(game: &mut Game, from: usize, count: usize, kib: usize) {
+    for index in from..from + count {
+        set_slot(game, index, large("minecraft:shulker_box", kib));
+    }
+}
+
+/// A hundred stale clicks in one tick with a box of more than a frame in all 41 slots, to a
+/// reader that has stopped: each box is built once at most beyond what is sent.
+#[test]
+fn resends_to_a_stopped_reader_do_not_build_what_will_not_be_sent() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let sink = Budget::default();
+    let mut game = Game::with_sink(None, Box::new(sink.clone()));
+    give_large(&mut game, 0, 41, 2100);
+    let one = super::encode_stack(&large("minecraft:shulker_box", 2100))
+        .as_bytes()
+        .len();
+    super::BUILT.set((0, 0));
+    for click_number in 0..100 {
+        // An empty crafting slot: nothing moves, the menu is resent.
+        game.packet(click(1, -1, &[], &ItemStack::EMPTY));
+        let (_, built) = super::BUILT.get();
+        assert!(
+            built <= 41 * one + BUDGET,
+            "{built} bytes after {click_number} clicks"
+        );
+    }
+    // A box that replaces one is built anew and shown once there is room.
+    *sink.0.lock().unwrap() = Held::default();
+    super::BUILT.set((0, 0));
+    set_slot(&mut game, 9, large("minecraft:red_shulker_box", 2100));
+    game.state.tick(Instant::now());
+    pump(&mut game.state, &game.storage, &game.channel);
+    assert_eq!(super::BUILT.get().0, 1);
+    assert_eq!(sink.0.lock().unwrap().large_slots, vec![9]);
+}
+
+/// A box over the packet limit is tried once, however often the menu is resent.
+#[test]
+fn a_box_no_packet_can_carry_is_tried_once() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut game = Game::with_sink(None, Box::new(Budget::default()));
+    give_large(&mut game, 9, 5, 9 * 1024);
+    super::BUILT.set((0, 0));
+    for click_number in 0..100 {
+        game.packet(click(1, -1, &[], &ItemStack::EMPTY));
+        let (tried, _) = super::BUILT.get();
+        assert!(tried <= 5, "{tried} tries after {click_number} clicks");
+    }
+}
+
+// ----- slots the client was not shown -----
+
+/// A creative player whose packets go to `sink`, with the chunk around it loaded.
+fn creative(sink: &Budget) -> Game {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut game = Game::with_sink(None, Box::new(sink.clone()));
+    for _ in 0..3 {
+        next_tick(&mut game);
+    }
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game
+}
+
+fn next_tick(game: &mut Game) {
+    game.state.tick(Instant::now());
+    pump(&mut game.state, &game.storage, &game.channel);
+}
+
+/// A large box put in inventory slot 9 while the connection has no room, so the client is
+/// not shown it.
+fn hidden_box(game: &mut Game, sink: &Budget) -> ItemStack {
+    let boxed = large("minecraft:shulker_box", 2100);
+    sink.0.lock().unwrap().bytes = BUDGET;
+    set_slot(game, 9, boxed.clone());
+    next_tick(game);
+    boxed
+}
+
+fn creative_empty(slot: i16) -> play::Serverbound {
+    play::Serverbound::SetCreativeModeSlot(SetCreativeModeSlot {
+        slot,
+        stack: DelimitedStack::Empty,
+    })
+}
+
+#[test]
+fn a_creative_click_on_a_slot_not_shown_throws_what_was_there() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for (click, left) in [
+        (creative_stone(9, 1), stone(1)),
+        (creative_empty(9), ItemStack::EMPTY),
+    ] {
+        let sink = Budget::default();
+        let mut game = creative(&sink);
+        let boxed = hidden_box(&mut game, &sink);
+        game.packet(click);
+        assert_eq!(game.inv().stack(9).unwrap(), left);
+        assert_eq!(copies(&mut game, &boxed), 1);
+        assert!(
+            game.state
+                .item_snapshot()
+                .iter()
+                .any(|(held, _, _)| *held == boxed),
+            "the box is on the ground"
+        );
+    }
+}
+
+/// After its click the client knows the slot, for it filled it: the next click there replaces
+/// what it put in and throws nothing.
+#[test]
+fn a_second_creative_click_throws_nothing() {
+    for next in [creative_stone(9, 2), creative_empty(9)] {
+        let sink = Budget::default();
+        let mut game = creative(&sink);
+        let boxed = hidden_box(&mut game, &sink);
+        game.packet(creative_stone(9, 1));
+        game.packet(next);
+        let ground: Vec<ItemStack> = game
+            .state
+            .item_snapshot()
+            .iter()
+            .map(|(held, _, _)| held.clone())
+            .collect();
+        assert_eq!(ground, vec![boxed]);
+    }
+}
+
+/// A slot the client was shown is replaced as ever: one that was sent at once, and one that
+/// was left out first and sent later.
+#[test]
+fn a_creative_click_on_a_shown_slot_replaces_it() {
+    for first_left_out in [false, true] {
+        let sink = Budget::default();
+        let mut game = creative(&sink);
+        let boxed = if first_left_out {
+            let boxed = hidden_box(&mut game, &sink);
+            sink.0.lock().unwrap().bytes = 0;
+            // A stale click: the menu is sent again, now with room.
+            game.packet(click(1, -1, &[], &ItemStack::EMPTY));
+            boxed
+        } else {
+            let boxed = large("minecraft:shulker_box", 2100);
+            set_slot(&mut game, 9, boxed.clone());
+            next_tick(&mut game);
+            boxed
+        };
+        assert!(sink.0.lock().unwrap().large_slots.contains(&9));
+        game.packet(creative_stone(9, 1));
+        assert_eq!(game.inv().stack(9).unwrap(), stone(1));
+        assert_eq!(copies(&mut game, &boxed), 0);
+    }
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Logs;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[test]
+fn what_is_not_shown_is_logged_once_with_the_first_slot() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .finish();
+    with_subscriber(subscriber, || {
+        let sink = Budget::default();
+        let mut game = creative(&sink);
+        sink.0.lock().unwrap().bytes = BUDGET;
+        set_slot(&mut game, 9, large("minecraft:shulker_box", 2100));
+        set_slot(&mut game, 10, large("minecraft:shulker_box", 2100));
+        next_tick(&mut game);
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("not shown"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for part in [
+        "Alex",
+        "container 0 slot 9",
+        "shulker_box",
+        "very large contents",
+    ] {
+        assert!(lines[0].contains(part), "{part}: {}", lines[0]);
     }
 }

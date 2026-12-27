@@ -1267,6 +1267,11 @@ impl Player {
         }
     }
 
+    /// Whether a slot packet of `packet_len` bytes would be queued now.
+    pub fn has_room(&self, packet_len: usize) -> bool {
+        self.sink.has_room(packet_len)
+    }
+
     /// Queues an already encoded packet (shared broadcasts).
     pub fn send_bytes(&mut self, packet: &Bytes) {
         if self.disconnected {

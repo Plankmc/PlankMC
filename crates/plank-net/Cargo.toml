@@ -27,6 +27,7 @@ uuid = { workspace = true, features = ["v4"] }
 packet-tap = []
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rsa.workspace = true
 tracing-subscriber.workspace = true
 # The English table the refusal lines are written in.

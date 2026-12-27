@@ -6,4 +6,5 @@ allow-dbg-in-tests = true
 # the owner's by default.
 disallowed-methods = [
     { path = "plank_items::wire::encode_optional_stack", reason = "the owner's form: what others see of a stack is plank_items::viewed::encode_viewed_stack" },
+    { path = "plank_items::wire::encode_optional_stack_capped", reason = "the owner's form: what others see of a stack is plank_items::viewed::encode_viewed_stack" },
 ]
