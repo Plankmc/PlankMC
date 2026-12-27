@@ -332,9 +332,9 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
             experience = 0;
         }
     }
-    // Paper's kill score: the player killer's `killed` statistic and `player_killed_entity`
-    // trigger go to the application here, before the drops are queued.
-    if let Some(crate::entity::EntityRef::Player(player)) = source.causing {
+    // Paper's kill score: the `killed` statistic and `player_killed_entity` trigger of the
+    // player with the kill credit go to the application here, before the drops are queued.
+    if let Some(player) = credited_player(world.as_dyn(), id, source) {
         let direct_entity_type = source
             .direct
             .and_then(|entity| entity_type_name(world.as_dyn(), entity));
@@ -394,6 +394,27 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         && let Some(slot) = crate::entity::data::index(entity.base.type_id, "DATA_POSE")
     {
         entity.base.data.set(slot, DataValue::Int(POSE_DYING));
+    }
+}
+
+/// The player of `getKillCredit` for the mob `id`: the last player that hurt it while
+/// remembered, whatever dealt the last blow, else the player behind `source`.
+fn credited_player(world: &dyn BlockWorld, id: i32, source: &DamageSource) -> Option<i32> {
+    let remembered = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => mob.mob.last_hurt_by_player,
+        _ => None,
+    };
+    match (remembered, source.causing) {
+        (Some((_, player, _)), _) if player != 0 => Some(player),
+        // A memory without an entity (saved, or a tame wolf's owner who was away) names its
+        // player by UUID; a player who is not here gets nothing.
+        (Some((uuid, ..)), _) => world
+            .players()
+            .iter()
+            .find(|player| player.uuid == uuid)
+            .map(|player| player.entity_id),
+        (None, Some(crate::entity::EntityRef::Player(player))) => Some(player),
+        _ => None,
     }
 }
 

@@ -1621,11 +1621,15 @@ impl ServerState {
                 ..plank_game::award::EntityFact::default()
             }
         });
-        self.award_stat(
-            connection,
-            StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
-            1,
-        );
+        // `Player.killedEntity`, asked of the entity behind the killing blow: a player who
+        // only has the kill credit (a mob that withers after the hit) gets no typed stat.
+        if source.causing == Some(plank_game::entity::EntityRef::Player(player)) {
+            self.award_stat(
+                connection,
+                StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
+                1,
+            );
+        }
         // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
         self.award_stat(
             connection,
@@ -4542,6 +4546,24 @@ mod tests {
             conn,
             "minecraft:husbandry/allay_deliver_cake_to_note_block"
         ));
+    }
+
+    /// A death the player did not deal himself (the wither effect after his hit) counts for
+    /// `mob_kills`, not for the typed killed stat.
+    #[test]
+    fn a_credited_kill_awards_no_typed_stat() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let at = fx.state.players[&conn].pos();
+        let source = plank_game::living::damage::DamageSource::of("minecraft:wither");
+        fx.state
+            .player_killed_mob(player, 0, "minecraft:zombie", at, &source, None, None, None);
+        let stats = fx.state.players[&conn].stats();
+        let custom = plank_game::stat::StatKey::custom(plank_game::stat::custom::MOB_KILLS);
+        assert_eq!(stats.get(&custom), 1);
+        let typed =
+            plank_game::stat::StatKey::new(plank_game::stat::StatKind::Killed, "minecraft:zombie");
+        assert_eq!(stats.get(&typed), 0);
     }
 
     /// `ServerPlayer.awardKillScore`: a mob kill awards the typed killed stat, the

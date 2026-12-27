@@ -618,3 +618,70 @@ fn a_fresh_or_unhurt_parrot_stays() {
     scene.ticks(3);
     assert!(scene.perched());
 }
+
+// Deaths of creatures.
+
+impl Scene {
+    /// The stone field around the origin, its top at y = -60.
+    fn field(&mut self) {
+        self.console("fill -16 -61 -16 16 -61 16 minecraft:stone");
+    }
+
+    /// How many items of `item` lie about.
+    fn lying(&self, item: &str) -> i32 {
+        self.state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(found) if found.stack().item().name() == item => {
+                    Some(found.stack().count())
+                }
+                _ => None,
+            })
+            .sum()
+    }
+}
+
+/// Kills one `kind` summoned with `nbt` by `command` and tells how many of `item` it left.
+fn left_behind(kind: &str, nbt: &str, item: &str, command: &str) -> i32 {
+    let mut scene = Scene::new();
+    scene.field();
+    scene.console(&format!("summon minecraft:{kind} 3.5 -60 6.5 {{{nbt}}}"));
+    scene.ticks(2);
+    let type_name = format!("minecraft:{kind}");
+    assert_eq!(scene.count(&type_name), 1, "{kind} summoned");
+    scene.console(&command.replace("VICTIM", &format!("@e[type={kind},limit=1]")));
+    for _ in 0..1500 {
+        if scene.count(&type_name) == 0 {
+            break;
+        }
+        scene.ticks(1);
+    }
+    assert_eq!(scene.count(&type_name), 0, "{kind} died");
+    scene.ticks(3);
+    scene.lying(item)
+}
+
+/// A creature the wither effect kills leaves what any dead creature leaves.
+#[test]
+fn a_creature_killed_by_the_wither_effect_leaves_its_drops() {
+    let cases = [
+        ("cow", "NoAI:1b", "minecraft:beef"),
+        ("chicken", "NoAI:1b", "minecraft:chicken"),
+        (
+            "husk",
+            "NoAI:1b,equipment:{mainhand:{id:\"minecraft:diamond\",count:1}},drop_chances:{mainhand:2.0f}",
+            "minecraft:diamond",
+        ),
+    ];
+    let mut found = Vec::new();
+    for (kind, nbt, item) in cases {
+        let control = left_behind(kind, nbt, item, "damage VICTIM 100 minecraft:wither");
+        assert!(control > 0, "{kind} killed by one blow");
+        let effect = left_behind(kind, nbt, item, "effect give VICTIM minecraft:wither 600 1");
+        found.push((kind, control, effect));
+    }
+    assert!(found.iter().all(|(_, _, effect)| *effect > 0), "{found:?}");
+}

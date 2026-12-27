@@ -267,6 +267,32 @@ pub fn with_living<R>(
     Some(result)
 }
 
+/// `LivingEntity.tickEffects` of the stored mob `id`: the living rule
+/// ([`crate::living::effects::tick_effects`]) turn by turn, with the harm of an effect going
+/// through the whole [`hurt_stored`] (the sounds, the kind's part and the death), as an
+/// effect's tick calls the entity's `hurtServer`. The effects after a death still take
+/// their turn.
+pub fn tick_effects(world: &mut dyn BlockWorld, id: i32) {
+    use crate::living::effects::{begin_ticking, finish_ticking, harm_of_turn, tick_one};
+    let Some((effects, tick_count)) = with_living(world, id, begin_ticking) else {
+        return;
+    };
+    for effect in effects {
+        let Some(harm) = with_living(world, id, |state, ctx| {
+            harm_of_turn(state, &*ctx, effect, tick_count)
+        }) else {
+            return;
+        };
+        if let Some((kind, amount)) = harm {
+            hurt_stored(world, id, &DamageSource::of(kind), amount);
+        }
+        with_living(world, id, |state, ctx| {
+            tick_one(state, ctx, effect, tick_count, harm.is_some());
+        });
+    }
+    with_living(world, id, finish_ticking);
+}
+
 /// `LivingEntity.addEffect(effect)` on the stored mob `id` (what `/effect give` calls): `true`
 /// when the effect was added or changed an existing one, `false` when the mob refuses it
 /// (immunity, [`crate::living::effects::can_be_affected`]), it changes nothing, or `id` is no

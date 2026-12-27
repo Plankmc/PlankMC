@@ -249,8 +249,14 @@ pub fn apply_tick(
         names_of::RAID_OMEN => return crate::village::omen_live::raid_omen_tick(state, ctx),
         _ => {}
     }
-    let inverted = is_inverted_heal_and_harm(&*ctx);
-    let action = match (inverted, effect_name(instance.effect)) {
+    let action = action_of(state, &*ctx, instance);
+    run(state, ctx, action)
+}
+
+/// [`tick_action`] for an instance on this entity, the undead's inversion included.
+fn action_of(state: &LivingState, ctx: &dyn LivingCtx, instance: &MobEffectInstance) -> TickAction {
+    let inverted = is_inverted_heal_and_harm(ctx);
+    match (inverted, effect_name(instance.effect)) {
         // `isInvertedHealAndHarm`: undead take harm from healing and heal from harm.
         (true, names_of::INSTANT_HEALTH) => TickAction::Hurt {
             kind: "minecraft:magic",
@@ -265,8 +271,19 @@ pub fn apply_tick(
             instance.effect,
             instance.amplifier,
         ),
-    };
-    run(state, ctx, action)
+    }
+}
+
+/// The damage type and amount of `instance`'s tick on this entity, when it hurts.
+pub(crate) fn tick_harm(
+    state: &LivingState,
+    ctx: &dyn LivingCtx,
+    instance: &MobEffectInstance,
+) -> Option<(&'static str, f32)> {
+    match action_of(state, ctx, instance) {
+        TickAction::Hurt { kind, amount } => Some((kind, amount)),
+        _ => None,
+    }
 }
 
 /// Whether the entity wears an item of `#minecraft:freeze_immune_wearables` (the armour slots).

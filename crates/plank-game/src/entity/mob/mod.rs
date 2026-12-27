@@ -29,6 +29,8 @@ pub mod crossbow;
 pub mod death;
 pub mod despawn;
 pub mod drops;
+#[cfg(test)]
+mod effect_death_tests;
 pub mod egg_config;
 pub mod equipment;
 pub mod equipment_shear;

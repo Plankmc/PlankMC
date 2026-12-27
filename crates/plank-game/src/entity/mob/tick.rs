@@ -567,9 +567,7 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
         return None;
     }
     expire_attackers(world, id, tick_count);
-    super::living::with_living(world, id, |state, ctx| {
-        crate::living::effects::tick_effects(state, ctx);
-    });
+    super::living::tick_effects(world, id);
     let (_, mob) = mob_mut(world, id)?;
     let body = &mut mob.mob.body;
     body.old_head_yaw = body.head_yaw;

@@ -4,7 +4,8 @@
 //! Each scene runs on Paper and on an in-process Plank, in both versions. The things a
 //! creature was given are counted as item entities where it died; the orbs' values are
 //! summed (1 to 3, a mob's random reward, is compared as one class). The loot tables'
-//! drops are not looked at.
+//! drops are not looked at. The first scene also lets the wither effect kill: what that
+//! leaves, its sounds and messages, and where poison stops.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -20,9 +21,10 @@
 use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result, ensure};
+use plank_testkit::comparison_rules::sound_shape;
 use plank_types::offline_uuid;
 
-use crate::differential_mobs::{ALPHA, Lab, differential_with, preamble, setup, uuid_ints};
+use crate::differential_mobs::{ALPHA, Lab, Style, differential_with, preamble, setup, uuid_ints};
 
 /// The living types that are not killed here, and why.
 const SKIPPED: [(&str, &str); 3] = [
@@ -187,7 +189,12 @@ async fn prepare(lab: &mut Lab<'_>) -> Result<()> {
 
 /// The commands that sum the experience lying at place `spot`, the last one answering it.
 fn experience_commands(spot: usize) -> Vec<String> {
-    let orbs = format!("@e[type=experience_orb,{}]", near(spot));
+    experience_at(&near(spot))
+}
+
+/// [`experience_commands`] for the reach the selector arguments `at` give.
+fn experience_at(at: &str) -> Vec<String> {
+    let orbs = format!("@e[type=experience_orb,{at}]");
     vec![
         format!("execute as {orbs} store result score @s xp run data get entity @s Value"),
         format!("execute as {orbs} store result score @s orbs run data get entity @s Count"),
@@ -499,7 +506,128 @@ async fn leads_and_chests(lab: &mut Lab<'_>) -> Result<()> {
         );
         lab.out.push(format!("{kind} killed by command: {seen}"));
     }
-    Ok(())
+    sweep(lab).await?;
+    withered(lab, &owner).await
+}
+
+/// Where the withered creatures die: within earshot of Alpha, past the reach of the orbs.
+const WITHERED: &str = "x=12.5,y=-60,z=0.5,distance=..3.5";
+
+/// Creatures the wither effect kills, one at a time: what they leave, the experience with and
+/// without a player's hit before, their death sounds and the owner's message. Then poison,
+/// which stops at one health.
+async fn withered(lab: &mut Lab<'_>, owner: &str) -> Result<()> {
+    let tame = format!("Tame:1b,Owner:{owner}");
+    let held = |item: &str| {
+        format!(
+            "equipment:{{mainhand:{{id:\"minecraft:{item}\",count:1}}}},drop_chances:{{mainhand:2.0f}}"
+        )
+    };
+    let zombie = "equipment:{head:{id:\"minecraft:iron_helmet\",count:1}},drop_chances:{head:2.0f}";
+    let cases: [(&str, &str, String, &[&str], bool); 7] = [
+        ("cow", "cow", String::new(), &["beef"], false),
+        ("cow", "cow hit by Alpha", String::new(), &["beef"], true),
+        (
+            "zombie",
+            "zombie",
+            zombie.to_owned(),
+            &["iron_helmet"],
+            false,
+        ),
+        ("slime", "slime", "Size:0".to_owned(), &[], false),
+        ("wolf", "pet", tame, &[], false),
+        ("villager", "villager", String::new(), &[], false),
+        ("pillager", "raider", held("diamond"), &["diamond"], false),
+    ];
+    // Who the server counts the cows' deaths for.
+    lab.cmds(&[
+        "scoreboard objectives add cows minecraft.killed:minecraft.cow",
+        "scoreboard objectives add mobs minecraft.custom:minecraft.mob_kills",
+        "scoreboard objectives add total totalKillCount",
+    ])
+    .await?;
+    for (kind, name, nbt, drops, hit) in cases {
+        let health = if hit { "2.0f" } else { "1.0f" };
+        lab.cmd(&format!(
+            "summon minecraft:{kind} 12.5 -60 0.5 {{Tags:[\"d\"],PersistenceRequired:1b,NoAI:1b,\
+             Health:{health},{nbt}}}"
+        ))
+        .await?;
+        lab.steps("summoned", 5).await?;
+        if hit {
+            lab.cmd("damage @e[tag=d,limit=1] 1 minecraft:player_attack by Alpha")
+                .await?;
+            // Past the cooldown of the hit, within the memory of who dealt it.
+            lab.steps("cooled", 25).await?;
+        }
+        ensure!(
+            passes(lab, "execute if entity @e[tag=d]").await?,
+            "{name} is gone before the effect"
+        );
+        let from = lab.s.records().len();
+        let chats = lab.s.session(ALPHA)?.mark();
+        lab.cmd("effect give @e[tag=d] minecraft:wither 30").await?;
+        lab.steps("withered", 3).await?;
+        let mut queries: Vec<String> = drops
+            .iter()
+            .map(|item| {
+                format!(
+                    "execute if entity @e[type=item,{WITHERED},nbt={{Item:{{id:\"minecraft:{item}\"}}}}]"
+                )
+            })
+            .collect();
+        queries.extend(experience_at(WITHERED));
+        let answers = batch(lab, &queries).await?;
+        let (found, points) = answers.split_at(drops.len());
+        let found: Vec<String> = drops
+            .iter()
+            .zip(found)
+            .map(|(item, answer)| format!("{item}={}", answer.contains("passed")))
+            .collect();
+        lab.out.push(format!(
+            "withered {name}: {} xp={}",
+            found.join(" "),
+            experience(points)?
+        ));
+        lab.steps("died", 27).await?;
+        let left = passes(lab, "execute if entity @e[tag=d]").await?;
+        lab.out.push(format!("withered {name} still there: {left}"));
+        // The records leave chat out: the death messages are read from the connection.
+        let messages = lab.s.session(ALPHA)?.trace().system_chats_since(chats)?;
+        for message in messages {
+            if message
+                .translate_key()
+                .is_some_and(|key| key.starts_with("death."))
+            {
+                lab.out
+                    .push(format!("withered {name} told: {}", message.plain()));
+            }
+        }
+        lab.window(&format!("withered {name}"), from, Style::QUIET, &|line| {
+            sound_shape(line).filter(|s| s.contains(".hurt") || s.contains(".death"))
+        });
+        if kind == "cow" {
+            for objective in ["cows", "mobs", "total"] {
+                let kills = lab
+                    .cmd(&format!("scoreboard players get Alpha {objective}"))
+                    .await?;
+                lab.out.push(format!("withered {name} counted: {kills}"));
+            }
+        }
+        sweep(lab).await?;
+    }
+
+    lab.cmd(
+        "summon minecraft:cow 12.5 -60 0.5 {Tags:[\"p\"],PersistenceRequired:1b,NoAI:1b,\
+         Health:3.0f}",
+    )
+    .await?;
+    lab.steps("summoned", 5).await?;
+    lab.cmd("effect give @e[tag=p] minecraft:poison 30").await?;
+    lab.steps("poisoned", 80).await?;
+    let health = lab.cmd("data get entity @e[tag=p,limit=1] Health").await?;
+    lab.out.push(format!("poisoned cow: {health}"));
+    sweep(lab).await
 }
 
 /// Every living type in three states.

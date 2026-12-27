@@ -667,23 +667,19 @@ pub fn refresh_dirty_attributes(state: &mut LivingState, ctx: &mut dyn LivingCtx
     }
 }
 
-/// `MobEffectInstance.tickServer`: `(keep, downgraded)`.
+/// `MobEffectInstance.tickServer`: `(keep, downgraded)`. With `applied` the effect's own
+/// tick already ran.
 fn tick_server(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     instance: &mut MobEffectInstance,
     tick_count: i32,
+    applied: bool,
 ) -> (bool, bool) {
     if !instance.has_remaining_duration() {
         return (false, false);
     }
-    let duration = if instance.is_infinite() {
-        tick_count
-    } else {
-        instance.duration
-    };
-    if behaviour::should_apply_tick(instance.effect, duration, instance.amplifier)
-        && !behaviour::apply_tick(state, ctx, instance)
+    if !applied && applies_now(instance, tick_count) && !behaviour::apply_tick(state, ctx, instance)
     {
         return (false, false);
     }
@@ -692,34 +688,81 @@ fn tick_server(
     (instance.has_remaining_duration(), downgraded)
 }
 
+/// `shouldApplyEffectTickThisTick` of an instance on an entity of age `tick_count`.
+fn applies_now(instance: &MobEffectInstance, tick_count: i32) -> bool {
+    let duration = if instance.is_infinite() {
+        tick_count
+    } else {
+        instance.duration
+    };
+    behaviour::should_apply_tick(instance.effect, duration, instance.amplifier)
+}
+
 /// `LivingEntity.tickEffects`: every effect's `tick_server` in insertion order, the
 /// expiries, the downgrades and the 600-tick refresh, Paper's deferred adds and removes. The
 /// synched values follow at the tracker pass ([`Effects::take_data_changes`]).
 pub fn tick_effects(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+    let (effects, tick_count) = begin_ticking(state, ctx);
+    for effect in effects {
+        tick_one(state, ctx, effect, tick_count, false);
+    }
+    finish_ticking(state, ctx);
+}
+
+/// The start of [`tick_effects`]: the effects to tick, in order, and the entity's age. Adds
+/// and removes are deferred until [`finish_ticking`].
+pub(crate) fn begin_ticking(state: &mut LivingState, ctx: &mut dyn LivingCtx) -> (Vec<u32>, i32) {
     apply_pending(state, ctx);
     state.effects.tick_count = state.effects.tick_count.wrapping_add(1);
-    let tick_count = state.effects.tick_count;
     state.effects.ticking = true;
-    for effect in state.effects.ordered_ids() {
-        let Some(mut instance) = state.effects.active.get(&effect).cloned() else {
-            continue;
-        };
-        let (keep, downgraded) = tick_server(state, ctx, &mut instance, tick_count);
-        let duration = instance.duration;
-        if keep || downgraded {
-            state.effects.active.insert(effect, instance.clone());
-        }
-        if downgraded {
-            on_effect_updated(state, ctx, effect, true, None);
-        }
-        if !keep {
-            state.effects.active.remove(&effect);
-            state.effects.order.retain(|&id| id != effect);
-            on_effect_removed(state, ctx, &instance);
-        } else if duration > 0 && duration % REFRESH_INTERVAL == 0 {
-            on_effect_updated(state, ctx, effect, false, None);
-        }
+    (state.effects.ordered_ids(), state.effects.tick_count)
+}
+
+/// The harm the turn of `effect` is about to do, as its damage type and amount. A caller
+/// whose entity takes more than the living hurt deals it itself, then ends the turn with
+/// [`tick_one`] as `applied`.
+pub(crate) fn harm_of_turn(
+    state: &LivingState,
+    ctx: &dyn LivingCtx,
+    effect: u32,
+    tick_count: i32,
+) -> Option<(&'static str, f32)> {
+    let instance = state.effects.active.get(&effect)?;
+    (instance.has_remaining_duration() && applies_now(instance, tick_count))
+        .then(|| behaviour::tick_harm(state, ctx, instance))
+        .flatten()
+}
+
+/// The turn of one effect in [`tick_effects`].
+pub(crate) fn tick_one(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    effect: u32,
+    tick_count: i32,
+    applied: bool,
+) {
+    let Some(mut instance) = state.effects.active.get(&effect).cloned() else {
+        return;
+    };
+    let (keep, downgraded) = tick_server(state, ctx, &mut instance, tick_count, applied);
+    let duration = instance.duration;
+    if keep || downgraded {
+        state.effects.active.insert(effect, instance.clone());
     }
+    if downgraded {
+        on_effect_updated(state, ctx, effect, true, None);
+    }
+    if !keep {
+        state.effects.active.remove(&effect);
+        state.effects.order.retain(|&id| id != effect);
+        on_effect_removed(state, ctx, &instance);
+    } else if duration > 0 && duration % REFRESH_INTERVAL == 0 {
+        on_effect_updated(state, ctx, effect, false, None);
+    }
+}
+
+/// The end of [`tick_effects`]: the adds and removes deferred while the effects ticked.
+pub(crate) fn finish_ticking(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     state.effects.ticking = false;
     for deferred in std::mem::take(&mut state.effects.deferred) {
         match deferred {
