@@ -10,7 +10,8 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::{
     carries, controlling_passenger, dismount, dismount_player, force_dismount_player, mount,
-    mount_force, mount_player, on_removing_with_players, passengers, tick_passengers, vehicle,
+    mount_force, mount_player, mount_player_force, on_removing, on_removing_with_players,
+    passengers, position_rider, tick_passengers, vehicle,
 };
 use crate::entity::index::Visibility;
 use crate::entity::mob::spawn::{self, SpawnGroupData, ZombieGroup};
@@ -76,13 +77,13 @@ fn mount_links_both_sides_and_refuses_self_loops_and_a_second_rider() {
 #[test]
 fn dismount_puts_the_rider_on_top_of_its_vehicle() {
     let mut world = world();
-    let chicken = world.add_mob("minecraft:chicken", AT);
+    let spider = world.add_mob("minecraft:spider", AT);
     let zombie = world.add_mob("minecraft:zombie", Vec3::new(9.0, 64.0, 9.0));
-    assert!(mount(&mut world, zombie, chicken));
+    assert!(mount(&mut world, zombie, spider));
     assert!(dismount(&mut world, zombie));
     assert_eq!(vehicle(entity(&world, zombie)), None);
-    assert!(passengers(entity(&world, chicken)).is_empty());
-    let top = AT.y + f64::from(0.7_f32);
+    assert!(passengers(entity(&world, spider)).is_empty());
+    let top = AT.y + f64::from(0.9_f32);
     assert_eq!(entity(&world, zombie).base.pos, Vec3::new(AT.x, top, AT.z));
     assert!(!dismount(&mut world, zombie));
 }
@@ -1356,4 +1357,325 @@ fn a_passenger_that_leaves_a_cushion_makes_it_sound_unless_silent() {
         assert_eq!(heard(&world, get_up), usize::from(!silent), "moved");
         assert!(!posted(&world, GameEvent::ENTITY_DISMOUNT).is_empty());
     }
+}
+
+/// `AbstractMinecart.getDismountLocationForPassenger`: beside the rails, not on the cart. Yaw 0
+/// drives west, so the first offset is one block to the north.
+#[test]
+fn a_player_leaving_a_minecart_stands_beside_it() {
+    let (mut world, mut players) = riding_world();
+    let cart = rideable_minecart(&mut world);
+    assert!(mount_player(&mut world, &mut players, PLAYER, cart));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let feet = players.inner.get(PLAYER).unwrap().facts.feet;
+    assert_eq!(feet, Vec3::new(8.5, 64.0, 7.5));
+}
+
+/// The same place for a mob passenger (`LivingEntity.dismountVehicle`).
+#[test]
+fn a_mob_leaving_a_minecart_stands_beside_it() {
+    let mut world = world();
+    let cart = rideable_minecart(&mut world);
+    let zombie = world.add_mob("minecraft:zombie", AT);
+    assert!(mount(&mut world, zombie, cart));
+    assert!(dismount(&mut world, zombie));
+    assert_eq!(entity(&world, zombie).base.pos, Vec3::new(8.5, 64.0, 7.5));
+}
+
+/// `AbstractHorse.getDismountLocationForPassenger`: at the side of the main arm, as far from the
+/// horse as both widths need, not at the centre of the next block.
+#[test]
+fn a_player_leaving_a_horse_stands_at_its_side() {
+    let (mut world, mut players) = riding_world();
+    let horse = world.add_mob("minecraft:horse", AT);
+    face_south(&mut world, horse);
+    assert!(mount_player(&mut world, &mut players, PLAYER, horse));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let feet = players.inner.get(PLAYER).unwrap().facts.feet;
+    // (1.3964844 + 0.6 + 1.0E-5) / 2 to the side.
+    assert!((feet.x - 7.501_753).abs() < 0.000_01, "{feet:?}");
+    assert!((feet.z - 8.5).abs() < 0.001, "{feet:?}");
+    assert_eq!(feet.y, 64.0);
+}
+
+/// `Strider.getDismountLocationForPassenger` skips every spot in lava: with lava all round, the
+/// player stays on top of the strider.
+#[test]
+fn a_player_leaving_a_strider_is_not_put_into_lava() {
+    let (mut world, mut players) = riding_world();
+    let lava = plank_data::blocks::default_state("minecraft:lava").unwrap();
+    for x in 0..16 {
+        for z in 0..16 {
+            world.put(BlockPos::new(x, 64, z), lava);
+        }
+    }
+    let strider = world.add_mob("minecraft:strider", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, strider));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let feet = players.inner.get(PLAYER).unwrap().facts.feet;
+    let top = entity(&world, strider).base.bounding_box()[4];
+    assert_eq!(feet, Vec3::new(AT.x, top, AT.z));
+}
+
+fn rideable_minecart(world: &mut MemoryWorld) -> i32 {
+    use crate::entity::vehicle::{minecart::spawn, record::MinecartKind};
+    spawn(world, MinecartKind::Rideable, AT, Vec3::ZERO).unwrap()
+}
+
+/// Puts `name`'s default state at `pos`.
+fn set(world: &mut MemoryWorld, x: i32, y: i32, z: i32, name: &str) {
+    let state = plank_data::blocks::default_state(name).unwrap();
+    world.put(BlockPos::new(x, y, z), state);
+}
+
+/// Where a player ends after leaving a `vehicle` summoned at [`AT`] in the prepared world.
+fn player_leaves(vehicle: &str, prepare: impl FnOnce(&mut MemoryWorld)) -> (Vec3, f64) {
+    let (mut world, mut players) = riding_world();
+    prepare(&mut world);
+    let id = match vehicle {
+        "minecraft:minecart" => rideable_minecart(&mut world),
+        _ => world.add_mob(vehicle, AT),
+    };
+    face_south(&mut world, id);
+    assert!(mount_player_force(&mut world, &mut players, PLAYER, id));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let feet = players.inner.get(PLAYER).unwrap().facts.feet;
+    (feet, entity(&world, id).base.bounding_box()[4])
+}
+
+fn assert_at(feet: Vec3, x: f64, y: f64, z: f64) {
+    assert!(
+        (feet.x - x).abs() < 0.000_01
+            && (feet.y - y).abs() < 0.000_01
+            && (feet.z - z).abs() < 0.000_01,
+        "{feet:?}, expected ({x}, {y}, {z})"
+    );
+}
+
+/// The horse family shares one rule: half of both widths to the side of the main arm.
+#[test]
+fn a_player_leaves_every_horse_at_its_side() {
+    for (vehicle, width) in [
+        ("minecraft:donkey", 1.396_484_4_f32),
+        ("minecraft:mule", 1.396_484_4),
+        ("minecraft:skeleton_horse", 1.396_484_4),
+        ("minecraft:zombie_horse", 1.396_484_4),
+        ("minecraft:camel", 1.7),
+        ("minecraft:camel_husk", 1.7),
+        ("minecraft:llama", 0.9),
+        ("minecraft:trader_llama", 0.9),
+    ] {
+        let (feet, _) = player_leaves(vehicle, |_| {});
+        let side = (f64::from(width) + f64::from(0.6_f32) + f64::from(1.0e-5_f32)) / 2.0;
+        assert!(
+            (feet.x - (AT.x - side)).abs() < 0.000_01,
+            "{vehicle} {feet:?}"
+        );
+        assert_at(feet, feet.x, 64.0, AT.z);
+    }
+}
+
+#[test]
+fn a_horse_takes_the_other_side_and_then_its_own_place() {
+    let wall = |world: &mut MemoryWorld, x: i32| {
+        for y in 64..68 {
+            for z in 6..11 {
+                set(world, x, y, z, "minecraft:stone");
+            }
+        }
+    };
+    let (feet, _) = player_leaves("minecraft:horse", |world| wall(world, 7));
+    assert_at(feet, 9.498_247, 64.0, 8.5);
+    let (feet, _) = player_leaves("minecraft:horse", |world| {
+        wall(world, 7);
+        wall(world, 9);
+    });
+    assert_at(feet, AT.x, AT.y, AT.z);
+}
+
+#[test]
+fn a_strider_takes_the_one_spot_out_of_the_lava() {
+    let (feet, _) = player_leaves("minecraft:strider", |world| {
+        for x in 0..16 {
+            for z in 0..16 {
+                set(world, x, 64, z, "minecraft:lava");
+            }
+        }
+        set(world, 9, 64, 9, "minecraft:air");
+    });
+    assert_at(feet, 9.5, 64.0, 9.5);
+}
+
+/// Out of a pool one block deep: onto the rim, also with room to crouch only.
+#[test]
+fn a_strider_sets_its_rider_on_the_rim_of_a_pool() {
+    for ceiling in [false, true] {
+        let (feet, _) = player_leaves("minecraft:strider", |world| {
+            for x in 0..16 {
+                for z in 0..16 {
+                    set(world, x, 64, z, "minecraft:stone");
+                    if ceiling {
+                        // A top slab two blocks up: 1.5 blocks of room.
+                        let slab = plank_data::blocks::block("minecraft:stone_slab")
+                            .and_then(|block| block.state_with(&[("type", "top")]))
+                            .unwrap();
+                        world.put(BlockPos::new(x, 66, z), slab);
+                    }
+                }
+            }
+            set(world, 8, 64, 8, "minecraft:lava");
+        });
+        assert_at(feet, 8.5, 65.0, 9.5);
+    }
+}
+
+/// Stone on both sides of the rail: the first free place is behind the cart. With less than
+/// standing room the rider crouches or lies there.
+#[test]
+fn a_cart_in_a_tunnel_sets_its_rider_behind_it() {
+    for ceiling in [None, Some("top"), Some("full")] {
+        let (feet, _) = player_leaves("minecraft:minecart", |world| {
+            for x in 0..16 {
+                for y in 64..66 {
+                    set(world, x, y, 7, "minecraft:stone");
+                    set(world, x, y, 9, "minecraft:stone");
+                }
+                match ceiling {
+                    Some("top") => {
+                        let slab = plank_data::blocks::block("minecraft:stone_slab")
+                            .and_then(|block| block.state_with(&[("type", "top")]))
+                            .unwrap();
+                        world.put(BlockPos::new(x, 65, 8), slab);
+                    }
+                    Some(_) => set(world, x, 65, 8, "minecraft:stone"),
+                    None => {}
+                }
+            }
+        });
+        assert_at(feet, 9.5, 64.0, 8.5);
+    }
+}
+
+/// A mob passenger takes the vehicle's own place as a player does.
+#[test]
+fn a_mob_leaves_a_horse_and_a_strider_as_their_rules_say() {
+    let mut world = world();
+    let horse = world.add_mob("minecraft:horse", AT);
+    face_south(&mut world, horse);
+    let zombie = world.add_mob("minecraft:zombie", AT);
+    assert!(mount_force(&mut world, zombie, horse));
+    assert!(dismount(&mut world, zombie));
+    assert_at(entity(&world, zombie).base.pos, 7.501_753, 64.0, 8.5);
+
+    for x in 0..16 {
+        for z in 0..16 {
+            set(&mut world, x, 64, z, "minecraft:lava");
+        }
+    }
+    let strider = world.add_mob("minecraft:strider", AT);
+    assert!(mount_force(&mut world, zombie, strider));
+    assert!(dismount(&mut world, zombie));
+    let top = entity(&world, strider).base.bounding_box()[4];
+    assert_at(entity(&world, zombie).base.pos, AT.x, top, AT.z);
+}
+
+/// `LivingEntity.dismountVehicle` of a vehicle that is removed: a mob too searches a free place
+/// around itself.
+#[test]
+fn a_mob_whose_vehicle_is_removed_leaves_the_block_it_is_in() {
+    let mut world = world();
+    // The cart stands close to a wall: its rider's box reaches 0.1 into it.
+    let at = Vec3::new(8.2, 64.0, 8.5);
+    let cart = {
+        use crate::entity::vehicle::{minecart::spawn, record::MinecartKind};
+        spawn(&mut world, MinecartKind::Rideable, at, Vec3::ZERO).unwrap()
+    };
+    let zombie = world.add_mob("minecraft:zombie", at);
+    assert!(mount(&mut world, zombie, cart));
+    position_rider(&mut world, cart, zombie);
+    for y in 64..68 {
+        set(&mut world, 7, y, 8, "minecraft:stone");
+    }
+    on_removing(&mut world, cart, true);
+    let feet = entity(&world, zombie).base.pos;
+    assert!((feet.x - 8.3).abs() < 0.000_01, "{feet:?}");
+}
+
+/// An animal's rule holds for a mob passenger too: beside the chicken, not on top of it.
+#[test]
+fn a_mob_leaving_a_chicken_stands_beside_it() {
+    let mut world = world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    face_south(&mut world, chicken);
+    let zombie = world.add_mob("minecraft:zombie", AT);
+    assert!(mount(&mut world, zombie, chicken));
+    assert!(dismount(&mut world, zombie));
+    assert_at(entity(&world, zombie).base.pos, 7.5, 64.0, 8.5);
+}
+
+fn face_south(world: &mut MemoryWorld, id: i32) {
+    world.context().entities.get_mut(id).unwrap().base.yaw = 0.0;
+}
+
+#[test]
+fn boats_and_happy_ghasts_set_their_riders_down_as_before() {
+    let (mut world, mut players) = riding_world();
+    let ghast = world.add_mob("minecraft:happy_ghast", AT);
+    assert!(mount_player_force(&mut world, &mut players, PLAYER, ghast));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let top = entity(&world, ghast).base.bounding_box()[4];
+    assert_at(
+        players.inner.get(PLAYER).unwrap().facts.feet,
+        AT.x,
+        top,
+        AT.z,
+    );
+    let boat = crate::entity::vehicle::VehicleKind::Boat {
+        wood: crate::entity::vehicle::record::BoatWood::Oak,
+        chest: false,
+    }
+    .spawn(&mut world, AT, 0.0)
+    .unwrap();
+    assert!(mount_player_force(&mut world, &mut players, PLAYER, boat));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let side = (f64::from(1.375_f32 * std::f32::consts::SQRT_2)
+        + f64::from(0.6_f32)
+        + f64::from(1.0e-5_f32))
+        / 2.0;
+    assert_at(
+        players.inner.get(PLAYER).unwrap().facts.feet,
+        AT.x,
+        64.0,
+        AT.z + side,
+    );
+}
+
+/// A cart that throws its player out (an activator rail) stays in the level: its own rule
+/// places the rider, also when the release runs later.
+#[test]
+fn a_cart_that_throws_its_player_out_sets_it_beside_the_rails() {
+    let (mut world, mut players) = riding_world();
+    let cart = rideable_minecart(&mut world);
+    assert!(mount_player(&mut world, &mut players, PLAYER, cart));
+    super::eject_player_rider(&mut world, cart, PLAYER);
+    let releases: Vec<_> = world
+        .context()
+        .events
+        .entities
+        .take()
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::RiderRelease(release) => Some(release),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(releases.len(), 1);
+    super::release_player(&mut world, &mut players, &releases[0]);
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert_at(
+        players.inner.get(PLAYER).unwrap().facts.feet,
+        8.5,
+        64.0,
+        7.5,
+    );
 }

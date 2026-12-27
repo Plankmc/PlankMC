@@ -276,6 +276,11 @@ pub trait PlayerPort {
     fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
         let _ = (player, vehicle);
     }
+    /// Whether `player`'s main arm is the left one (`getMainArm`); the right one by default.
+    fn left_handed(&self, player: i32) -> bool {
+        let _ = player;
+        false
+    }
     /// The movement keys `player` last sent (M11d SK-R: the rider's input of a ridden mob).
     /// Empty by default: a port that does not track the player-input packet.
     fn ride_input(&self, player: i32) -> super::riding::RideInput {

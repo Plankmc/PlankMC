@@ -1173,11 +1173,6 @@ pub fn passenger_attachment(vehicle: &crate::entity::Entity, index: usize) -> Op
     Some(Vec3::new(seat.x * scale, seat.y * scale, seat.z * scale))
 }
 
-/// `getDismountLocationForPassenger`: on top of the ghast.
-pub fn dismount_location(pos: Vec3, top: f64) -> Vec3 {
-    Vec3::new(pos.x, top, pos.z)
-}
-
 /// `canAddPassenger`: fewer than four riders.
 pub fn can_add_passenger(passengers: usize) -> bool {
     passengers < MAX_PASSENGERS

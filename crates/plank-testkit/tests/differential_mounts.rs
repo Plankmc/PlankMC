@@ -22,6 +22,8 @@
 //!   and a ridden pig and a pig beside Alpha in a boat tick; the ones without a rider do not.
 //! * [`steered_horse_stays`]: a horse its rider steers is not moved by the server: lifted by a
 //!   vehicle move and left alone for ten game ticks, it stays in the air.
+//! * [`dismount_places`]: Alpha and a zombie get off every kind of vehicle on flat ground, beside
+//!   a wall and in a corner, and a strider over lava; both servers put them in the same place.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -1775,4 +1777,188 @@ fn ridden_horse_sounds_26_4() {
         |lab| Box::pin(horse_sounds_body(lab)),
         &[ALPHA, BRAVO],
     );
+}
+
+// =============================================================================================
+// Where riders stand after getting off
+// =============================================================================================
+
+/// The vehicles of [`dismount_places`]: one of every rule, and every entity of the rules that
+/// depend on its size.
+const DISMOUNT_VEHICLES: [&str; 20] = [
+    "minecart",
+    "chest_minecart",
+    "oak_boat",
+    "bamboo_raft",
+    "horse",
+    "donkey",
+    "mule",
+    "skeleton_horse",
+    "zombie_horse",
+    "camel",
+    "camel_husk",
+    "llama",
+    "trader_llama",
+    "strider",
+    "pig",
+    "chicken",
+    "nautilus",
+    "happy_ghast",
+    "spider",
+    "ravager",
+];
+
+/// The vehicles that also get off beside walls and under a low ceiling: every rule, and the
+/// widest and narrowest of those that reach by width.
+const DISMOUNT_WALLED: [&str; 8] = [
+    "minecart", "oak_boat", "horse", "camel", "llama", "strider", "pig", "ravager",
+];
+
+/// The riders: the label, and for a mob whether its main arm is the left one.
+const DISMOUNT_RIDERS: [(&str, Option<bool>); 3] = [
+    ("Alpha", None),
+    ("zombie", Some(false)),
+    ("left-handed zombie", Some(true)),
+];
+
+/// The ground around the vehicle's place, rebuilt for every case.
+async fn dismount_ground(lab: &mut Lab<'_>, scene: &str) -> Result<()> {
+    lab.cmds(&[
+        "fill -3 -60 -5 8 -56 6 minecraft:air",
+        "fill -3 -61 -5 8 -61 6 minecraft:grass_block",
+    ])
+    .await?;
+    let extra: &[&str] = match scene {
+        "flat" => &[],
+        // West of the vehicle: the right arm's side of a horse facing south.
+        "wall" => &["fill 1 -60 -5 1 -58 6 minecraft:stone"],
+        "corner" => &[
+            "fill 1 -60 -5 1 -58 6 minecraft:stone",
+            "fill -3 -60 -1 8 -58 -1 minecraft:stone",
+        ],
+        "low" => &[
+            "fill 1 -60 -5 1 -60 6 minecraft:stone",
+            "fill -3 -58 -5 8 -58 6 minecraft:stone_slab[type=top]",
+        ],
+        // A pit of lava one block deep under the vehicle.
+        "pit" => &["setblock 2 -61 0 minecraft:lava"],
+        "lake" => &["fill 0 -61 -2 4 -61 2 minecraft:lava"],
+        "one spot" => &[
+            "fill 0 -61 -2 4 -61 2 minecraft:lava",
+            "setblock 3 -61 1 minecraft:stone",
+        ],
+        _ => unreachable!("an unknown scene"),
+    };
+    lab.cmds(extra).await
+}
+
+/// One rider getting on `vehicle` and off again; the answers and the place go to the lines
+/// both servers must share.
+async fn dismount_case(
+    lab: &mut Lab<'_>,
+    scene: &str,
+    vehicle: &str,
+    (name, mob): (&str, Option<bool>),
+) -> Result<()> {
+    // A tag of its own for every case: a killed mob stays while the game is frozen.
+    let case = lab.out.len();
+    let ridden = format!("@e[tag=v{case},limit=1]");
+    let rider = match mob {
+        Some(_) => format!("@e[tag=r{case},limit=1]"),
+        None => "Alpha".to_owned(),
+    };
+    // Out of the way first: a mob stays while it dies, and must not touch the next vehicle.
+    lab.cmd("tp @e[type=!minecraft:player] 7.5 -60 5.5").await?;
+    lab.cmd("kill @e[type=!minecraft:player]").await?;
+    let y = if matches!(scene, "pit" | "lake" | "one spot") {
+        -61.0
+    } else {
+        -60.0
+    };
+    lab.cmd(&format!(
+        "summon minecraft:{vehicle} 2.5 {y} 0.5 {{Tags:[\"v{case}\"],NoAI:1b,Silent:1b,Rotation:[0f,0f]}}"
+    ))
+    .await?;
+    match mob {
+        Some(left) => {
+            lab.cmd(&format!(
+                "summon minecraft:zombie 5.5 -60 3.5 {{Tags:[\"r{case}\"],NoAI:1b,Silent:1b,\
+                 Rotation:[0f,0f],LeftHanded:{}}}",
+                u8::from(left)
+            ))
+            .await?;
+        }
+        None => {
+            lab.cmd("tp Alpha 5.5 -60 3.5 0 0").await?;
+        }
+    }
+    lab.steps("placed", 1).await?;
+    let mounted = lab.cmd(&format!("ride {rider} mount {ridden}")).await?;
+    lab.steps("mounted", 1).await?;
+    let left = lab.cmd(&format!("ride {rider} dismount")).await?;
+    let place = lab.cmd(&format!("data get entity {rider} Pos")).await?;
+    lab.out.push(format!(
+        "{scene}, {vehicle}, {name}: {} / {} / {}",
+        mounted.trim(),
+        left.trim(),
+        place.trim()
+    ));
+    Ok(())
+}
+
+async fn dismount_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 5.5 -60 3.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    // The ground is built once for a scene: the vehicles change nothing in it.
+    let [alpha, zombie, left_handed] = DISMOUNT_RIDERS;
+    dismount_ground(lab, "flat").await?;
+    for vehicle in DISMOUNT_VEHICLES {
+        for rider in [alpha, zombie] {
+            dismount_case(lab, "flat", vehicle, rider).await?;
+        }
+    }
+    dismount_case(lab, "flat", "horse", left_handed).await?;
+    for scene in ["wall", "corner", "low"] {
+        dismount_ground(lab, scene).await?;
+        for vehicle in DISMOUNT_WALLED {
+            for rider in [alpha, zombie] {
+                dismount_case(lab, scene, vehicle, rider).await?;
+            }
+        }
+        dismount_case(lab, scene, "donkey", left_handed).await?;
+    }
+    for scene in ["pit", "lake", "one spot"] {
+        dismount_ground(lab, scene).await?;
+        for rider in [alpha, zombie] {
+            dismount_case(lab, scene, "strider", rider).await?;
+        }
+    }
+    // Not two silent scripts: every case named its place.
+    let placed = lab
+        .out
+        .iter()
+        .filter(|line| line.contains("has the following entity data"))
+        .count();
+    anyhow::ensure!(placed == lab.out.len(), "{placed} of {}", lab.out.len());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dismount_places() {
+    differential("mounts_dismount_places", |lab| Box::pin(dismount_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dismount_places_26_4() {
+    differential_26_4("mounts_dismount_places_26_4", |lab| {
+        Box::pin(dismount_body(lab))
+    });
 }

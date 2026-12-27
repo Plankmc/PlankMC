@@ -539,14 +539,16 @@ fn place_after_dismount(
     let Some(living) = players.living(player) else {
         return;
     };
-    let target = match release {
-        Some(release) if world.context_ref().entities.get(vehicle).is_none() => {
-            match release.place {
-                ReleasePlace::At(pos) => pos,
-                ReleasePlace::Removed(pos) => fallback_dismount(world.as_dyn(), &living, pos),
-            }
+    let left_handed = players.left_handed(player);
+    let stored = world.context_ref().entities.get(vehicle).is_some();
+    let target = match release.map(|release| release.place) {
+        // A removed vehicle has no say, also while its record is still stored.
+        Some(ReleasePlace::Removed(pos)) => {
+            let asking = player_rider(&living, left_handed);
+            dismount::from_removed(world.as_dyn(), pos, &asking)
         }
-        _ => dismount_location(world.as_dyn(), vehicle, &living),
+        Some(ReleasePlace::At(pos)) if !stored => pos,
+        _ => dismount_location(world.as_dyn(), vehicle, &living, left_handed),
     };
     players.apply(
         world,
@@ -561,188 +563,59 @@ fn place_after_dismount(
     );
 }
 
-/// `getDismountLocationForPassenger` of the stored `vehicle` for the player `passenger`: an
-/// ageable animal's safe offsets in vanilla's order (its facing, the poses standing then
-/// crouching then swimming), else the base rule (the vehicle's position at the top of its
-/// box). A vehicle that is not stored, with no [`RiderRelease`], keeps the player where it is.
-fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiving) -> Vec3 {
+/// Where the player `passenger` goes as it leaves `vehicle`. A vehicle that is not stored,
+/// with no [`RiderRelease`], keeps the player where it is.
+fn dismount_location(
+    world: &dyn BlockWorld,
+    vehicle: i32,
+    passenger: &PlayerLiving,
+    left_handed: bool,
+) -> Vec3 {
     let Some(entity) = world.context_ref().entities.get(vehicle) else {
         return passenger.feet;
     };
-    let pos = entity.base.pos;
-    let top = entity.base.bounding_box()[4];
-    let portal =
-        crate::blocks::families::state::in_tag(world.state(block_of(pos)), "minecraft:portals");
-    if !entity.base.is_alive() || portal {
-        return fallback_dismount(world, passenger, pos);
-    }
-    // M11d HG: a happy ghast puts its riders on top of it.
-    if let EntityKind::Mob(mob) = &entity.kind
-        && super::mob::kinds::happy_ghast::is_happy_ghast(&mob.species)
-    {
-        return super::mob::kinds::happy_ghast::dismount_location(pos, top);
-    }
-    let animal = matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.ageable.is_some());
-    if animal && let Some(found) = animal_dismount(world, entity, pos) {
-        return found;
-    }
-    if is_boat(entity)
-        && let Some((found, _pose)) = boat_dismount(
-            world,
-            pos,
-            top,
-            entity.base.width,
-            0.6,
-            passenger.yaw,
-            &[(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)],
-        )
-    {
-        // Vanilla also `setPose`s the chosen pose; a player's pose is
-        // recomputed from its state on the next tick (`refresh_pose`), so
-        // only the fit check carries over here.
-        return found;
-    }
-    Vec3::new(pos.x, top, pos.z)
+    dismount::from_vehicle(world, entity, &player_rider(passenger, left_handed)).pos
 }
 
-/// Whether `entity` is a boat (the `AbstractBoat` dismount override).
-fn is_boat(entity: &Entity) -> bool {
-    matches!(
-        &entity.kind,
-        EntityKind::Vehicle(vehicle)
-            if matches!(vehicle.kind, crate::entity::vehicle::VehicleKind::Boat { .. })
-    )
-}
-
-/// `AbstractBoat.getDismountLocationForPassenger`: beside the boat, along
-/// the passenger's escape vector, on the first valid floor (the target
-/// block's, then the one below) in any of the passenger's poses; `None`
-/// (the base rule: on top of the boat) when in water or no spot fits.
-#[allow(clippy::too_many_arguments)]
-fn boat_dismount(
-    world: &dyn BlockWorld,
-    boat_pos: Vec3,
-    boat_top: f64,
-    boat_width: f32,
-    passenger_width: f32,
-    passenger_yaw: f32,
-    poses: &[(f64, f64)],
-) -> Option<(Vec3, usize)> {
-    // `Entity.getCollisionHorizontalEscapeVector`: the widths multiply in float
-    // (`getBbWidth() * Mth.SQRT_OF_TWO`), then widen; the epsilon is a float widened; the
-    // direction runs through `Mth`'s sin and cos, the scale in float.
-    let collider = f64::from(boat_width * core::f32::consts::SQRT_2);
-    let colliding = f64::from(passenger_width);
-    let distance = (collider + colliding + f64::from(1.0e-5_f32)) / 2.0;
-    let radians = passenger_yaw * (core::f32::consts::PI / 180.0);
-    let dir_x = -crate::util::mth::sin(radians);
-    let dir_z = crate::util::mth::cos(radians);
-    let scale = dir_x.abs().max(dir_z.abs());
-    let target_x = boat_pos.x + (f64::from(dir_x) * distance / f64::from(scale));
-    let target_z = boat_pos.z + (f64::from(dir_z) * distance / f64::from(scale));
-    #[allow(clippy::cast_possible_truncation)] // Java's floor to int
-    let target_block = BlockPos::new(
-        target_x.floor() as i32,
-        boat_top.floor() as i32,
-        target_z.floor() as i32,
-    );
-    let below_block = BlockPos::new(target_block.x, target_block.y - 1, target_block.z);
-    // `level.isWaterAt(below)`: only water (by the fluid tag) stops the
-    // beside-the-boat spots; lava below still offers its candidates.
-    if crate::blocks::families::state::is_water(world.state(below_block)) {
-        return None;
-    }
-    // `DismountHelper.isBlockFloorValid(getBlockFloorHeight(pos))`: an empty block above a
-    // full one has floor 0 (the below shape's top minus one), not "no floor".
-    let floor_of = |pos: BlockPos| {
-        let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-        crate::living::respawn::floor_height(world.state(pos), world.state(below))
-            .filter(|floor| *floor < 1.0)
+/// The player as the dismount rules ask it: `Player.getDismountPoses` at its scale.
+fn player_rider(passenger: &PlayerLiving, left_handed: bool) -> dismount::Rider {
+    let scale = passenger.scale;
+    let pose = |height: f32| dismount::PoseBox {
+        width: 0.6 * scale,
+        height: height * scale,
     };
-    let mut targets = Vec::new();
-    if let Some(floor) = floor_of(target_block) {
-        targets.push(Vec3::new(
-            target_x,
-            f64::from(target_block.y) + floor,
-            target_z,
-        ));
+    dismount::Rider {
+        feet: passenger.feet,
+        yaw: passenger.yaw,
+        width: 0.6 * scale,
+        height: 1.8 * scale,
+        left_handed,
+        // Standing, crouching, swimming. The server computes a player's pose anew from
+        // what fits, so the chosen one is not set here.
+        poses: vec![pose(1.8), pose(1.5), pose(0.6)],
     }
-    if let Some(floor) = floor_of(below_block) {
-        targets.push(Vec3::new(
-            target_x,
-            f64::from(below_block.y) + floor,
-            target_z,
-        ));
-    }
-    for (pose, &(width, height)) in poses.iter().enumerate() {
-        for target in &targets {
-            if crate::living::respawn::can_dismount_to(world, *target, width, height) {
-                return Some((*target, pose));
-            }
-        }
-    }
-    None
 }
 
-/// The dismount of a removed vehicle (or one in a portal): the rider's position at the
-/// higher y, then for a small rider `CollisionGetter.findFreePosition` around it (vanilla's
-/// exact search), else the position itself.
-fn fallback_dismount(world: &dyn BlockWorld, passenger: &PlayerLiving, vehicle: Vec3) -> Vec3 {
-    let target = Vec3::new(
-        passenger.feet.x,
-        passenger.feet.y.max(vehicle.y),
-        passenger.feet.z,
-    );
-    // A player's standing box.
-    let (width, height) = (0.6, 1.8);
-    if width > 4.0 || height > 4.0 {
-        return target;
+/// The record `rider` as the dismount rules ask it: a mob leaves standing.
+fn record_rider(rider: &Entity) -> dismount::Rider {
+    let (width, height) = (rider.base.width, rider.base.height);
+    dismount::Rider {
+        feet: rider.base.pos,
+        yaw: rider.base.yaw,
+        width,
+        height,
+        left_handed: matches!(&rider.kind, EntityKind::Mob(mob) if mob.mob.left_handed),
+        poses: vec![dismount::PoseBox { width, height }],
     }
-    let half = height / 2.0;
-    let center = Vec3::new(target.x, target.y + half, target.z);
-    let allowed = [
-        center.x - width / 2.0,
-        center.y - half,
-        center.z - width / 2.0,
-        center.x + width / 2.0,
-        center.y + half,
-        center.z + width / 2.0,
-    ];
-    crate::entity::physics::collide::find_free_position(
-        world,
-        &crate::entity::physics::shapes::CollisionContext::empty(),
-        &allowed,
-        center,
-        [width, height, width],
-    )
-    .map_or(target, |found| Vec3::new(found.x, found.y - half, found.z))
 }
 
-/// `Animal.getDismountLocationForPassenger`: the vehicle's facing offsets, for each of the
-/// player's poses, the first safe spot. The block floor and the free box are checked as
-/// `DismountHelper` does.
-fn animal_dismount(world: &dyn BlockWorld, vehicle: &Entity, pos: Vec3) -> Option<Vec3> {
-    let forward = facing_step(vehicle.base.yaw);
-    let base = block_of(pos);
-    for (width, height) in [(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)] {
-        for [x, z] in offsets_for_direction(forward) {
-            let target = BlockPos::new(base.x + x, base.y, base.z + z);
-            let here = world.state(target);
-            let below = world.state(BlockPos::new(target.x, target.y - 1, target.z));
-            let Some(floor) = crate::living::respawn::floor_height(here, below) else {
-                continue;
-            };
-            let location = Vec3::new(
-                f64::from(target.x) + 0.5,
-                f64::from(target.y) + floor,
-                f64::from(target.z) + 0.5,
-            );
-            if crate::living::respawn::can_dismount_to(world, location, width, height) {
-                return Some(location);
-            }
-        }
+/// Whether the record is a `LivingEntity`: `dismountVehicle` places it.
+fn is_living(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(_) => true,
+        EntityKind::Static(stored) => stored.kind() == Some(StaticKind::ArmorStand),
+        _ => false,
     }
-    None
 }
 
 /// `BlockPos.containing`.
@@ -753,36 +626,6 @@ fn block_of(pos: Vec3) -> BlockPos {
         pos.y.floor() as i32,
         pos.z.floor() as i32,
     )
-}
-
-/// `Direction.fromYRot`'s horizontal step: south at yaw 0, then west, north, east.
-fn facing_step(yaw: f32) -> [i32; 2] {
-    #[allow(clippy::cast_possible_truncation, reason = "a quarter turn index")]
-    let quarter = ((yaw / 90.0 + 0.5).floor() as i32) & 3;
-    match quarter {
-        0 => [0, 1],
-        1 => [-1, 0],
-        2 => [0, -1],
-        _ => [1, 0],
-    }
-}
-
-/// `DismountHelper.offsetsForDirection`: right, left, back-right, back-left, forward-right,
-/// forward-left, back, forward.
-fn offsets_for_direction([fx, fz]: [i32; 2]) -> [[i32; 2]; 8] {
-    let right = [-fz, fx];
-    let left = [fz, -fx];
-    let back = [-fx, -fz];
-    [
-        right,
-        left,
-        [back[0] + right[0], back[1] + right[1]],
-        [back[0] + left[0], back[1] + left[1]],
-        [fx + right[0], fz + right[1]],
-        [fx + left[0], fz + left[1]],
-        back,
-        [fx, fz],
-    ]
 }
 
 /// Removes `player` from `vehicle`'s passenger list only.
@@ -824,7 +667,7 @@ fn unlink_player(
 /// [`dismount`]; `vehicle_removed` when the vehicle is leaving the level (its removal reason
 /// is already set in vanilla).
 fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bool) -> bool {
-    let (vehicle, rider_removed, rider_pos, living, ridden, boat_target) = {
+    let (vehicle, rider_removed, rider_pos, living, origin, found) = {
         let store = &world.context_ref().entities;
         let Some(rider) = store.get(passenger) else {
             return false;
@@ -832,33 +675,25 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
         let Some(vehicle) = rider.base.vehicle else {
             return false;
         };
-        let ridden = store.get(vehicle).map(|v| {
-            let aabb = v.base.bounding_box();
-            (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
-        });
-        // `AbstractBoat.getDismountLocationForPassenger` (beside the boat)
-        // when the vehicle is a live boat.
-        let boat_target = store.get(vehicle).and_then(|v| {
-            if !is_boat(v) || !v.base.is_alive() || vehicle_removed {
-                return None;
+        let ridden = store.get(vehicle);
+        // `dismountVehicle`: a removed vehicle has no say.
+        let found = ridden.map(|ridden| {
+            let asking = record_rider(rider);
+            if vehicle_removed {
+                let pos = dismount::from_removed(world.as_dyn(), ridden.base.pos, &asking);
+                (pos, false)
+            } else {
+                let found = dismount::from_vehicle(world.as_dyn(), ridden, &asking);
+                (found.pos, found.pose.is_some())
             }
-            boat_dismount(
-                world.as_dyn(),
-                v.base.pos,
-                v.base.bounding_box()[4],
-                v.base.width,
-                rider.base.width,
-                rider.base.yaw,
-                &[(f64::from(rider.base.width), f64::from(rider.base.height))],
-            )
         });
         (
             vehicle,
             !rider.base.is_alive(),
             rider.base.pos,
-            matches!(rider.kind, EntityKind::Mob(_)),
-            ridden,
-            boat_target,
+            is_living(rider),
+            ridden.map(|ridden| ridden.base.pos),
+            found,
         )
     };
     // Paper's exit events: a cancel keeps the passenger riding.
@@ -879,9 +714,12 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     // (without force) for 60 ticks, so a dismounted mob standing on the
     // boat does not climb straight back in.
     rider.base.boarding_cooldown = BOARDING_COOLDOWN;
-    // `passenger.setPose(dismountPose)`: the stored rider's poses list here
-    // holds only its standing dims, so the pose is standing.
-    if boat_target.is_some()
+    if !living || rider_removed {
+        return true;
+    }
+    let (target, posed) = found.unwrap_or((rider_pos, false));
+    // `passenger.setPose(dismountPose)`: a mob has the standing one alone.
+    if posed
         && let Some(slot) = crate::entity::data::index(rider.base.type_id, "DATA_POSE")
         && rider.base.data.get(slot).is_some()
     {
@@ -890,16 +728,6 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
             crate::entity::data::DataValue::Int(crate::entity::mob::POSE_STANDING),
         );
     }
-    if !living || rider_removed {
-        return true;
-    }
-    let target = match ridden {
-        Some((true, pos, max_y)) => {
-            boat_target.map_or_else(|| Vec3::new(pos.x, max_y, pos.z), |(target, _pose)| target)
-        }
-        Some((false, pos, _)) => Vec3::new(rider_pos.x, rider_pos.y.max(pos.y), rider_pos.z),
-        None => rider_pos,
-    };
     rider.base.pos = target;
     rider.base.sync_position = true;
     // `dismountTo` is a teleport.
@@ -908,7 +736,7 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     // `level.gameEvent(this, ENTITY_DISMOUNT, oldVehicle.position)`, unless the rider is being
     // removed for good.
     if !rider_removed {
-        let origin = ridden.map_or(rider_pos, |(_, pos, _)| pos);
+        let origin = origin.unwrap_or(rider_pos);
         world.post_game_event(
             GameEvent::ENTITY_DISMOUNT,
             origin,
@@ -1321,19 +1149,20 @@ pub struct RiderRelease {
     pub effects: Vec<u32>,
     /// The vehicle's position, where `entity_dismount` is posted once it is gone.
     pub origin: Vec3,
-    /// Where the rider goes when the vehicle is no longer stored.
+    /// Which of `dismountVehicle`'s cases places the rider.
     pub place: ReleasePlace,
     /// The exit events already let the passenger go (a minecart's ejection).
     pub allowed: bool,
 }
 
-/// `LivingEntity.dismountVehicle`'s two cases for a vehicle the release cannot look up.
+/// `LivingEntity.dismountVehicle`'s two cases for a released rider.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ReleasePlace {
-    /// The vehicle was still in the level: its dismount location.
+    /// The vehicle stays in the level: its own rule places the rider, and this position does
+    /// when its record is no longer stored.
     At(Vec3),
     /// The vehicle was removed (or in a portal) at this position: the search around
-    /// the rider.
+    /// the rider, whether its record is still stored or not.
     Removed(Vec3),
 }
 
@@ -1407,7 +1236,10 @@ pub(crate) fn eject_player_rider(world: &mut dyn BlockWorld, vehicle: i32, rider
     entity.base.passenger_ids.retain(|id| *id != rider);
     entity.base.passengers.clear();
     let after = entity.base.passenger_ids.clone();
-    let place = ReleasePlace::Removed(entity.base.pos);
+    // The vehicle stays in the level: its own rule places the rider.
+    let pos = entity.base.pos;
+    let top = entity.base.bounding_box()[4];
+    let place = ReleasePlace::At(Vec3::new(pos.x, top, pos.z));
     queue_release(world, vehicle, rider, after, place, true);
 }
 
@@ -1501,5 +1333,6 @@ pub fn on_removing_with_players(
     on_removing(world, id, destroy);
 }
 
+mod dismount;
 #[cfg(test)]
 mod tests;

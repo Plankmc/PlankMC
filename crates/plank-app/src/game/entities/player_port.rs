@@ -198,6 +198,13 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn left_handed(&self, player: i32) -> bool {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .is_some_and(|p| p.main_hand() == 0)
+    }
+
     fn ride_input(&self, player: i32) -> plank_game::entity::riding::RideInput {
         self.players
             .values()
