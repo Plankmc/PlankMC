@@ -151,6 +151,16 @@ impl ServerState {
             .map(|(connection, _)| *connection)
     }
 
+    /// The dispensed equipment waiting in the loaded level `level` other than the one worked
+    /// on: its next tick applies it.
+    pub(in crate::game) fn parked_equipment_updates(
+        &mut self,
+        level: LevelId,
+    ) -> Option<&mut Vec<plank_game::world::PlayerEquipmentUpdate>> {
+        let parked = self.levels.parked.get_mut(&level)?;
+        Some(&mut parked.changes.context.player_equipment_updates)
+    }
+
     /// The stored record `id` of whichever loaded level has it.
     pub(crate) fn stored_in_any_level(&self, id: i32) -> Option<&Entity> {
         self.block_changes.context.entities.get(id).or_else(|| {

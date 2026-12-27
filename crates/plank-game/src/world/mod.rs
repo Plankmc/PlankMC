@@ -368,6 +368,8 @@ pub struct PlayerEquipmentUpdate {
     pub slot: plank_items::components::equippable::EquipmentSlot,
     /// The stack (one item).
     pub stack: plank_items::ItemStack,
+    /// Where the player stood as it was put on him: it lies there when he is gone.
+    pub pos: plank_types::Vec3,
 }
 
 /// A darkness pulse queued in [`WorldContext::darkness_pulses`] by a rule with no player port

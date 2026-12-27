@@ -2159,7 +2159,7 @@ fn equip_chest_in_front(
 /// What an entity in front would take from `equip_in_front`'s scan.
 enum Take {
     Mob(i32),
-    Player(i32),
+    Player(i32, Vec3),
     Stand(i32, EquipmentSlot),
 }
 
@@ -2188,7 +2188,7 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
     for entry in entries {
         let take = match entry {
             IndexEntry::Player(id) => {
-                player_takes(world, id, &equippable, slot).then_some(Take::Player(id))
+                player_takes(world, id, &equippable, slot).map(|feet| Take::Player(id, feet))
             }
             IndexEntry::Entity(id) => {
                 let Some(id) = world.context_ref().entities.resolve(id) else {
@@ -2243,7 +2243,7 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
                 );
                 return true;
             }
-            Some(Take::Player(id)) => {
+            Some(Take::Player(id, pos)) => {
                 let one = stack.split(1);
                 world
                     .context()
@@ -2252,6 +2252,7 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
                         player: id,
                         slot,
                         stack: one,
+                        pos,
                     });
                 return true;
             }
@@ -2265,25 +2266,25 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
     false
 }
 
-/// Whether the player `id` takes the piece into `slot`: it can wear it, and no piece for the
-/// slot still waits for the application (officially that one sits at once).
+/// Where the player `id` stands when he takes the piece into `slot`: he can wear it, and no
+/// piece for the slot still waits for the application (officially that one sits at once).
 fn player_takes(
     world: &dyn BlockWorld,
     id: i32,
     equippable: &Equippable,
     slot: EquipmentSlot,
-) -> bool {
+) -> Option<Vec3> {
     let waiting = world
         .context_ref()
         .player_equipment_updates
         .iter()
         .any(|update| update.player == id && update.slot == slot);
-    !waiting
-        && world
-            .players()
-            .iter()
-            .find(|facts| facts.entity_id == id)
-            .is_some_and(|facts| player_can_equip(facts, equippable, slot))
+    world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == id)
+        .filter(|facts| !waiting && player_can_equip(facts, equippable, slot))
+        .map(|facts| facts.feet)
 }
 
 /// `Equippable.canBeEquippedBy(Holder<EntityType>)` for a type id.

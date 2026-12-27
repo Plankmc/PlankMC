@@ -706,3 +706,91 @@ fn execute_store_writes_the_block_of_the_source_level() {
     );
     assert!(stored.contains("seed"), "stored in the nether: {stored:?}");
 }
+
+/// A dispenser's piece whose player left the level before the application put it on: he is
+/// dressed where he is now, or with the slot filled it lies at his feet there. For a player
+/// who is gone it lies where he stood.
+#[test]
+fn a_dispensed_piece_follows_a_player_out_of_the_level() {
+    use plank_game::world::PlayerEquipmentUpdate;
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ItemId, ItemSlot, ItemStack};
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let one = |name: &str| ItemStack::of(ItemId::from_name(name).unwrap(), 1);
+    let helmet = one("minecraft:iron_helmet");
+    let pumpkin = one("minecraft:carved_pumpkin");
+    let lying = |state: &mut ServerState, level: LevelId| {
+        state
+            .in_level(level, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .values()
+                    .filter(|e| matches!(e.kind, plank_game::entity::EntityKind::Item(_)))
+                    .count()
+            })
+            .unwrap()
+    };
+    for (worn, gone) in [(false, false), (true, false), (false, true)] {
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+        let _alex = join(&mut state, &storage, &channel, 1, "Alex");
+        // The overworld's spawn chunk stays loaded without a player, as the dispenser's does.
+        state.handle(
+            Inbound::Console {
+                line: "forceload add 0 0".to_owned(),
+            },
+            Instant::now(),
+        );
+        run(&mut state, &storage, &channel, 8);
+        let player = state.players[&1].entity_id();
+        if worn {
+            state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .inventory_mut()
+                .items
+                .set(39, ItemSlot::from_stack(pumpkin.clone()));
+        }
+        state
+            .block_changes
+            .context
+            .player_equipment_updates
+            .push(PlayerEquipmentUpdate {
+                player: if gone { player + 1000 } else { player },
+                slot: EquipmentSlot::Head,
+                stack: helmet.clone(),
+                pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
+            });
+        // As the overworld's tick does: the players of the nether are set aside.
+        state.in_level(
+            LevelId::OVERWORLD,
+            true,
+            ServerState::drain_player_equipment_updates,
+        );
+        run(&mut state, &storage, &channel, 2);
+        let head = state.players[&1]
+            .inventory()
+            .items
+            .equipment_slot(EquipmentSlot::Head)
+            .stack()
+            .cloned();
+        let expected = match (worn, gone) {
+            (true, _) => Some(pumpkin.clone()),
+            (false, false) => Some(helmet.clone()),
+            (false, true) => None,
+        };
+        assert_eq!(head, expected, "worn {worn}, gone {gone}");
+        assert_eq!(
+            (
+                lying(&mut state, LevelId::OVERWORLD),
+                lying(&mut state, LevelId::NETHER)
+            ),
+            (usize::from(gone), usize::from(worn)),
+            "(overworld, nether): worn {worn}, gone {gone}"
+        );
+    }
+}

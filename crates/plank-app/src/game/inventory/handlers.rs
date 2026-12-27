@@ -744,6 +744,7 @@ mod tests {
                 player,
                 slot: EquipmentSlot::Head,
                 stack: helmet(),
+                pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
             });
         state.drain_player_equipment_updates();
         assert_eq!(posted(&mut state), [(GameEvent::EQUIP, true)]);
@@ -764,6 +765,7 @@ mod tests {
                     player,
                     slot: EquipmentSlot::Head,
                     stack: helmet(),
+                    pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
                 });
         }
         state.drain_player_equipment_updates();
@@ -823,6 +825,7 @@ mod tests {
                     player,
                     slot: EquipmentSlot::Head,
                     stack: helmet(),
+                    pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
                 });
             if dead {
                 state

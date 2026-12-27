@@ -3455,6 +3455,7 @@ fn soul_speed_boots_are_detected_once() {
                         player: entity,
                         slot: plank_items::components::equippable::EquipmentSlot::Feet,
                         stack: soul_speed_boots(),
+                        pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
                     }),
                 Equip::Use => {
                     // At most nine use packets pass in 300 ms (Paper's limiter).

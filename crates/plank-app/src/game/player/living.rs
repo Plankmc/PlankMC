@@ -1477,7 +1477,9 @@ impl ServerState {
     /// the rule queued it. What happened to the player since then never costs the piece: a
     /// slot that was filled stays as it is, and the piece of a player who died is not put
     /// on the body; either way it lies at the player's feet. With `keep_inventory` a dead
-    /// player keeps it on, as one dressed at once would.
+    /// player keeps it on, as one dressed at once would. A player who left the level since
+    /// then gets it from the drain of the level he is in; for one who is gone it lies where
+    /// he stood.
     pub(in crate::game) fn drain_player_equipment_updates(&mut self) {
         let updates = std::mem::take(&mut self.block_changes.context.player_equipment_updates);
         if updates.is_empty() {
@@ -1485,11 +1487,29 @@ impl ServerState {
         }
         let facts = self.player_facts();
         let keep_inventory = self.world.level_state.rules().get_bool("keep_inventory");
-        for update in updates {
-            let Some(connection) = self.connection_of(update.player) else {
+        for mut update in updates {
+            let player = self
+                .connection_in_any_level(update.player)
+                .and_then(|connection| {
+                    let player = self
+                        .players
+                        .get(&connection)
+                        .or_else(|| self.levels.away.get(&connection))?;
+                    Some((connection, player.level(), player.pos()))
+                });
+            let Some((connection, level, pos)) = player else {
+                self.lay_dispensed(update.stack, update.pos);
                 continue;
             };
+            if level != self.world.level {
+                update.pos = pos;
+                if let Some(queue) = self.parked_equipment_updates(level) {
+                    queue.push(update);
+                    continue;
+                }
+            }
             let Some(player) = self.players.get(&connection) else {
+                self.lay_dispensed(update.stack, pos);
                 continue;
             };
             let worn = player.inventory().items.equipment_slot(update.slot);
@@ -1497,17 +1517,7 @@ impl ServerState {
                 .iter()
                 .any(|facts| facts.entity_id == update.player && facts.alive);
             if !worn.is_empty() || !(alive || keep_inventory) {
-                let pos = player.pos();
-                let level = self.player_level(connection);
-                let spec = SpawnSpec {
-                    pos: [pos.x, pos.y, pos.z],
-                    motion: [0.0; 3],
-                    pickup_delay: DEFAULT_PICKUP_DELAY,
-                    thrower: None,
-                };
-                if let Some(level) = level {
-                    self.in_level(level, true, |state| state.spawn_item(update.stack, &spec));
-                }
+                self.lay_dispensed(update.stack, pos);
                 continue;
             }
             let old = worn.stack().cloned().unwrap_or_default();
@@ -1523,6 +1533,17 @@ impl ServerState {
                 self.detect_equipment_updates(connection);
             }
         }
+    }
+
+    /// A dispensed piece that cannot go on lies at `pos` in the level worked on.
+    fn lay_dispensed(&mut self, stack: ItemStack, pos: Vec3) {
+        let spec = SpawnSpec {
+            pos: [pos.x, pos.y, pos.z],
+            motion: [0.0; 3],
+            pickup_delay: DEFAULT_PICKUP_DELAY,
+            thrower: None,
+        };
+        self.spawn_item(stack, &spec);
     }
 
     /// Runs the damage pipeline for the player with entity id `target` (an entity outbox
