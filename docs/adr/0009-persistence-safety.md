@@ -63,9 +63,10 @@ re-stamps data it did not parse.
 
    The last three are not terrain shown in place of a stored chunk: they are the stored chunk with
    newer edits whose own save failed. Its entities are still saved, in their own record, so one
-   that walks out is not stored twice and one that walks in is not lost. The price: after a
-   restart the older blocks are back around them. A chunk that was too large is tried once more
-   when it unloads or the server stops, if it changed since; a refused one never is.
+   that walks out is not stored twice and one that walks in is not lost. After a
+   refusal the price is that a restart brings the older blocks back around them. After the other
+   two no older copy is left in use: the adapter moves it to the world's `set_aside` folder, and
+   the chunk is tried once more when it unloads or the server stops; a refused one never is.
 2. **The adapter** keeps its own refusal sets per worker (`refused`, `not_full`,
    `replace_granted`) and honours `SaveIntent`, so even an application bug cannot overwrite a
    refused, corrupt or proto slot:

@@ -25,8 +25,9 @@ use tracing::{debug, warn};
 
 use crate::error::{EncodeError, NbtFileError};
 
-/// Decompressed bytes a reader accepts before giving up (the chunk limit of R3, decision 41).
-const MAX_DECOMPRESSED_BYTES: usize = 1 << 30;
+/// Decompressed bytes accepted from a file of the world folder: no limit, like the official
+/// server. A file Plank wrote must never look damaged because of its size.
+const NO_LIMIT: usize = usize::MAX;
 
 /// How often a rename is attempted before a write gives up (vanilla `Util.runWithRetries` uses
 /// 10 immediate attempts; Plank backs off between attempts, see `with_retries`).
@@ -275,7 +276,7 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>, NbtFileError> {
 /// Decompresses (multi-member) gzip and parses the root from the bytes produced before any
 /// decompression error.
 fn parse_gzip(path: &Path, bytes: &[u8]) -> Result<Compound, NbtFileError> {
-    let (raw, error) = gunzip_prefix(bytes, MAX_DECOMPRESSED_BYTES);
+    let (raw, error) = gunzip_prefix(bytes, NO_LIMIT);
     match (parse_root(path, &raw), error) {
         (Ok(root), None) => Ok(root),
         (Ok(root), Some(error)) => {
@@ -295,7 +296,7 @@ fn parse_gzip(path: &Path, bytes: &[u8]) -> Result<Compound, NbtFileError> {
 
 /// Parses one root compound and ignores trailing bytes (vanilla `NbtIo.read`).
 fn parse_root(path: &Path, bytes: &[u8]) -> Result<Compound, NbtFileError> {
-    match plank_nbt::from_file_prefix(bytes) {
+    match plank_nbt::from_world_file_prefix(bytes) {
         Ok((_, root, _)) => Ok(root),
         Err(NbtError::RootNotCompound(_)) => Err(NbtFileError::NotCompound {
             path: path.to_path_buf(),
@@ -519,29 +520,22 @@ mod tests {
     }
 
     #[test]
-    fn a_small_file_that_expands_past_the_heap_quota_is_corrupt() {
-        // `{l: List<Byte>[50_000_000]}`: about 50 KB of gzip, 50 MB decompressed, and several
-        // GB once decoded as `Tag`s. Refused as corrupt instead of aborting on allocation.
-        let len: i32 = 50_000_000;
+    fn a_file_that_costs_more_than_the_heap_quota_is_read() {
+        // `{l: List<Byte>[16_000_000]}`: a few KB of gzip, over 1 GiB once decoded as `Tag`s.
+        let len: i32 = 16_000_000;
         let mut raw = vec![10, 0, 0, 9, 0, 1, b'l', 1];
         raw.extend_from_slice(&len.to_be_bytes());
-        raw.resize(raw.len() + 50_000_000, 0);
+        raw.resize(raw.len() + 16_000_000, 0);
         raw.push(0);
+        assert_eq!(
+            plank_nbt::from_file_prefix(&raw),
+            Err(NbtError::TooLarge(plank_nbt::HEAP_QUOTA))
+        );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("level.dat");
         fs::write(&path, gzip(&raw)).unwrap();
-        let error = read_gzip_nbt(&path).unwrap_err();
-        assert!(
-            matches!(
-                error,
-                NbtFileError::Parse {
-                    source: NbtError::TooLarge(plank_nbt::HEAP_QUOTA),
-                    ..
-                }
-            ),
-            "{error:?}"
-        );
-        assert!(error.is_corrupt());
+        let root = read_gzip_nbt(&path).unwrap().unwrap();
+        assert_eq!(root.list("l").map(<[_]>::len), Some(16_000_000));
     }
 
     #[test]
@@ -625,7 +619,7 @@ mod tests {
         let (prefix, error) = gunzip_prefix(&compressed, raw.len());
         assert_eq!(prefix, raw);
         assert!(error.is_some());
-        let (all, error) = gunzip_prefix(&compressed, MAX_DECOMPRESSED_BYTES);
+        let (all, error) = gunzip_prefix(&compressed, NO_LIMIT);
         assert_eq!(all, padded);
         assert!(error.is_none());
     }

@@ -1073,8 +1073,8 @@ mod upgrade_tests {
             .unwrap()
             .unwrap();
         let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
-        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-        let (_, chunk, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
+        let (bytes, _) = record.decompress_prefix(crate::region::WORLD_RECORD_BYTES);
+        let (_, chunk, _) = plank_nbt::from_world_file_prefix(&bytes).unwrap();
         assert_eq!(chunk.int("DataVersion"), Some(5141));
         assert_eq!(chunk.string("status"), Some("minecraft:noise_biomes"));
     }

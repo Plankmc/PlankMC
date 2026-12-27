@@ -62,7 +62,8 @@ before the game thread exists.
 - A load first looks at the pending save, then at saves whose write **failed** with an I/O
   error (kept until close for a retry), and only then at the disk. A load therefore always
   observes the latest accepted save of its chunk. Permanent failures (`Encode`, `TooLarge`,
-  `Refused`) are reported, not kept.
+  `Refused`) are reported, not kept; after the first two the older record is moved to the world's
+  `set_aside` folder, so that no load brings it back, or the save is kept while that fails.
 - Workers interleave at least one write per 8 reads, so writes never starve.
 
 ### Snapshots

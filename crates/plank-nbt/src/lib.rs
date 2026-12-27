@@ -39,6 +39,7 @@ mod tag;
 pub use compound::Compound;
 pub use decode::{
     from_file_bytes, from_file_prefix, from_network_bytes, from_network_bytes_with_quota,
+    from_world_file_prefix,
 };
 pub use encode::{to_file_bytes, to_network_bytes, write_network};
 #[cfg(feature = "json")]

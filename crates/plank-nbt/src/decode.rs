@@ -69,6 +69,15 @@ pub fn from_file_prefix(bytes: &[u8]) -> Result<(String, Compound, usize), NbtEr
     file_prefix_with_quota(bytes, HEAP_QUOTA)
 }
 
+/// [`from_file_prefix`] without the heap quota, for the files of the world folder only: the
+/// official server reads its chunks, saved data and player files with an unlimited accounter,
+/// and what the server could store it must be able to read back. The nesting limit
+/// ([`MAX_DEPTH`]) stays. Anything that comes from a client or a download is decoded with a
+/// quota.
+pub fn from_world_file_prefix(bytes: &[u8]) -> Result<(String, Compound, usize), NbtError> {
+    file_prefix_with_quota(bytes, usize::MAX)
+}
+
 /// [`from_file_prefix`] with an explicit heap quota (tests use small ones).
 fn file_prefix_with_quota(
     bytes: &[u8],
@@ -545,6 +554,9 @@ mod tests {
             from_file_prefix(&bytes),
             Err(NbtError::TooLarge(HEAP_QUOTA))
         );
+        // Only a file of the world folder may cost that much.
+        let (_, root, _) = from_world_file_prefix(&bytes).unwrap();
+        assert_eq!(root.list("l").map(<[Tag]>::len), Some(20_000_000));
         // The same data as a byte array costs one byte per element and decodes.
         bytes[3] = 7;
         bytes.remove(7);

@@ -71,6 +71,17 @@ impl WorldPaths {
         self.root.join("session.lock")
     }
 
+    /// Where the older copies of a level's records go when a newer one could not be saved:
+    /// `set_aside/<namespace>/<path>`, with the folders and region files of
+    /// [`Self::dimension_dir`]. No server reads it.
+    pub fn set_aside_dir(&self, level: LevelId) -> PathBuf {
+        let level = self.dimension_dir(level);
+        let below = level
+            .strip_prefix(self.root.join("dimensions"))
+            .unwrap_or(&level);
+        self.root.join("set_aside").join(below)
+    }
+
     /// A level's folder, vanilla's `dimensions/<namespace>/<path>` of its key:
     /// `dimensions/minecraft/overworld`, `dimensions/minecraft/the_nether` and
     /// `dimensions/minecraft/the_end`.

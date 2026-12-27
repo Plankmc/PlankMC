@@ -30,6 +30,10 @@
 //!   with the edited sections marked `Valid:0b`; a record that cannot be read is left alone.
 //!   A chunk written by a `ReplaceProto` save also loses its POI record (ADR 0010).
 //!
+//! A save that failed for good (it is too large, or cannot be encoded: `Encode`, `TooLarge`)
+//! never leaves an older copy to be loaded: that copy is put aside (`set_aside`). If it cannot
+//! be, the save is held like one that failed with an I/O error.
+//!
 //! The loop alternates reads and writes, at least one write per 8 reads (G9). Every job runs
 //! under `catch_unwind`, so a bug while handling one chunk costs that chunk, never the worker.
 
@@ -62,7 +66,9 @@ use crate::error::{EncodeError, RegionError};
 use crate::fault::{self, FaultPoint};
 use crate::gate::{self, DataKind, Gate};
 use crate::layout::WorldPaths;
-use crate::region::{MAX_DECOMPRESSED_BYTES, RawRecord, RegionFile, SlotState, region_file_name};
+use crate::region::{
+    OpenMode, RawRecord, RegionFile, SlotState, WORLD_RECORD_BYTES, region_file_name,
+};
 use crate::{entities, poi};
 
 /// At most this many reads run in a row while writes are pending (G9).
@@ -160,6 +166,9 @@ enum RootRead {
         io: bool,
     },
 }
+
+/// The region folder of the terrain in a level's folder.
+const TERRAIN: &str = "region";
 
 /// What a write did when it did not fail.
 enum Written {
@@ -843,14 +852,13 @@ impl ChunkWorker {
         saturating_dec(&self.env.me().writes);
         let error = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(error)) => {
-                if error.kind == StorageErrorKind::Io {
-                    self.failed_entities.insert(key, (first_seq, save));
-                }
-                error
-            }
+            Ok(Err(error)) => error,
             Err(payload) => self.slot_write_panicked("entities", key, &path, payload.as_ref()),
         };
+        let error = self.settle_failure(key, entities::FOLDER, error);
+        if error.kind == StorageErrorKind::Io {
+            self.failed_entities.insert(key, (first_seq, save));
+        }
         self.env.count_failure(error.kind);
         self.env.check_disk_space(self.paths.root());
         self.env.sink.complete(IoCompletion::EntitySaveFailed {
@@ -874,14 +882,13 @@ impl ChunkWorker {
         saturating_dec(&self.env.me().writes);
         let error = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(error)) => {
-                if error.kind == StorageErrorKind::Io {
-                    self.failed_poi.insert(key, (first_seq, work));
-                }
-                error
-            }
+            Ok(Err(error)) => error,
             Err(payload) => self.slot_write_panicked("POI", key, &path, payload.as_ref()),
         };
+        let error = self.settle_failure(key, poi::FOLDER, error);
+        if error.kind == StorageErrorKind::Io {
+            self.failed_poi.insert(key, (first_seq, work));
+        }
         self.env.count_failure(error.kind);
         self.env.check_disk_space(self.paths.root());
         self.env.sink.complete(IoCompletion::PoiSaveFailed {
@@ -932,7 +939,7 @@ impl ChunkWorker {
             ));
         }
         if let Err(e) = fault::check(self.env.fault(), FaultPoint::EntitySave(key)) {
-            return Err(slot_io_failure(WHAT, pos, path, &e));
+            return Err(injected_slot_failure(WHAT, pos, path, &e));
         }
         if save.clears() {
             // One clear (ADR 0010): an empty slot, or a missing region, stays as it is.
@@ -977,7 +984,7 @@ impl ChunkWorker {
             return Ok(());
         }
         if let Err(e) = fault::check(self.env.fault(), FaultPoint::PoiSave(key)) {
-            return Err(slot_io_failure(WHAT, pos, path, &e));
+            return Err(injected_slot_failure(WHAT, pos, path, &e));
         }
         let saving = work.save.is_some();
         let region = match self.cache.for_read(path) {
@@ -1165,14 +1172,13 @@ impl ChunkWorker {
                 return;
             }
             Ok(Ok(Written::Skipped)) => return,
-            Ok(Err(error)) => {
-                if error.kind == StorageErrorKind::Io {
-                    self.failed.insert(key, (first_seq, save));
-                }
-                error
-            }
+            Ok(Err(error)) => error,
             Err(payload) => self.write_panicked(key, &path, payload.as_ref()),
         };
+        let error = self.settle_terrain_failure(key, save.intent, error);
+        if error.kind == StorageErrorKind::Io {
+            self.failed.insert(key, (first_seq, save));
+        }
         self.env.count_failure(error.kind);
         self.env.check_disk_space(self.paths.root());
         self.env.sink.complete(IoCompletion::ChunkSaveFailed {
@@ -1349,8 +1355,8 @@ impl ChunkWorker {
                 let reason = e.to_string();
                 if self.too_large.insert(key) {
                     error!(
-                        "Chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is \
-                         kept. It is tried once more when it unloads or the server stops",
+                        "Chunk [{}, {}] cannot be saved ({reason}). It is tried once more when it \
+                         unloads or the server stops",
                         pos.x, pos.z
                     );
                 } else {
@@ -1367,6 +1373,145 @@ impl ChunkWorker {
             )),
             Err(e) => Err(io_failure(pos, path, &e)),
         }
+    }
+
+    /// [`Self::settle_failure`] of a chunk. A create-if-absent save never replaces a stored
+    /// chunk, so its failure leaves what is there.
+    fn settle_terrain_failure(
+        &mut self,
+        key: ChunkKey,
+        intent: SaveIntent,
+        error: StorageError,
+    ) -> StorageError {
+        if intent == SaveIntent::CreateIfAbsent {
+            return error;
+        }
+        self.settle_failure(key, TERRAIN, error)
+    }
+
+    /// What a failed save of the record in `folder` ends as. One that failed for good puts the
+    /// older copy aside, so that a later load never brings it back. When that fails, the save
+    /// is to be held (`Io`): loads are then answered from it.
+    fn settle_failure(
+        &mut self,
+        key: ChunkKey,
+        folder: &'static str,
+        error: StorageError,
+    ) -> StorageError {
+        if !matches!(
+            error.kind,
+            StorageErrorKind::Encode | StorageErrorKind::TooLarge
+        ) {
+            return error;
+        }
+        let pos = key.pos;
+        let why = match catch_unwind(AssertUnwindSafe(|| self.set_aside(key, folder))) {
+            Ok(Ok(())) => return error,
+            Ok(Err(e)) => e.to_string(),
+            Err(payload) => {
+                let job = format!("putting the older copy of chunk {pos} aside");
+                self.env.log_panic(&job, payload.as_ref());
+                for folder in [TERRAIN, poi::FOLDER, entities::FOLDER] {
+                    let path = self.slot_path(folder, key);
+                    self.cache.discard(&path);
+                }
+                format!("panic: {}", panic_message(payload.as_ref()))
+            }
+        };
+        error!(
+            "The older copy of chunk [{}, {}] ({folder}) could not be put aside ({why}); the save \
+             is kept in memory and tried again",
+            pos.x, pos.z
+        );
+        StorageError::new(
+            StorageErrorKind::Io,
+            format!(
+                "{}; its older copy could not be put aside: {why}",
+                error.message
+            ),
+        )
+    }
+
+    /// Copies the stored record of `key` in `folder` to the same place under
+    /// [`WorldPaths::set_aside_dir`] (one copy per place, a newer one replaces it) and clears
+    /// its slot. With the terrain go its points of interest, and a copy of its entities: their
+    /// stored record also stays in use, as the game saves it before the terrain (a newer one may
+    /// still wait in the queue and follows).
+    ///
+    /// Everything is copied and synced before the first slot is cleared, and the terrain is
+    /// cleared first, so a stop between two steps leaves the world as it was or without the
+    /// older copy. A record that cannot be read, or whose slot is protected, stays: the first
+    /// is never served, the second never written.
+    fn set_aside(&mut self, key: ChunkKey, folder: &'static str) -> Result<(), RegionError> {
+        let pos = key.pos;
+        let parts: &[(&str, bool)] = if folder == TERRAIN {
+            &[
+                (TERRAIN, true),
+                (poi::FOLDER, true),
+                (entities::FOLDER, false),
+            ]
+        } else {
+            &[(folder, true)]
+        };
+        fault::check(self.env.fault(), FaultPoint::SetAside(key))?;
+        let mut copied = Vec::new();
+        for &(part, clear) in parts {
+            let path = self.slot_path(part, key);
+            let Some(region) = self.cache.for_read(&path)? else {
+                continue;
+            };
+            if region.slot_state(pos) != SlotState::Present {
+                continue;
+            }
+            let record = match region.read(pos) {
+                Ok(record) => record,
+                Err(e @ RegionError::Io(_)) => return Err(e),
+                Err(_) => None,
+            };
+            let Some((compression, record)) =
+                record.and_then(|record| Some((record.compression()?, record)))
+            else {
+                continue;
+            };
+            let to = self
+                .paths
+                .set_aside_dir(key.level)
+                .join(part)
+                .join(region_file_name(pos));
+            let mut aside = RegionFile::open(&to, OpenMode::ReadWrite)?.ok_or_else(|| {
+                RegionError::Io(io::Error::other(format!(
+                    "{} could not be created",
+                    to.display()
+                )))
+            })?;
+            aside.write(pos, compression, &record.bytes, now_secs())?;
+            aside.close()?;
+            copied.push((path, to, clear));
+        }
+        if copied.is_empty() {
+            return Ok(());
+        }
+        fault::check(self.env.fault(), FaultPoint::ClearSetAside(key))?;
+        for (path, to, clear) in copied {
+            if clear {
+                let region = self.cache.for_write(&path)?;
+                region.clear(pos, now_secs())?;
+                region.sync()?;
+            }
+            error!(
+                "The older copy of chunk [{}, {}] in {} was {} {}, because the chunk could not be \
+                 saved",
+                pos.x,
+                pos.z,
+                path.display(),
+                if clear { "moved to" } else { "also copied to" },
+                to.display()
+            );
+        }
+        if folder == TERRAIN {
+            self.not_full.remove(&key);
+        }
+        Ok(())
     }
 
     /// How many failed writes are kept for another try.
@@ -1391,12 +1536,18 @@ impl ChunkWorker {
                     self.store_generated_entities(key, &save);
                 }
                 Ok(Ok(Written::Skipped)) => {}
-                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
-                    self.failed.insert(key, (seq, save));
-                }
-                Ok(Err(error)) => given_up.push(error.kind),
-                Err(payload) => {
-                    given_up.push(self.write_panicked(key, &path, payload.as_ref()).kind);
+                failed => {
+                    let error = match failed {
+                        Err(payload) => self.write_panicked(key, &path, payload.as_ref()),
+                        Ok(Err(error)) => error,
+                        Ok(Ok(_)) => continue,
+                    };
+                    let error = self.settle_terrain_failure(key, save.intent, error);
+                    if error.kind == StorageErrorKind::Io {
+                        self.failed.insert(key, (seq, save));
+                    } else {
+                        given_up.push(error.kind);
+                    }
                 }
             }
         }
@@ -1406,13 +1557,20 @@ impl ChunkWorker {
             let path = self.slot_path(entities::FOLDER, key);
             match catch_unwind(AssertUnwindSafe(|| self.write_entities(key, &save, &path))) {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
-                    self.failed_entities.insert(key, (seq, save));
-                }
-                Ok(Err(error)) => given_up.push(error.kind),
-                Err(payload) => {
-                    let error = self.slot_write_panicked("entities", key, &path, payload.as_ref());
-                    given_up.push(error.kind);
+                failed => {
+                    let error = match failed {
+                        Err(payload) => {
+                            self.slot_write_panicked("entities", key, &path, payload.as_ref())
+                        }
+                        Ok(Err(error)) => error,
+                        Ok(Ok(())) => continue,
+                    };
+                    let error = self.settle_failure(key, entities::FOLDER, error);
+                    if error.kind == StorageErrorKind::Io {
+                        self.failed_entities.insert(key, (seq, save));
+                    } else {
+                        given_up.push(error.kind);
+                    }
                 }
             }
         }
@@ -1422,13 +1580,20 @@ impl ChunkWorker {
             let path = self.slot_path(poi::FOLDER, key);
             match catch_unwind(AssertUnwindSafe(|| self.write_poi(key, &work, &path))) {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
-                    self.failed_poi.insert(key, (seq, work));
-                }
-                Ok(Err(error)) => given_up.push(error.kind),
-                Err(payload) => {
-                    let error = self.slot_write_panicked("POI", key, &path, payload.as_ref());
-                    given_up.push(error.kind);
+                failed => {
+                    let error = match failed {
+                        Err(payload) => {
+                            self.slot_write_panicked("POI", key, &path, payload.as_ref())
+                        }
+                        Ok(Err(error)) => error,
+                        Ok(Ok(())) => continue,
+                    };
+                    let error = self.settle_failure(key, poi::FOLDER, error);
+                    if error.kind == StorageErrorKind::Io {
+                        self.failed_poi.insert(key, (seq, work));
+                    } else {
+                        given_up.push(error.kind);
+                    }
                 }
             }
         }
@@ -1553,20 +1718,13 @@ fn read_root(region: &mut RegionFile, pos: ChunkPos) -> RootRead {
             };
         }
     };
-    let (bytes, error) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+    let (bytes, error) = record.decompress_prefix(WORLD_RECORD_BYTES);
     let damaged = |reason: String| RootRead::Unreadable {
         reason,
         region_found_it: false,
         io: false,
     };
-    if let Some(e) = &error
-        && e.kind() == io::ErrorKind::FileTooLarge
-    {
-        return damaged(format!(
-            "the record decompresses to more than {MAX_DECOMPRESSED_BYTES} bytes"
-        ));
-    }
-    match plank_nbt::from_file_prefix(&bytes) {
+    match plank_nbt::from_world_file_prefix(&bytes) {
         Ok((_, root, _)) => RootRead::Root { root, protected },
         Err(parse) => damaged(match error {
             Some(e) => format!("invalid NBT ({parse}) after a decompression error: {e}"),
@@ -1584,15 +1742,8 @@ fn decode_record(
     protected: bool,
     ctx: &CodecContext<'_>,
 ) -> ChunkLoadResult {
-    let (bytes, error) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
-    if let Some(e) = &error
-        && e.kind() == io::ErrorKind::FileTooLarge
-    {
-        return ChunkLoadResult::Corrupt {
-            reason: format!("the chunk decompresses to more than {MAX_DECOMPRESSED_BYTES} bytes"),
-        };
-    }
-    let root = match plank_nbt::from_file_prefix(&bytes) {
+    let (bytes, error) = record.decompress_prefix(WORLD_RECORD_BYTES);
+    let root = match plank_nbt::from_world_file_prefix(&bytes) {
         Ok((_, root, _)) => root,
         Err(parse) => {
             let reason = match error {
@@ -1738,8 +1889,7 @@ fn slot_unencodable(
     kind: StorageErrorKind,
 ) -> StorageError {
     error!(
-        "The {what} of chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is \
-         kept",
+        "The {what} of chunk [{}, {}] cannot be saved ({reason})",
         pos.x, pos.z
     );
     StorageError::new(
@@ -1749,6 +1899,20 @@ fn slot_unencodable(
             pos.x, pos.z
         ),
     )
+}
+
+/// The failure of an injected error at a save of a record: too large, or I/O.
+fn injected_slot_failure(
+    what: &str,
+    pos: ChunkPos,
+    path: &Path,
+    error: &io::Error,
+) -> StorageError {
+    if error.kind() == io::ErrorKind::FileTooLarge {
+        let reason = error.to_string();
+        return slot_unencodable(what, pos, &reason, StorageErrorKind::TooLarge);
+    }
+    slot_io_failure(what, pos, path, error)
 }
 
 fn slot_io_failure(
@@ -1784,8 +1948,8 @@ fn refused(pos: ChunkPos, why: &str) -> StorageError {
 
 fn unencodable(pos: ChunkPos, reason: &str, kind: StorageErrorKind) -> StorageError {
     error!(
-        "Chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is kept and it \
-         will not be saved again this session",
+        "Chunk [{}, {}] cannot be saved ({reason}). It is tried once more when it unloads or the \
+         server stops",
         pos.x, pos.z
     );
     StorageError::new(

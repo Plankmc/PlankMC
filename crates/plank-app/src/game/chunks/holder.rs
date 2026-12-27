@@ -94,9 +94,9 @@ pub(crate) enum VolatileReason {
     /// Storage refused a save (the slot is protected or was found unreadable).
     SaveRefused,
     /// A save was too large for the region file. It is tried once more when the chunk leaves
-    /// the game, if it changed since.
+    /// the game.
     SaveTooLarge,
-    /// A save could not be encoded; retrying cannot help.
+    /// A save could not be encoded. It is tried once more when the chunk leaves the game.
     SaveFailed,
 }
 

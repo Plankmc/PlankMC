@@ -841,8 +841,9 @@ impl ChunkManager {
     }
 
     /// An entity save failed (the adapter already logged it), like
-    /// [`ChunkManager::on_save_failed`]: `Io` keeps the slot dirty so a later save writes it
-    /// again; `Refused`, `Encode` and `TooLarge` stop all writes of the slot.
+    /// [`ChunkManager::on_save_failed`]: `Refused` stops all writes of the slot; after any
+    /// other failure it stays dirty so a later save writes it again (`Io`: storage holds the
+    /// save; `Encode` and `TooLarge`: nothing older is stored any more).
     pub fn on_entity_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
         let Some(holder) = self.holders.get_mut(&pos) else {
             warn!(
@@ -862,14 +863,12 @@ impl ChunkManager {
             return;
         };
         match error.kind {
-            StorageErrorKind::Io => {
+            StorageErrorKind::Io | StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
                 slot.stored_any = true;
                 slot.stored_simulated = true;
                 slot.generated_unsaved = true;
             }
-            StorageErrorKind::Refused | StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
-                slot.writable = false;
-            }
+            StorageErrorKind::Refused => slot.writable = false,
             StorageErrorKind::Shutdown => {}
         }
     }
@@ -905,9 +904,9 @@ impl ChunkManager {
     /// * `Io`: storage keeps the save and serves it to later loads (G1); the held copy is
     ///   marked dirty again so a later autosave or unload writes it once more.
     /// * `Refused`: the slot must never be written; the chunk becomes `Volatile`.
-    /// * `TooLarge`: the chunk becomes `Volatile`; if it changes, it is tried once more when it
-    ///   unloads or the server stops.
-    /// * `Encode`: retrying cannot succeed; never saved again.
+    /// * `TooLarge`, `Encode`: storage put the older copy aside, so what the game holds is all
+    ///   there is. The chunk becomes `Volatile` (no autosave repeats the failure) and dirty: it
+    ///   is tried once more when it unloads or the server stops.
     /// * `Shutdown`: nothing to do.
     ///
     /// The entities in a chunk whose save failed are still saved
@@ -944,9 +943,11 @@ impl ChunkManager {
             }
             StorageErrorKind::TooLarge => {
                 *persistence = Persistence::Volatile(VolatileReason::SaveTooLarge);
+                chunk.mark_unsaved();
             }
             StorageErrorKind::Encode => {
                 *persistence = Persistence::Volatile(VolatileReason::SaveFailed);
+                chunk.mark_unsaved();
             }
             StorageErrorKind::Shutdown => {}
         }
@@ -2152,15 +2153,17 @@ fn save_holder_entities_with(
 }
 
 /// Whether a chunk that leaves the game at `game_time` must be saved: it is dirty (its content
-/// changed or its tick lists are dirty: `Chunk::is_unsaved_at`) and persistent, or was too large
-/// when it was last saved.
+/// changed or its tick lists are dirty: `Chunk::is_unsaved_at`) and persistent, or its last save
+/// failed for good.
 fn needs_save(state: &HolderState, game_time: i64) -> bool {
     matches!(
         state,
         HolderState::Ready {
             chunk,
             persistence: Persistence::Persistent
-                | Persistence::Volatile(VolatileReason::SaveTooLarge),
+                | Persistence::Volatile(
+                    VolatileReason::SaveTooLarge | VolatileReason::SaveFailed
+                ),
             ..
         } if chunk.is_unsaved_at(game_time)
     )

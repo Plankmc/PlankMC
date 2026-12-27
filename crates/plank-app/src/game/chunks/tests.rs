@@ -1060,6 +1060,26 @@ fn a_too_large_chunk_is_tried_again_only_when_it_leaves() {
     assert_eq!(h.save_all(), 0);
 }
 
+/// Nothing older is stored after such a failure, so the chunk is saved when it leaves although
+/// it did not change since.
+#[test]
+fn an_unchanged_chunk_whose_save_failed_is_tried_when_it_leaves() {
+    for kind in [StorageErrorKind::TooLarge, StorageErrorKind::Encode] {
+        let mut h = autosaving_harness();
+        h.storage.fail_saves(Some(kind));
+        autosave_once(&mut h);
+        h.storage.fail_saves(None);
+        h.storage.clear_requests();
+        let loaded = h.chunks.loaded_count();
+        h.chunks.remove_player(1, h.now);
+        for _ in 0..=200 {
+            h.tick();
+        }
+        assert_eq!(h.saves().len(), loaded, "{kind:?}: {:?}", h.saves());
+        assert_eq!(h.chunks.loaded_count(), 0);
+    }
+}
+
 #[test]
 fn a_shutdown_save_failure_is_ignored() {
     let mut h = autosaving_harness();
@@ -2589,7 +2609,7 @@ fn an_entity_save_failure_only_counts_for_the_holder_that_asked() {
     );
 
     // The same failure for the current holder is still applied.
-    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    h.storage.fail_saves(Some(StorageErrorKind::Refused));
     assert!(h.save_dirty_at(2).contains(&pos));
     h.storage.complete_all();
     h.deliver();
@@ -2597,6 +2617,35 @@ fn an_entity_save_failure_only_counts_for_the_holder_that_asked() {
         !h.chunks.holders[&pos].entities.as_ref().unwrap().writable,
         "the current holder's failure stops its entity slot"
     );
+}
+
+/// An entity record that could not be stored is tried again: storage put the older one aside,
+/// so the entities in the game are all there is.
+#[test]
+fn entities_that_could_not_be_stored_are_saved_again() {
+    for kind in [StorageErrorKind::TooLarge, StorageErrorKind::Encode] {
+        let pos = ChunkPos::new(0, 0);
+        let mut h = Harness::new(0, unthrottled());
+        h.generator.villagers = true;
+        h.chunks.add_player(1, pos, h.now);
+        h.settle();
+        h.storage.fail_saves(Some(kind));
+        assert!(h.save_dirty_at(1).contains(&pos));
+        h.storage.complete_all();
+        h.deliver();
+        h.storage.fail_saves(None);
+        h.storage.clear_requests();
+        h.save_dirty_at(2);
+        h.storage.complete_all();
+        assert!(
+            h.storage
+                .requests()
+                .iter()
+                .any(|r| matches!(r, Request::SaveEntities(k, ..) if k.pos == pos)),
+            "{kind:?}: {:?}",
+            h.storage.requests()
+        );
+    }
 }
 
 /// Marks the POI section of `pos` dirty with a newly placed bed at `x`.

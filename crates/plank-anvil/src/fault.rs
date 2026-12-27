@@ -36,6 +36,10 @@ pub enum FaultPoint {
     PoiSave(ChunkKey),
     /// Syncing a written region file at a flush.
     RegionSync,
+    /// Putting the older copy of a chunk aside, before anything is copied.
+    SetAside(ChunkKey),
+    /// Clearing the older copy of a chunk, after it was copied aside.
+    ClearSetAside(ChunkKey),
 }
 
 /// What the job at a [`FaultPoint`] does.
@@ -47,9 +51,9 @@ pub enum FaultAction {
     Panic,
     /// Fail with an I/O error, as a failing disk would.
     IoError,
-    /// At a chunk save: the region refuses the record as too large to store, as it does
-    /// past its size limit (the error is raised where the region write would run). At any
-    /// other point: an I/O error of kind [`io::ErrorKind::FileTooLarge`].
+    /// At a save of a chunk, its entities or its points of interest: the region refuses the
+    /// record as too large to store, as it does past its size limit. At any other point: an
+    /// I/O error of kind [`io::ErrorKind::FileTooLarge`].
     TooLarge,
 }
 

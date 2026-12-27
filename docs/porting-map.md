@@ -8,7 +8,7 @@ observed behaviour and reading, never copied.
 | `network.VarInt`, `VarLong`, `Utf8String`, `FriendlyByteBuf`, `codec.ByteBufCodecs` | `plank-protocol::types`, `codec` | |
 | `network.Varint21FrameDecoder`, `Varint21LengthFieldPrepender`, `CompressionDecoder/Encoder` | `plank-protocol::frame` | Sans-IO |
 | `network.protocol.*` packets (handshake, status, login, configuration, subset of game) | `plank-protocol::packets` | Ids generated from `packets.json` |
-| `nbt.NbtIo`, `NbtAccounter`, `Tag` types | `plank-nbt` | Depth limit 512; decoded memory charged against a 1 GiB quota like `NbtAccounter`; iterative decode and encode; Java `NumericTag` getters |
+| `nbt.NbtIo`, `NbtAccounter`, `Tag` types | `plank-nbt` | Depth limit 512; decoded memory charged against a quota like `NbtAccounter` (network 2 MiB, other documents 1 GiB, files of the world folder none); iterative decode and encode; Java `NumericTag` getters |
 | `network.chat.ComponentSerialization` (subset) | `plank-types::text`, `plank-protocol::text` | Plain text collapses to a bare string |
 | `core.BlockPos`, `world.level.ChunkPos`, `core.SectionPos` | `plank-types::pos` | |
 | `core.UUIDUtil.createOfflineProfile` | `plank-types::offline_uuid` | Checked against Java |

@@ -49,12 +49,18 @@ pub const HEADER_BYTES: usize = 8192;
 /// A record that needs this many sectors or more is stored in an external `.mcc` file.
 pub const EXTERNAL_SECTORS: u64 = 256;
 
-/// The largest compressed payload a write accepts (Paper's `MAX_CHUNK_SIZE`, 500 MiB). Larger
-/// chunks fail with [`crate::RegionError::TooLarge`] and the previous copy is kept.
-pub const MAX_COMPRESSED_BYTES: usize = 500 * 1024 * 1024;
+/// The largest compressed payload a write accepts: what the official server can store, which
+/// collects a record (5 bytes and the payload) in one Java array. Larger chunks fail with
+/// [`crate::RegionError::TooLarge`]. Paper stops at 500 MiB and deletes the chunk.
+pub const MAX_COMPRESSED_BYTES: usize = i32::MAX as usize - 8 - 5;
 
-/// The largest decompressed chunk a reader accepts (R3): 1 GiB, like the NBT heap quota.
+/// The largest decompressed structure file a reader accepts: 1 GiB, like the NBT heap quota.
+/// The records of the world have no limit ([`WORLD_RECORD_BYTES`]).
 pub const MAX_DECOMPRESSED_BYTES: usize = 1 << 30;
+
+/// The decompressed bytes accepted from a record of the world folder: no limit, like the
+/// official server, so that everything that was stored is read back.
+pub const WORLD_RECORD_BYTES: usize = usize::MAX;
 
 /// How a region file is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,7 +91,7 @@ impl RawRecord {
     }
 
     /// Decompresses the payload until its end, an error or `limit` bytes (normally
-    /// [`MAX_DECOMPRESSED_BYTES`]), returning the bytes produced and the error that stopped
+    /// [`WORLD_RECORD_BYTES`]), returning the bytes produced and the error that stopped
     /// it, if any (see [`RegionCompression::decompress_prefix`]). An unknown compression id
     /// produces nothing and an error.
     pub fn decompress_prefix(&self, limit: usize) -> (Vec<u8>, Option<io::Error>) {
@@ -161,7 +167,7 @@ mod tests {
             bytes: vec![1, 2, 3],
         };
         assert_eq!(record.compression(), None);
-        let (bytes, error) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+        let (bytes, error) = record.decompress_prefix(WORLD_RECORD_BYTES);
         assert!(bytes.is_empty());
         assert!(error.is_some());
 

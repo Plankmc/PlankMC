@@ -5,8 +5,8 @@
 //! the level documents read at open, so each level save merges the owned values into them and
 //! every other key survives (R54).
 //!
-//! A save that fails with an I/O error is kept and retried once at shutdown, like chunk saves;
-//! until then a load of that player is served from it, so the player never sees older data than
+//! A save that fails with an I/O error (of a player: for any reason) is kept and retried at each
+//! flush and once at shutdown, like chunk saves; until then a load of that player is served from it, so the player never sees older data than
 //! what they left with.
 
 use std::collections::{BTreeSet, HashMap};
@@ -38,7 +38,7 @@ pub(crate) struct MetaWorker {
     env: WorkerEnv,
     paths: WorldPaths,
     documents: LevelDocuments,
-    /// The latest save of each player whose write failed with an I/O error.
+    /// The latest save of each player whose write failed.
     failed_players: HashMap<Uuid, PlayerSave>,
     /// The levels whose level documents failed with an I/O error (the documents hold their
     /// values). Tracked per level data file: a successful save of another level never
@@ -114,6 +114,13 @@ impl MetaWorker {
                 MetaJob::Shutdown => {
                     let given_up = self.retry_held();
                     let held = u64::try_from(self.held()).unwrap_or(u64::MAX);
+                    for uuid in self.failed_players.keys() {
+                        error!(
+                            "The last save of player {uuid} could not be written; {} stays as it \
+                             was saved before",
+                            self.player_file(*uuid).display()
+                        );
+                    }
                     self.env
                         .counters
                         .failures
@@ -191,12 +198,7 @@ impl MetaWorker {
                 self.failed_players.remove(&uuid);
                 return;
             }
-            Ok(Err(error)) => {
-                if error.kind == StorageErrorKind::Io {
-                    self.failed_players.insert(uuid, save);
-                }
-                error
-            }
+            Ok(Err(error)) => error,
             Err(payload) => {
                 let job = format!("saving player data of {uuid}");
                 self.env.log_panic(&job, payload.as_ref());
@@ -206,7 +208,8 @@ impl MetaWorker {
                 )
             }
         };
-        self.env.count_failure(error.kind);
+        // Whatever the reason: the file is older than what the player left with.
+        self.failed_players.insert(uuid, save);
         self.env
             .sink
             .complete(IoCompletion::PlayerSaveFailed { uuid, error });
@@ -356,14 +359,13 @@ impl MetaWorker {
                 Ok(Ok(())) => {
                     counters.players_written.fetch_add(1, Ordering::SeqCst);
                 }
-                Ok(Err(error)) if error.kind == StorageErrorKind::Io => {
+                Ok(Err(_)) => {
                     self.failed_players.insert(uuid, save);
                 }
-                Ok(Err(error)) => given_up.push(error.kind),
                 Err(payload) => {
                     let job = format!("saving player data of {uuid}");
                     self.env.log_panic(&job, payload.as_ref());
-                    given_up.push(StorageErrorKind::Encode);
+                    self.failed_players.insert(uuid, save);
                 }
             }
         }

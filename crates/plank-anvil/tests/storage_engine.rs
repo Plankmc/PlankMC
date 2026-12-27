@@ -30,10 +30,10 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::registry::static_registry;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
-    LevelId, LevelSave, MapsSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, SideFiles, StorageBacklog, StorageError,
-    StorageErrorKind, StoredAbilities, WorldStorage,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, FlatSettings, IoCompletion,
+    IoCompletionSink, LevelId, LevelSave, MapsSave, PlayerFields, PlayerLoadRequest,
+    PlayerLoadResult, PlayerSave, PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, SideFiles,
+    StorageBacklog, StorageError, StorageErrorKind, StoredAbilities, WorldStorage,
 };
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
 use plank_world::{BlockEntity, Chunk, LocalPos, SavedTick, ScheduledTick};
@@ -855,14 +855,17 @@ fn process_log() -> Arc<Mutex<Vec<u8>>> {
             Ok(())
         }
     }
-    let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    lines.0
+    static LOG: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+    Arc::clone(LOG.get_or_init(|| {
+        let lines = Lines(Arc::default());
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        lines.0
+    }))
 }
 
 /// A chunk that stays too large is reported at its first failure only.
@@ -952,8 +955,178 @@ fn a_chunk_with_a_too_long_command_is_saved_without_the_command() {
     assert_eq!(engine.storage.shutdown().failures, 0);
 }
 
+/// The stored document of `key` in `folder` of the overworld, or of what was moved aside.
+fn stored_in(engine: &Engine, base: &str, folder: &str, key: ChunkKey) -> Option<Compound> {
+    let dir = engine
+        .dir
+        .join(base)
+        .join("minecraft/overworld")
+        .join(folder);
+    if !dir.is_dir() {
+        return None;
+    }
+    inspect::read_chunk_nbt(&dir, key.pos).unwrap()
+}
+
+/// The entity save of a chunk holding the entities with these ids.
+fn entity_save(ids: &[i32]) -> EntitySave {
+    EntitySave {
+        entities: ids
+            .iter()
+            .map(|&id| {
+                Compound::new()
+                    .with("id", "minecraft:chest_minecart")
+                    .with("UUID", Tag::IntArray(vec![0, 0, 0, id]))
+            })
+            .collect(),
+        raw: None,
+    }
+}
+
+/// The ids of the entities a load of `key` brings.
+fn loaded_entities(engine: &Engine, key: ChunkKey) -> Vec<i32> {
+    engine.storage.load_chunk(key);
+    let completion = engine.sink.wait(
+        "a chunk load",
+        |c| matches!(c, IoCompletion::ChunkLoaded { key: k, .. } if *k == key),
+    );
+    let IoCompletion::ChunkLoaded { entities, .. } = completion else {
+        panic!("unexpected {completion:?}");
+    };
+    match entities {
+        EntityLoadResult::Missing => Vec::new(),
+        EntityLoadResult::Loaded(loaded) => loaded
+            .entities
+            .iter()
+            .map(|entity| match entity.get("UUID") {
+                Some(Tag::IntArray(uuid)) => uuid[3],
+                other => panic!("an entity without a UUID: {other:?}"),
+            })
+            .collect(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// A chunk whose save failed for good is not served from its older copy: that copy, its points
+/// of interest and a copy of its entities are put aside.
 #[test]
-fn too_large_saves_are_reported_and_not_retried() {
+fn the_older_copy_of_a_chunk_that_cannot_be_saved_is_put_aside() {
+    for (action, kind) in [
+        (FaultAction::TooLarge, StorageErrorKind::TooLarge),
+        (FaultAction::Panic, StorageErrorKind::Encode),
+    ] {
+        let engine = Engine::new(1);
+        let a = key(5, 5);
+        let b = key(6, 5);
+        for k in [a, b] {
+            engine.storage.save_chunk(k, save(k, 1, SaveIntent::Update));
+            engine.storage.save_entities(k, entity_save(&[9]));
+            change_poi(&engine, k);
+        }
+        engine.flush(1);
+
+        engine.hook.once(FaultPoint::ChunkSave(a), action);
+        engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
+        assert_eq!(engine.sink.save_failed(a).kind, kind);
+        assert_eq!(engine.load(a), ChunkLoadResult::Missing, "{action:?}");
+        assert_eq!(marker(&engine.load(b)), 1, "the next chunk is as it was");
+        engine.flush(2);
+        for folder in ["region", "poi", "entities"] {
+            assert!(
+                stored_in(&engine, "set_aside", folder, a).is_some(),
+                "{folder} {action:?}"
+            );
+            assert!(stored_in(&engine, "set_aside", folder, b).is_none());
+        }
+        assert!(stored_in(&engine, "dimensions", "region", a).is_none());
+        assert!(stored_in(&engine, "dimensions", "poi", a).is_none());
+        assert_eq!(loaded_entities(&engine, a), [9], "they are the newest");
+
+        // A later save that can be stored is stored.
+        engine.storage.save_chunk(a, save(a, 3, SaveIntent::Update));
+        engine.flush(3);
+        assert_eq!(marker(&engine.load(a)), 3);
+        assert_eq!(engine.storage.shutdown().failures, 0);
+    }
+}
+
+/// The entity record of a chunk whose save failed for good is not served either: what left the
+/// chunk and is stored elsewhere does not come back.
+#[test]
+fn entities_that_left_do_not_come_back_from_an_older_record() {
+    for (action, kind) in [
+        (FaultAction::Panic, StorageErrorKind::Encode),
+        (FaultAction::TooLarge, StorageErrorKind::TooLarge),
+    ] {
+        let engine = Engine::new(1);
+        let (a, b) = (key(5, 5), key(15, 5));
+        for k in [a, b] {
+            engine.storage.save_chunk(k, save(k, 1, SaveIntent::Update));
+        }
+        engine.storage.save_entities(a, entity_save(&[1, 2]));
+        engine.flush(1);
+
+        // 1 goes to the other chunk; the record of the first one fails.
+        engine.hook.once(FaultPoint::EntitySave(a), action);
+        engine.storage.save_entities(a, entity_save(&[2]));
+        engine.storage.save_entities(b, entity_save(&[1]));
+        let failure = engine.sink.wait("an entity save failure", |c| {
+            matches!(c, IoCompletion::EntitySaveFailed { .. })
+        });
+        let IoCompletion::EntitySaveFailed { error, .. } = failure else {
+            panic!("unexpected {failure:?}");
+        };
+        assert_eq!(error.kind, kind);
+        assert_eq!(loaded_entities(&engine, a), [0i32; 0], "{action:?}");
+        assert_eq!(loaded_entities(&engine, b), [1]);
+        assert_eq!(marker(&engine.load(a)), 1, "the terrain is stored");
+        assert!(stored_in(&engine, "set_aside", "entities", a).is_some());
+
+        // The slot is open for a later save.
+        engine.storage.save_entities(a, entity_save(&[2]));
+        engine.flush(2);
+        assert_eq!(loaded_entities(&engine, a), [2]);
+        assert_eq!(engine.storage.shutdown().failures, 0);
+    }
+}
+
+/// When the older copy cannot be moved, the save is held: loads are answered from it, the file
+/// keeps what it had, and the next flush tries again.
+#[test]
+fn a_save_is_held_while_its_older_copy_cannot_be_put_aside() {
+    for point in [
+        FaultPoint::SetAside as fn(ChunkKey) -> FaultPoint,
+        FaultPoint::ClearSetAside,
+    ] {
+        for action in [FaultAction::IoError, FaultAction::Panic] {
+            let engine = Engine::new(1);
+            let a = key(5, 5);
+            engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+            engine.flush(1);
+
+            engine
+                .hook
+                .once(FaultPoint::ChunkSave(a), FaultAction::Panic);
+            engine.hook.once(point(a), action);
+            engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
+            assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Io);
+            assert_eq!(marker(&engine.load(a)), 2, "the held save is served");
+            let on_disk = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+            assert_eq!(marker(&on_disk), 1, "nothing was taken from the file");
+
+            engine.flush(2);
+            assert_eq!(marker(&engine.load(a)), 2);
+            let on_disk = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+            assert_eq!(marker(&on_disk), 2, "stored at the next flush");
+            assert_eq!(engine.storage.shutdown().failures, 0);
+        }
+    }
+}
+
+/// A held save that cannot be stored at the flush either is given up once its older copy could
+/// be moved: nothing is served then, and the failure is counted.
+#[test]
+fn a_held_save_is_given_up_when_its_older_copy_is_put_aside() {
     let engine = Engine::new(1);
     let a = key(5, 5);
     engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
@@ -961,19 +1134,200 @@ fn too_large_saves_are_reported_and_not_retried() {
 
     engine
         .hook
-        .once(FaultPoint::ChunkSave(a), FaultAction::TooLarge);
+        .always(FaultPoint::ChunkSave(a), FaultAction::Panic);
+    engine
+        .hook
+        .once(FaultPoint::SetAside(a), FaultAction::IoError);
     engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
-    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::TooLarge);
-    assert_eq!(
-        marker(&engine.load(a)),
-        1,
-        "not kept: the previous copy on disk is served"
-    );
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Io);
+    assert_eq!(marker(&engine.load(a)), 2, "the held save is served");
+    assert_eq!(engine.storage.write_failures(), 0, "it is held");
+
+    engine.flush(2);
+    assert_eq!(engine.load(a), ChunkLoadResult::Missing);
+    assert!(stored_in(&engine, "set_aside", "region", a).is_some());
+    assert_eq!(engine.storage.write_failures(), 1);
+}
+
+/// A list that costs more memory than the quota of untrusted documents, in few bytes.
+fn costly() -> Tag {
+    Tag::List(vec![Tag::Byte(1); 16_000_000])
+}
+
+fn has_costly(entity: &Compound) -> bool {
+    entity.list("plank_test").map(<[Tag]>::len) == Some(16_000_000)
+}
+
+/// What Plank stores it reads back, whatever it costs: a chunk and its entities, in both
+/// versions.
+#[test]
+fn everything_stored_is_read_back_whatever_it_costs() {
+    use plank_data::game_data::with_version;
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        with_version(version, || {
+            let engine = Engine::new(1);
+            let a = key(5, 5);
+            let mut large = chunk(a, 1);
+            let y = large.min_y();
+            let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+            large.set_block(1, y, 0, chest);
+            let kind = static_registry("minecraft:block_entity_type")
+                .and_then(|types| types.id_of("minecraft:chest"))
+                .unwrap();
+            large.block_entities_mut().insert(
+                LocalPos { y, z: 0, x: 1 },
+                BlockEntity {
+                    kind,
+                    nbt: Compound::new().with("plank_test", costly()),
+                },
+            );
+            engine.storage.save_chunk(
+                a,
+                ChunkSave {
+                    chunk: Box::new(large),
+                    game_time: 7,
+                    intent: SaveIntent::Update,
+                },
+            );
+            engine.flush(1);
+            let ChunkLoadResult::Loaded(stored) = engine.load(a) else {
+                panic!("{version:?}: the chunk loads");
+            };
+            assert!(has_costly(
+                &stored.block_entities().live()[&LocalPos { y, z: 0, x: 1 }].nbt
+            ));
+            drop(stored);
+
+            let mut entities = entity_save(&[1]);
+            entities.entities[0].insert("plank_test", costly());
+            engine.storage.save_entities(a, entities);
+            engine.flush(2);
+            assert_eq!(loaded_entities(&engine, a), [1], "{version:?}");
+
+            engine.assert_no_failures();
+            assert_eq!(engine.storage.shutdown().failures, 0);
+        });
+    }
+}
+
+/// A player file is read back whatever it costs: the last save, not the one before it.
+#[test]
+fn a_large_player_file_is_read_back() {
+    use plank_data::game_data::with_version;
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        with_version(version, || {
+            let engine = Engine::new(1);
+            let uuid = Uuid::from_u128(0x77);
+            for (slot, raw) in [
+                (1, Compound::new()),
+                (2, Compound::new().with("plank_test", costly())),
+            ] {
+                let mut save = player_save("Heavy", slot);
+                save.raw = Some(Arc::new(raw));
+                engine.storage.save_player(uuid, save);
+            }
+            engine.flush(3);
+            engine.storage.load_player(PlayerLoadRequest {
+                uuid,
+                name: "Heavy".to_owned(),
+                online_mode: false,
+            });
+            let PlayerLoadResult::Loaded(data) = engine.sink.player_loaded(uuid) else {
+                panic!("{version:?}: the player loads");
+            };
+            assert_eq!(data.stored.selected_slot, 2, "{version:?}");
+            drop(data);
+            engine.assert_no_failures();
+            assert_eq!(engine.storage.shutdown().failures, 0);
+        });
+    }
+}
+
+/// A player save that failed for any reason stands for the file until it can be written.
+#[test]
+fn a_player_save_that_panicked_is_served_and_retried() {
+    let engine = Engine::new(1);
+    let uuid = Uuid::from_u128(0x98);
+    engine.storage.save_player(uuid, player_save("Heavy", 1));
+    engine.flush(1);
+    engine.hook.once(FaultPoint::Meta, FaultAction::Panic);
+    engine.storage.save_player(uuid, player_save("Heavy", 2));
+    engine.sink.wait("a player save failure", |c| {
+        matches!(c, IoCompletion::PlayerSaveFailed { .. })
+    });
+    engine.storage.load_player(PlayerLoadRequest {
+        uuid,
+        name: "Heavy".to_owned(),
+        online_mode: false,
+    });
+    match engine.sink.player_loaded(uuid) {
+        PlayerLoadResult::Loaded(data) => assert_eq!(data.stored.selected_slot, 2),
+        other => panic!("expected Loaded, got {other:?}"),
+    }
     let report = engine.storage.shutdown();
-    assert_eq!(report.failures, 0, "not retried");
-    assert_eq!(report.chunks_written, 1, "only the first save");
-    let on_disk = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
-    assert_eq!(marker(&on_disk), 1, "the previous copy is kept");
+    assert_eq!((report.failures, report.players_written), (0, 2));
+}
+
+/// A player save that still cannot be written when the server stops leaves the file as it was,
+/// and the log names it.
+#[test]
+fn a_player_save_given_up_at_the_stop_names_its_file() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let uuid = Uuid::from_u128(0x97);
+    engine.storage.save_player(uuid, player_save("Heavy", 1));
+    engine.flush(1);
+    let file = WorldPaths::new(&engine.dir)
+        .players_dir()
+        .join(format!("{uuid}.dat"));
+    let before = fs::read(&file).unwrap();
+    engine.hook.always(FaultPoint::Meta, FaultAction::Panic);
+    engine.storage.save_player(uuid, player_save("Heavy", 2));
+    assert_eq!(engine.storage.shutdown().failures, 1);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let line = format!(
+        "The last save of player {uuid} could not be written; {} stays",
+        file.display()
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains("ERROR") && l.contains(&line)),
+        "{text}"
+    );
+}
+
+/// A player's save with this hotbar slot selected.
+fn player_save(name: &str, selected_slot: i32) -> PlayerSave {
+    PlayerSave {
+        raw: None,
+        fields: PlayerFields {
+            dimension: LevelId::OVERWORLD,
+            pos: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0],
+            motion: [0.0; 3],
+            fall_distance: 0.0,
+            on_ground: false,
+            game_type: 0,
+            previous_game_type: None,
+            abilities: StoredAbilities::default(),
+            selected_slot,
+            health_reset: false,
+            items: None,
+            recipe_book: None,
+            stats_json: None,
+            advancements_json: None,
+        },
+        name: name.to_owned(),
+        world_uuid: None,
+        login_ms: 1,
+    }
 }
 
 #[test]

@@ -275,8 +275,8 @@ fn list_structure_templates(generated: &std::path::Path) -> Vec<String> {
     ids
 }
 
-/// Reads a structure template file back (gzip NBT, decompressed up to the same limit
-/// the region records use), gated by its `DataVersion` like every other saved object: a
+/// Reads a structure template file back (gzip NBT, decompressed up to
+/// [`crate::region::MAX_DECOMPRESSED_BYTES`]), gated by its `DataVersion` like every other saved object: a
 /// template saved by a version Plank does not read directly is refused (and named in
 /// the log), so the manager falls through to its next source instead of decoding it as
 /// current. A file decompressing past the limit is refused the same way.

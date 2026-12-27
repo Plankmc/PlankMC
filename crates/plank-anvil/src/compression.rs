@@ -9,7 +9,7 @@
 //!   exactly one NBT root from the stream and never reaches the trailer, so a damaged Adler-32,
 //!   CRC-32 or LZ4 end mark after a complete root must not make a chunk unreadable (R3). The
 //!   caller parses the root from the prefix and decides.
-//! * Decompression is streamed in 64 KiB steps through a caller-given limit (1 GiB for chunks),
+//! * Decompression is streamed in 64 KiB steps through a caller-given limit (none for the world),
 //!   so a compression bomb fails with an error instead of exhausting memory. The limit error
 //!   has the kind [`io::ErrorKind::FileTooLarge`], so callers can tell it from damage.
 

@@ -15,8 +15,8 @@ use tracing::warn;
 
 use super::bitmap::SectorMap;
 use super::{
-    DETECT_OVERLAPS, EXTERNAL_SECTORS, HEADER_BYTES, MAX_COMPRESSED_BYTES, MAX_DECOMPRESSED_BYTES,
-    OpenMode, RawRecord, SECTOR_BYTES, SlotState, external_file_name, slot_index,
+    DETECT_OVERLAPS, EXTERNAL_SECTORS, HEADER_BYTES, MAX_COMPRESSED_BYTES, OpenMode, RawRecord,
+    SECTOR_BYTES, SlotState, WORLD_RECORD_BYTES, external_file_name, slot_index,
 };
 use crate::compression::RegionCompression;
 use crate::error::RegionError;
@@ -587,7 +587,7 @@ impl RegionFile {
         if kept == compression || !stays_external {
             return Ok((compression, None));
         }
-        let (raw, error) = compression.decompress_prefix(compressed, MAX_DECOMPRESSED_BYTES);
+        let (raw, error) = compression.decompress_prefix(compressed, WORLD_RECORD_BYTES);
         if let Some(error) = error {
             return Err(RegionError::Io(io::Error::other(format!(
                 "cannot re-encode chunk {pos} with its external compression {kept:?}: {error}"
@@ -751,16 +751,6 @@ impl RegionFile {
             return Err(corrupt(
                 pos,
                 &format!("the external chunk path {} is not a file", path.display()),
-            ));
-        }
-        if metadata.len() > MAX_DECOMPRESSED_BYTES as u64 {
-            return Err(corrupt(
-                pos,
-                &format!(
-                    "the external chunk file {} has {} bytes, more than {MAX_DECOMPRESSED_BYTES}",
-                    path.display(),
-                    metadata.len()
-                ),
             ));
         }
         let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));

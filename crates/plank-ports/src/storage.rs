@@ -240,7 +240,9 @@ pub enum StorageErrorKind {
 
 impl StorageErrorKind {
     /// Whether retrying the same data can never succeed: `Encode`, `TooLarge` and `Refused`.
-    /// Storage reports such failures and does not keep the data.
+    /// Storage reports such failures and does not keep the data; after the first two it also
+    /// puts the older record aside, so that no load brings it back. When it cannot, it reports
+    /// `Io` and keeps the data. A player's save is kept after any failure.
     pub const fn is_permanent(self) -> bool {
         matches!(self, Self::Encode | Self::TooLarge | Self::Refused)
     }

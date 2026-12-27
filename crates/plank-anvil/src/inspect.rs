@@ -21,7 +21,7 @@ use crate::compression::{RegionCompression, RegionCompressor};
 use crate::error::RegionError;
 use crate::io::{load_from_region, now_secs};
 use crate::region::{
-    MAX_DECOMPRESSED_BYTES, OpenMode, RawRecord, RegionFile, SlotState, region_file_name,
+    OpenMode, RawRecord, RegionFile, SlotState, WORLD_RECORD_BYTES, region_file_name,
 };
 
 /// What [`rewrite_full_chunks`] did.
@@ -50,7 +50,7 @@ pub fn read_chunk_bytes(region_dir: &Path, pos: ChunkPos) -> Result<Option<Vec<u
     let Some(record) = read_raw_record(region_dir, pos)? else {
         return Ok(None);
     };
-    match record.decompress_prefix(MAX_DECOMPRESSED_BYTES) {
+    match record.decompress_prefix(WORLD_RECORD_BYTES) {
         (bytes, None) => Ok(Some(bytes)),
         (_, Some(e)) => Err(RegionError::Corrupt {
             x: pos.x,
@@ -177,8 +177,8 @@ pub fn rewrite_full_chunks(
 
 /// Decompresses a record and parses its NBT root, ignoring damage after a complete root (R3).
 fn parse_record(record: &RawRecord, pos: ChunkPos) -> Result<Compound, RegionError> {
-    let (bytes, error) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
-    match plank_nbt::from_file_prefix(&bytes) {
+    let (bytes, error) = record.decompress_prefix(WORLD_RECORD_BYTES);
+    match plank_nbt::from_world_file_prefix(&bytes) {
         Ok((_, root, _)) => Ok(root),
         Err(parse) => Err(RegionError::Corrupt {
             x: pos.x,

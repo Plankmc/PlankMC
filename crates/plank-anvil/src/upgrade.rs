@@ -457,11 +457,11 @@ fn read_record(
         }
         Err(error) => return Err(error.into()),
     };
-    let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+    let (bytes, error) = record.decompress_prefix(crate::region::WORLD_RECORD_BYTES);
     if let Some(error) = error {
         return Ok(Err(format!("it does not decompress: {error}")));
     }
-    Ok(match plank_nbt::from_file_prefix(&bytes) {
+    Ok(match plank_nbt::from_world_file_prefix(&bytes) {
         Ok((_, root, _)) => Ok(Some((record, root))),
         Err(parse) => Err(format!("it is not NBT: {parse}")),
     })
@@ -1712,9 +1712,9 @@ mod tests {
             .unwrap()
             .unwrap();
         let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
-        let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        let (bytes, error) = record.decompress_prefix(crate::region::WORLD_RECORD_BYTES);
         assert!(error.is_none());
-        let (_, root, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
+        let (_, root, _) = plank_nbt::from_world_file_prefix(&bytes).unwrap();
         assert_eq!(root.int("DataVersion"), Some(5141));
         assert_eq!(root.string("status"), Some("minecraft:noise_biomes"));
         assert!(!root.contains_key("Status"));
@@ -1863,8 +1863,8 @@ mod keep_tests {
     fn read_root(file: &Path) -> Compound {
         let mut region = RegionFile::open(file, OpenMode::ReadOnly).unwrap().unwrap();
         let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
-        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-        plank_nbt::from_file_prefix(&bytes).unwrap().1
+        let (bytes, _) = record.decompress_prefix(crate::region::WORLD_RECORD_BYTES);
+        plank_nbt::from_world_file_prefix(&bytes).unwrap().1
     }
 
     /// Gates audit WF7: a dimension id may hold slashes (`my:deep/cave`), so its folder lies
@@ -1890,6 +1890,29 @@ mod keep_tests {
             (2, [Some(5141), Some(5141)]),
             "chunks seen by the survey, versions after the upgrade (flat, with a slash)"
         );
+    }
+
+    /// A record that costs more memory than the quota of other documents is a record like any
+    /// other: it is upgraded, not carried over as damaged.
+    #[test]
+    fn a_large_record_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let level = Compound::new().with("Data", Compound::new().with("DataVersion", 5023i32));
+        let bytes = nbt_file::encode_gzip_nbt(&level).unwrap();
+        fs::write(dir.path().join("level.dat"), bytes).unwrap();
+        let region = dir.path().join("dimensions/minecraft/overworld/region");
+        fs::create_dir_all(&region).unwrap();
+        let file = region.join("r.0.0.mca");
+        write_record(
+            &file,
+            &chunk_root().with("plank_test", Tag::List(vec![Tag::Byte(1); 16_000_000])),
+        );
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!((survey.chunks.upgradable, survey.damaged_records), (1, 0));
+        upgrade_world(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        let root = read_root(&file);
+        assert_eq!(root.int("DataVersion"), Some(5141));
+        assert_eq!(root.list("plank_test").map(<[_]>::len), Some(16_000_000));
     }
 
     #[test]
@@ -2057,8 +2080,8 @@ mod version_tests {
                 .unwrap()
                 .unwrap();
             let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
-            let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-            let root = plank_nbt::from_file_prefix(&bytes).unwrap().1;
+            let (bytes, _) = record.decompress_prefix(crate::region::WORLD_RECORD_BYTES);
+            let root = plank_nbt::from_world_file_prefix(&bytes).unwrap().1;
             match version {
                 5015 => {
                     assert_eq!(report.older_records, 1, "{version}");
@@ -2441,8 +2464,8 @@ mod heightmap_tests {
             .unwrap()
             .unwrap();
         let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
-        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-        (plank_nbt::from_file_prefix(&bytes).unwrap().1, report)
+        let (bytes, _) = record.decompress_prefix(crate::region::WORLD_RECORD_BYTES);
+        (plank_nbt::from_world_file_prefix(&bytes).unwrap().1, report)
     }
 
     fn kinds(root: &Compound) -> Vec<String> {
