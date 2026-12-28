@@ -611,8 +611,8 @@ fn push_and_pickup_entities(world: &mut dyn BlockWorld, id: i32) {
 
 /// `player.push(cart)` for the player proxy `player`, from `Entity.push(Entity)` and
 /// `EntitySelector.pushableBy` (no spectator; a passenger of the cart's own stack is
-/// spared): the player's share of the mutual push goes to the outbox, the cart is a
-/// vehicle so its own share does not move (`entity_push`'s rule).
+/// spared): the player's share of the mutual push goes to the outbox, and a cart nobody rides
+/// takes its own (`entity_push`'s rule).
 fn push_player(world: &mut dyn BlockWorld, player: i32, cart: i32) {
     let Some((feet, vehicle, spectator)) = world
         .players()
@@ -625,7 +625,10 @@ fn push_player(world: &mut dyn BlockWorld, player: i32, cart: i32) {
     if spectator || vehicle.is_some_and(|v| root_of(world, v) == root_of(world, cart)) {
         return;
     }
-    if let Some((push, _)) = push_pair(feet, position(world, cart)) {
+    if let Some((push, cart_push)) = push_pair(feet, position(world, cart)) {
+        if !is_vehicle(world, cart) {
+            push_motion(world, cart, cart_push.x, cart_push.y, cart_push.z);
+        }
         world
             .context()
             .events

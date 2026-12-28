@@ -956,6 +956,9 @@ fn a_moving_cart_pushes_a_player() {
         pushes[0].1
     );
     assert_eq!(pushes[0].1.z, 0.0);
+    // `player.push(cart)` moves both: the cart, which nobody rides, is slowed by it.
+    let left = world.context_ref().entities.get(a).unwrap().base.motion;
+    assert!((left.x - (0.2 - pushes[0].1.x)).abs() < 1e-12, "{left:?}");
 }
 
 /// The removed local `Mth.sin`/`Mth.cos` copies computed the table value inline; over every
