@@ -94,7 +94,12 @@ impl ServerState {
         }
         let players = self.player_facts();
         let chunks = &self.world.chunks;
+        let levels = &self.levels;
         self.interaction.signs.retain(|pos, editor| {
+            // The editor is in another level: that level's tick looks at the right.
+            if levels.is_away(editor) {
+                return true;
+            }
             let Some(chunk) = chunks.get(pos.chunk()) else {
                 return false;
             };

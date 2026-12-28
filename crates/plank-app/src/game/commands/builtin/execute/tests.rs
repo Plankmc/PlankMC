@@ -2222,7 +2222,8 @@ fn an_anvil_screen_without_its_station_does_nothing() {
     );
 }
 
-/// The right to write on a sign lasts while another level ticks.
+/// The right to write on a sign lasts while another level ticks and while a player there uses
+/// a block.
 #[test]
 fn a_sign_can_be_written_while_another_level_ticks() {
     use plank_protocol::packets::play::{
@@ -2247,13 +2248,12 @@ fn a_sign_can_be_written_while_another_level_ticks() {
                 pos.z
             ));
         }
-        let send = |levels: &mut Levels, packet| {
+        let send = |levels: &mut Levels, connection, packet| {
             levels
                 .state
                 .handle(Inbound::Packet { connection, packet }, Instant::now());
         };
-        send(
-            &mut levels,
+        let use_block = |pos| {
             play::Serverbound::UseItemOn(UseItemOn {
                 hand: InteractionHand::MainHand,
                 hit: BlockHitResult {
@@ -2264,11 +2264,30 @@ fn a_sign_can_be_written_while_another_level_ticks() {
                     world_border_hit: false,
                 },
                 sequence: VarInt(1),
-            }),
-        );
+            })
+        };
+        send(&mut levels, connection, use_block(pos));
         look_at_the_screen(&mut levels);
+        let other = 3 - connection;
+        let feet = levels.state.players[&other].pos();
+        #[allow(clippy::cast_possible_truncation, reason = "small coordinates")]
+        let below = BlockPos::new(
+            feet.x.floor() as i32,
+            feet.y.floor() as i32 - 1,
+            feet.z.floor() as i32,
+        );
+        let there = levels.state.player_level(other).unwrap();
+        levels.rcon(&format!(
+            "execute in {} run setblock {} {} {} minecraft:stone",
+            there.name().unwrap(),
+            below.x,
+            below.y,
+            below.z
+        ));
+        send(&mut levels, other, use_block(below));
         send(
             &mut levels,
+            connection,
             play::Serverbound::SignUpdate(SignUpdate {
                 pos,
                 lines: ["Plank", "", "", ""].map(str::to_owned),

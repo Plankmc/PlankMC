@@ -192,10 +192,17 @@ impl SignEditors {
     }
 
     /// Forgets the rights of signs that are gone (the right lives in the block entity, which
-    /// leaves with the block) and of players who are not `online` any more.
-    pub fn retain_existing(&mut self, world: &dyn BlockWorld, online: &dyn Fn(u128) -> bool) {
+    /// leaves with the block) and of players who are not `online` any more. The rights of
+    /// players who are `away`, in another level than `world`, stay: their signs are there.
+    pub fn retain_existing(
+        &mut self,
+        world: &dyn BlockWorld,
+        online: &dyn Fn(u128) -> bool,
+        away: &dyn Fn(u128) -> bool,
+    ) {
         self.editors.retain(|pos, player| {
-            online(*player) && world.is_loaded(*pos) && is_sign(world.state(*pos))
+            away(*player)
+                || (online(*player) && world.is_loaded(*pos) && is_sign(world.state(*pos)))
         });
     }
 }

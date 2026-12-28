@@ -78,6 +78,15 @@ pub(crate) struct Levels {
     pub(in crate::game) journeys: super::portal::Journeys,
 }
 
+impl Levels {
+    /// Whether the player `uuid` is set aside: in another level than the one worked on.
+    pub(in crate::game) fn is_away(&self, uuid: u128) -> bool {
+        self.away
+            .values()
+            .any(|player| player.uuid().as_u128() == uuid)
+    }
+}
+
 impl ServerState {
     /// Loads `world` beside the levels already loaded. Its rules' context shares the entity
     /// id allocator, the gameplay features and the plugin hooks with the others; its randoms are seeded from

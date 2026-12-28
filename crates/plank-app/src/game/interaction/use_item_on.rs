@@ -390,9 +390,12 @@ impl ServerState {
             .with_players(players)
             .with_generator(std::sync::Arc::clone(&self.world.generator));
             let interaction = &mut self.interaction;
+            let levels = &self.levels;
             interaction
                 .signs
-                .retain_existing(&world, &|uuid| online.contains(&uuid));
+                .retain_existing(&world, &|uuid| online.contains(&uuid), &|uuid| {
+                    levels.is_away(uuid)
+                });
             let containers = &self.containers;
             let mut hook =
                 |world: &mut dyn BlockWorld, placer: &Placer, pos: BlockPos, state: u16| {
