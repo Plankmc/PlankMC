@@ -2312,3 +2312,77 @@ fn a_sign_can_be_written_while_another_level_ticks() {
         assert!(after.contains("Plank"), "{level:?}: {after}");
     }
 }
+
+/// What a player's packet awards is counted in every level, also when another level ticks
+/// first.
+#[test]
+fn a_placed_block_is_counted_in_every_level() {
+    use plank_game::stat::{StatKey, StatKind};
+    use plank_protocol::packets::play::{InteractionHand, UseItemOn};
+    use plank_protocol::types::{BlockHitResult, VarInt};
+
+    for (connection, level) in CUSTOMERS {
+        let mut levels = levels();
+        for player in [1, 2] {
+            levels.state.handle(
+                Inbound::Packet {
+                    connection: player,
+                    packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+                },
+                Instant::now(),
+            );
+        }
+        let feet = levels.state.players[&connection].pos();
+        #[allow(clippy::cast_possible_truncation, reason = "small coordinates")]
+        let base = BlockPos::new(
+            feet.x.floor() as i32 + 2,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        levels.rcon(&format!(
+            "execute in {} run setblock {} {} {} minecraft:stone",
+            level.name().unwrap(),
+            base.x,
+            base.y,
+            base.z
+        ));
+        let player = levels.state.players.get_mut(&connection).unwrap();
+        let slot = usize::from(player.inventory().items.selected());
+        player
+            .inventory_mut()
+            .items
+            .set_stack(slot, item("minecraft:stone", 5));
+        levels.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::UseItemOn(UseItemOn {
+                    hand: InteractionHand::MainHand,
+                    hit: BlockHitResult {
+                        pos: base,
+                        face: 1,
+                        cursor: [0.5, 1.0, 0.5],
+                        inside: false,
+                        world_border_hit: false,
+                    },
+                    sequence: VarInt(1),
+                }),
+            },
+            Instant::now(),
+        );
+        assert_eq!(
+            levels.block_in(level, BlockPos::new(base.x, base.y + 1, base.z)),
+            stone(),
+            "{level:?}: placed"
+        );
+        levels.state.tick(Instant::now());
+        levels.pump();
+        let used = StatKey::new(StatKind::Used, "minecraft:stone");
+        assert_eq!(
+            levels.state.players[&connection].stats().get(&used),
+            1,
+            "{level:?}: counted once"
+        );
+        levels.state.tick(Instant::now());
+        assert_eq!(levels.state.players[&connection].stats().get(&used), 1);
+    }
+}
