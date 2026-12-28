@@ -2226,10 +2226,8 @@ fn an_anvil_screen_without_its_station_does_nothing() {
 /// a block.
 #[test]
 fn a_sign_can_be_written_while_another_level_ticks() {
-    use plank_protocol::packets::play::{
-        BlockHitResult, InteractionHand, SignSide, SignUpdate, UseItemOn,
-    };
-    use plank_protocol::types::VarInt;
+    use plank_protocol::packets::play::{InteractionHand, SignSide, SignUpdate, UseItemOn};
+    use plank_protocol::types::{BlockHitResult, VarInt};
 
     for (connection, level) in CUSTOMERS {
         let mut levels = levels();
