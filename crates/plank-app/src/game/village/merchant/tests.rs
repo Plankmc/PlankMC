@@ -1785,3 +1785,17 @@ fn a_merchant_without_offers_hands_out_no_result() {
         });
     }
 }
+
+/// A merchant screen works only with its merchant: without the session no click gets anything.
+#[test]
+fn a_merchant_screen_without_its_session_does_nothing() {
+    for (label, button, input) in RESULT_TAKES {
+        let mut game = Game::new();
+        let id = bread_stall(&mut game, 6, 4);
+        game.state.containers.merchants.remove(ALEX);
+        click_button(&mut game, button, input);
+        assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{label}");
+        assert_eq!(payment(&game), 6, "{label}");
+        assert_eq!(uses(&mut game, id), 0, "{label}");
+    }
+}

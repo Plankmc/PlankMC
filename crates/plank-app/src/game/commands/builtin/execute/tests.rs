@@ -2204,3 +2204,20 @@ fn an_anvil_screen_outlasts_the_tick_of_another_level() {
         );
     }
 }
+
+/// An anvil screen works only with its block: without the station the result stays.
+#[test]
+fn an_anvil_screen_without_its_station_does_nothing() {
+    let mut levels = levels();
+    sword_in_an_anvil(&mut levels, 1, LevelId::OVERWORLD);
+    levels.state.containers.stations.remove(&1);
+    click_result(&mut levels, 1);
+    let (cursor, input) = cursor_and_input(&levels, 1);
+    assert!(cursor.is_empty(), "the result stays");
+    assert_eq!(input, item("minecraft:diamond_sword", 1));
+    assert_eq!(
+        levels.state.players[&1].living().experience.level,
+        10,
+        "nothing is charged"
+    );
+}

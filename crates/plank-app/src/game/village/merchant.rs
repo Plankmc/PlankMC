@@ -642,10 +642,17 @@ fn resend_menu(state: &mut ServerState, connection: ConnectionId) {
 }
 
 /// `MerchantContainer.stillValid`: the merchant's trading player is this player, it is alive
-/// and within `entity_interaction_range + 4`. True without a merchant session.
+/// and within `entity_interaction_range + 4`. Without a merchant session, true for every menu
+/// but a merchant's: that one works only with its merchant.
 pub(crate) fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     let Some(session) = state.containers.merchants.get(connection) else {
-        return true;
+        return !state.players.get(&connection).is_some_and(|player| {
+            player
+                .inventory()
+                .menus
+                .open_menu()
+                .is_some_and(|menu| menu.logic.menu_type() == merchant_menu::menu_type_id())
+        });
     };
     let Some(player) = state.players.get(&connection) else {
         return false;
@@ -746,6 +753,10 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
 pub(crate) fn tick(state: &mut ServerState) {
     let connections = state.containers.merchants.connections();
     for connection in connections {
+        // A parked player's menu waits for its own level's tick.
+        if state.is_parked(connection) {
+            continue;
+        }
         let Some(session) = state.containers.merchants.get(connection).copied() else {
             continue;
         };

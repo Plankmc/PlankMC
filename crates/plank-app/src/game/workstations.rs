@@ -115,6 +115,25 @@ pub(crate) struct Station {
     pub ctx: WorkContext,
 }
 
+/// Whether `menu` is one of the workstations' menus.
+fn is_station_menu(menu: &Menu) -> bool {
+    let Some(menu_type) = menu.logic.menu_type() else {
+        return false;
+    };
+    [
+        "minecraft:anvil",
+        "minecraft:enchantment",
+        "minecraft:grindstone",
+        "minecraft:stonecutter",
+        "minecraft:smithing",
+        "minecraft:loom",
+        "minecraft:cartography_table",
+        "minecraft:beacon",
+    ]
+    .into_iter()
+    .any(|name| plank_game::menu::chest::menu_type_id(name) == Some(menu_type))
+}
+
 /// The station `connection` has open, when its open menu is that station's.
 fn open_station(state: &ServerState, connection: ConnectionId) -> Option<Station> {
     let station = state.containers.stations.get(&connection)?;
@@ -282,10 +301,15 @@ pub(crate) fn refresh(state: &mut ServerState, connection: ConnectionId) {
 }
 
 /// `stillValid` of the open station's menu: the block is still of the kind and the player is
-/// within `block_interaction_range + 4` of it. `true` when no station is open.
+/// within `block_interaction_range + 4` of it. Without a station, true for every menu but a
+/// workstation's: that one works only with its block.
 pub(crate) fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     let Some(station) = open_station(state, connection) else {
-        return true;
+        return !state
+            .players
+            .get(&connection)
+            .and_then(|player| player.inventory().menus.open_menu())
+            .is_some_and(is_station_menu);
     };
     let Some(player) = state.players.get(&connection) else {
         return false;
@@ -309,7 +333,14 @@ pub(crate) fn forget(state: &mut ServerState, connection: ConnectionId) {
 
 /// D7 step 6b: closes the menus whose station stopped being valid (`closeContainer`).
 pub(crate) fn tick(state: &mut ServerState) {
-    let mut connections: Vec<ConnectionId> = state.containers.stations.keys().copied().collect();
+    // A parked player's menu waits for its own level's tick.
+    let mut connections: Vec<ConnectionId> = state
+        .containers
+        .stations
+        .keys()
+        .copied()
+        .filter(|connection| !state.is_parked(*connection))
+        .collect();
     connections.sort_unstable();
     for connection in connections {
         forget(state, connection);
