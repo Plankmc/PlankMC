@@ -1552,7 +1552,7 @@ impl<'r> EntitySelectorParser<'r> {
                 return Err(self.rollback(start, INAPPLICABLE, vec![text_arg("type")]));
             }
             let id = read_identifier(self.reader)?;
-            if entity_type_id(id.as_str()).is_none() {
+            if !plank_data::registry::name_in_version(ENTITY_TYPE_REGISTRY, id.as_str()) {
                 return Err(self.rollback(
                     start,
                     "argument.entity.options.type.invalid",

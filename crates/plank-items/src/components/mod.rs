@@ -952,7 +952,8 @@ impl ComponentValue {
     fn decode_structured<O: Ops>(ty: ComponentType, ops: &O, v: &O::Value) -> Result<Self> {
         use ComponentType as T;
         Ok(match ty {
-            T::CUSTOM_DATA | T::BUCKET_ENTITY_DATA => Self::Nbt(Arc::decode(ops, v)?),
+            T::CUSTOM_DATA => Self::Nbt(Arc::decode(ops, v)?),
+            T::BUCKET_ENTITY_DATA => Self::Nbt(Arc::new(bucket_data(CustomData::decode(ops, v)?))),
             T::USE_EFFECTS => Self::UseEffects(Arc::decode(ops, v)?),
             T::CUSTOM_NAME | T::ITEM_NAME => Self::Text(Arc::decode(ops, v)?),
             T::LORE => Self::Lore(Arc::new(sized_list(ops, v, 0, 256)?)),
@@ -979,7 +980,14 @@ impl ComponentValue {
             T::BLOCK_STATE => Self::BlockState(Arc::decode(ops, v)?),
             T::BEES => Self::Bees(Arc::decode(ops, v)?),
             T::SULFUR_CUBE_CONTENT => Self::SulfurCubeContent(Arc::decode(ops, v)?),
-            T::LOCK => Self::Lock(Arc::new(Dyn::read(ops, v)?)),
+            T::LOCK => {
+                if let Some(checks) = crate::strict::checks() {
+                    let predicate = crate::raw::to_nbt(ops, v)?
+                        .ok_or_else(|| Error::invalid("expected an item predicate"))?;
+                    checks.item_predicate(&predicate)?;
+                }
+                Self::Lock(Arc::new(Dyn::read(ops, v)?))
+            }
             T::CONTAINER_LOOT => Self::ContainerLoot(Arc::decode(ops, v)?),
             T::BREAK_SOUND => Self::Sound(Arc::decode(ops, v)?),
             T::COMPOSTABLE => Self::Compostable(Arc::decode(ops, v)?),
@@ -1097,7 +1105,7 @@ impl ComponentValue {
     fn read_structured(ty: ComponentType, r: &mut Reader<'_>) -> Result<Self> {
         use ComponentType as T;
         Ok(match ty {
-            T::BUCKET_ENTITY_DATA => Self::Nbt(Arc::new(CustomData::read(r)?)),
+            T::BUCKET_ENTITY_DATA => Self::Nbt(Arc::new(bucket_data(CustomData::read(r)?))),
             T::USE_EFFECTS => Self::UseEffects(Arc::new(Wire::read(r)?)),
             T::CUSTOM_NAME | T::ITEM_NAME => Self::Text(Arc::new(Text::read(r)?)),
             T::LORE => Self::Lore(Arc::new(<LoreWire as WireAs<Vec<Text>>>::read(r)?)),
@@ -1267,6 +1275,12 @@ fn registry_id(registry: &str, name: &str) -> Result<u32> {
     // The content gate: a name only the other version has is unknown here.
     plank_data::registry::id_in_version(registry, id.as_str())
         .ok_or_else(|| Error::invalid(format!("unknown element {name} of {registry}")))
+}
+
+/// `bucket_entity_data` of a stack a client sent, without what cannot be read.
+fn bucket_data(mut data: CustomData) -> CustomData {
+    crate::strict::clean(&mut data.0);
+    data
 }
 
 #[cfg(test)]

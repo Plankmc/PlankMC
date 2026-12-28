@@ -547,16 +547,28 @@ impl<R: RegistryKind> Codec for HolderSet<R> {
     fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
         if let Some(text) = ops.get_string(value) {
             if let Some(tag) = text.strip_prefix('#') {
-                // Vanilla also refuses tags missing from the registry; Plank does not have every
-                // registry's tags offline, so unknown tags are kept (they match nothing).
+                // Vanilla also refuses tags missing from the registry; a stored unknown tag is
+                // kept (it matches nothing), one in a client's stack is refused.
                 return Identifier::parse(tag)
-                    .map(Self::Tag)
-                    .map_err(|e| Error::invalid(e.to_string()));
+                    .map_err(|e| Error::invalid(e.to_string()))
+                    .and_then(existing_tag::<R>)
+                    .map(Self::Tag);
             }
             return Ref::parse(text).map(|r| Self::Direct(vec![r]));
         }
         Vec::<Ref<R>>::decode(ops, value).map(Self::Direct)
     }
+}
+
+/// `tag`, unless it is part of a client's stack ([`crate::strict`]) and registry `R` has no such
+/// tag in the running version.
+fn existing_tag<R: RegistryKind>(tag: Identifier) -> Result<Identifier> {
+    if crate::strict::checks().is_some()
+        && plank_data::tags::registry_tag(R::NAME, tag.as_str()).is_none()
+    {
+        return Err(Error::invalid(format!("unknown tag #{tag} of {}", R::NAME)));
+    }
+    Ok(tag)
 }
 
 impl<R: RegistryKind> Wire for HolderSet<R> {
@@ -579,7 +591,7 @@ impl<R: RegistryKind> Wire for HolderSet<R> {
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.length()?;
         if n == 0 {
-            return r.identifier().map(Self::Tag);
+            return r.identifier().and_then(existing_tag::<R>).map(Self::Tag);
         }
         let mut entries = Vec::with_capacity((n - 1).min(65_536));
         for _ in 1..n {

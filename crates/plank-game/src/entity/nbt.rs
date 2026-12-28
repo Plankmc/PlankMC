@@ -241,6 +241,15 @@ pub fn apply_entity_data(entity: &mut Entity, data: &Compound) -> AppliedLoad {
         return AppliedLoad::Invalid;
     };
     crate::block_entity::spawner::merge(&mut document, data);
+    // Two names merge key by key; one that is then no text component is left out, as
+    // `Entity.load` leaves it out.
+    if data.contains_key("CustomName")
+        && document
+            .get("CustomName")
+            .is_some_and(|name| !plank_items::strict::is_readable_text(name))
+    {
+        document.remove("CustomName");
+    }
     document.insert("id", name);
     if prepare_load_document(&mut document).is_err() {
         return AppliedLoad::Invalid;

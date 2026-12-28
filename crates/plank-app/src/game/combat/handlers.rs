@@ -420,6 +420,10 @@ impl ServerState {
             }
             // What takes the attack itself and is no mob: the armor stand's wobble and
             // break, the vehicle damage rules, the crystal's explosion, the bullet.
+            // `ArmorStand.skipAttackInteraction`: a stand where the player may not interact
+            // takes nothing of the attack.
+            TargetKind::ArmorStand { .. }
+                if !self.may_interact_with_stand(connection, target.entity.id()) => {}
             TargetKind::ArmorStand { .. }
             | TargetKind::Vehicle
             | TargetKind::EndCrystal
@@ -489,6 +493,23 @@ impl ServerState {
                 EntityKind::Static(stored) => stored.block_pos(),
                 _ => None,
             })
+        else {
+            return false;
+        };
+        let protection = self.spawn_protection_of(connection);
+        let world = self.level_blocks();
+        may_interact(protection.as_ref(), &world.world_border(), block)
+    }
+
+    /// `level.mayInteract(player, stand.blockPosition())` for the armor stand `id`: its record
+    /// has no attached block, so the block its position is in counts.
+    pub(super) fn may_interact_with_stand(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let Some(block) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|entity| entity.base.block_pos())
         else {
             return false;
         };

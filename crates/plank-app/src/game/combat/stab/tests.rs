@@ -949,6 +949,42 @@ fn a_stab_hurts_a_record_and_runs_what_follows() {
     }
 }
 
+/// A stab on an armor stand inside the spawn protection does nothing for who is no operator.
+#[test]
+fn a_stab_does_not_reach_a_protected_armor_stand() {
+    let weapon = stack("minecraft:iron_spear", &[("minecraft:fire_aspect", 1)]);
+    let mut arena = Arena::new(weapon, 12.5);
+    let id = falling_on_record(&mut arena, "minecraft:armor_stand", None);
+    let attacker = EntityRef::Player(arena.id(ATTACKER));
+    let mut source = plank_game::living::damage::DamageSource::of("minecraft:spear");
+    source.direct = Some(attacker);
+    source.causing = Some(attacker);
+    let hit = StabHit {
+        target: EntityRef::Stored(id),
+        target_box: [2.0, -60.0, 0.0, 3.0, -59.0, 1.0],
+        source,
+        damage: Some(1.0),
+        knockback: Some(0.0),
+        dismount: false,
+        direction: (-1.0, 0.0),
+        magic: false,
+        slot: EquipmentSlot::Mainhand,
+        weapon_damage: Some(1),
+    };
+    Arc::make_mut(&mut arena.state.settings).spawn_protection = 1000;
+    arena.state.handle(
+        Inbound::Console {
+            line: "op Somebody".to_owned(),
+        },
+        Instant::now(),
+    );
+    assert!(!arena.state.apply_stab_hit(ATTACKER, &hit));
+    let record = arena.state.block_changes.context.entities.get(id).unwrap();
+    assert_eq!(record.base.remaining_fire_ticks, 0);
+    Arc::make_mut(&mut arena.state.settings).spawn_protection = 0;
+    assert!(arena.state.apply_stab_hit(ATTACKER, &hit));
+}
+
 /// `skipAttackInteraction` of a block-attached entity: the stab hurts it and ends there, with
 /// no push and no exhaustion; a leash knot is hit by a melee attack the same way.
 #[test]

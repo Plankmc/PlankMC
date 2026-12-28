@@ -374,7 +374,9 @@ fn parse_vec3(reader: &mut StringReader, center: bool) -> Result<Coordinates, Co
     })
 }
 
-fn parse_block_pos(reader: &mut StringReader) -> Result<Coordinates, CommandSyntaxError> {
+pub(in crate::game) fn parse_block_pos(
+    reader: &mut StringReader,
+) -> Result<Coordinates, CommandSyntaxError> {
     if reader.can_read() && reader.peek() == CARET {
         return LocalCoordinates::parse(reader).map(Coordinates::Local);
     }

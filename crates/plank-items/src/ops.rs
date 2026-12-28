@@ -167,6 +167,12 @@ pub trait Ops {
         false
     }
 
+    /// `tag` itself, where this format is NBT.
+    fn own_nbt(&self, tag: &Tag) -> Option<Self::Value> {
+        let _ = tag;
+        None
+    }
+
     /// An empty map (vanilla `emptyMap`, also how `Unit` encodes).
     fn create_empty_map(&self) -> Self::Value {
         self.create_map(Vec::new())
@@ -244,6 +250,10 @@ pub struct NbtOps;
 
 impl Ops for NbtOps {
     type Value = Tag;
+
+    fn own_nbt(&self, tag: &Tag) -> Option<Tag> {
+        Some(tag.clone())
+    }
 
     fn create_bool(&self, value: bool) -> Tag {
         Tag::Byte(i8::from(value))

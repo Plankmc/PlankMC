@@ -2067,3 +2067,490 @@ fn what_is_not_shown_is_logged_once_with_the_first_slot() {
         assert!(lines[0].contains(part), "{part}: {}", lines[0]);
     }
 }
+
+/// A creative player with an empty bar sends one stick with the component `ty` holding `snbt`
+/// for the first slot, written by a client that checks nothing. Whether the player was thrown
+/// out, and what the slot holds then.
+fn creative_component(ty: ComponentType, snbt: &str) -> (bool, ItemStack) {
+    use plank_items::ops::NbtOps;
+    let tag = plank_nbt::snbt::parse(snbt).unwrap();
+    let value = ComponentValue::decode(ty, &NbtOps, &tag)
+        .unwrap_or_else(|e| panic!("{} {snbt}: {e}", ty.name()));
+    let mut bytes = Vec::new();
+    value
+        .write_wire(ty, &mut plank_items::wire::Writer::new(&mut bytes))
+        .unwrap();
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.take();
+    game.packet(play::Serverbound::SetCreativeModeSlot(
+        SetCreativeModeSlot {
+            slot: 36,
+            stack: DelimitedStack::Item(DelimitedItem {
+                item: i32::from(ItemId::from_name("minecraft:stick").unwrap().raw()),
+                count: 1,
+                added: vec![DelimitedComponent {
+                    component_type: i32::from(ty.raw()),
+                    value: Bytes::from(bytes),
+                }],
+                removed: Vec::new(),
+            }),
+        },
+    ));
+    let slot = game.inv().stack(0).unwrap().clone();
+    let thrown_out = game.state.players[&ALEX].is_disconnected();
+    if !thrown_out && slot.is_empty() {
+        // The client shows the stack it sent: it is told what the slot holds.
+        assert!(
+            game.take()
+                .iter()
+                .any(|(id, _)| *id == cb::CONTAINER_SET_CONTENT),
+            "{} {snbt}",
+            ty.name()
+        );
+    }
+    (thrown_out, slot)
+}
+
+fn in_both_versions(test: impl Fn()) {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, &test);
+    }
+}
+
+/// The creative packet runs the official codecs: what they cannot read closes the connection of
+/// the sender, at every depth of the stack.
+#[test]
+fn a_creative_stack_the_official_codecs_refuse_is_refused() {
+    use ComponentType as T;
+    let bad_text = "{selector:\"@@\"}";
+    let bad_item = format!(
+        "{{id:\"minecraft:stone\",count:1,components:{{\"minecraft:custom_name\":{bad_text}}}}}"
+    );
+    let cases = [
+        (T::CUSTOM_NAME, bad_text.to_owned()),
+        (T::CUSTOM_NAME, "{nbt:\"a[\",storage:\"x:y\"}".to_owned()),
+        (T::CUSTOM_NAME, "{nbt:\"a\",entity:\"@@\"}".to_owned()),
+        (T::CUSTOM_NAME, "{nbt:\"a\",block:\"here\"}".to_owned()),
+        (
+            T::CUSTOM_NAME,
+            "{nbt:\"a\",storage:\"x:y\",interpret:1b,plain:1b}".to_owned(),
+        ),
+        (T::CUSTOM_NAME, format!("{{text:\"a\",extra:[{bad_text}]}}")),
+        (
+            T::CUSTOM_NAME,
+            format!("{{translate:\"a\",with:[{bad_text}]}}"),
+        ),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",click_event:{action:\"open_url\",url:\"ftp://a.b\"}}".to_owned(),
+        ),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",click_event:{action:\"open_url\",url:\"https://a b\"}}".to_owned(),
+        ),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",click_event:{action:\"run_command\",command:\"/a \u{A7}b\"}}".to_owned(),
+        ),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",hover_event:{action:\"show_item\",id:\"minecraft:stone\",\
+             components:{\"minecraft:repairable\":{items:\"#x:none\"}}}}"
+                .to_owned(),
+        ),
+        (T::ITEM_NAME, bad_text.to_owned()),
+        (T::LORE, format!("[{bad_text}]")),
+        (
+            T::WRITTEN_BOOK_CONTENT,
+            format!("{{title:\"a\",author:\"b\",pages:[{bad_text}]}}"),
+        ),
+        (
+            T::SIGN_TEXT_FRONT,
+            format!("{{messages:[{bad_text},\"\",\"\",\"\"]}}"),
+        ),
+        (T::REPAIRABLE, "{items:\"#x:none\"}".to_owned()),
+        (T::DAMAGE_RESISTANT, "{types:\"#x:none\"}".to_owned()),
+        (T::CONTAINER, format!("[{{slot:0,item:{bad_item}}}]")),
+        (T::BUNDLE_CONTENTS, format!("[{bad_item}]")),
+        (T::LOCK, "5".to_owned()),
+        (T::LOCK, "{items:\"#x:none\"}".to_owned()),
+        (T::LOCK, "{count:\"many\"}".to_owned()),
+    ];
+    in_both_versions(|| {
+        for (ty, snbt) in &cases {
+            let (thrown_out, slot) = creative_component(*ty, snbt);
+            assert!(thrown_out, "{} {snbt}", ty.name());
+            assert!(slot.is_empty(), "{} {snbt}", ty.name());
+        }
+    });
+}
+
+/// A selector may only name a type of entity that the running version has.
+#[test]
+fn a_creative_selector_of_a_newer_entity_type_is_refused() {
+    let snbt = "{selector:\"@e[type=frostbite]\"}";
+    for (version, refused) in [
+        (plank_data::GameVersion::V26_3, true),
+        (plank_data::GameVersion::V26_4, false),
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (thrown_out, slot) = creative_component(ComponentType::CUSTOM_NAME, snbt);
+            assert_eq!(
+                (thrown_out, slot.is_empty()),
+                (refused, refused),
+                "{version:?}"
+            );
+        });
+    }
+}
+
+/// Ordinary items with rich texts, tags and locks are taken as they are.
+#[test]
+fn a_creative_stack_the_official_codecs_read_is_taken_as_it_is() {
+    use ComponentType as T;
+    let cases = [
+        (T::CUSTOM_NAME, "\"plain\""),
+        (T::CUSTOM_NAME, "{selector:\"@a[distance=..5]\"}"),
+        (T::CUSTOM_NAME, "{selector:\"Alex\"}"),
+        (
+            T::CUSTOM_NAME,
+            "{nbt:\"Items[0].id\",block:\"~ ~1 ~\",interpret:1b}",
+        ),
+        (T::CUSTOM_NAME, "{nbt:\"a.b\",entity:\"@s\"}"),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",click_event:{action:\"open_url\",\
+             url:\"https://example.com:8080/a/b%20c?d=e&f[0]=g#h\"}}",
+        ),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",click_event:{action:\"run_command\",command:\"/say hi, \u{E9}\"}}",
+        ),
+        (
+            T::CUSTOM_NAME,
+            "{text:\"a\",click_event:{action:\"show_dialog\",dialog:\"minecraft:server_links\"}}",
+        ),
+        (
+            T::WRITTEN_BOOK_CONTENT,
+            "{title:\"a\",author:\"b\",pages:[\"one\",{translate:\"two\",with:[\"c\"]}]}",
+        ),
+        (
+            T::SIGN_TEXT_FRONT,
+            "{messages:[\"a\",{text:\"b\",color:\"red\"},\"\",\"\"]}",
+        ),
+        (T::REPAIRABLE, "{items:\"#minecraft:planks\"}"),
+        (T::DAMAGE_RESISTANT, "{types:\"#minecraft:is_fire\"}"),
+        (
+            T::CONTAINER,
+            "[{slot:0,item:{id:\"minecraft:stone\",count:1,\
+             components:{\"minecraft:custom_name\":{selector:\"@p\"}}}}]",
+        ),
+        (
+            T::LOCK,
+            "{items:\"#minecraft:planks\",count:{min:1},\
+             components:{\"minecraft:custom_name\":\"key\"}}",
+        ),
+    ];
+    in_both_versions(|| {
+        for (ty, snbt) in cases {
+            let (thrown_out, slot) = creative_component(ty, snbt);
+            assert!(!thrown_out, "{} {snbt}", ty.name());
+            let tag = plank_nbt::snbt::parse(snbt).unwrap();
+            let sent = ComponentValue::decode(ty, &plank_items::ops::NbtOps, &tag).unwrap();
+            assert_eq!(slot.get(ty), Some(&sent), "{} {snbt}", ty.name());
+        }
+    });
+}
+
+/// What the official server reads and Plank does not is left out, without closing the
+/// connection.
+#[test]
+fn a_creative_stack_plank_cannot_read_leaves_the_slot_as_it_was() {
+    use ComponentType as T;
+    in_both_versions(|| {
+        for (ty, snbt) in [
+            (
+                T::CUSTOM_NAME,
+                "{text:\"a\",hover_event:{action:\"show_item\",id:\"minecraft:stone\",\
+                 components:{\"minecraft:can_break\":{predicates:{\"minecraft:damage\":{}}}}}}",
+            ),
+            (
+                T::LOCK,
+                "{predicates:{\"minecraft:enchantments\":[{levels:1}]}}",
+            ),
+            (
+                T::CUSTOM_NAME,
+                "{text:\"a\",click_event:{action:\"show_dialog\",\
+                 dialog:{type:\"minecraft:notice\",title:\"b\"}}}",
+            ),
+        ] {
+            let (thrown_out, slot) = creative_component(ty, snbt);
+            assert!(!thrown_out, "{} {snbt}", ty.name());
+            assert!(slot.is_empty(), "{} {snbt}", ty.name());
+        }
+    });
+}
+
+/// Entity and block entity data are plain data for the packet; the names and stacks in them
+/// that cannot be read are left out, as the official server does when the item is used.
+#[test]
+fn unreadable_names_and_stacks_are_left_out_of_an_items_data() {
+    use ComponentType as T;
+    let good = "{Slot:1b,id:\"minecraft:dirt\",count:2}";
+    let bad = "{Slot:0b,id:\"minecraft:stone\",count:1,\
+               components:{\"minecraft:lore\":[{selector:\"@@\"}]}}";
+    in_both_versions(|| {
+        for name in ["5", "{selector:\"@@\"}"] {
+            let chest = format!(
+                "{{id:\"minecraft:chest\",CustomName:{name},lock:{{items:\"#x:none\"}},Items:[{bad},{good}]}}"
+            );
+            let (thrown_out, slot) = creative_component(T::BLOCK_ENTITY_DATA, &chest);
+            assert!(!thrown_out);
+            let Some(ComponentValue::BlockEntityData(data)) = slot.get(T::BLOCK_ENTITY_DATA) else {
+                panic!("the stack has its data: {slot:?}");
+            };
+            let left = plank_nbt::snbt::parse(&format!("{{Items:[{good}]}}")).unwrap();
+            assert_eq!(Tag::Compound(data.tag.clone()), left, "{name}");
+
+            let pig = format!(
+                "{{id:\"minecraft:pig\",CustomName:{name},Age:5,\
+                 equipment:{{head:{bad},feet:{{id:\"minecraft:dirt\",count:1}}}}}}"
+            );
+            let (thrown_out, slot) = creative_component(T::ENTITY_DATA, &pig);
+            assert!(!thrown_out);
+            let Some(ComponentValue::EntityData(data)) = slot.get(T::ENTITY_DATA) else {
+                panic!("the stack has its data: {slot:?}");
+            };
+            let left =
+                plank_nbt::snbt::parse("{Age:5,equipment:{feet:{id:\"minecraft:dirt\",count:1}}}")
+                    .unwrap();
+            assert_eq!(Tag::Compound(data.tag.clone()), left, "{name}");
+        }
+        // A name that reads as one kind of text and could be taken for another is written as
+        // it was read.
+        let (_, slot) = creative_component(
+            T::BLOCK_ENTITY_DATA,
+            "{id:\"minecraft:chest\",\
+             CustomName:{selector:\"@@\",nbt:\"a\",storage:\"x:y\"}}",
+        );
+        let Some(ComponentValue::BlockEntityData(data)) = slot.get(T::BLOCK_ENTITY_DATA) else {
+            panic!("the stack has its data: {slot:?}");
+        };
+        let left = plank_nbt::snbt::parse("{CustomName:{nbt:\"a\",storage:\"x:y\"}}").unwrap();
+        assert_eq!(Tag::Compound(data.tag.clone()), left);
+        // The mobs of a spawner stand deeper in its data.
+        let (_, slot) = creative_component(
+            T::BLOCK_ENTITY_DATA,
+            "{id:\"minecraft:mob_spawner\",SpawnPotentials:[{weight:1,\
+             data:{entity:{id:\"minecraft:pig\",CustomName:5}}}]}",
+        );
+        let Some(ComponentValue::BlockEntityData(data)) = slot.get(T::BLOCK_ENTITY_DATA) else {
+            panic!("the stack has its data: {slot:?}");
+        };
+        let left = plank_nbt::snbt::parse(
+            "{SpawnPotentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}]}",
+        )
+        .unwrap();
+        assert_eq!(Tag::Compound(data.tag.clone()), left);
+        // Readable names stay.
+        let (_, slot) = creative_component(
+            T::ENTITY_DATA,
+            "{id:\"minecraft:pig\",CustomName:{text:\"Piggy\",color:\"red\"}}",
+        );
+        let Some(ComponentValue::EntityData(data)) = slot.get(T::ENTITY_DATA) else {
+            panic!("the stack has its data: {slot:?}");
+        };
+        assert!(data.tag.contains_key("CustomName"));
+        let (_, slot) = creative_component(
+            T::BLOCK_ENTITY_DATA,
+            "{id:\"minecraft:chest\",lock:{items:\"minecraft:stick\"}}",
+        );
+        let Some(ComponentValue::BlockEntityData(data)) = slot.get(T::BLOCK_ENTITY_DATA) else {
+            panic!("the stack has its data: {slot:?}");
+        };
+        assert!(data.tag.contains_key("lock"));
+    });
+}
+
+/// An egg's `custom_name` and the name in its entity data merge key by key; a merged name that
+/// is no text component is left out.
+#[test]
+fn a_merged_egg_name_that_cannot_be_read_is_left_out() {
+    use plank_game::entity::mob::egg_config::{Egg, apply_stack_config};
+    use plank_items::ops::NbtOps;
+    in_both_versions(|| {
+        for (second, stays) in [("plain", false), ("interpret", true)] {
+            let mut game = Game::new(None);
+            let pig = game
+                .state
+                .summon_entity(
+                    "minecraft:pig",
+                    plank_types::Vec3::new(1.5, -60.0, 1.5),
+                    None,
+                )
+                .unwrap();
+            let mut egg = ItemStack::of(ItemId::from_name("minecraft:pig_spawn_egg").unwrap(), 1);
+            for (ty, snbt) in [
+                (
+                    ComponentType::CUSTOM_NAME,
+                    "{nbt:\"a\",storage:\"x:y\",interpret:1b}".to_owned(),
+                ),
+                (
+                    ComponentType::ENTITY_DATA,
+                    format!(
+                        "{{id:\"minecraft:pig\",\
+                         CustomName:{{nbt:\"a\",storage:\"x:y\",{second}:1b}}}}"
+                    ),
+                ),
+            ] {
+                let tag = plank_nbt::snbt::parse(&snbt).unwrap();
+                egg.set(ty, ComponentValue::decode(ty, &NbtOps, &tag).unwrap());
+            }
+            let entities = &mut game.state.block_changes.context.entities;
+            let entity = entities.get_mut(pig).unwrap();
+            apply_stack_config(
+                entity,
+                Egg {
+                    stack: &egg,
+                    may_place_nbt: false,
+                },
+            );
+            let saved = plank_game::entity::nbt::encode(entity).unwrap();
+            assert_eq!(saved.contains_key("CustomName"), stays, "{second}");
+        }
+    });
+}
+
+/// The custom name `text` in a stack from a creative client, sent as it is. Whether the player
+/// was thrown out, and what the slot holds then.
+fn creative_name(text: &Tag) -> (bool, ItemStack) {
+    let mut bytes = Vec::new();
+    plank_items::wire::Writer::new(&mut bytes)
+        .nbt(text)
+        .unwrap();
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.packet(play::Serverbound::SetCreativeModeSlot(
+        SetCreativeModeSlot {
+            slot: 36,
+            stack: DelimitedStack::Item(DelimitedItem {
+                item: i32::from(ItemId::from_name("minecraft:stick").unwrap().raw()),
+                count: 1,
+                added: vec![DelimitedComponent {
+                    component_type: i32::from(ComponentType::CUSTOM_NAME.raw()),
+                    value: Bytes::from(bytes),
+                }],
+                removed: Vec::new(),
+            }),
+        },
+    ));
+    (
+        game.state.players[&ALEX].is_disconnected(),
+        game.inv().stack(0).unwrap().clone(),
+    )
+}
+
+/// `inner` in `levels` texts, each made by `around` from the one inside it.
+fn nested_text(inner: Tag, levels: usize, around: impl Fn(Tag) -> Compound) -> Tag {
+    (0..levels).fold(inner, |text, _| Tag::Compound(around(text)))
+}
+
+/// A text of no declared kind is tried as a selector and as an NBT text, at every depth: a
+/// client's stack that would take for ever is refused, a long selector at each level too.
+#[test]
+fn a_creative_text_that_takes_too_long_is_refused() {
+    for selector in ["@a".to_owned(), format!("@a[tag={}]", "x".repeat(8_000))] {
+        let bad = Tag::Compound(Compound::new().with("selector", "@@"));
+        let text = nested_text(bad, 60, |inner| {
+            Compound::new()
+                .with("selector", selector.as_str())
+                .with("nbt", "a")
+                .with("separator", inner)
+        });
+        let started = Instant::now();
+        let (_, slot) = creative_name(&text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert!(slot.is_empty());
+    }
+}
+
+/// Reading texts and stacks recurses: one nested deeper than any item is left out before the
+/// stack of the thread ends, and one just within the limit is read to its end.
+#[test]
+fn a_creative_stack_nested_too_deeply_is_left_out() {
+    let list = |inner: Tag| {
+        Compound::new()
+            .with("text", "a")
+            .with("extra", Tag::List(vec![inner]))
+    };
+    // A text that shows an item with a text as its name.
+    let hover = |inner: Tag| {
+        Compound::new().with("text", "a").with(
+            "hover_event",
+            Compound::new()
+                .with("action", "show_item")
+                .with("id", "minecraft:stone")
+                .with(
+                    "components",
+                    Compound::new().with("minecraft:custom_name", inner),
+                ),
+        )
+    };
+    let end = || Tag::String("end".to_owned());
+    // Each level is two of the 512 that the NBT of a packet may have.
+    for (levels, taken) in [(60, true), (200, false)] {
+        let (thrown_out, slot) = creative_name(&nested_text(end(), levels, list));
+        assert_eq!((thrown_out, slot.is_empty()), (false, !taken), "{levels}");
+    }
+    // Written and read anew at each level, the first one would take for ever.
+    let started = Instant::now();
+    for (levels, taken) in [(30, true), (120, false)] {
+        let (thrown_out, slot) = creative_name(&nested_text(end(), levels, hover));
+        assert_eq!((thrown_out, slot.is_empty()), (false, !taken), "{levels}");
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    // A chest in the data of a chest, and so on: the data is plain, what is too deep is not.
+    for levels in [60, 120] {
+        let item = (0..levels).fold(
+            Compound::new()
+                .with("id", "minecraft:stone")
+                .with("count", 1),
+            |inner, _| {
+                Compound::new()
+                    .with("id", "minecraft:chest")
+                    .with("count", 1)
+                    .with(
+                        "components",
+                        Compound::new().with(
+                            "minecraft:block_entity_data",
+                            Compound::new()
+                                .with("id", "minecraft:chest")
+                                .with("Items", Tag::List(vec![Tag::Compound(inner)])),
+                        ),
+                    )
+            },
+        );
+        let data = item
+            .compound("components")
+            .unwrap()
+            .get("minecraft:block_entity_data")
+            .unwrap();
+        let (thrown_out, slot) = creative_component(
+            ComponentType::BLOCK_ENTITY_DATA,
+            &plank_nbt::snbt::tag_to_string(data),
+        );
+        assert!(!thrown_out && !slot.is_empty(), "{levels}");
+    }
+}

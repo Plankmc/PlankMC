@@ -19,6 +19,7 @@
 //! broadcast. The drop key and creative drops spawn at once through the item entities
 //! (`ServerState::drop_from_player`).
 
+pub(in crate::game) mod client_checks;
 pub(crate) mod equipment;
 pub(crate) mod handlers;
 #[cfg(test)]

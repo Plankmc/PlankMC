@@ -118,6 +118,7 @@ impl<R: RegistryKind> Codec for TypedData<R> {
             .remove("id")
             .ok_or_else(|| Error::invalid("expected 'id' field"))?;
         let kind = Ref::<R>::decode(&NbtOps, &id).map_err(|e| e.at("id"))?;
+        crate::strict::clean(&mut tag);
         Ok(Self::new(kind, tag))
     }
 }
@@ -130,7 +131,9 @@ impl<R: RegistryKind> Wire for TypedData<R> {
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let kind = Ref::read(r)?;
-        Ok(Self::new(kind, r.compound()?))
+        let mut tag = r.compound()?;
+        crate::strict::clean(&mut tag);
+        Ok(Self::new(kind, tag))
     }
 }
 

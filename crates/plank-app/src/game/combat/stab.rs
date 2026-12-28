@@ -314,6 +314,16 @@ impl ServerState {
         if interaction && !self.record_interaction_attack(connection, id) {
             return false;
         }
+        // `ArmorStand.skipAttackInteraction`.
+        let stand = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(plank_game::entity::static_entity::armor_stand::is_armor_stand);
+        if stand && !self.may_interact_with_stand(connection, id) {
+            return false;
+        }
         // `BlockAttachedEntity.skipAttackInteraction`: where the player may interact the
         // stab hurts the frame, painting, knot or cushion and ends there (no push, no
         // exhaustion); one that refuses the hurt is stabbed like anything else, but a

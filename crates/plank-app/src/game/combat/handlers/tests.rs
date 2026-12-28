@@ -18,7 +18,7 @@ use plank_data::entities::entity_type_id;
 use plank_game::combat::strength::StrengthEvent;
 use plank_game::entity::item::SpawnSpec;
 use plank_game::entity::static_entity::StaticEntity;
-use plank_game::entity::{Entity, EntityBase, EntityKind};
+use plank_game::entity::{Entity, EntityBase, EntityKind, EntityRef};
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
@@ -1680,4 +1680,51 @@ fn wolf_armor_keeps_the_components_of_the_held_stack() {
     let body = mob.mob.equipment.get(EquipmentSlot::Body);
     assert_eq!(*body, armor);
     assert!(scene.state.players[&1].main_hand_stack().is_empty());
+}
+
+/// `ArmorStand.skipAttackInteraction`: inside the spawn protection only an operator hits a
+/// stand, by hand and with a spin; outside everybody does.
+#[test]
+fn a_protected_armor_stand_takes_no_hit() {
+    let mut scene = Scene::new(2.5);
+    let at = |x: f64| Vec3::new(x, -60.0, 0.5);
+    let inside = scene.add_static("minecraft:armor_stand", at(1.5), 0.5, 1.975);
+    Arc::make_mut(&mut scene.state.settings).spawn_protection = 2;
+    let hit = |scene: &mut Scene, connection: ConnectionId, stand: i32, spin: bool| {
+        scene.ticks(30);
+        scene.clear();
+        if spin {
+            scene
+                .state
+                .spin_attack_touch(connection, EntityRef::Stored(stand));
+        } else {
+            scene.send(
+                connection,
+                play::Serverbound::Attack(play::Attack {
+                    entity_id: VarInt(stand),
+                }),
+            );
+        }
+        decoded::<EntityEvent>(&scene.bravo).contains(&EntityEvent::new(stand, 32))
+    };
+    assert!(
+        hit(&mut scene, 1, inside, false),
+        "no operator, no protection"
+    );
+    scene.console("op Bravo");
+    for spin in [false, true] {
+        assert!(!hit(&mut scene, 1, inside, spin), "spin: {spin}");
+        assert_ne!(scene.ticker(), 0, "the attack was not spent");
+        assert!(
+            hit(&mut scene, 2, inside, spin),
+            "the operator, spin: {spin}"
+        );
+    }
+    scene.console("tp Alpha 6.5 -60 0.5 -90 0");
+    scene.console("tp Bravo 9.5 -60 0.5");
+    scene.ticks(40);
+    let outside = scene.add_static("minecraft:armor_stand", at(8.5), 0.5, 1.975);
+    for spin in [false, true] {
+        assert!(hit(&mut scene, 1, outside, spin), "outside, spin: {spin}");
+    }
 }

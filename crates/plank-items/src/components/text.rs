@@ -18,8 +18,8 @@
 //! * inline `show_dialog` dialogs are kept as their NBT tree (Plank has no dialog schema; a
 //!   reference to a registered dialog is the usual form).
 //!
-//! Selector, NBT path and coordinate strings are kept as text and not parsed (vanilla refuses
-//! invalid ones when decoding).
+//! Selector, NBT path and coordinate strings are kept as text and not parsed, so that no stored
+//! item is lost; in a stack a client sends they are checked as vanilla does ([`crate::strict`]).
 //!
 //! [`Text::Raw`] remains for a component that is valid for vanilla but uses something Plank
 //! cannot decode (a `show_item` whose components Plank does not model): it is written back
@@ -39,6 +39,7 @@ use crate::patch::ComponentPatch;
 use crate::raw::{Dyn, nbt_to, to_nbt};
 use crate::registry::{EntityTypes, Ref};
 use crate::stack::ItemId;
+use crate::strict::{self, ClientChecks};
 use crate::wire::{Reader, Wire, Writer};
 
 /// A text component value.
@@ -86,7 +87,9 @@ impl Codec for Text {
     fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
         match decode_component(ops, value, 0) {
             Ok(c) => Ok(Self::Component(c)),
-            Err(e) if e.kind() == ErrorKind::Unsupported => Dyn::read(ops, value).map(Self::Raw),
+            Err(e) if e.kind() == ErrorKind::Unsupported && strict::checks().is_none() => {
+                Dyn::read(ops, value).map(Self::Raw)
+            }
             Err(e) => Err(e),
         }
     }
@@ -347,9 +350,16 @@ fn encode_hover<O: Ops>(ops: &O, event: &HoverEvent) -> Result<O::Value> {
             hover.req("id", &item)?;
             check_int(*count, 1, 99).map_err(|e| e.at("count"))?;
             hover.def("count", count, &1)?;
-            if let Some(components) = components {
-                let patch = ComponentPatch::decode(&NbtOps, &nbt_value_to_tag(components))
-                    .map_err(|e| e.at("components"))?;
+            let components = components.as_ref().map(|patch| nbt_value_to_tag(patch));
+            if let Some(components) = &components
+                && let Some(components) = ops.own_nbt(components)
+            {
+                // The patch is kept in this very form. Reading it only to write it again would
+                // double the work with each item shown inside an item's text.
+                hover.raw("components", components);
+            } else if let Some(components) = &components {
+                let patch =
+                    ComponentPatch::decode(&NbtOps, components).map_err(|e| e.at("components"))?;
                 if !patch.is_empty() {
                     hover.raw("components", patch.encode(ops)?);
                 }
@@ -388,9 +398,14 @@ const CONTENT_KINDS: [&str; 7] = [
 /// Decodes a component with vanilla's codec. Data Plank cannot decode (unsupported item
 /// components in a `show_item` hover) fails with an [`ErrorKind::Unsupported`] error.
 pub fn decode_component<O: Ops>(ops: &O, value: &O::Value, depth: usize) -> Result<TextComponent> {
+    strict::nested(|| decode_nested(ops, value, depth))
+}
+
+fn decode_nested<O: Ops>(ops: &O, value: &O::Value, depth: usize) -> Result<TextComponent> {
     if depth > MAX_TEXT_DEPTH {
         return Err(Error::invalid("text component nested too deeply"));
     }
+    strict::spend(strict::TEXT_COST)?;
     match ops.view(value) {
         View::String(text) => return Ok(TextComponent::text(text)),
         View::List(items) => {
@@ -493,19 +508,26 @@ fn decode_content<O: Ops>(r: &MapReader<'_, '_, O>, kind: &str, depth: usize) ->
             }
         }
         "selector" => Content::Selector {
-            pattern: r.req("selector")?,
+            pattern: readable(r.req("selector")?, |checks, text| checks.selector(text))?,
             separator: optional_text(r, "separator", depth)?,
         },
         "nbt" => {
-            let path = r.req("nbt")?;
+            let path = readable(r.req("nbt")?, |checks, text| checks.nbt_path(text))?;
+            let interpret = r.lenient("interpret").unwrap_or(false);
+            let plain = r.lenient("plain").unwrap_or(false);
+            if interpret && plain && strict::checks().is_some() {
+                return Err(Error::invalid(
+                    "'interpret' and 'plain' flags can't be both on",
+                ));
+            }
             let separator = r
                 .get("separator")
                 .and_then(|value| decode_component(ops, value, depth + 1).ok())
                 .map(Box::new);
             Content::Nbt(Box::new(NbtContent {
                 path,
-                interpret: r.lenient("interpret").unwrap_or(false),
-                plain: r.lenient("plain").unwrap_or(false),
+                interpret,
+                plain,
                 separator,
                 source: decode_source(r)?,
             }))
@@ -522,8 +544,12 @@ fn decode_content<O: Ops>(r: &MapReader<'_, '_, O>, kind: &str, depth: usize) ->
 fn decode_source<O: Ops>(r: &MapReader<'_, '_, O>) -> Result<DataSource> {
     let read = |kind: &str| -> Result<DataSource> {
         Ok(match kind {
-            "entity" => DataSource::Entity(r.req("entity")?),
-            "block" => DataSource::Block(r.req("block")?),
+            "entity" => DataSource::Entity(readable(r.req("entity")?, |checks, text| {
+                checks.selector(text)
+            })?),
+            "block" => DataSource::Block(readable(r.req("block")?, |checks, text| {
+                checks.block_pos(text)
+            })?),
             "storage" => DataSource::Storage(r.req("storage")?),
             other => return Err(Error::invalid(format!("unknown nbt source {other}"))),
         })
@@ -649,13 +675,31 @@ fn decode_style<O: Ops>(r: &MapReader<'_, '_, O>, depth: usize) -> Result<Style>
     })
 }
 
+/// `text`, unless the checks of a client's stack are in force and refuse it.
+fn readable(text: String, check: fn(&dyn ClientChecks, &str) -> bool) -> Result<String> {
+    strict::spend(text.len())?;
+    match strict::checks() {
+        Some(checks) if !check(checks, &text) => {
+            Err(Error::invalid(format!("cannot be read: {text}")))
+        }
+        _ => Ok(text),
+    }
+}
+
+/// [`readable`] for `ExtraCodecs.CHAT_STRING`.
+fn chat_text(text: String) -> Result<String> {
+    readable(text, |_, text| strict::is_chat_text(text))
+}
+
 fn decode_click<O: Ops>(ops: &O, value: &O::Value) -> Result<ClickEvent> {
     let r = MapReader::new(ops, value)?;
     let action = r.req::<String>("action")?;
     Ok(match action.as_str() {
-        "open_url" => ClickEvent::OpenUrl(r.req("url")?),
-        "run_command" => ClickEvent::RunCommand(r.req("command")?),
-        "suggest_command" => ClickEvent::SuggestCommand(r.req("command")?),
+        "open_url" => {
+            ClickEvent::OpenUrl(readable(r.req("url")?, |checks, text| checks.link(text))?)
+        }
+        "run_command" => ClickEvent::RunCommand(chat_text(r.req("command")?)?),
+        "suggest_command" => ClickEvent::SuggestCommand(chat_text(r.req("command")?)?),
         "change_page" => {
             let page: i32 = r.req("page")?;
             if page <= 0 {
@@ -668,19 +712,19 @@ fn decode_click<O: Ops>(ops: &O, value: &O::Value) -> Result<ClickEvent> {
             let dialog = r
                 .get("dialog")
                 .ok_or_else(|| Error::invalid("no key dialog"))?;
-            ClickEvent::ShowDialog(match ops.get_string(dialog) {
-                Some(name) => {
-                    let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
-                    if plank_data::registry::id_in_version("minecraft:dialog", id.as_str())
-                        .is_none()
-                    {
-                        return Err(Error::invalid(format!(
-                            "unknown element {id} of minecraft:dialog"
-                        )));
-                    }
-                    DialogRef::Reference(id)
+            ClickEvent::ShowDialog(if let Some(name) = ops.get_string(dialog) {
+                let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
+                if plank_data::registry::id_in_version("minecraft:dialog", id.as_str()).is_none() {
+                    return Err(Error::invalid(format!(
+                        "unknown element {id} of minecraft:dialog"
+                    )));
                 }
-                None => DialogRef::Inline(Box::new(decode_nbt(ops, dialog)?)),
+                DialogRef::Reference(id)
+            } else {
+                if strict::checks().is_some() {
+                    return Err(Error::unsupported("a dialog written out in a text"));
+                }
+                DialogRef::Inline(Box::new(decode_nbt(ops, dialog)?))
             })
         }
         "custom" => ClickEvent::Custom {

@@ -971,6 +971,42 @@ fn predicate_test(predicate: PredicateRef, value: &Tag) -> Result<ItemTest, Comm
     }
 }
 
+/// What an item sub-predicate of a stored item predicate is (`DataComponentPredicate.CODEC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) enum ItemSubPredicate {
+    /// Its codec reads it.
+    Readable,
+    /// No codec reads it.
+    Unreadable,
+    /// Its type exists, but Plank does not model it yet.
+    NotModelled,
+}
+
+/// Judges the sub-predicate `name` with the data `value`.
+pub(in crate::game) fn item_sub_predicate(name: &str, value: &Tag) -> ItemSubPredicate {
+    let known = plank_data::registry::static_registry(PREDICATE_REGISTRY)
+        .and_then(|r| r.entries.iter().find(|entry| **entry == name));
+    match known {
+        Some(known @ (&"minecraft:damage" | &"minecraft:custom_data")) => {
+            match predicate_test(PredicateRef::Registered(known), value) {
+                Ok(_) => ItemSubPredicate::Readable,
+                Err(_) => ItemSubPredicate::Unreadable,
+            }
+        }
+        Some(_) => ItemSubPredicate::NotModelled,
+        // The type of a component stands for its presence.
+        None if ComponentType::from_name_in_version(name).is_some_and(|ty| ty.name() == name) => {
+            ItemSubPredicate::NotModelled
+        }
+        None => ItemSubPredicate::Unreadable,
+    }
+}
+
+/// Whether `tag` is a range of whole numbers (`MinMaxBounds.Ints.CODEC`).
+pub(in crate::game) fn is_int_range(tag: &Tag) -> bool {
+    decode_bounds(tag).is_ok()
+}
+
 /// `MinMaxBounds.Ints.CODEC`: a number, or a map with optional `min` and `max`.
 fn decode_bounds(tag: &Tag) -> Result<IntBounds, String> {
     if let Some(value) = tag_int(tag) {

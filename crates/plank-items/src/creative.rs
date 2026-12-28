@@ -11,19 +11,25 @@
 //! 3. the decoded stack must encode with its persistent codec (count 1..=99, every component
 //!    within range, no `air`).
 //!
-//! A component type Plank does not model yet also fails (step 1); the caller treats that like
-//! any other decode failure. Every vanilla item is enabled by the default feature flags (the
+//! The decoding runs with the official checks of [`crate::strict`] in force.
+//!
+//! What Plank does not model yet fails with an unsupported error; the caller leaves such a change
+//! out without closing the connection. Every vanilla item is enabled by the default feature flags (the
 //! extraction asserts no item sits in an experimental pack), so [`is_item_enabled`] is a
 //! constant.
 
 use crate::codec::{Error, Result};
 use crate::ops::NbtOps;
 use crate::stack::{ItemId, ItemStack};
+use crate::strict::{self, ClientChecks};
 use crate::wire::{DelimitedStackRef, decode_delimited_stack};
 
-/// Decodes and validates a creative-mode stack. An error is a protocol error (disconnect).
-pub fn validate_creative_stack(stack: &DelimitedStackRef<'_>) -> Result<ItemStack> {
-    let decoded = decode_delimited_stack(stack)?;
+/// Decodes and validates a creative-mode stack. An invalid one is a protocol error (disconnect).
+pub fn validate_creative_stack(
+    stack: &DelimitedStackRef<'_>,
+    checks: &'static dyn ClientChecks,
+) -> Result<ItemStack> {
+    let decoded = strict::checked(checks, || decode_delimited_stack(stack))?;
     if stack.count > 0 && decoded.is_empty() {
         // A positive count with `air`: the persistent codec refuses air.
         return Err(Error::invalid("Item must not be minecraft:air"));

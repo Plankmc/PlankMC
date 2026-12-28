@@ -21,6 +21,7 @@ use crate::codec::{Error, MapReader, Result};
 use crate::components::{ComponentType, ComponentValue};
 use crate::defaults::ItemDefaults;
 use crate::ops::Ops;
+use crate::strict;
 use crate::wire::{Reader, Wire, Writer};
 
 /// Changes to an item's default components.
@@ -159,6 +160,10 @@ impl ComponentPatch {
 
     /// Decodes the persistent form. Types Plank does not model fail as unsupported.
     pub fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        strict::nested(|| Self::decode_nested(ops, value))
+    }
+
+    fn decode_nested<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
         let r = MapReader::new(ops, value)?;
         let mut patch = Self::new();
         for (key, value) in r.entries() {
@@ -214,6 +219,10 @@ impl ComponentPatch {
 
     /// Reads the stream form. Types Plank does not model fail as unsupported.
     pub fn read_wire(r: &mut Reader<'_>) -> Result<Self> {
+        strict::nested(|| Self::read_nested(r))
+    }
+
+    fn read_nested(r: &mut Reader<'_>) -> Result<Self> {
         let added = r.length()?;
         let removed = r.length()?;
         let mut patch = Self::new();

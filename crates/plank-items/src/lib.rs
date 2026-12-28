@@ -30,6 +30,7 @@ pub mod raw;
 pub mod registry;
 pub mod slot;
 pub mod stack;
+pub mod strict;
 pub mod translate;
 pub mod viewed;
 pub mod wire;

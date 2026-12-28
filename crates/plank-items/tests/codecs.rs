@@ -228,85 +228,127 @@ fn normalise_drops_default_values() {
     assert!(ItemStack::new(sword, 1, a).is_same_item_same_components(&ItemStack::new(sword, 1, b)));
 }
 
+/// Checks that find every text readable.
+struct ReadsAll;
+
+impl plank_items::strict::ClientChecks for ReadsAll {
+    fn selector(&self, _: &str) -> bool {
+        true
+    }
+    fn nbt_path(&self, _: &str) -> bool {
+        true
+    }
+    fn block_pos(&self, _: &str) -> bool {
+        true
+    }
+    fn link(&self, _: &str) -> bool {
+        true
+    }
+    fn item_predicate(&self, _: &plank_nbt::Tag) -> plank_items::codec::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn creative_validation() {
     use plank_items::creative::validate_creative_stack;
     plank_mojang::testing::install_registries().expect("official server jar");
     let stone = i32::from(item("stone").raw());
-    let ok = validate_creative_stack(&DelimitedStackRef {
-        count: 64,
-        item: stone,
-        added: &[],
-        removed: &[],
-    });
+    let ok = validate_creative_stack(
+        &DelimitedStackRef {
+            count: 64,
+            item: stone,
+            added: &[],
+            removed: &[],
+        },
+        &ReadsAll,
+    );
     assert_eq!(ok.ok(), Some(ItemStack::of(item("stone"), 64)));
     // Count above 99 fails the persistent re-encode.
     assert!(
-        validate_creative_stack(&DelimitedStackRef {
-            count: 100,
-            item: stone,
-            added: &[],
-            removed: &[]
-        })
+        validate_creative_stack(
+            &DelimitedStackRef {
+                count: 100,
+                item: stone,
+                added: &[],
+                removed: &[]
+            },
+            &ReadsAll
+        )
         .is_err()
     );
     // Air with a positive count.
     assert!(
-        validate_creative_stack(&DelimitedStackRef {
-            count: 1,
-            item: 0,
-            added: &[],
-            removed: &[]
-        })
+        validate_creative_stack(
+            &DelimitedStackRef {
+                count: 1,
+                item: 0,
+                added: &[],
+                removed: &[]
+            },
+            &ReadsAll
+        )
         .is_err()
     );
     // A value that does not consume its bytes.
     let damage = i32::from(ComponentType::DAMAGE.raw());
     let extra: &[(i32, &[u8])] = &[(damage, &[1, 0])];
     assert!(
-        validate_creative_stack(&DelimitedStackRef {
-            count: 1,
-            item: stone,
-            added: extra,
-            removed: &[]
-        })
+        validate_creative_stack(
+            &DelimitedStackRef {
+                count: 1,
+                item: stone,
+                added: extra,
+                removed: &[]
+            },
+            &ReadsAll
+        )
         .is_err()
     );
     // A negative damage is out of range.
     let negative: &[(i32, &[u8])] = &[(damage, &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F])];
     assert!(
-        validate_creative_stack(&DelimitedStackRef {
-            count: 1,
-            item: stone,
-            added: negative,
-            removed: &[]
-        })
+        validate_creative_stack(
+            &DelimitedStackRef {
+                count: 1,
+                item: stone,
+                added: negative,
+                removed: &[]
+            },
+            &ReadsAll
+        )
         .is_err()
     );
     // Every component type decodes: `food` {nutrition 1, saturation 0, can_always_eat false}.
     let food = i32::from(ComponentType::FOOD.raw());
     let modelled: &[(i32, &[u8])] = &[(food, &[1, 0, 0, 0, 0, 0])];
-    let decoded = validate_creative_stack(&DelimitedStackRef {
-        count: 1,
-        item: stone,
-        added: modelled,
-        removed: &[],
-    });
+    let decoded = validate_creative_stack(
+        &DelimitedStackRef {
+            count: 1,
+            item: stone,
+            added: modelled,
+            removed: &[],
+        },
+        &ReadsAll,
+    );
     assert!(decoded.is_ok_and(|stack| stack.has(ComponentType::FOOD)));
     // What Plank does not model is unsupported: a `can_break` block predicate with item
     // sub-predicates (one predicate, no blocks/state/nbt, no exact components, one partial).
     let can_break = i32::from(ComponentType::CAN_BREAK.raw());
     let unmodelled: &[(i32, &[u8])] = &[(can_break, &[1, 0, 0, 0, 0, 1])];
-    let error = validate_creative_stack(&DelimitedStackRef {
-        count: 1,
-        item: stone,
-        added: unmodelled,
-        removed: &[],
-    });
+    let error = validate_creative_stack(
+        &DelimitedStackRef {
+            count: 1,
+            item: stone,
+            added: unmodelled,
+            removed: &[],
+        },
+        &ReadsAll,
+    );
     assert_eq!(error.err().map(|e| e.kind()), Some(ErrorKind::Unsupported));
     // An empty stack is fine.
     assert_eq!(
-        validate_creative_stack(&DelimitedStackRef::default()).ok(),
+        validate_creative_stack(&DelimitedStackRef::default(), &ReadsAll).ok(),
         Some(ItemStack::EMPTY)
     );
 }

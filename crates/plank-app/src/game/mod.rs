@@ -646,6 +646,10 @@ impl ServerState {
         Self::with_admin(settings, shared, setup, admin, ports)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fields of the state, one after the other"
+    )]
     fn with_admin(
         mut settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
@@ -653,6 +657,7 @@ impl ServerState {
         admin: AdminState,
         ports: AppPorts,
     ) -> Self {
+        plank_items::strict::install(&inventory::client_checks::OfficialChecks);
         let WorldSetup {
             info,
             generator,

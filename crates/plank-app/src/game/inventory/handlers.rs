@@ -13,6 +13,7 @@ use plank_game::interaction::rules::can_use_game_master_blocks;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::menu::{Click, ClickInput, MenuOutput};
 use plank_game::world::BlockWorld;
+use plank_items::codec::ErrorKind;
 use plank_items::components::records::BlockStateProperties;
 use plank_items::creative::{is_item_enabled, is_valid_data, validate_creative_stack};
 use plank_items::hash::HashedStackRef;
@@ -29,6 +30,7 @@ use plank_types::log_text;
 use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
+use super::client_checks::OfficialChecks;
 use super::{deliver_now, player_state};
 use crate::game::village::merchant::TradeAnswer;
 use crate::game::{ServerState, containers, recipes};
@@ -133,14 +135,30 @@ fn set_creative_mode_slot(
         return;
     }
     let (count, item, added, removed) = delimited(&packet.stack);
-    let decoded = validate_creative_stack(&DelimitedStackRef {
-        count,
-        item,
-        added: &added,
-        removed,
-    });
+    let decoded = validate_creative_stack(
+        &DelimitedStackRef {
+            count,
+            item,
+            added: &added,
+            removed,
+        },
+        &OfficialChecks,
+    );
     let stack = match decoded {
         Ok(stack) => stack,
+        // Valid on the official server, but beyond what Plank reads: the slot stays as it was
+        // and the client is told so.
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            debug!(
+                "{} sent a creative stack Plank cannot read: {e}",
+                log_text(player.name())
+            );
+            let mut out = MenuOutput::default();
+            let inv = player.inventory_mut();
+            inv.menus.send_all_data(&mut inv.items, None, &mut out);
+            deliver_now(state, connection, out);
+            return;
+        }
         Err(e) => {
             debug!(
                 "{} sent an invalid creative stack: {e}",
