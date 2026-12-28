@@ -16,11 +16,13 @@
 // Test code: panicking on failure and printing progress are the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, ensure};
 use plank_testkit::tick_cases::TickSetup;
 use plank_types::BlockPos;
 
-use crate::differential_mobs::{ALPHA, Lab, NOTE, differential_with, preamble, setup};
+use crate::differential_mobs::{ALPHA, Lab, NOTE, Style, differential_with, preamble, setup};
 
 /// The columns of the ten pillars (the same for every seed).
 const COLUMNS: [(i32, i32); 10] = [
@@ -135,6 +137,36 @@ async fn pillars(lab: &mut Lab<'_>, when: &str) -> Result<()> {
     Ok(())
 }
 
+/// The crystal beams Alpha's client was told of since record `from`: each target (`-` for a
+/// cleared one) and how often it was sent.
+fn beams(lab: &mut Lab<'_>, when: &str, from: usize) -> Result<()> {
+    let mut sent: BTreeMap<String, usize> = BTreeMap::new();
+    for index in from..lab.s.records().len() {
+        for line in lab.record_lines(index, Style::QUIET) {
+            let Some((_, values)) = line
+                .strip_prefix("entity_data ")
+                .and_then(|rest| rest.split_once(" [8="))
+            else {
+                continue;
+            };
+            // A crystal's 8 is a position or nothing; other entities have one number or a stack.
+            let value = values.trim_end_matches(']');
+            let value = value.split_once(", 9=").map_or(value, |(target, _)| target);
+            if value == "-"
+                || (value.parse::<f64>().is_err() && !value.contains(char::is_alphabetic))
+            {
+                *sent.entry(value.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    ensure!(!sent.is_empty(), "{when}: no beam was sent");
+    lab.out.extend(
+        sent.into_iter()
+            .map(|(target, times)| format!("{when}: beam {target} sent {times} times")),
+    );
+    Ok(())
+}
+
 /// Alpha kills the dragon, puts a crystal on each side of the exit portal and the respawn
 /// ritual runs.
 async fn body(lab: &mut Lab<'_>) -> Result<()> {
@@ -178,14 +210,20 @@ async fn body(lab: &mut Lab<'_>) -> Result<()> {
                 .await?;
         }
     }
+    let started = lab.s.records().len();
     // The first pillar is rebuilt after about 141 ticks, the last after about 501, and the
     // dragon is summoned after about 603.
     lab.steps("first pillar", 160).await?;
     pillars(lab, "first pillar").await?;
+    beams(lab, "first pillar", started)?;
+    let rebuilding = lab.s.records().len();
     lab.steps("all pillars", 380).await?;
     pillars(lab, "all pillars").await?;
+    beams(lab, "all pillars", rebuilding)?;
+    let summoning = lab.s.records().len();
     lab.steps("summoned", 140).await?;
     pillars(lab, "after").await?;
+    beams(lab, "after", summoning)?;
     let dragon = lab
         .cmd(&format!("{END} if entity @e[type=minecraft:ender_dragon]"))
         .await?;

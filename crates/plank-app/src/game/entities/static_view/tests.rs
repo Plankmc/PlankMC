@@ -360,6 +360,72 @@ fn a_changed_armor_stand_pose_is_sent() {
     );
 }
 
+/// `EndCrystal.setBeamTarget`: a beam that is set or cleared goes out in the next tracker pass,
+/// in both modes; one that stays is sent with the pairing and the first update only.
+#[test]
+fn a_changed_crystal_beam_is_sent() {
+    use plank_data::GameVersion;
+    use plank_game::entity::static_entity::end_crystal::set_beam_target;
+
+    fn beams(state: &mut ServerState, recorder: &Recorder, id: i32) -> Vec<Option<BlockPos>> {
+        state.tick(Instant::now());
+        let sent = about(recorder, id)
+            .iter()
+            .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+            .flat_map(|(_, body)| data_of(body))
+            .filter_map(|(index, value)| match value {
+                EntityDataValue::OptionalBlockPos(target) if index == 8 => Some(target),
+                _ => None,
+            })
+            .collect();
+        clear(recorder);
+        sent
+    }
+
+    let (first, second) = (BlockPos::new(1, 2, 3), BlockPos::new(0, 128, 0));
+    let beam = Compound::new().with("beam_target", Tag::IntArray(vec![1, 2, 3]));
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, _storage, _channel, recorder) = ready(|_| {});
+            let at = Vec3::new(-2.5, -60.0, -3.5);
+
+            // Paired without a beam: set, kept, changed, cleared, kept.
+            let id = summon(&mut state, "minecraft:end_crystal", at, &Compound::new());
+            clear(&recorder);
+            assert_eq!(beams(&mut state, &recorder, id), [], "{version:?}: none");
+            for (target, sent) in [
+                (Some(first), vec![Some(first)]),
+                (Some(first), vec![]),
+                (Some(second), vec![Some(second)]),
+                (None, vec![None]),
+                (None, vec![]),
+            ] {
+                set_beam_target(&mut state.level_blocks(), id, target);
+                assert_eq!(
+                    beams(&mut state, &recorder, id),
+                    sent,
+                    "{version:?}: {target:?}"
+                );
+            }
+
+            // Paired with a beam that stays: the first update repeats it, then nothing.
+            let id = summon(&mut state, "minecraft:end_crystal", at, &beam);
+            clear(&recorder);
+            assert_eq!(beams(&mut state, &recorder, id), [Some(first)]);
+            assert_eq!(beams(&mut state, &recorder, id), []);
+            set_beam_target(&mut state.level_blocks(), id, None);
+            assert_eq!(beams(&mut state, &recorder, id), [None]);
+
+            // Paired with a beam that is cleared before the first update.
+            let id = summon(&mut state, "minecraft:end_crystal", at, &beam);
+            clear(&recorder);
+            set_beam_target(&mut state.level_blocks(), id, None);
+            assert_eq!(beams(&mut state, &recorder, id), [None]);
+            assert_eq!(beams(&mut state, &recorder, id), []);
+        });
+    }
+}
+
 /// D41 (M10 W4 capture): a minecart shows its display block and offset; boats pair with no
 /// values; vehicles send `entity_position_sync` at each update (every 3 ticks) while resting.
 #[test]

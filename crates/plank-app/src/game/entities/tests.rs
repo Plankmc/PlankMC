@@ -2710,3 +2710,118 @@ fn every_reset_slot_reaches_a_client_of_both_versions() {
         }
     }
 }
+
+/// A creature read from disk shows the client its name and whether it always stands over it
+/// (`Entity.load` through `setCustomName`), in both modes and in each form a name is saved in;
+/// a name that is no text is not sent and stays in the saved data.
+#[test]
+fn a_loaded_creature_shows_its_name() {
+    use plank_data::GameVersion;
+    use plank_protocol::packets::play::EntityDataValue;
+
+    let text = |snbt: &str| {
+        let compound = plank_nbt::snbt::parse(&format!("{{n:{snbt}}}")).unwrap();
+        compound.get("n").unwrap().clone()
+    };
+    let home = ChunkPos::new(0, 0);
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            for (name, visible, readable) in [
+                (Some("\"Rosie\""), Some(true), true),
+                (Some("\"Rosie\""), Some(false), true),
+                (Some("{text:\"Rosie\",color:\"red\"}"), None, true),
+                (Some("{color:\"red\"}"), Some(true), false),
+                (None, None, false),
+            ] {
+                let case = format!("{version:?} {name:?} {visible:?}");
+                let mut pig = Compound::new()
+                    .with("id", "minecraft:pig")
+                    .with("UUID", Tag::IntArray(vec![4, 3, 2, 1]))
+                    .with("NoAI", true)
+                    .with(
+                        "Pos",
+                        Tag::List(vec![Tag::Double(2.5), Tag::Double(-60.0), Tag::Double(2.5)]),
+                    );
+                if let Some(name) = name {
+                    pig.insert("CustomName", text(name));
+                }
+                if let Some(visible) = visible {
+                    pig.insert("CustomNameVisible", visible);
+                }
+                let (mut state, storage, channel) = state_with(2, |_| {}, info());
+                storage.script_entities(
+                    key(home),
+                    EntityLoadResult::Loaded(Box::new(StoredEntities {
+                        entities: vec![pig],
+                        raw: Arc::new(Compound::new()),
+                    })),
+                );
+                let recorder = Recorder::default();
+                state.handle(
+                    Inbound::Join(JoinRequest {
+                        connection: 1,
+                        profile: GameProfile::offline("Alex"),
+                        client_info: None,
+                        latency_ms: 0,
+                        address: None,
+                        sink: Box::new(recorder.clone()),
+                    }),
+                    Instant::now(),
+                );
+                for _ in 0..5 {
+                    pump(&mut state, &storage, &channel);
+                    state.tick(Instant::now());
+                }
+                let pig_type = plank_game::entity::types::type_id("minecraft:pig").unwrap();
+                let id = state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .find(|entity| entity.base.type_id == pig_type)
+                    .map(|entity| entity.base.id)
+                    .expect("the pig is loaded");
+                let mut names = Vec::new();
+                let mut shown = Vec::new();
+                let mut data_packets = 0;
+                for (kind, body) in packets(&recorder) {
+                    if kind != cb::SET_ENTITY_DATA {
+                        continue;
+                    }
+                    let data: SetEntityData = decode(&body);
+                    if data.entity_id.0 != id {
+                        continue;
+                    }
+                    data_packets += 1;
+                    for item in data.items {
+                        match (item.index, item.value) {
+                            (2, EntityDataValue::OptionalComponent(name)) => names.push(name),
+                            (3, EntityDataValue::Boolean(on)) => shown.push(on),
+                            _ => {}
+                        }
+                    }
+                }
+                assert!(data_packets > 0, "{case}: the pig was paired");
+                if readable {
+                    let sent = plank_protocol::text::from_nbt(&text(name.unwrap())).unwrap();
+                    assert!(!names.is_empty(), "{case}: the name was sent");
+                    assert!(
+                        names.iter().all(|name| name.as_ref() == Some(&sent)),
+                        "{case}: {names:?}"
+                    );
+                } else {
+                    assert!(names.is_empty(), "{case}: {names:?}");
+                }
+                if visible == Some(true) {
+                    assert!(!shown.is_empty() && shown.iter().all(|on| *on), "{case}");
+                } else {
+                    assert!(shown.is_empty(), "{case}: {shown:?}");
+                }
+                // What is saved again still has the key as it was.
+                let entity = state.block_changes.context.entities.get(id).unwrap();
+                let saved = plank_game::entity::nbt::encode(entity).unwrap();
+                assert_eq!(saved.get("CustomName").cloned(), name.map(text), "{case}");
+            }
+        });
+    }
+}
