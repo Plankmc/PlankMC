@@ -2711,6 +2711,18 @@ fn every_reset_slot_reaches_a_client_of_both_versions() {
     }
 }
 
+/// The synced values of entity `id` in the packets sent since the last clear, in order.
+fn values_sent(recorder: &Recorder, id: i32) -> Vec<(u8, play::EntityDataValue)> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+        .map(|(_, body)| decode::<SetEntityData>(&body))
+        .filter(|data| data.entity_id.0 == id)
+        .flat_map(|data| data.items)
+        .map(|item| (item.index, item.value))
+        .collect()
+}
+
 /// A creature read from disk shows the client its name and whether it always stands over it
 /// (`Entity.load` through `setCustomName`), in both modes and in each form a name is saved in;
 /// a name that is no text is not sent and stays in the saved data.
@@ -2778,32 +2790,21 @@ fn a_loaded_creature_shows_its_name() {
                     .find(|entity| entity.base.type_id == pig_type)
                     .map(|entity| entity.base.id)
                     .expect("the pig is loaded");
-                let mut names = Vec::new();
-                let mut shown = Vec::new();
-                let mut data_packets = 0;
-                for (kind, body) in packets(&recorder) {
-                    if kind != cb::SET_ENTITY_DATA {
-                        continue;
-                    }
-                    let data: SetEntityData = decode(&body);
-                    if data.entity_id.0 != id {
-                        continue;
-                    }
-                    data_packets += 1;
-                    for item in data.items {
-                        match (item.index, item.value) {
-                            (2, EntityDataValue::OptionalComponent(name)) => names.push(name),
-                            (3, EntityDataValue::Boolean(on)) => shown.push(on),
-                            _ => {}
-                        }
+                let data = values_sent(&recorder, id);
+                let (mut names, mut shown) = (Vec::new(), Vec::new());
+                for (index, value) in &data {
+                    match (index, value) {
+                        (2, EntityDataValue::OptionalComponent(name)) => names.push(name),
+                        (3, EntityDataValue::Boolean(on)) => shown.push(*on),
+                        _ => {}
                     }
                 }
-                assert!(data_packets > 0, "{case}: the pig was paired");
+                assert!(!data.is_empty(), "{case}: the pig was paired");
                 if readable {
                     let sent = plank_protocol::text::from_nbt(&text(name.unwrap())).unwrap();
                     assert!(!names.is_empty(), "{case}: the name was sent");
                     assert!(
-                        names.iter().all(|name| name.as_ref() == Some(&sent)),
+                        names.iter().all(|name| **name == Some(sent.clone())),
                         "{case}: {names:?}"
                     );
                 } else {
