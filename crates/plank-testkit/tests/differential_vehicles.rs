@@ -1305,6 +1305,51 @@ fn tnt_minecart_track_26_4() {
 }
 
 // =============================================================================================
+// A minecart pushed on foot
+// =============================================================================================
+
+/// Alpha stands where an empty cart is put on level rails: it rolls away until it rests, and
+/// how far depends on the pushes alone, not on when the commands arrive.
+async fn minecart_pushed_on_foot_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 1 -61 0 24 -61 0 minecraft:stone",
+        "fill 1 -60 0 24 -60 0 minecraft:rail[shape=east_west]",
+        "tp Alpha 2.9 -60 0.5 -90 0",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    lab.summon("cart", "minecart", [3.5, -59.9375, 0.5], "{Tags:[\"m\"]}")
+        .await?;
+    lab.steps("roll", 240).await?;
+    let [x, y, z] = vehicle_pos(lab, "m").await?;
+    anyhow::ensure!(x > 4.0, "the cart did not roll: it is at {x}");
+    lab.out
+        .push(format!("  the pushed cart rests at {x:.3} {y:.3} {z:.3}"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn minecart_pushed_on_foot() {
+    differential("vehicles_minecart_pushed_on_foot", |lab| {
+        Box::pin(minecart_pushed_on_foot_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn minecart_pushed_on_foot_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "vehicles_minecart_pushed_on_foot_26_4", |lab| {
+        Box::pin(minecart_pushed_on_foot_body(lab))
+    });
+}
+
+// =============================================================================================
 // Chest boat menu
 // =============================================================================================
 
