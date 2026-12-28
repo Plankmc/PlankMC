@@ -685,7 +685,7 @@ impl Roar {
             set_pose(cx.mob, WardenPose::Standing);
         }
         if let Some(target) = memories.entity(MemoryId::RoarTarget) {
-            warden::set_attack_target(cx.mob, target);
+            warden::set_attack_target_in(memories, target);
         }
         memories.erase(MemoryId::RoarTarget);
     }

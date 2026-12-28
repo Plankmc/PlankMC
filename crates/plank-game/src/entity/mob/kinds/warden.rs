@@ -500,17 +500,21 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
 /// can't-reach time, set the 200-tick sonic boom cooldown.
 pub fn set_attack_target(cx: &mut MobCtx<'_>, target: EntityRef) {
     if let Some(brain) = brain_mut(cx.mob_mut()) {
-        brain.memories.erase(MemoryId::RoarTarget);
-        brain
-            .memories
-            .set(MemoryId::AttackTarget, MemoryValue::Entity(target));
-        brain.memories.erase(MemoryId::CantReachWalkTargetSince);
-        brain.memories.set_with_expiry(
-            MemoryId::SonicBoomCooldown,
-            MemoryValue::Bool(true),
-            i64::from(TIME_TO_USE_MELEE_UNTIL_SONIC_BOOM),
-        );
+        set_attack_target_in(&mut brain.memories, target);
     }
+}
+
+/// [`set_attack_target`] on the memories themselves: the brain tick has them detached from the
+/// record.
+pub fn set_attack_target_in(memories: &mut Memories, target: EntityRef) {
+    memories.erase(MemoryId::RoarTarget);
+    memories.set(MemoryId::AttackTarget, MemoryValue::Entity(target));
+    memories.erase(MemoryId::CantReachWalkTargetSince);
+    memories.set_with_expiry(
+        MemoryId::SonicBoomCooldown,
+        MemoryValue::Bool(true),
+        i64::from(TIME_TO_USE_MELEE_UNTIL_SONIC_BOOM),
+    );
 }
 
 /// `Warden.doPush`: a touch cooldown, anger at the pushed entity and a disturbance location.
