@@ -1758,3 +1758,30 @@ fn a_replaced_offer_the_payment_cannot_cover_trades_nothing() {
         });
     }
 }
+
+/// The villager loses its offers while its screen is open with a payment laid out, as when it
+/// loses its job: no click gets the result, before or after the menu heard of it, and the
+/// payment comes back.
+#[test]
+fn a_merchant_without_offers_hands_out_no_result() {
+    for version in BOTH_VERSIONS {
+        plank_data::game_data::with_version(version, || {
+            for ticks in [0, 1, 5] {
+                for (label, button, input) in RESULT_TAKES {
+                    let mut game = Game::new();
+                    let id = bread_stall(&mut game, 2, 4);
+                    villager_state(&mut game.state, id).unwrap().offers = None;
+                    game.ticks(ticks);
+                    click_button(&mut game, button, input);
+                    let case = format!("{version} {label} after {ticks} ticks");
+                    assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
+                    assert_eq!(payment(&game), 2, "{case}");
+                    assert_eq!(bread_crafted(&game), 0, "{case}");
+                    game.close();
+                    assert_eq!(game.count("minecraft:emerald"), 2, "{case}");
+                    assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
+                }
+            }
+        });
+    }
+}

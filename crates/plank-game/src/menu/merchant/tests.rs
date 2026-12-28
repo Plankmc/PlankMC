@@ -95,10 +95,17 @@ impl Harness {
     }
 
     fn click(&mut self, slot: i32, input: ClickInput) -> MenuOutput {
+        self.click_button(slot, 0, input)
+    }
+
+    fn click_button(&mut self, slot: i32, button: i32, input: ClickInput) -> MenuOutput {
         let state_id = self.menus.open_menu().unwrap().core.state_id();
         let mut out = MenuOutput::default();
         self.menus.handle_click(
-            &click(1, state_id, slot, input),
+            &Click {
+                button,
+                ..click(1, state_id, slot, input)
+            },
             &mut self.inventory,
             None,
             &player(),
@@ -433,4 +440,97 @@ fn m11e_me_dry_run_move_sees_the_capacity() {
         SLOT_COUNT,
         true
     ));
+}
+
+/// The clicks that take from a result slot: label, button, input.
+const TAKES: [(&str, i32, ClickInput); 7] = [
+    ("left click", 0, ClickInput::Pickup),
+    ("right click", 1, ClickInput::Pickup),
+    ("shift click", 0, ClickInput::QuickMove),
+    ("number key", 0, ClickInput::Swap),
+    ("off-hand key", 40, ClickInput::Swap),
+    ("drop key", 0, ClickInput::Throw),
+    ("ctrl drop key", 1, ClickInput::Throw),
+];
+
+/// `MerchantResultSlot.mayPickup`: the result leaves its slot only for an active offer the
+/// payment satisfies. A merchant without offers has none, though its result still shows.
+#[test]
+fn a_result_without_an_active_offer_stays_in_its_slot() {
+    let result = i32::try_from(SLOT_RESULT).unwrap();
+    for (label, button, input) in TAKES {
+        let mut h = Harness::new(data(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]));
+        h.set_local(
+            SLOT_INPUT_1,
+            ItemSlot::from_stack(stack("minecraft:emerald", 2)),
+        );
+        let mut out = MenuOutput::default();
+        h.menus
+            .broadcast_full_state(&mut h.inventory, None, &mut out);
+        h.menu().set_data(data(Vec::new()));
+        let mut out = MenuOutput::default();
+        h.menus
+            .broadcast_full_state(&mut h.inventory, None, &mut out);
+        assert_eq!(h.menu().active_offer(), None, "{label}");
+
+        let out = h.click_button(result, button, input);
+        assert!(
+            h.menus.open_menu().unwrap().core.carried.is_empty(),
+            "{label}: cursor"
+        );
+        assert!(
+            (0..crate::inventory::player::CONTAINER_SIZE)
+                .filter_map(|slot| h.inventory.stack(slot))
+                .all(|stack| stack.is_empty()),
+            "{label}: inventory"
+        );
+        assert!(out.drops.is_empty(), "{label}: ground");
+        assert!(h.menu().pending().is_none(), "{label}: no trade");
+        assert_eq!(
+            h.local(SLOT_INPUT_1).stack(),
+            Some(&stack("minecraft:emerald", 2)),
+            "{label}: payment"
+        );
+        assert_eq!(
+            h.local(SLOT_RESULT).stack(),
+            Some(&stack("minecraft:bread", 3)),
+            "{label}: result"
+        );
+    }
+}
+
+/// With the offers back, the same clicks trade again.
+#[test]
+fn a_result_with_an_active_offer_can_be_taken_again() {
+    let result = i32::try_from(SLOT_RESULT).unwrap();
+    for (label, button, input) in TAKES {
+        let offers = || {
+            data(vec![offer(
+                ("minecraft:emerald", 2),
+                ("minecraft:bread", 3),
+                4,
+                2,
+            )])
+        };
+        // The payment in the second slot counts as well.
+        let mut h = Harness::new(offers());
+        h.set_local(
+            SLOT_INPUT_2,
+            ItemSlot::from_stack(stack("minecraft:emerald", 2)),
+        );
+        for data in [data(Vec::new()), offers()] {
+            h.menu().set_data(data);
+            let mut out = MenuOutput::default();
+            h.menus
+                .broadcast_full_state(&mut h.inventory, None, &mut out);
+            let _ = h.click(result, ClickInput::Clone);
+        }
+        let _ = h.click_button(result, button, input);
+        assert!(h.menu().pending().is_some(), "{label}");
+    }
 }
