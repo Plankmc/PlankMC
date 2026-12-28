@@ -2017,3 +2017,190 @@ fn a_killer_who_leaves_or_changes_level_in_the_tick_of_the_death() {
         }) > 0
     );
 }
+
+/// A left click on slot 2, the result, of the player's open menu.
+fn click_result(levels: &mut Levels, connection: u64) {
+    use plank_protocol::packets::play::inventory::ClickType;
+    use plank_protocol::types::{HashedStack, VarInt};
+
+    let (container_id, state_id) = {
+        let menus = &levels.state.players[&connection].inventory().menus;
+        let menu = menus.open_menu().unwrap();
+        (menu.container_id(), menu.core.state_id())
+    };
+    let click = play::ContainerClick {
+        container_id: VarInt(container_id),
+        state_id: VarInt(state_id),
+        slot: 2,
+        button: 0,
+        input: ClickType::Pickup,
+        changed_slots: Vec::new(),
+        carried: HashedStack::EMPTY,
+    };
+    levels.state.handle(
+        Inbound::Packet {
+            connection,
+            packet: play::Serverbound::ContainerClick(click),
+        },
+        Instant::now(),
+    );
+}
+
+/// What the player's open menu holds: the cursor, then the first local slot.
+fn cursor_and_input(
+    levels: &Levels,
+    connection: u64,
+) -> (plank_items::ItemStack, plank_items::ItemStack) {
+    let menus = &levels.state.players[&connection].inventory().menus;
+    let menu = menus.open_menu().unwrap();
+    (
+        menu.core.carried.clone(),
+        menu.local[0].stack().cloned().unwrap_or_default(),
+    )
+}
+
+fn item(name: &str, count: i32) -> plank_items::ItemStack {
+    plank_items::ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), count)
+}
+
+/// Ticks every level a few times, as while a player looks at an open screen.
+fn look_at_the_screen(levels: &mut Levels) {
+    for _ in 0..3 {
+        levels.state.tick(Instant::now());
+        levels.pump();
+    }
+}
+
+/// The players with a screen open in these tests: Alex in the overworld, Bravo in the nether.
+/// Both levels tick, so each of them waits aside while the other's level does.
+const CUSTOMERS: [(u64, LevelId); 2] = [(1, LevelId::OVERWORLD), (2, LevelId::NETHER)];
+
+/// A trade is paid and counted in every level, also while another level ticks.
+#[test]
+fn a_merchant_screen_outlasts_the_tick_of_another_level() {
+    use crate::game::village::merchant::{open_merchant_screen, select_trade};
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::mob::species::Species;
+    use plank_game::village::offers::{ItemCost, MerchantOffers, Offer};
+
+    for (connection, level) in CUSTOMERS {
+        let mut levels = levels();
+        let merchant = levels
+            .state
+            .in_level(level, true, |state| {
+                let player = &state.players[&connection];
+                let (feet, player_id) = (player.pos(), player.entity_id());
+                let id = state
+                    .summon_entity("minecraft:villager", feet, None)
+                    .unwrap();
+                let mut offers = MerchantOffers::new();
+                offers.push(Offer::new(
+                    ItemCost::simple(
+                        plank_items::ItemId::from_name("minecraft:emerald").unwrap(),
+                        2,
+                    ),
+                    None,
+                    item("minecraft:bread", 3),
+                    9,
+                    2,
+                    0.0,
+                ));
+                let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+                let EntityKind::Mob(mob) = &mut entity.kind else {
+                    panic!("a villager is a mob");
+                };
+                let Species::Villager(villager) = &mut mob.species else {
+                    panic!("a villager");
+                };
+                villager.offers = Some(offers);
+                villager.trading_player = Some(player_id);
+                open_merchant_screen(state, connection, id);
+                let player = state.players.get_mut(&connection).unwrap();
+                player
+                    .inventory_mut()
+                    .items
+                    .set_stack(9, item("minecraft:emerald", 6));
+                select_trade(state, connection, 0);
+                id
+            })
+            .unwrap();
+        assert_eq!(
+            cursor_and_input(&levels, connection).1,
+            item("minecraft:emerald", 6)
+        );
+        look_at_the_screen(&mut levels);
+        click_result(&mut levels, connection);
+        assert_eq!(
+            cursor_and_input(&levels, connection),
+            (item("minecraft:bread", 3), item("minecraft:emerald", 4)),
+            "{level:?}: the result and what is left of the payment"
+        );
+        let uses = levels
+            .state
+            .in_level(level, true, |state| {
+                let entity = state.block_changes.context.entities.get(merchant).unwrap();
+                let EntityKind::Mob(mob) = &entity.kind else {
+                    panic!("a villager is a mob");
+                };
+                let Species::Villager(villager) = &mob.species else {
+                    panic!("a villager");
+                };
+                let offers = villager.offers.as_ref().unwrap();
+                offers.offers().next().unwrap().uses
+            })
+            .unwrap();
+        assert_eq!(uses, 1, "{level:?}: the use is counted");
+    }
+}
+
+/// Puts a sword to rename into an anvil beside the player, who has 10 levels.
+fn sword_in_an_anvil(levels: &mut Levels, connection: u64, level: LevelId) {
+    use crate::game::workstations::{StationKind, open, rename};
+
+    let feet = levels.state.players[&connection].pos();
+    #[allow(clippy::cast_possible_truncation, reason = "small coordinates")]
+    let pos = BlockPos::new(
+        feet.x.floor() as i32 + 1,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    for (y, block) in [(pos.y - 1, "stone"), (pos.y, "anvil")] {
+        levels.rcon(&format!(
+            "execute in {} run setblock {} {y} {} minecraft:{block}",
+            level.name().unwrap(),
+            pos.x,
+            pos.z
+        ));
+    }
+    levels
+        .state
+        .in_level(level, true, |state| {
+            let player = state.players.get_mut(&connection).unwrap();
+            player.living_mut().experience.give_levels(10);
+            open(state, connection, pos, StationKind::Anvil);
+            let player = state.players.get_mut(&connection).unwrap();
+            let menu = player.inventory_mut().menus.open_menu_mut().unwrap();
+            menu.local[0] = plank_items::ItemSlot::from_stack(item("minecraft:diamond_sword", 1));
+            rename(state, connection, "Blade");
+        })
+        .unwrap();
+}
+
+/// An anvil charges its levels in every level, also while another level ticks.
+#[test]
+fn an_anvil_screen_outlasts_the_tick_of_another_level() {
+    for (connection, level) in CUSTOMERS {
+        let mut levels = levels();
+        sword_in_an_anvil(&mut levels, connection, level);
+        look_at_the_screen(&mut levels);
+        click_result(&mut levels, connection);
+        let (cursor, input) = cursor_and_input(&levels, connection);
+        assert_eq!(cursor.item().name(), "minecraft:diamond_sword", "{level:?}");
+        assert!(input.is_empty(), "{level:?}: the input is used up");
+        assert_eq!(
+            levels.state.players[&connection].living().experience.level,
+            9,
+            "{level:?}: renaming costs one level"
+        );
+    }
+}
