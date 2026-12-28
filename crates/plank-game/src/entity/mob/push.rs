@@ -24,7 +24,7 @@
 //!
 //! A player pushed by a mob is left alone: the client owns its motion and a push sets no
 //! `hurtMarked` (only the mob's own share applies). A player's own `pushEntities` pushes the mobs
-//! it overlaps ([`pushed_by_player`]).
+//! and minecarts it overlaps ([`pushed_by_player`]).
 
 use plank_types::Vec3;
 
@@ -313,16 +313,17 @@ fn after_push(cx: &mut MobCtx<'_>, other: EntityRef) {
     }
 }
 
-/// A player's `pushEntities` against the mobs (`ServerPlayer.doTick` runs `aiStep`; the
+/// A player's `pushEntities` against the mobs and minecarts (`ServerPlayer.doTick` runs `aiStep`; the
 /// caller skips it while the tick rate does not run normally, as `ServerPlayer` does): every
-/// pushable mob whose box meets the player's `aabb`, in index order and under Paper's
-/// collision cap, gets `Entity.push(player)`'s share away from the player's `feet`. The
+/// pushable mob or minecart whose box meets the player's `aabb`, in index order and under
+/// Paper's collision cap, gets `Entity.push(player)`'s share away from the player's `feet`
+/// (a minecart by its own rule, `AbstractMinecart.push`, also with a rider in it). The
 /// player's own share is left alone (the client owns its motion); the cramming roll draws from
 /// the player's random and hurts only the player, so it is not modelled here.
 /// `pusher_team` is the pushing player's scoreboard team: a `never` collision rule there
 /// selects no target (`EntitySelector.pushableBy`). `vehicle` is what the player rides:
 /// nothing of the same vehicle stack is pushed (`isPassengerOfSameVehicle`). Returns
-/// whether a mob was pushed.
+/// whether a mob or minecart was pushed.
 pub fn pushed_by_player(
     world: &mut dyn BlockWorld,
     feet: Vec3,
@@ -344,7 +345,8 @@ pub fn pushed_by_player(
             .query_each(aabb, |entry, record| {
                 if let (IndexEntry::Entity(id), Some(record)) = (entry, record)
                     && own_root.is_none_or(|own| own != root_vehicle(view, id))
-                    && let Some(pos) = record_pushable(view, record)
+                    && let Some(pos) =
+                        cart_pushable(record).or_else(|| record_pushable(view, record))
                 {
                     targets.push((id, pos));
                 }
@@ -359,6 +361,9 @@ pub fn pushed_by_player(
         let theirs = activation.collisions(id);
         activation.set_collisions(id, theirs + 1);
         own += 1;
+        if crate::entity::vehicle::minecart::pushed_by_player(world, id, feet) {
+            continue;
+        }
         if !sleeps(world.as_dyn(), id)
             && let Some(share) = push_share(feet, pos)
             && !is_vehicle(world.as_dyn(), id)

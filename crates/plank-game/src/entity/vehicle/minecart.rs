@@ -671,6 +671,19 @@ pub(crate) fn pushed_by_mob(world: &mut dyn BlockWorld, id: i32, pushed_by: i32)
     true
 }
 
+/// `AbstractMinecart.push(Entity)` of the stored cart `id` pushed by a player standing at
+/// `feet`, which is no passenger of the cart's stack. The player's quarter of the shove is left
+/// alone: the client owns its motion. Returns false when `id` is not a minecart.
+pub(crate) fn pushed_by_player(world: &mut dyn BlockWorld, id: i32, feet: Vec3) -> bool {
+    if kind_of(world, id).is_none() {
+        return false;
+    }
+    if let Some((shove_x, shove_z)) = shove_between(position(world, id), feet) {
+        push_motion(world, id, -shove_x, 0.0, -shove_z);
+    }
+    true
+}
+
 /// `Entity.isPushable` for a stored entity: alive and of a kind that is pushable (a vehicle
 /// or a mob; items, orbs, projectiles and static entities are not). A mob on a climbable
 /// block is not pushable in vanilla; that check is not modelled. Players are not stored:
@@ -714,23 +727,19 @@ fn is_pushable_id(world: &dyn BlockWorld, id: i32) -> bool {
         .is_some_and(is_pushable)
 }
 
-/// `AbstractMinecart.push(Entity)` (the minecart override).
-fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
-    if same_vehicle(world, id, pushed_by) {
-        return;
-    }
+/// The shove of `AbstractMinecart.push(Entity)` between a cart and the other entity, toward
+/// the other one; `None` when they are too close for a direction.
+fn shove_between(cart_pos: Vec3, other_pos: Vec3) -> Option<(f64, f64)> {
     // The shove runs along the horizontal gap to the other entity. Each component is
     // divided by the gap length, scaled by the capped reciprocal of that length, then
     // by the two fixed factors, one multiplication at a time so the rounding of each
     // step is the one the original arithmetic produces.
-    let cart_pos = position(world, id);
-    let other_pos = position(world, pushed_by);
     let mut shove_x = other_pos.x - cart_pos.x;
     let mut shove_z = other_pos.z - cart_pos.z;
     let squared_gap = shove_x * shove_x + shove_z * shove_z;
     // A gap below the threshold does nothing, and so does a NaN gap.
     if squared_gap < f64::from(1.0e-4_f32) || squared_gap.is_nan() {
-        return;
+        return None;
     }
     let gap_length = squared_gap.sqrt();
     shove_x /= gap_length;
@@ -745,6 +754,18 @@ fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
     shove_z *= f64::from(0.1_f32);
     shove_x *= 0.5;
     shove_z *= 0.5;
+    Some((shove_x, shove_z))
+}
+
+/// `AbstractMinecart.push(Entity)` (the minecart override).
+fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
+    if same_vehicle(world, id, pushed_by) {
+        return;
+    }
+    let Some((shove_x, shove_z)) = shove_between(position(world, id), position(world, pushed_by))
+    else {
+        return;
+    };
     if is_minecart(world, pushed_by) {
         push_other_minecart(world, id, pushed_by, shove_x, shove_z);
     } else {
