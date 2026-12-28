@@ -1066,7 +1066,8 @@ fn mv_c_sitting_refuses_tagged_hits_in_26_4() {
         source.direct = Some(EntityRef::Stored(ball));
         source.causing = Some(EntityRef::Player(0));
         let before = mob(&world, id).living.health;
-        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+        // A hit on the dragon itself is one on its body: a quarter of it and one.
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 16.0);
         let after = mob(&world, id).living.health;
         let fire = world
             .context_ref()
@@ -1204,7 +1205,8 @@ fn m11c2_de_sitting_damage_forces_takeoff() {
         let dragon = mob_mut(&mut world, id);
         dragon.living.damage_cooldown = 0;
         dragon.living.invulnerable_time = 0;
-        crate::entity::mob::living::hurt_stored(&mut world, id, &source, 30.0);
+        // On the body: a quarter of it and one, 26 each.
+        crate::entity::mob::living::hurt_stored(&mut world, id, &source, 100.0);
     }
     let crate::entity::mob::species::Species::EnderDragon(data) = &mob(&world, id).species else {
         panic!("not a dragon")

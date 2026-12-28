@@ -160,7 +160,7 @@ fn a_player_on_foot_pushes_a_minecart() {
                 arena.ticks(5);
                 let start = arena.only("minecraft:minecart").base.pos.x;
                 arena.teleport(Vec3::new(0.5, -60.0, 0.5));
-                for step in 1..=25 {
+                for step in 1..=45 {
                     arena.send(play::Serverbound::MovePlayerPos(play::MovePlayerPos {
                         x: 0.5 + f64::from(step) * 0.1,
                         y: -60.0,
@@ -171,12 +171,12 @@ fn a_player_on_foot_pushes_a_minecart() {
                     arena.ticks(1);
                 }
                 let walked = arena.state.players[&ATTACKER].pos().x;
-                assert!(walked > 2.9, "the player walked to {walked}");
+                assert!(walked > 4.9, "the player walked to {walked}");
                 let rolled = arena.only("minecraft:minecart").base.pos.x - start;
                 if spectator {
                     assert_eq!(rolled, 0.0, "{version:?}");
                 } else {
-                    assert!(rolled > 0.3, "{version:?}: rolled {rolled}");
+                    assert!(rolled > 1.0, "{version:?}: rolled {rolled}");
                 }
             });
         }
