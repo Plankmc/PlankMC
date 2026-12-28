@@ -261,15 +261,19 @@ pub(crate) fn post_attack(
     let me = EntityRef::Stored(cx.id);
     let attacker = facts_from_world(cx.world.as_dyn(), me);
     let victim = facts_from_world(cx.world.as_dyn(), target);
-    let victim_equipment: Vec<ItemStack> = EQUIPMENT_ORDER
-        .iter()
-        .map(|slot| {
-            victim
-                .as_ref()
-                .and_then(|v| v.equipment.iter().find(|(s, _)| s == slot))
-                .map_or(ItemStack::EMPTY, |(_, stack)| stack.clone())
-        })
-        .collect();
+    // A player's equipment comes through the port: the world's facts of a player hold none.
+    let victim_equipment: Vec<ItemStack> = match target {
+        EntityRef::Player(player) => cx.players.equipment(player),
+        EntityRef::Stored(_) => EQUIPMENT_ORDER
+            .iter()
+            .map(|slot| {
+                victim
+                    .as_ref()
+                    .and_then(|v| v.equipment.iter().find(|(s, _)| s == slot))
+                    .map_or(ItemStack::EMPTY, |(_, stack)| stack.clone())
+            })
+            .collect(),
+    };
     // The requirements draw from the level random, the effects from the entity
     // random, applied as they are drawn (`Enchantment.doPostAttack`): the stream
     // goes back into the world around each application, so a hurt's own draws
