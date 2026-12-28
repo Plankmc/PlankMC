@@ -1772,8 +1772,16 @@ fn a_merchant_without_offers_hands_out_no_result() {
                     let id = bread_stall(&mut game, 2, 4);
                     villager_state(&mut game.state, id).unwrap().offers = None;
                     game.ticks(ticks);
-                    click_button(&mut game, button, input);
                     let case = format!("{version} {label} after {ticks} ticks");
+                    let open = game.state.players[&ALEX].inventory().menus.open_menu();
+                    if open.is_none() {
+                        // A villager without offers ends the trade in its own tick.
+                        assert!(ticks > 0, "{case}");
+                        assert_eq!(game.count("minecraft:emerald"), 2, "{case}");
+                        assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
+                        continue;
+                    }
+                    click_button(&mut game, button, input);
                     assert_eq!(everywhere(&game, "minecraft:bread"), 0, "{case}");
                     assert_eq!(payment(&game), 2, "{case}");
                     assert_eq!(bread_crafted(&game), 0, "{case}");
