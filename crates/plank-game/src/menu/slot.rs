@@ -44,6 +44,10 @@ pub enum SlotKind {
     Offhand,
     /// An output slot (`ResultSlot`): nothing may be placed, taking removes the whole stack.
     Result,
+    /// A [`SlotKind::Result`] that gives nothing for now: a merchant's result without an
+    /// active offer that the payment satisfies (`MerchantResultSlot.mayPickup`; the menu keeps
+    /// the kind current, [`MenuLogic::before_click`](super::MenuLogic::before_click)).
+    ClosedResult,
     /// A shulker box slot (`ShulkerBoxSlot`): refuses items that cannot go inside container
     /// items.
     Shulker,
@@ -153,6 +157,7 @@ impl Slot {
             SlotKind::Armor(slot) => is_equippable_in(stack, slot),
             SlotKind::MountArmor(slot, mount) => is_equippable_on(stack, slot, mount),
             SlotKind::Result
+            | SlotKind::ClosedResult
             | SlotKind::LevelResult { .. }
             | SlotKind::NonInteractive
             | SlotKind::FurnaceResult => false,
@@ -172,7 +177,7 @@ impl Slot {
             SlotKind::Armor(_) | SlotKind::MountArmor(..) => {
                 item.is_empty() || player.creative || !prevents_armor_change(item)
             }
-            SlotKind::NonInteractive => false,
+            SlotKind::NonInteractive | SlotKind::ClosedResult => false,
             SlotKind::LevelResult { cost } => {
                 (player.creative || player.levels >= cost) && cost > 0
             }
@@ -182,7 +187,10 @@ impl Slot {
 
     /// Whether this is a result slot whose stack leaves whole (`ResultContainer.removeItem`).
     pub const fn is_result(&self) -> bool {
-        matches!(self.kind, SlotKind::Result | SlotKind::LevelResult { .. })
+        matches!(
+            self.kind,
+            SlotKind::Result | SlotKind::ClosedResult | SlotKind::LevelResult { .. }
+        )
     }
 
     /// `allowModification`: pickup and placing back are both allowed.

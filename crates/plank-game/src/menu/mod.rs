@@ -591,6 +591,10 @@ pub trait MenuLogic: Send + std::fmt::Debug {
         out: &mut MenuOutput,
     ) -> ItemStack;
 
+    /// Before a click: the menu brings its slots' rules up to date (a merchant's result slot
+    /// asks for its active offer and the payment at every pickup).
+    fn before_click(&mut self, _core: &mut MenuCore, _access: &Access<'_>) {}
+
     /// `canTakeItemForPickAll`.
     fn can_take_item_for_pick_all(&self, _core: &MenuCore, _slot: usize) -> bool {
         true

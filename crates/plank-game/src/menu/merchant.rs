@@ -268,6 +268,16 @@ impl MerchantMenu {
         );
     }
 
+    /// `MerchantResultSlot.mayPickup`: there is an active offer, and the payment slots satisfy
+    /// it in either order.
+    fn may_take_result(&self, access: &Access<'_>) -> bool {
+        let payment = |slot: usize| access.local[slot].stack().cloned().unwrap_or_default();
+        let (buy_a, buy_b) = (payment(SLOT_INPUT_1), payment(SLOT_INPUT_2));
+        self.active().is_some_and(|offer| {
+            offer.satisfied_by(&buy_a, &buy_b) || offer.satisfied_by(&buy_b, &buy_a)
+        })
+    }
+
     /// `MerchantMenu.setSelectionHint`: remembers the selection and recomputes the result.
     pub fn set_selection_hint(&mut self, access: &mut Access<'_>, hint: i32) {
         self.selection_hint = hint;
@@ -546,6 +556,17 @@ impl MenuLogic for MerchantMenu {
             access.put_in_place(&slot, stack);
         }
         clicked
+    }
+
+    fn before_click(&mut self, core: &mut MenuCore, access: &Access<'_>) {
+        let kind = if self.may_take_result(access) {
+            SlotKind::Result
+        } else {
+            SlotKind::ClosedResult
+        };
+        if let Some(slot) = core.slots.get_mut(SLOT_RESULT) {
+            slot.kind = kind;
+        }
     }
 
     fn can_take_item_for_pick_all(&self, _core: &MenuCore, _slot: usize) -> bool {

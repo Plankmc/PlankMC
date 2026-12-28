@@ -278,6 +278,7 @@ pub fn do_click(
     button: i32,
     input: ClickInput,
 ) {
+    logic.before_click(core, access);
     if input == ClickInput::QuickCraft {
         quick_craft(core, logic, access, player, out, slot_index, button);
         return;

@@ -940,7 +940,7 @@ fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, p
 pub(crate) enum TradeAnswer {
     /// No result was taken.
     NoTake,
-    /// The event was cancelled.
+    /// The event was cancelled, or the offer is gone.
     Refused,
     /// The trade goes on, as the event left it.
     Allowed(Box<(PendingTrade, TradeChange)>),
@@ -964,6 +964,16 @@ pub(crate) fn before_take(state: &ServerState, connection: ConnectionId) -> Opti
     })
 }
 
+/// Whether the open merchant menu holds a result take that is not settled yet.
+fn take_is_pending(state: &mut ServerState, connection: ConnectionId) -> bool {
+    state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .and_then(|menu| menu.logic.as_merchant())
+        .is_some_and(|merchant| merchant.pending().is_some())
+}
+
 /// Fires the trade event for a pending result take; `None` without a merchant screen.
 pub(crate) fn ask_pending_trade(
     state: &mut ServerState,
@@ -973,7 +983,12 @@ pub(crate) fn ask_pending_trade(
     // Brain-side changes since the last tick reach the menu before the trade reads it.
     sync_live_offers(state, connection, false);
     let Some((pending, offer, who)) = pending_facts(state, connection) else {
-        return Some(TradeAnswer::NoTake);
+        // A take whose offer is gone by now is no trade: the result goes back.
+        return Some(if take_is_pending(state, connection) {
+            TradeAnswer::Refused
+        } else {
+            TradeAnswer::NoTake
+        });
     };
     let merchant = state.containers.merchants.get(connection)?.merchant;
     let event = PlayerTrade {
