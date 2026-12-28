@@ -278,8 +278,11 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
 /// level's entity random, the goals); not added to the level. Its id comes from the level's
 /// allocator.
 pub fn create(world: &mut dyn BlockWorld, type_id: i32, pos: Vec3) -> Entity {
-    let id = world.context_ref().entity_ids.next();
-    construct(id, type_id, pos, &mut world.context().entity_random)
+    let context = world.context();
+    let id = context.entity_ids.next();
+    let mut entity = construct(id, type_id, pos, &mut context.entity_random);
+    super::kinds::ender_dragon::parts::reserve(&context.entity_ids, &mut entity);
+    entity
 }
 
 /// Writes the synched values the record decides (health, the mob flags, the baby and age

@@ -1693,8 +1693,7 @@ impl ServerState {
     /// The store part of [`Self::add_store_entity`].
     fn add_store_entity_unpaired(&mut self, mut entity: Entity) -> i32 {
         let context = &mut self.block_changes.context;
-        let id = context.entity_ids.next();
-        entity.base.id = id;
+        let id = context.entity_ids.assign(&mut entity);
         if entity.base.uuid == 0 {
             // M11a D1: `Mth.createInsecureUUID` from the level's entity random.
             entity.base.uuid = insecure_uuid(&mut context.entity_random);

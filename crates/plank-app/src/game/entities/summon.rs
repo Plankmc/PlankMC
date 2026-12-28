@@ -231,8 +231,7 @@ impl ServerState {
             if let EntityKind::Projectile(projectile) = &mut rider.kind {
                 projectile.on_constructed(mob_griefing);
             }
-            let rider_id = self.block_changes.context.entity_ids.next();
-            rider.base.id = rider_id;
+            let rider_id = self.block_changes.context.entity_ids.assign(rider);
             rider.base.pos = pos;
             rider.base.old_pos = pos;
             rider.base.vehicle = Some(id);
@@ -278,9 +277,9 @@ impl ServerState {
         let mut loaded = Vec::new();
         let added = {
             let mut world = self.level_blocks();
-            entity.base.id = world.context().entity_ids.next();
+            world.context().entity_ids.assign(&mut entity);
             for rider in &mut riders {
-                rider.base.id = world.context().entity_ids.next();
+                world.context().entity_ids.assign(rider);
                 rider.base.pos = pos;
                 rider.base.old_pos = pos;
                 plank_game::entity::mount::link(rider, &mut entity);

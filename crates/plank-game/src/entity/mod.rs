@@ -158,6 +158,14 @@ impl EntityIds {
         self.0.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Gives `entity` the next id, and a dragon's parts the eight after it
+    /// ([`mob::kinds::ender_dragon::parts::reserve`]). Returns the entity's id.
+    pub fn assign(&self, entity: &mut Entity) -> i32 {
+        entity.base.id = self.next();
+        mob::kinds::ender_dragon::parts::reserve(self, entity);
+        entity.base.id
+    }
+
     /// The id the next call to [`EntityIds::next`] returns.
     pub fn peek(&self) -> i32 {
         self.0.load(Ordering::Relaxed)

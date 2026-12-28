@@ -8,8 +8,9 @@
 
 use plank_types::Vec3;
 
-use crate::entity::EntityKind;
+use crate::entity::mob::species::Species;
 use crate::entity::multipart::{MAX_PARTS, PartAnchor, PartList, PartSpec};
+use crate::entity::{Entity, EntityIds, EntityKind};
 use crate::world::BlockWorld;
 
 use super::flight::{DragonFlightHistory, PartsHistory};
@@ -26,8 +27,21 @@ pub const DRAGON_PARTS: [(PartSpec, PartAnchor); MAX_PARTS] = [
     (PartSpec::new("wing", 4.0, 2.0), PartAnchor::Wing(false)),
 ];
 
-/// Creates the dragon's part list on its first tick, reserving the eight ids after it (the
-/// vanilla constructor's part entities). Does nothing when it already has one; returns
+/// Gives a dragon that has just taken its id its part list, on the eight ids after its own
+/// (`EnderDragon`'s constructor makes the parts): the client numbers the parts from the
+/// dragon's id (`EnderDragon.recreateFromPacket`) and names them when it attacks, so no other
+/// entity may take an id in between. Does nothing for every other kind.
+pub fn reserve(ids: &EntityIds, entity: &mut Entity) {
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && matches!(mob.species, Species::EnderDragon(_))
+    {
+        let first = ids.reserve_ids(i32::try_from(MAX_PARTS).unwrap_or(i32::MAX));
+        mob.mob.parts = Some(Box::new(PartList::new(first, DRAGON_PARTS)));
+    }
+}
+
+/// Creates the part list of a dragon that joined the level without one ([`reserve`] gives it
+/// with the id), on the next eight ids. Does nothing when it already has one; returns
 /// whether it does now.
 pub fn ensure(world: &mut dyn BlockWorld, id: i32) -> bool {
     let has = matches!(

@@ -1312,8 +1312,7 @@ impl ServerState {
         let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
         let new_id = self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
-            let new_id = view.context().entity_ids.next();
-            copy.base.id = new_id;
+            let new_id = view.context().entity_ids.assign(&mut copy);
             add_fresh_entity(&mut view, *copy);
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
