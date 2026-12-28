@@ -241,7 +241,7 @@ fn a_sword_hurts_a_dragon_that_was_loaded() {
             arena.teleport(Vec3::new(
                 head[0] - 1.0,
                 head[1] - 1.0,
-                (head[2] + head[5]) / 2.0,
+                f64::midpoint(head[2], head[5]),
             ));
             let before = arena.state.mob_health(dragon).unwrap();
             arena.attack(dragon + 1);
