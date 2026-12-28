@@ -29,6 +29,8 @@ use super::super::super::Inbound;
 use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
 use super::*;
 
+mod player_sees;
+
 const ATTACKER: ConnectionId = 1;
 const VICTIM: ConnectionId = 2;
 const OBSERVER: ConnectionId = 3;
