@@ -2264,6 +2264,30 @@ fn a_sign_can_be_written_while_another_level_ticks() {
                 sequence: VarInt(1),
             })
         };
+        let write = |line: &str| {
+            play::Serverbound::SignUpdate(SignUpdate {
+                pos,
+                lines: [line, "", "", ""].map(str::to_owned),
+                side: SignSide::Front,
+            })
+        };
+        let text = |levels: &mut Levels| {
+            levels
+                .state
+                .in_level(level, true, |state| {
+                    let world = state.level_blocks();
+                    format!("{:?}", world.block_entity(pos).unwrap().nbt)
+                })
+                .unwrap()
+        };
+        for player in [1, 2] {
+            let loaded = play::Serverbound::PlayerLoaded(play::PlayerLoaded);
+            send(&mut levels, player, loaded);
+        }
+        // Without a tick in between the text stands: the click gave the right to write.
+        send(&mut levels, connection, use_block(pos));
+        send(&mut levels, connection, write("First"));
+        assert!(text(&mut levels).contains("First"), "{level:?}: at once");
         send(&mut levels, connection, use_block(pos));
         look_at_the_screen(&mut levels);
         let other = 3 - connection;
@@ -2283,22 +2307,8 @@ fn a_sign_can_be_written_while_another_level_ticks() {
             below.z
         ));
         send(&mut levels, other, use_block(below));
-        send(
-            &mut levels,
-            connection,
-            play::Serverbound::SignUpdate(SignUpdate {
-                pos,
-                lines: ["Plank", "", "", ""].map(str::to_owned),
-                side: SignSide::Front,
-            }),
-        );
-        let text = levels
-            .state
-            .in_level(level, true, |state| {
-                let world = state.level_blocks();
-                format!("{:?}", world.block_entity(pos).unwrap().nbt)
-            })
-            .unwrap();
-        assert!(text.contains("Plank"), "{level:?}: {text}");
+        send(&mut levels, connection, write("Plank"));
+        let after = text(&mut levels);
+        assert!(after.contains("Plank"), "{level:?}: {after}");
     }
 }
