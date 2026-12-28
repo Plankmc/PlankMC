@@ -241,6 +241,12 @@ pub(crate) fn sync_air_and_name(base: &mut EntityBase) {
     if let Some(slot) = index(type_id, "DATA_AIR_SUPPLY_ID") {
         base.data.set_typed(type_id, slot, DataValue::Int(base.air));
     }
+    sync_name(base);
+}
+
+/// The synced custom name of `base`.
+fn sync_name(base: &mut EntityBase) {
+    let type_id = base.type_id;
     if let Some(slot) = index(type_id, "DATA_CUSTOM_NAME") {
         let name = base
             .custom_name
@@ -254,6 +260,20 @@ pub(crate) fn sync_air_and_name(base: &mut EntityBase) {
             }
             None => base.data.reset(slot),
         }
+    }
+}
+
+/// The synced custom name of a loaded creature: a name that is no text component counts as none
+/// (`Entity.load`), so it is not sent; the record keeps it.
+pub(crate) fn sync_loaded_name(base: &mut EntityBase) {
+    let readable = base
+        .custom_name
+        .as_ref()
+        .is_none_or(plank_items::strict::is_readable_text);
+    if readable {
+        sync_name(base);
+    } else if let Some(slot) = index(base.type_id, "DATA_CUSTOM_NAME") {
+        base.data.reset(slot);
     }
 }
 

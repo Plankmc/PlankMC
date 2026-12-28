@@ -275,6 +275,7 @@ fn load_record(entity: &mut Entity, decoded: Entity, document: &Compound) {
     entity.base.apply_load(&loaded_base);
     match &mut entity.kind {
         EntityKind::Mob(mob) => {
+            super::data::sync_loaded_name(&mut entity.base);
             super::mob::nbt::load_live(
                 &mut entity.base,
                 mob,
@@ -613,6 +614,9 @@ fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Opt
     };
     let mut base = decode_base(stored, type_id, kind_keys)?;
     load_synched_flags(&mut base);
+    if matches!(kind, EntityKind::Mob(_)) {
+        super::data::sync_loaded_name(&mut base);
+    }
     Some(DecodedRecord::Record(Box::new(Entity { base, kind })))
 }
 
@@ -620,7 +624,7 @@ fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Opt
 /// `setGlowingTag`, `setCustomNameVisible`, `setTicksFrozen`): set when they differ from the
 /// slot's default, dirty like vanilla's, so the pairing carries them (`NoGravity:1b` pairs with
 /// `[5=true]`) and the first tracker update sends them again. The custom name's component is
-/// not synched yet.
+/// synched for creatures ([`super::data::sync_loaded_name`]).
 fn load_synched_flags(base: &mut EntityBase) {
     use super::data::{DataValue, index};
     let type_id = base.type_id;
