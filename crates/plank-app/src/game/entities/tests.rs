@@ -2719,10 +2719,7 @@ fn a_loaded_creature_shows_its_name() {
     use plank_data::GameVersion;
     use plank_protocol::packets::play::EntityDataValue;
 
-    let text = |snbt: &str| {
-        let compound = plank_nbt::snbt::parse(&format!("{{n:{snbt}}}")).unwrap();
-        compound.get("n").unwrap().clone()
-    };
+    let text = |snbt: &str| plank_nbt::snbt::parse(snbt).unwrap();
     let home = ChunkPos::new(0, 0);
     for version in [GameVersion::V26_3, GameVersion::V26_4] {
         plank_data::game_data::with_version(version, || {
