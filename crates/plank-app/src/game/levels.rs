@@ -85,6 +85,11 @@ impl Levels {
             .values()
             .any(|player| player.uuid().as_u128() == uuid)
     }
+
+    /// [`Self::is_away`] by the player's entity id.
+    pub(in crate::game) fn is_away_entity(&self, id: i32) -> bool {
+        self.away.values().any(|player| player.entity_id() == id)
+    }
 }
 
 impl ServerState {

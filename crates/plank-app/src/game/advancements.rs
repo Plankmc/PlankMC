@@ -770,6 +770,27 @@ enum AwardRecord {
     },
 }
 
+impl AwardRecord {
+    /// The entity id of the player awarded.
+    const fn player(&self) -> i32 {
+        match self {
+            Self::Stat { player, .. }
+            | Self::Trigger { player, .. }
+            | Self::PlacedBlock { player, .. }
+            | Self::ItemUsedOnBlock { player, .. }
+            | Self::ConsumeItem { player, .. }
+            | Self::TriggerItem { player, .. }
+            | Self::TriggerEntity { player, .. }
+            | Self::TriggerLoot { player, .. }
+            | Self::TriggerBeacon { player, .. }
+            | Self::BredAnimals { player, .. }
+            | Self::TameAnimal { player, .. }
+            | Self::VillagerTrade { player }
+            | Self::TriggerFacts { player, .. } => *player,
+        }
+    }
+}
+
 /// The [`AwardSink`] installed in the world: rules push records, the game loop drains them.
 #[derive(Debug, Clone, Default)]
 pub struct SharedAwards {
@@ -777,12 +798,15 @@ pub struct SharedAwards {
 }
 
 impl SharedAwards {
-    fn take(&self) -> Vec<AwardRecord> {
+    /// Takes the records in order, except those `keep` leaves for later.
+    fn take_unless(&self, keep: impl Fn(&AwardRecord) -> bool) -> Vec<AwardRecord> {
         let mut records = self
             .records
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *records)
+        let (kept, taken) = std::mem::take(&mut *records).into_iter().partition(keep);
+        *records = kept;
+        taken
     }
 }
 
@@ -1176,10 +1200,15 @@ impl ServerState {
     /// Applies the awards queued so far and sends the advancement updates and their
     /// announcements: the tail of [`Self::tick_advancements`], also run at once where a
     /// rule's own point precedes the packets around it (a hurt a shield blocked in
-    /// full, whose triggers fire inside the hurt).
+    /// full, whose triggers fire inside the hurt). What belongs to a player of another level
+    /// waits for that level's tick.
     #[allow(clippy::too_many_lines)] // one block per award record kind, then the flush
     pub(in crate::game) fn flush_awards(&mut self) {
-        for record in self.awards.take() {
+        let levels = &self.levels;
+        let records = self
+            .awards
+            .take_unless(|record| levels.is_away_entity(record.player()));
+        for record in records {
             match record {
                 AwardRecord::Stat {
                     player,
