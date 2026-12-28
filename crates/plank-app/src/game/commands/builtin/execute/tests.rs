@@ -2221,3 +2221,67 @@ fn an_anvil_screen_without_its_station_does_nothing() {
         "nothing is charged"
     );
 }
+
+/// The right to write on a sign lasts while another level ticks.
+#[test]
+fn a_sign_can_be_written_while_another_level_ticks() {
+    use plank_protocol::packets::play::{
+        BlockHitResult, InteractionHand, SignSide, SignUpdate, UseItemOn,
+    };
+    use plank_protocol::types::VarInt;
+
+    for (connection, level) in CUSTOMERS {
+        let mut levels = levels();
+        let feet = levels.state.players[&connection].pos();
+        #[allow(clippy::cast_possible_truncation, reason = "small coordinates")]
+        let pos = BlockPos::new(
+            feet.x.floor() as i32 + 1,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        for (y, block) in [(pos.y - 1, "stone"), (pos.y, "oak_sign")] {
+            levels.rcon(&format!(
+                "execute in {} run setblock {} {y} {} minecraft:{block}",
+                level.name().unwrap(),
+                pos.x,
+                pos.z
+            ));
+        }
+        let send = |levels: &mut Levels, packet| {
+            levels
+                .state
+                .handle(Inbound::Packet { connection, packet }, Instant::now());
+        };
+        send(
+            &mut levels,
+            play::Serverbound::UseItemOn(UseItemOn {
+                hand: InteractionHand::MainHand,
+                hit: BlockHitResult {
+                    pos,
+                    face: 1,
+                    cursor: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(1),
+            }),
+        );
+        look_at_the_screen(&mut levels);
+        send(
+            &mut levels,
+            play::Serverbound::SignUpdate(SignUpdate {
+                pos,
+                lines: ["Plank", "", "", ""].map(str::to_owned),
+                side: SignSide::Front,
+            }),
+        );
+        let text = levels
+            .state
+            .in_level(level, true, |state| {
+                let world = state.level_blocks();
+                format!("{:?}", world.block_entity(pos).unwrap().nbt)
+            })
+            .unwrap();
+        assert!(text.contains("Plank"), "{level:?}: {text}");
+    }
+}
