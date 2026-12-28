@@ -91,6 +91,7 @@ pub fn decode(
         .copied()
         .collect();
     let mut base = crate::entity::nbt::decode_common(stored, type_id, &owned)?;
+    crate::entity::data::sync_loaded_name(&mut base);
     let mut entity = super::spawn::construct(0, type_id, base.pos, e);
     // `LivingEntity`'s constructor calls `setHealth(maxHealth)`: where that leaves the synched
     // value dirty, it stays dirty when the load brings it back to the default (a size 1 cube),

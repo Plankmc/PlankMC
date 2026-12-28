@@ -614,9 +614,6 @@ fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Opt
     };
     let mut base = decode_base(stored, type_id, kind_keys)?;
     load_synched_flags(&mut base);
-    if matches!(kind, EntityKind::Mob(_)) {
-        super::data::sync_loaded_name(&mut base);
-    }
     Some(DecodedRecord::Record(Box::new(Entity { base, kind })))
 }
 

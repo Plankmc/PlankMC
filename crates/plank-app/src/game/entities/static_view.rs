@@ -80,8 +80,8 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
     view.pairing.dirty_on_add = true;
     view.pairing.data_before_move = kind.is_item_frame();
     // v1.0: a frame's item and rotation, a painting's variant, a stand's flags and poses and
-    // a crystal's beam change after the pairing: the tracker compares every value (the defaults too) with the
-    // last update's, so a value that reverts to its default is sent.
+    // a crystal's beam change after the pairing: the tracker compares every value (the defaults
+    // too) with the last update's, so a value that reverts to its default is sent.
     if matches!(
         kind,
         StaticKind::ItemFrame
