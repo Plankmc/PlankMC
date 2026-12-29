@@ -6135,7 +6135,11 @@ up once per check (`d0b564081`), the tick fell from between 4.9 and 5.1 ms to be
 ## 2026-12-29 - v1.0.0 against Paper, vanilla and Calcite
 
 The published v1.0.0 Linux program against Paper 26.3 build 278 and 26.4.1 build 94 (beta), the
-official servers, and Calcite 26.3-beta-3.3 and 26.4.1-beta-2 (its public downloads).
+official servers, and Calcite 26.3-beta-3.3 and 26.4.1-beta-2 (the public downloads of
+`tinuxongit/calcite`).
+
+**Two servers are called Calcite.** The one in this section is `tinuxongit/calcite`, written in Rust. It
+is not the Calcite of calcitemc.com (`ellipog/calcite`, written in Calx), which was not measured here.
 
 Method:
 
