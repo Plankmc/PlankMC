@@ -66,6 +66,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # The build cache keeps the folders under target/ but not all their files: an incomplete copy of
+      # Paper's runtime there would stop every throwaway server. It is copied again from the reference.
+      - name: Drop the restored copy of Paper's runtime
+        run: rm -rf target/plank-paper-cache
       - name: Start Paper 26.3 (reference)
         run: docker compose -f docker/paper/compose.yml up -d --wait --wait-timeout 900
       # The `docker` test binary's default set (profile `docker`: the differential suites and the
