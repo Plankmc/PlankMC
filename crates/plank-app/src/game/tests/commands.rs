@@ -410,6 +410,45 @@ fn pending_commands_finish_on_completion() {
     state.complete_command(crate::game::commands::PendingToken(1), Box::new(8_i32));
 }
 
+/// A player's command that waited is dropped when they were deopped or left meanwhile, and
+/// finishes when nothing changed.
+#[test]
+fn a_pending_command_asks_for_the_permissions_again() {
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    let (mut state, storage, rx) = state(4);
+    for (connection, name) in [(1, "Alex"), (2, "Bea"), (3, "Cleo")] {
+        join(&mut state, &storage, &rx, connection, name);
+        rcon(&mut state, &format!("op {name}"));
+    }
+    let official = Arc::clone(&state.commands);
+    let mut registry = CommandRegistry::new();
+    let wait = literal("wait").runs(&mut registry, |_, exec| {
+        Ok(exec.pending(|_, _: Completion| {
+            RAN.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(1.into())
+        }))
+    });
+    registry.register(wait);
+    registry.finish();
+    state.commands = Arc::new(registry);
+    for connection in 1..=3 {
+        command(&mut state, connection, "wait");
+    }
+    assert_eq!(state.pending_commands.len(), 3);
+
+    state.commands = official;
+    rcon(&mut state, "deop Alex");
+    rcon(&mut state, "kick Bea");
+    let finish = |state: &mut ServerState, token| {
+        state.complete_command(crate::game::commands::PendingToken(token), Box::new(()));
+        RAN.load(AtomicOrdering::SeqCst)
+    };
+    assert_eq!(finish(&mut state, 1), 0, "deopped");
+    assert_eq!(finish(&mut state, 2), 0, "kicked");
+    assert_eq!(finish(&mut state, 3), 1, "nothing changed");
+}
+
 /// A command that suspends keeps its execution's quota: the command its continuation
 /// dispatches is charged against what the suspended execution had left, not a fresh quota.
 #[test]
@@ -1065,4 +1104,36 @@ fn score_writes_follow_display_auto_update() {
             );
         });
     }
+}
+
+/// A chain of `execute run` as long as a packet allows is refused like an unknown command
+/// instead of using up the stack; a chain no person would type by hand still runs.
+#[test]
+fn a_very_deep_command_is_refused_and_a_deep_one_runs() {
+    // The stack of the server's game thread; a test's own is smaller.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(deep_commands)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn deep_commands() {
+    let (mut state, storage, rx) = state(2);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    rcon(&mut state, "op Alex");
+    let nested = |times: usize| format!("{}list", "execute run ".repeat(times));
+    let listed = |recorder: &Recorder| {
+        chat_lines(recorder)
+            .iter()
+            .any(|line| line.starts_with("There are"))
+    };
+    clear(&alex);
+    command(&mut state, 1, &nested((32_767 - 4) / 12));
+    assert!(!listed(&alex));
+    assert!(!state.players[&1].is_disconnected());
+    clear(&alex);
+    command(&mut state, 1, &nested(200));
+    assert!(listed(&alex), "{:?}", chat_lines(&alex));
 }

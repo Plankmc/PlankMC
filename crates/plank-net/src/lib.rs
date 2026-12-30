@@ -314,7 +314,11 @@ impl NetServer {
                             let _guard = guard;
                             let shown = shared.settings.loggable_address(peer);
                             if let Err(e) = connection::handle(id, stream, peer, shared).await {
-                                debug!("connection {id} ({shown}) closed: {e}");
+                                // The error can repeat what the client sent.
+                                debug!(
+                                    "connection {id} ({shown}) closed: {}",
+                                    plank_types::log_line(&e.to_string())
+                                );
                             }
                         });
                     }

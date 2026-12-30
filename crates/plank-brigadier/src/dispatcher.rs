@@ -357,6 +357,10 @@ impl<S: Source + 'static> CommandDispatcher<S> {
     }
 }
 
+/// The most redirects one command may follow (`execute run execute run …`). Each one nests the
+/// parse and its context, so a line without a limit could use up the thread's stack.
+pub const MAX_REDIRECTS: usize = 256;
+
 impl<S: Source + Clone + 'static> CommandDispatcher<S> {
     /// Parses `input` for `source` (`parse(String, S)`).
     pub fn parse(&self, input: &str, source: S) -> ParseResults<S> {
@@ -366,7 +370,7 @@ impl<S: Source + Clone + 'static> CommandDispatcher<S> {
     /// Parses from the reader's cursor (`parse(StringReader, S)`), e.g. after a leading `/`.
     pub fn parse_reader(&self, reader: &StringReader, source: S) -> ParseResults<S> {
         let context = CommandContextBuilder::new(source, self.tree.root(), reader.cursor());
-        self.parse_nodes(self.tree.root(), reader, &context)
+        self.parse_nodes(self.tree.root(), reader, &context, 0)
     }
 
     fn parse_nodes(
@@ -374,6 +378,7 @@ impl<S: Source + Clone + 'static> CommandDispatcher<S> {
         node: NodeId,
         original_reader: &StringReader,
         context_so_far: &CommandContextBuilder<S>,
+        redirects: usize,
     ) -> ParseResults<S> {
         let source = context_so_far.source();
         let mut errors: Vec<(NodeId, CommandSyntaxError)> = Vec::new();
@@ -405,13 +410,20 @@ impl<S: Source + Clone + 'static> CommandDispatcher<S> {
             if reader.can_read_length(if redirect.is_none() { 2 } else { 1 }) {
                 reader.skip();
                 if let Some(target) = redirect {
+                    if redirects >= MAX_REDIRECTS {
+                        errors.push((
+                            child,
+                            built_in::dispatcher_unknown_command().with_context(&reader),
+                        ));
+                        continue;
+                    }
                     let child_context =
                         CommandContextBuilder::new(source.clone(), target, reader.cursor());
-                    let parse = self.parse_nodes(target, &reader, &child_context);
+                    let parse = self.parse_nodes(target, &reader, &child_context, redirects + 1);
                     context.with_child(parse.context);
                     return ParseResults::new(context, parse.reader, parse.exceptions);
                 }
-                potentials.push(self.parse_nodes(child, &reader, &context));
+                potentials.push(self.parse_nodes(child, &reader, &context, redirects));
             } else {
                 potentials.push(ParseResults::new(context, reader, Vec::new()));
             }

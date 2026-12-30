@@ -540,10 +540,7 @@ pub(crate) async fn handle(
                 } else {
                     "the connection id is not in allowed-connection-ids"
                 };
-                info!(
-                    "connection {id} ({}): refused, {reason}",
-                    shared.settings.loggable_address(peer)
-                );
+                log_unnamed_refusal(&shared, peer, reason);
                 return Ok(());
             }
         }

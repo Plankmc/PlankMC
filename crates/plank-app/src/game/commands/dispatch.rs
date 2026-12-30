@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use super::signing::{self, SignedArguments};
 use super::{
-    CommandRegistry, CommandResult, CommandSource, Context, Feedback, PendingToken, RconId,
+    CommandRegistry, CommandResult, CommandSource, Context, Feedback, PendingToken, RconId, Sender,
     command_error_key, command_error_key_with, error_component,
 };
 use crate::game::{ServerState, chat};
@@ -193,6 +193,9 @@ impl CommandQuota {
 /// A command waiting for an asynchronous completion.
 struct PendingCommand {
     source: CommandSource,
+    /// The player who sent the command and their operator level then; `None` for every other
+    /// sender.
+    issuer: Option<(ConnectionId, u8)>,
     registry: Arc<CommandRegistry>,
     rcon_text: String,
     reply: Option<RconReply>,
@@ -529,12 +532,26 @@ impl ServerState {
         };
         let PendingCommand {
             source,
+            issuer,
             registry,
             rcon_text,
             reply,
             quota,
             continuation,
         } = pending;
+        // What the player was allowed to do is asked again: they may have been banned, kicked or
+        // had their operator level taken while the command waited.
+        if let Some((connection, level)) = issuer
+            && self
+                .online_op_level(connection)
+                .is_none_or(|now| now < level)
+        {
+            info!(
+                "A command of {} was dropped: they left or lost their permissions while it waited",
+                plank_types::log_text(&source.text_name)
+            );
+            return;
+        }
         // The continuation runs in the execution the command suspended in: what it dispatches
         // is still bounded by that execution's remaining quota.
         let saved = self.command_quota.replace(quota);
@@ -545,6 +562,12 @@ impl ServerState {
         }
         exec.finish_with(reply);
         self.command_quota = saved;
+    }
+
+    /// The operator level of a player who is still here; `None` once they left or are leaving.
+    fn online_op_level(&self, connection: ConnectionId) -> Option<u8> {
+        let player = self.players.get(&connection)?;
+        (!player.is_disconnected()).then(|| self.op_level(player.uuid()))
     }
 
     /// A command typed by a player (`chat_command`).
@@ -801,10 +824,19 @@ impl Exec<'_> {
                     .command_quota
                     .clone()
                     .unwrap_or_else(|| CommandQuota::new(1));
+                let issuer = match source.sender {
+                    Sender::Player(connection) => {
+                        // Someone already leaving gets a level nobody has: dropped later.
+                        let level = state.online_op_level(connection).unwrap_or(u8::MAX);
+                        Some((connection, level))
+                    }
+                    _ => None,
+                };
                 state.pending_commands.entries.insert(
                     token,
                     PendingCommand {
                         source,
+                        issuer,
                         registry,
                         rcon_text: rcon,
                         reply,

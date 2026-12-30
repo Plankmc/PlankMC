@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use plank_ports::RconGateway;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tracing::{error, info, warn};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::{debug, error, info, warn};
 
 /// The size of vanilla's single read per request.
 pub const MAX_REQUEST: usize = 1460;
@@ -47,6 +48,10 @@ pub const MAX_FAILED_AUTH: u32 = 3;
 /// How long a connection that has not logged in may stay silent before it is closed. A
 /// logged-in one may stay silent without limit, as on the official server.
 pub const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How many connections may be open without a login at once. One more is closed right away:
+/// whoever reaches the port cannot use up the server's sockets.
+pub const MAX_UNAUTHENTICATED: usize = 32;
 
 /// RCON settings (`enable-rcon`, `rcon.port`, `rcon.password`; the address is `rcon.ip`,
 /// `server-ip` when that key is absent).
@@ -80,6 +85,8 @@ struct Shared {
     auth_failure_delay: std::time::Duration,
     max_failed_auth: u32,
     idle_timeout: std::time::Duration,
+    /// One permit per connection without a login.
+    unauthenticated: Arc<Semaphore>,
 }
 
 impl RconServer {
@@ -108,6 +115,7 @@ impl RconServer {
                 auth_failure_delay: AUTH_FAILURE_DELAY,
                 max_failed_auth: MAX_FAILED_AUTH,
                 idle_timeout: IDLE_TIMEOUT,
+                unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             }),
         }))
     }
@@ -127,10 +135,15 @@ impl RconServer {
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, peer)) => {
                         let shared = Arc::clone(&self.shared);
+                        let Ok(permit) = Arc::clone(&shared.unauthenticated).try_acquire_owned()
+                        else {
+                            debug!("RCON: too many connections without a login, closing one");
+                            continue;
+                        };
                         tokio::spawn(async move {
                             let name = format!("RCON Client /{}", peer.ip());
                             info!("Thread {name} started");
-                            if let Err(e) = client(stream, &shared).await
+                            if let Err(e) = client(stream, &shared, permit).await
                                 && e.kind() == std::io::ErrorKind::InvalidData
                             {
                                 error!("Exception whilst parsing RCON input: {e}");
@@ -154,7 +167,14 @@ impl RconServer {
 }
 
 /// One client: requests until the client closes or breaks the rules.
-async fn client(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
+///
+/// `permit` counts the connection among those without a login, until it logs in.
+async fn client(
+    mut stream: TcpStream,
+    shared: &Shared,
+    permit: OwnedSemaphorePermit,
+) -> std::io::Result<()> {
+    let mut permit = Some(permit);
     let _ = stream.set_nodelay(true);
     // Vanilla reuses one buffer: fields past the end of a short read come from earlier ones.
     let mut buf = [0u8; MAX_REQUEST];
@@ -194,6 +214,7 @@ async fn client(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                 if !password.is_empty() && password == shared.password {
                     authed = true;
                     failed_auths = 0;
+                    drop(permit.take());
                     send(&mut stream, id, TYPE_COMMAND, "").await?;
                 } else {
                     authed = false;
@@ -452,6 +473,29 @@ mod tests {
         let seen = gateway.seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].1, "list");
+    }
+
+    /// Connections that never log in are limited; one that logs in no longer counts.
+    #[tokio::test]
+    async fn connections_without_a_login_are_limited() {
+        let (addr, _gateway) = start("").await;
+        let mut admin = TcpStream::connect(addr).await.unwrap();
+        request(&mut admin, 1, TYPE_AUTH, "secret").await;
+        assert_eq!(read_packet(&mut admin).await.0, 1);
+
+        let mut open = Vec::new();
+        for id in 0..MAX_UNAUTHENTICATED {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            request(&mut stream, 2, TYPE_COMMAND, "list").await;
+            assert_eq!(read_packet(&mut stream).await.0, -1, "connection {id}");
+            open.push(stream);
+        }
+        let mut refused = TcpStream::connect(addr).await.unwrap();
+        assert!(closed(&mut refused).await, "one too many");
+
+        // The one that logged in still works.
+        request(&mut admin, 3, TYPE_COMMAND, "list").await;
+        assert_eq!(read_packet(&mut admin).await.0, 3);
     }
 
     #[tokio::test]

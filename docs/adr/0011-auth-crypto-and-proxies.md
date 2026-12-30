@@ -84,10 +84,10 @@ security.
 Why the exposure is bounded:
 
 - The protocol fixes RSA-1024, which is already below current side-channel margins; the
-  ciphertext is a single 16-byte AES secret.
-- The server performs **one** decryption per connection with a **per-start** key pair, never
-  reusing a key across starts.
-- The client cannot choose the plaintext; only the ciphertext is attacker-controlled. A padding
+  ciphertexts are the 16-byte AES secret and the login challenge.
+- The server performs **two** decryptions per connection, both of the client's one `key`
+  packet, with a **per-start** key pair, never reusing a key across starts.
+- The client cannot choose the plaintext; only the ciphertexts are attacker-controlled. A padding
   oracle is therefore limited to connect/disconnect timing, and a failed decrypt closes the
   connection before any authenticated data is exposed.
 - There is exactly one `key` packet per connection, no retry on the same connection, a 30 s

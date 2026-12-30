@@ -26,14 +26,14 @@ A useful report includes:
 
 In online mode on Minecraft 26.3, the protocol fixes an RSA-1024 PKCS#1 v1.5 decryption
 (the same exchange vanilla and Paper use). Plank generates a fresh key pair at every
-start and decrypts one 16-byte secret per connection. The 26.4 online login uses the
+start and decrypts two values per connection, the 16-byte secret and the login challenge. The 26.4 online login uses the
 X25519-based session exchange instead and does not use this path.
 
 The `rsa` crate version Plank uses (0.9.10) has a published timing advisory,
 RUSTSEC-2023-0071: its padding check is not constant-time, so response timing can carry
 information about the private key. `cargo deny` allows it as a named
 exception in `deny.toml`, and `docs/adr/0011-auth-crypto-and-proxies.md` records the
-reasoning — including why the exposure stays narrow here (one decryption per connection
+reasoning — including why the exposure stays narrow here (two decryptions per connection
 under a key that lives for a single server start, with the client supplying only
 ciphertext) and that moving to `rsa` 0.10 is planned as a separate change.
 

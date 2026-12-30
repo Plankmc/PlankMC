@@ -1711,6 +1711,7 @@ impl Player {
         // While the game is paused (`/tick freeze`) `tick()` skips `tickPlayer`
         // entirely: the listener tick count and the rest of the movement
         // bookkeeping do not advance (keep-alive below still runs).
+        self.movement.start_sweep_budget();
         if runs_normally && self.tick_movement() {
             return;
         }

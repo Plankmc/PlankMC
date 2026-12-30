@@ -1608,6 +1608,25 @@ fn bunched_vehicle_packets_use_papers_allowance() {
     assert_eq!(vehicle_corrections(&rig), 1, "too fast corrected");
 }
 
+/// A burst of small vehicle moves does not pay for one long move: the packets past the allowance
+/// count as one.
+#[test]
+fn a_burst_of_vehicle_moves_does_not_pay_for_a_long_one() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    for step in 1..=40 {
+        send_vehicle(
+            &mut rig,
+            Vec3::new(start.x + 0.01 * f64::from(step), start.y, start.z),
+            true,
+        );
+    }
+    assert_eq!(vehicle_corrections(&rig), 0, "small moves are accepted");
+    send_vehicle(&mut rig, Vec3::new(start.x + 40.0, start.y, start.z), true);
+    assert_eq!(vehicle_corrections(&rig), 1, "the long move is corrected");
+}
+
 /// #3: a controlled vehicle that floats (vertical delta at least -0.03125, not resting on
 /// anything) is kicked after `getMaximumFlyingTicks(vehicle)` ticks, as `tickPlayer` does.
 #[test]

@@ -767,3 +767,58 @@ fn a_move_right_after_a_far_respawn_is_measured_from_the_respawn() {
     assert_eq!(p.positions().len(), 3, "no teleport back");
     assert_eq!(p.pos(), at);
 }
+
+/// A client that never sends an unchanged move, not even with its first confirmation, gets no
+/// allowance without an end: a burst of turns does not pay for one long move.
+#[test]
+fn a_burst_of_turns_does_not_pay_for_a_long_move() {
+    let mut p = Joined::unconfirmed(ServerSettings::default());
+    p.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(1),
+            x: p.spawn.x,
+            y: p.spawn.y,
+            z: p.spawn.z,
+            yaw: 45.0,
+            pitch: 0.0,
+        },
+    ));
+    p.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+    p.tick();
+    for turn in 0..300_u16 {
+        p.send(play::Serverbound::MovePlayerRot(MovePlayerRot {
+            yaw: f32::from(turn % 90),
+            pitch: 0.0,
+            flags: play::move_flags::ON_GROUND,
+        }));
+    }
+    p.move_tick(p.offset(40.0, 0.0, 0.0));
+    assert_eq!(p.pos(), p.spawn, "the long move is corrected");
+    assert_eq!(p.positions().len(), 2);
+    assert!(p.online());
+}
+
+/// Where no speed check runs (a frozen game here), the moves of one tick may still not make the
+/// server read the blocks of huge boxes without an end; the next tick moves again.
+#[test]
+fn huge_moves_are_limited_without_a_speed_check_too() {
+    // Creative: the way back down is a long fall.
+    let mut p = Joined::new(ServerSettings {
+        game_mode: GameMode::Creative,
+        ..ServerSettings::default()
+    });
+    p.state.tick_freeze(true);
+    p.tick();
+    let far = p.offset(30.0, 379.0, 30.0);
+    p.move_tick(far);
+    assert_eq!(p.pos(), far, "one long move is accepted");
+    p.move_tick(p.spawn);
+    assert_eq!(p.pos(), p.spawn, "and the way back");
+    p.move_tick(far);
+    assert_eq!(p.pos(), p.spawn, "the third is past the budget");
+    assert_eq!(p.positions().len(), 2);
+    p.confirm(2, p.spawn);
+    p.tick();
+    p.move_tick(far);
+    assert_eq!(p.pos(), far, "the budget is per tick");
+}

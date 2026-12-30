@@ -84,6 +84,12 @@ const METERS_PER_TICK: f32 = 100.0;
 const GLIDING_METERS_PER_TICK: f32 = 300.0;
 /// Paper's `allowedPlayerTicks` after a pause or a teleport.
 const ALLOWED_TICKS_RESET: i32 = 20;
+/// The most ticks of silence the move allowance counts: 30 seconds, after which a silent client
+/// has timed out anyway.
+const MAX_ALLOWED_TICKS: i32 = 600;
+/// How many blocks the moves of one player may sweep in one tick ([`swept_blocks`]). The moves of
+/// a real client sweep some hundred each; a move past the budget is corrected.
+const MAX_SWEPT_BLOCKS: f64 = 1_048_576.0;
 /// Vanilla's bound on x and z move targets.
 const MOVE_XZ: f64 = 3.0E7;
 /// Vanilla's bound on y move targets.
@@ -133,8 +139,11 @@ pub(super) struct Movement {
     /// `isChangingDimension` (M12 Q3): set by a change of level, cleared when the client
     /// confirms a teleport; the portal cooldown holds meanwhile.
     pub(super) changing_level: bool,
-    /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move.
-    last_tick: i32,
+    /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move, `None` before
+    /// the first one.
+    last_tick: Option<i64>,
+    /// The blocks the moves of this tick have swept, against [`MAX_SWEPT_BLOCKS`].
+    swept_blocks: f64,
     /// The living memory beside the living state (M10 D25, D33): the body, the `set_health`
     /// memory and the accepted moves for the fall check and the contact pass
     /// (`player/living.rs`).
@@ -264,13 +273,13 @@ impl Movement {
             received_movement_this_tick: false,
             client_load_timer: CLIENT_LOAD_TIMEOUT_TICKS,
             waiting_for_respawn: false,
-            allowed_player_ticks: 1,
+            allowed_player_ticks: ALLOWED_TICKS_RESET,
             changing_level: false,
-            // Spigot starts `lastTick` at `MinecraftServer.currentTick`, a tick count that is
-            // tiny next to wall-clock milliseconds / 50, so the first checked move gets a huge
-            // allowance. 0 reproduces that quirk closely enough: the allowance only decides
-            // whether more than five moves in one tick are counted.
-            last_tick: 0,
+            // Spigot starts `lastTick` at a tick count that is tiny next to wall-clock
+            // milliseconds / 50, which gives the first checked move an allowance without an
+            // end. Plank starts with the allowance of a client that just stood still.
+            last_tick: None,
+            swept_blocks: 0.0,
             vitals: super::living::Vitals::default(),
             runs_normally: true,
             vertical_collision_below: false,
@@ -345,14 +354,16 @@ impl Movement {
         let mut delta_packets = self
             .received_move_packets
             .wrapping_sub(self.known_move_packets);
-        // Java's `int += long` narrows the sum, and `(int)` truncates: both wrap.
-        #[allow(clippy::cast_possible_truncation, reason = "Java int narrowing")]
-        {
-            self.allowed_player_ticks = (i64::from(self.allowed_player_ticks) + wall_ticks
-                - i64::from(self.last_tick)) as i32;
-            self.last_tick = wall_ticks as i32;
-        }
-        self.allowed_player_ticks = self.allowed_player_ticks.max(1);
+        // The time since the last checked move, never more than a client may stay silent.
+        let elapsed = self
+            .last_tick
+            .replace(wall_ticks)
+            .map_or(0, |last| wall_ticks.saturating_sub(last))
+            .clamp(0, i64::from(MAX_ALLOWED_TICKS));
+        self.allowed_player_ticks = self
+            .allowed_player_ticks
+            .saturating_add(i32::try_from(elapsed).unwrap_or(MAX_ALLOWED_TICKS))
+            .clamp(1, MAX_ALLOWED_TICKS);
         // Vanilla: `deltaPackets > 5`.
         if delta_packets > self.allowed_player_ticks.max(5) {
             debug!("sending move packets too frequently ({delta_packets} packets since last tick)");
@@ -364,6 +375,24 @@ impl Movement {
             self.allowed_player_ticks = ALLOWED_TICKS_RESET;
         }
         delta_packets
+    }
+
+    /// Starts a tick's sweep budget. A frozen game needs this too: its players still move.
+    pub(super) fn start_sweep_budget(&mut self) {
+        self.swept_blocks = 0.0;
+    }
+
+    /// Counts a move by `delta` in a level `height` blocks high against the tick's sweep budget:
+    /// whether the move may run. The collision pass of a move reads every block of the box it
+    /// sweeps, on the game thread, so this holds in the states without a speed check too.
+    fn may_sweep(&mut self, delta: Vec3, height: i32) -> bool {
+        let swept = self.swept_blocks + swept_blocks(delta, height);
+        if swept > MAX_SWEPT_BLOCKS {
+            // A refused move reads nothing: what is left still pays for its confirmation.
+            return false;
+        }
+        self.swept_blocks = swept;
+        true
     }
 }
 
@@ -621,6 +650,14 @@ impl Player {
             target.y - last_good.y,
             target.z - last_good.z,
         );
+        if !self.movement.may_sweep(delta, chunks.dimension().height) {
+            warn!(
+                "{}",
+                too_quickly_message(&log_text(&self.profile.name), dx, dy, dz)
+            );
+            self.teleport_to(self.pos, self.yaw, self.pitch);
+            return;
+        }
         let server_on_ground = self.movement.travel_on_ground.unwrap_or(self.on_ground);
         // `jumpFromGround` when leaving the ground upwards. Its statistic and exhaustion
         // (`ServerPlayer.jumpFromGround`) are applied with the move's record.
@@ -2008,13 +2045,19 @@ impl Player {
             } else {
                 self.abilities.walk_speed * 10.0
             } * 2.0;
+            let delta = Vec3::new(
+                target.x - last_good.x,
+                target.y - last_good.y,
+                target.z - last_good.z,
+            );
             if moved_too_quickly(
                 moved - expected,
                 delta_packets,
                 f64::from(speed),
                 settings.moved_too_quickly_multiplier,
                 METERS_PER_TICK,
-            ) {
+            ) || !self.movement.may_sweep(delta, world.height())
+            {
                 warn!(
                     "{} (vehicle {root}) moved too quickly! {},{},{}",
                     log_text(&self.profile.name),
@@ -2025,11 +2068,6 @@ impl Player {
                 self.send_vehicle_correction(root, world);
                 return;
             }
-            let delta = Vec3::new(
-                target.x - last_good.x,
-                target.y - last_good.y,
-                target.z - last_good.z,
-            );
             // A living vehicle on a climbable block starts its fall again.
             if plank_game::entity::riding::on_climbable(world.as_dyn(), root)
                 && let Some(entity) = world.context().entities.get_mut(root)
@@ -2505,6 +2543,12 @@ fn moved_too_quickly(
     moved > f64::from(meters_per_tick).max(scaled * scaled)
 }
 
+/// About how many blocks the collision pass of a move by `delta` reads in a level `height`
+/// blocks high: the box between both ends, with room for the mover itself.
+fn swept_blocks(delta: Vec3, height: i32) -> f64 {
+    (delta.x.abs() + 4.0) * (delta.y.abs().min(f64::from(height)) + 4.0) * (delta.z.abs() + 4.0)
+}
+
 /// Vanilla's (and Paper's) WARN line for a move that was too quick: the distances from the
 /// position at the start of the tick, formatted like Java (M4 design D8).
 fn too_quickly_message(name: &str, dx: f64, dy: f64, dz: f64) -> String {
@@ -2683,15 +2727,15 @@ mod tests {
         );
     }
 
-    /// The packets of a three second stall, a tick falling among them: the allowance is wall
-    /// time, so none of them is taken for too frequent, however the ticks divide them.
+    /// The packets after a three second stall, a tick falling among them: the allowance is wall
+    /// time on top of what was left, so none of them is taken for too frequent.
     #[test]
     fn a_stall_s_move_packets_keep_their_allowance_across_a_tick() {
         let mut movement = Movement::new(Vec3::ZERO);
         movement.count_move_packet(1000, true);
         movement.known_move_packets = movement.received_move_packets;
-        for tick in 0..2 {
-            for packet in 1..=30 {
+        for (tick, packets) in [30, 25].into_iter().enumerate() {
+            for packet in 1..=packets {
                 let counted = movement.count_move_packet(1060, true);
                 assert_eq!(counted, packet, "after {tick} ticks");
             }
@@ -2785,15 +2829,22 @@ mod tests {
     #[test]
     fn move_allowance_counts_packets_per_tick() {
         let mut movement = Movement::new(Vec3::ZERO);
-        // The first move gets the huge start allowance (Spigot quirk).
-        assert_eq!(movement.count_move_packet(1_000, true), 1);
-        assert_eq!(movement.allowed_player_ticks, 1_000);
+        // The first move starts with the allowance of a client that stood still, whatever the
+        // clock says.
+        assert_eq!(movement.count_move_packet(1_000_000_000, true), 1);
+        assert_eq!(movement.allowed_player_ticks, ALLOWED_TICKS_RESET - 1);
         for expected in 2..=8 {
-            assert_eq!(movement.count_move_packet(1_000, true), expected);
+            assert_eq!(movement.count_move_packet(1_000_000_000, true), expected);
         }
+        // A long silence, a clock set back: never more than the maximum, never below one.
+        movement.count_move_packet(2_000_000_000, true);
+        assert_eq!(movement.allowed_player_ticks, MAX_ALLOWED_TICKS - 1);
+        movement.count_move_packet(5, true);
+        assert_eq!(movement.allowed_player_ticks, MAX_ALLOWED_TICKS - 2);
         // With a small allowance, a sixth packet in a tick counts as one.
         let mut movement = Movement::new(Vec3::ZERO);
-        movement.last_tick = 1_000;
+        movement.last_tick = Some(1_000);
+        movement.allowed_player_ticks = 1;
         for expected in 1..=5 {
             assert_eq!(movement.count_move_packet(1_000, true), expected);
         }
