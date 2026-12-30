@@ -803,6 +803,27 @@ fn what_is_left(dir: &Path, tries: usize) -> Outcome {
     }
 }
 
+/// Ticks until the chunk manager knows that [`CHUNK`] cannot be saved. How long that takes depends
+/// on the host: a save asked for before the failure arrives makes it the failure of an older save,
+/// which is ignored, and is one try more.
+fn until_the_failure_is_known(
+    chunks: &mut ChunkManager,
+    storage: &dyn WorldStorage,
+    sink: &CollectingSink,
+    now: &mut u64,
+    store: &EntityStore,
+) {
+    run_with_entities(chunks, storage, sink, now, Some(store), |chunks, _| {
+        matches!(
+            chunks.holders.get(&CHUNK).map(|holder| &holder.state),
+            Some(HolderState::Ready {
+                persistence: Persistence::Volatile(_),
+                ..
+            })
+        )
+    });
+}
+
 /// A chunk with stand 4 and its neighbour with stand 5 are loaded. The save of the chunk fails,
 /// then the two stands change places, the chunk is edited again and several autosaves pass.
 /// `heals` ends the failure before the chunk leaves the game.
@@ -866,6 +887,8 @@ fn after_a_failed_save(failure: Failure, leaves: Leaves, heals: bool) -> Outcome
             Some(&store),
             |_, now| now >= deadline || hook.tries.load(Ordering::SeqCst) > 2,
         );
+    } else {
+        until_the_failure_is_known(&mut chunks, &storage, &sink, &mut now, &store);
     }
 
     let ids: Vec<i32> = store.iter().map(Entity::id).collect();
