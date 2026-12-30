@@ -15,7 +15,9 @@ use plank_game::menu::{Click, ClickInput, MenuOutput};
 use plank_game::world::BlockWorld;
 use plank_items::codec::ErrorKind;
 use plank_items::components::records::BlockStateProperties;
-use plank_items::creative::{is_item_enabled, is_valid_data, validate_creative_stack};
+use plank_items::creative::{
+    is_item_enabled, is_valid_data, validate_creative_stack, validate_held_creative_stack,
+};
 use plank_items::hash::HashedStackRef;
 use plank_items::wire::DelimitedStackRef;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
@@ -135,22 +137,31 @@ fn set_creative_mode_slot(
         return;
     }
     let (count, item, added, removed) = delimited(&packet.stack);
-    let decoded = validate_creative_stack(
-        &DelimitedStackRef {
-            count,
-            item,
-            added: &added,
-            removed,
-        },
-        &OfficialChecks,
-    );
+    let sent = DelimitedStackRef {
+        count,
+        item,
+        added: &added,
+        removed,
+    };
+    let mut decoded = validate_creative_stack(&sent, &OfficialChecks);
+    // Moving a stack is two packets, the first clearing its slot: one the player already has
+    // is taken back whatever its size.
+    if decoded
+        .as_ref()
+        .is_err_and(|e| e.kind() == ErrorKind::Unsupported)
+        && player.inventory().keeps_item(item)
+        && let Ok(held) = validate_held_creative_stack(&sent, &OfficialChecks)
+        && player.inventory().keeps(&held)
+    {
+        decoded = Ok(held);
+    }
     let stack = match decoded {
         Ok(stack) => stack,
-        // Valid on the official server, but beyond what Plank reads: the slot stays as it was
-        // and the client is told so.
+        // Valid on the official server, but beyond what Plank reads or takes from a client:
+        // the slot stays as it was and the client is told so.
         Err(e) if e.kind() == ErrorKind::Unsupported => {
             debug!(
-                "{} sent a creative stack Plank cannot read: {e}",
+                "{} sent a creative stack Plank does not take: {e}",
                 log_text(player.name())
             );
             let mut out = MenuOutput::default();
@@ -182,6 +193,7 @@ fn set_creative_mode_slot(
         let inv = player.inventory_mut();
         // What the client was not shown is not lost to its click: it is thrown at its feet.
         let unshown = inv.unshown_stack(slot, &stack);
+        inv.note_let_go(slot, &stack);
         if inv
             .menus
             .set_creative_slot(&mut inv.items, slot, stack, &mut out)

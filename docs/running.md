@@ -154,6 +154,12 @@ written): `plank-max-connections` caps how many connections may be open at once 
 how many may come from one address (default 1024). A value of 0 disables that cap.
 Connections over a cap are closed as soon as they are accepted.
 
+Two more keys limit the connections that have not reached play yet:
+`plank-max-pending-connections` (default 512) and `plank-max-pending-connections-per-ip`
+(default 32), and 0 disables either. The address counted is the one after the PROXY protocol
+header. The per-address limit does not apply to loopback addresses, nor when Velocity or
+BungeeCord forwarding is on, because every player then comes from the proxy's address.
+
 ## Worlds with data packs
 
 Plank v1.0 loads Minecraft's built-in data only; data packs are planned for v1.1. A world that

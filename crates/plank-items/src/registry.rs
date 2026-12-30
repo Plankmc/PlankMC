@@ -593,6 +593,7 @@ impl<R: RegistryKind> Wire for HolderSet<R> {
         if n == 0 {
             return r.identifier().and_then(existing_tag::<R>).map(Self::Tag);
         }
+        crate::caps::elements(n - 1)?;
         let mut entries = Vec::with_capacity((n - 1).min(65_536));
         for _ in 1..n {
             entries.push(Ref::read(r)?);

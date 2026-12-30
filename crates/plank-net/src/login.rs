@@ -212,8 +212,8 @@ mod tests {
     use plank_ports::{
         AuthOutcome, AuthenticatedProfile, Authenticator, ClientSink, ConfigurationPlan,
         ConfigurationSource, ForwardedPlayer, ForwardingError, GameGateway, JoinRequest,
-        LoginAttempt, LoginDecision, LoginGate, Outbound, ProxyForwarding, ServerStatus,
-        SessionQuery, StatusProvider,
+        LoginAttempt, LoginDecision, LoginGate, Outbound, PacketHold, ProxyForwarding,
+        ServerStatus, SessionQuery, StatusProvider,
     };
     use plank_protocol::crypto::{self, Cfb8};
     use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
@@ -335,6 +335,9 @@ mod tests {
         hold_duplicates: std::sync::atomic::AtomicBool,
         /// The reasons of the connections reported as failed.
         lost: Mutex<Vec<String>>,
+        /// Keeps the hold of every packet, as a game that does not drain its queue does.
+        keep_holds: std::sync::atomic::AtomicBool,
+        holds: Mutex<Vec<PacketHold>>,
     }
 
     impl TestGame {
@@ -349,6 +352,8 @@ mod tests {
                 held_gate: Mutex::new(None),
                 hold_duplicates: std::sync::atomic::AtomicBool::new(false),
                 lost: Mutex::new(Vec::new()),
+                keep_holds: std::sync::atomic::AtomicBool::new(false),
+                holds: Mutex::new(Vec::new()),
             })
         }
 
@@ -434,6 +439,22 @@ mod tests {
                 Err(poisoned) => poisoned.into_inner().push(packet),
             }
             Ok(())
+        }
+
+        fn packet_held(
+            &self,
+            connection: u64,
+            packet: play::Serverbound,
+            hold: PacketHold,
+        ) -> Result<(), (play::Serverbound, PacketHold)> {
+            if self.keep_holds.load(std::sync::atomic::Ordering::SeqCst) {
+                self.holds
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(hold);
+            }
+            self.packet(connection, packet)
+                .map_err(|packet| (packet, Box::new(()) as PacketHold))
         }
 
         fn kick(&self, connection: u64, reason: TextComponent) {
@@ -645,6 +666,10 @@ mod tests {
             self.velocity
         }
 
+        fn bungee_forwarding(&self) -> bool {
+            self.bungee.is_some()
+        }
+
         fn velocity_answer(
             &self,
             payload: Option<&[u8]>,
@@ -754,6 +779,8 @@ mod tests {
             connection_throttle: Duration::ZERO,
             max_connections: crate::DEFAULT_MAX_CONNECTIONS,
             max_connections_per_ip: crate::DEFAULT_MAX_CONNECTIONS_PER_IP,
+            max_pending_connections: crate::DEFAULT_MAX_PENDING_CONNECTIONS,
+            max_pending_connections_per_ip: crate::DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP,
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
             log_ips: true,
@@ -2555,6 +2582,350 @@ mod tests {
     }
 
     // =========================================================================================
+    // Limits before play
+    // =========================================================================================
+
+    /// Reads and discards until the server closes the connection, within one second.
+    async fn expect_closed_within_a_second(client: &mut TestClient) {
+        let closed = async {
+            let mut buffer = [0u8; 4096];
+            while let Ok(read) = client.stream.read(&mut buffer).await {
+                if read == 0 {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(1), closed)
+            .await
+            .expect("the connection stayed open");
+    }
+
+    /// Sends only the length header of a frame of `len` bytes.
+    async fn send_header(client: &mut TestClient, len: i32) {
+        let mut header = Vec::new();
+        VarInt(len).encode(&mut header).expect("header");
+        if let Some(cipher) = &mut client.cipher {
+            cipher.encrypt(&mut header);
+        }
+        client.write(&header).await;
+    }
+
+    async fn plain_server(settings: NetSettings) -> TestServer {
+        TestServer::start(
+            settings,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await
+    }
+
+    fn intention(intent: Intent, host: &str) -> Intention {
+        Intention {
+            protocol_version: VarInt(GameVersion::default().protocol()),
+            host: BoundedString::from(host),
+            port: 25565,
+            intent,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handshake_header_over_the_limit_closes() {
+        let server = plain_server(settings(TIMEOUT)).await;
+        let mut client = TestClient::connect(server.address).await;
+        send_header(&mut client, 200_000).await;
+        expect_closed_within_a_second(&mut client).await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_status_header_over_the_limit_closes() {
+        let server = plain_server(settings(TIMEOUT)).await;
+        let mut client = TestClient::connect(server.address).await;
+        client.send(&intention(Intent::Status, "localhost")).await;
+        send_header(&mut client, 65).await;
+        expect_closed_within_a_second(&mut client).await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_login_header_over_the_limit_closes() {
+        let server = plain_server(settings(TIMEOUT)).await;
+        let mut client = TestClient::connect(server.address).await;
+        client.send(&intention(Intent::Login, "localhost")).await;
+        send_header(&mut client, 10_000).await;
+        expect_closed_within_a_second(&mut client).await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_configuration_header_over_the_limit_closes() {
+        let server = plain_server(settings(TIMEOUT)).await;
+        let mut client = offline_to_configuration(&server).await;
+        send_header(&mut client, 200_000).await;
+        expect_closed_within_a_second(&mut client).await;
+        server.stop();
+    }
+
+    /// A known-packs answer that compresses to little and is valid, but declares far more than
+    /// a configuration packet may measure.
+    #[tokio::test]
+    async fn a_compressed_packet_over_the_configuration_limit_is_refused() {
+        let mut net = settings(TIMEOUT);
+        net.compression_threshold = Some(256);
+        let server = plain_server(net).await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let login::Clientbound::LoginCompression(_) = client.read_login().await else {
+            panic!("expected login_compression");
+        };
+        client.enable_compression(256);
+        let login::Clientbound::LoginFinished(_) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        client.send(&login::LoginAcknowledged).await;
+        let long = "a".repeat(32_000);
+        let packs = (0..4)
+            .map(|_| cfg::KnownPack {
+                namespace: long.clone(),
+                id: long.clone(),
+                version: long.clone(),
+            })
+            .collect();
+        client.send(&cfg::SelectKnownPacksResponse { packs }).await;
+        expect_closed_within_a_second(&mut client).await;
+        server.stop();
+    }
+
+    /// Opens a connection from `address` as a PROXY v1 header names it.
+    async fn connect_from(server: &TestServer, address: &str, port: u16) -> TestClient {
+        let mut client = TestClient::connect(server.address).await;
+        let header = format!("PROXY TCP4 {address} 198.51.100.1 {port} 25565\r\n");
+        client.write(header.as_bytes()).await;
+        client
+    }
+
+    async fn stays_open(client: &mut TestClient) -> bool {
+        let mut buffer = [0u8; 16];
+        tokio::time::timeout(Duration::from_millis(300), client.stream.read(&mut buffer))
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn pending_connections_per_address_are_capped() {
+        let mut net = settings(TIMEOUT);
+        net.proxy_protocol = true;
+        let server = plain_server(net).await;
+        let mut held = Vec::new();
+        for port in 0..32 {
+            held.push(connect_from(&server, "192.0.2.10", 50_000 + port).await);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut over = connect_from(&server, "192.0.2.10", 51_000).await;
+        expect_closed_within_a_second(&mut over).await;
+        let mut other = connect_from(&server, "192.0.2.11", 51_001).await;
+        assert!(stays_open(&mut other).await, "another address was refused");
+        // A closed connection hands its slot back.
+        drop(held.pop());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut again = connect_from(&server, "192.0.2.10", 51_002).await;
+        assert!(stays_open(&mut again).await, "the slot was not handed back");
+        server.stop();
+    }
+
+    /// Writes a handshake frame of 100 000 bytes up to `sent` bytes of its body.
+    async fn send_partial_handshake(client: &mut TestClient, sent: usize) {
+        let mut bytes = Vec::new();
+        VarInt(100_000).encode(&mut bytes).expect("header");
+        bytes.resize(bytes.len() + sent, 0);
+        // The server may close while this is still being written.
+        let _ = client.stream.write_all(&bytes).await;
+    }
+
+    #[tokio::test]
+    async fn the_preplay_budget_closes_the_excess() {
+        let mut server = NetServer::bind(
+            settings(TIMEOUT),
+            NetPorts {
+                status: Arc::new(TestStatus),
+                login: TestLogin::new(false, false),
+                configuration: TestConfiguration::empty(),
+                game: TestGame::new(false),
+                authenticator: TestAuth::new(AuthOutcome::Unavailable),
+                forwarding: Arc::new(TestForwarding::default()),
+            },
+        )
+        .await
+        .expect("bind");
+        let budget = crate::PreplayBudget::new(50_000);
+        Arc::get_mut(&mut server.shared)
+            .expect("no connection yet")
+            .preplay = Arc::clone(&budget);
+        let address = server.local_addr().expect("local address");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = stopped.await;
+        }));
+
+        let mut first = TestClient::connect(address).await;
+        send_partial_handshake(&mut first, 50_000).await;
+        assert!(stays_open(&mut first).await, "inside the budget");
+        let mut second = TestClient::connect(address).await;
+        send_partial_handshake(&mut second, 50_000).await;
+        expect_closed_within_a_second(&mut second).await;
+        assert!(stays_open(&mut first).await, "the first one was closed too");
+
+        // Closing releases what was held.
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(budget.take(50_000), "the budget was not released");
+        let _ = stop.send(());
+    }
+
+    #[tokio::test]
+    async fn queued_packet_bytes_stay_inside_the_budget() {
+        const DATA: usize = 32_767;
+        const SENT: usize = 700;
+        let game = TestGame::new(false);
+        game.keep_holds
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+        await_finish_configuration(&mut client).await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        // The join's keep-alive.
+        let _ = client.read_packet().await;
+
+        let payload = encode_packet(&play::ServerboundCustomPayload {
+            channel: plank_types::Identifier::parse("test:data").expect("channel"),
+            data: BoundedRawBytes(vec![0; DATA]),
+        })
+        .expect("encode custom payload");
+        let mut wire = Vec::new();
+        for _ in 0..SENT {
+            frame_play_packet(&mut client, &payload, &mut wire);
+        }
+        let writer = tokio::spawn(async move {
+            let _ = client.stream.write_all(&wire).await;
+            client
+        });
+
+        // Wait for the budget to fill, then see that nothing more comes.
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        while server.packets().len() < 400 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the packets did not arrive"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let queued = server.packets().len();
+        assert!(
+            queued * payload.len() <= 16 * 1024 * 1024,
+            "{queued} packets are queued"
+        );
+
+        // The game takes them: the rest follows.
+        for _ in 0..100 {
+            game.holds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            if server.packets().len() == SENT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(server.packets().len(), SENT);
+        drop(writer);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_large_bungeecord_handshake_still_logs_in() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, true),
+            TestAuth::new(AuthOutcome::Unavailable),
+            TestForwarding::bungee(Ok(None)),
+        )
+        .await;
+        // 32 767 characters of three bytes each: 98 301 bytes.
+        let host = "\u{20ac}".repeat(32_767);
+        let mut client = TestClient::begin(server.address, Intent::Login, &host, "Alex").await;
+        let login::Clientbound::LoginFinished(_) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_large_velocity_answer_still_logs_in() {
+        let forwarding = TestForwarding::velocity(Ok(ForwardedPlayer {
+            address: "192.0.2.9".parse().expect("address"),
+            uuid: Uuid::from_u128(9),
+            name: Some("Alex".to_owned()),
+            properties: Vec::new(),
+        }));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, true),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::clone(&forwarding),
+        )
+        .await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let login::Clientbound::CustomQuery(query) = client.read_login().await else {
+            panic!("expected the forwarding query");
+        };
+        client
+            .send(&login::CustomQueryAnswer {
+                transaction_id: query.transaction_id,
+                payload: Some(BoundedRawBytes(vec![1; 20_000])),
+            })
+            .await;
+        let login::Clientbound::LoginFinished(_) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(
+            forwarding.calls().last().map(String::as_str),
+            Some("velocity:true:20000")
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_full_brand_payload_passes_configuration() {
+        let server = plain_server(settings(TIMEOUT)).await;
+        let mut client = offline_to_configuration(&server).await;
+        client
+            .send(&cfg::ServerboundCustomPayload {
+                channel: plank_types::Identifier::parse("minecraft:brand").expect("channel"),
+                data: BoundedRawBytes(vec![b'a'; 32_767]),
+            })
+            .await;
+        await_finish_configuration(&mut client).await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        let packet = client.read_packet().await;
+        assert_eq!(
+            split_packet_id(&packet).expect("play packet").0,
+            plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE
+        );
+        server.stop();
+    }
+
+    // =========================================================================================
     // 26.4 login
     // =========================================================================================
 
@@ -3114,7 +3485,7 @@ mod tests {
         );
     }
 
-    async fn plain_server(
+    async fn scripted_server(
         settings: NetSettings,
         login: Arc<TestLogin>,
         forwarding: Arc<TestForwarding>,
@@ -3139,7 +3510,7 @@ mod tests {
             ),
         ] {
             let (logs, _guard) = Logs::capture();
-            let server = plain_server(
+            let server = scripted_server(
                 settings(TIMEOUT),
                 TestLogin::new(false, true),
                 TestForwarding::velocity(Err(error)),
@@ -3171,7 +3542,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             reject: true,
         });
-        let server = plain_server(settings(TIMEOUT), login, Arc::default()).await;
+        let server = scripted_server(settings(TIMEOUT), login, Arc::default()).await;
         let mut client =
             TestClient::begin(server.address, Intent::Login, "localhost", "A\nx").await;
         client.expect_disconnect_containing("griefing").await;
@@ -3186,7 +3557,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_client_version_is_logged_with_its_protocol() {
         let (logs, _guard) = Logs::capture();
-        let server = plain_server(
+        let server = scripted_server(
             settings(TIMEOUT),
             TestLogin::new(false, false),
             Arc::default(),
@@ -3215,7 +3586,7 @@ mod tests {
     #[tokio::test]
     async fn leaving_during_the_login_is_logged() {
         let (logs, _guard) = Logs::capture();
-        let server = plain_server(
+        let server = scripted_server(
             settings(TIMEOUT),
             TestLogin::new(false, true),
             TestForwarding::velocity(Err(ForwardingError::Required)),
@@ -3236,7 +3607,7 @@ mod tests {
     #[tokio::test]
     async fn leaving_during_the_configuration_is_logged() {
         let (logs, _guard) = Logs::capture();
-        let server = plain_server(
+        let server = scripted_server(
             settings(TIMEOUT),
             TestLogin::new(false, false),
             Arc::default(),
@@ -3256,7 +3627,7 @@ mod tests {
     #[tokio::test]
     async fn pings_and_port_scans_log_nothing() {
         let (logs, _guard) = Logs::capture();
-        let server = plain_server(
+        let server = scripted_server(
             settings(Duration::from_millis(200)),
             TestLogin::new(false, false),
             Arc::default(),
@@ -3286,7 +3657,8 @@ mod tests {
                 proxy_protocol,
                 ..settings(TIMEOUT)
             };
-            let server = plain_server(settings, TestLogin::new(false, false), Arc::default()).await;
+            let server =
+                scripted_server(settings, TestLogin::new(false, false), Arc::default()).await;
             for _ in 0..3 {
                 let mut client = TestClient::connect(server.address).await;
                 if proxy_protocol {

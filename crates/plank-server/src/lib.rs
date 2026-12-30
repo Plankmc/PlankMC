@@ -1265,6 +1265,10 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
         connection_throttle: connection_throttle(plank),
         max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
         max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
+        max_pending_connections: usize::try_from(props.max_pending_connections)
+            .unwrap_or(usize::MAX),
+        max_pending_connections_per_ip: usize::try_from(props.max_pending_connections_per_ip)
+            .unwrap_or(usize::MAX),
         game_version: plank.world.game_version,
         allowed_connection_ids: props.allowed_connection_ids.clone(),
         log_ips: props.log_ips,
@@ -2394,6 +2398,8 @@ mod tests {
                 connection_throttle: Duration::ZERO,
                 max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
                 max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
+                max_pending_connections: plank_net::DEFAULT_MAX_PENDING_CONNECTIONS,
+                max_pending_connections_per_ip: plank_net::DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
                 log_ips: true,

@@ -133,6 +133,8 @@ pub struct SharedState {
     /// Set when the game loop ended on an internal error: the process then exits with a
     /// failure status.
     pub failed: Arc<AtomicBool>,
+    /// What the network adapter holds for the packets waiting in the game loop's inbox.
+    pub(crate) packet_holds: inbox::PacketHolds,
 }
 
 impl SharedState {

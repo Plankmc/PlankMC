@@ -4,7 +4,8 @@
 //! and in the stacks its other components hold. The owner's own view (menus, inventory)
 //! is the whole stack and does not come through here.
 //!
-//! A stack with nothing to reduce is not copied.
+//! A stack with nothing to reduce is not copied. One whose form is still over
+//! [`MAX_VIEWED_STACK`] arrives as its item and count only.
 
 #![allow(clippy::disallowed_methods, reason = "a stack with nothing to reduce")]
 
@@ -13,8 +14,11 @@ use std::sync::Arc;
 use crate::codec::Result;
 use crate::components::container::{BundleContents, ContainerContents};
 use crate::components::{ComponentType, ComponentValue};
-use crate::wire::{Writer, encode_optional_stack};
+use crate::wire::{Writer, encode_optional_stack_capped};
 use crate::{ComponentPatch, ItemId, ItemStack, ItemStackTemplate};
+
+/// The most bytes of a stack's wire form that others are sent.
+pub const MAX_VIEWED_STACK: usize = 1024 * 1024;
 
 /// The stack's wire form (`ItemStack.OPTIONAL_STREAM_CODEC`) for a player who only sees it.
 ///
@@ -23,14 +27,32 @@ use crate::{ComponentPatch, ItemId, ItemStack, ItemStackTemplate};
 /// A component that cannot be written.
 pub fn encode_viewed_stack(stack: &ItemStack) -> Result<Vec<u8>> {
     let Some(patch) = viewed_patch(stack.patch()).filter(|_| !stack.is_empty()) else {
-        return encode_optional_stack(stack);
+        return match encode_optional_stack_capped(stack, MAX_VIEWED_STACK)? {
+            Some(bytes) => Ok(bytes),
+            None => Ok(bare(stack)),
+        };
     };
+    let mut out = Vec::new();
+    let mut w = Writer::capped(&mut out, MAX_VIEWED_STACK);
+    w.var_int(stack.count());
+    w.var_int(i32::from(stack.item().raw()));
+    let written = patch.write_wire(&mut w);
+    if out.len() > MAX_VIEWED_STACK {
+        return Ok(bare(stack));
+    }
+    written.map(|()| out)
+}
+
+/// The item and count of a stack that is not empty, with no components.
+fn bare(stack: &ItemStack) -> Vec<u8> {
     let mut out = Vec::new();
     let mut w = Writer::new(&mut out);
     w.var_int(stack.count());
     w.var_int(i32::from(stack.item().raw()));
-    patch.write_wire(&mut w)?;
-    Ok(out)
+    // No added and no removed components.
+    w.var_int(0);
+    w.var_int(0);
+    out
 }
 
 /// The patch others get, when it differs from `patch`.

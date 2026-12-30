@@ -143,6 +143,8 @@ async fn main() -> Result<()> {
             connection_throttle: Duration::ZERO,
             max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
             max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
+            max_pending_connections: plank_net::DEFAULT_MAX_PENDING_CONNECTIONS,
+            max_pending_connections_per_ip: plank_net::DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP,
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
             log_ips: true,

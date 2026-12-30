@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod caps;
 pub mod codec;
 pub mod components;
 pub mod creative;

@@ -532,6 +532,11 @@ impl Wire for Enchantments {
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.length()?;
+        // Keys are unique: more entries than enchantments are repeats.
+        if let Some(registry) = crate::registry::registry("minecraft:enchantment") {
+            crate::caps::at_most(n, registry.entries.len(), "enchantment entries")?;
+        }
+        crate::caps::elements(n)?;
         let mut levels = BTreeMap::new();
         for _ in 0..n {
             let enchantment = Ref::read(r)?;
@@ -583,6 +588,12 @@ impl Wire for BlockStateProperties {
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.length()?;
+        crate::caps::at_most(
+            n,
+            crate::caps::MAX_BLOCK_PROPERTIES,
+            "block state properties",
+        )?;
+        crate::caps::elements(n)?;
         let mut properties = BTreeMap::new();
         for _ in 0..n {
             let key = r.string(crate::wire::MAX_STRING)?;

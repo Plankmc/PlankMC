@@ -3761,3 +3761,38 @@ fn entity_packet_stream_of_a_scripted_scene() {
         [(200, 0x681e_c133_36f8_4e9a), (202, 0xd866_378d_1953_bef8)]
     );
 }
+
+#[test]
+fn a_very_large_held_item_reaches_others_as_item_and_count() {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.ticks(5);
+    let pages = vec![plank_nbt::Tag::String("x".repeat(32 * 1024)); 96];
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:paper")
+        .with("count", 3)
+        .with(
+            "components",
+            plank_nbt::Compound::new().with(
+                "minecraft:custom_data",
+                plank_nbt::Compound::new().with("pages", plank_nbt::Tag::List(pages)),
+            ),
+        );
+    let large = plank_items::ItemStack::from_nbt(&stored).unwrap();
+    game.state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, large.clone());
+    game.ticks(2);
+    let bravo = game.join(2, "Bravo", None, 10);
+    game.ticks(10);
+    let equipment: Vec<plank_protocol::packets::play::entity::SetEquipment> =
+        decoded(&bravo, cb::SET_EQUIPMENT);
+    let seen =
+        plank_items::wire::decode_optional_stack(equipment[0].entries[0].stack.as_bytes()).unwrap();
+    assert_eq!(seen, plank_items::ItemStack::of(large.item(), 3));
+    drop(alpha);
+}

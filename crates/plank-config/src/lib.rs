@@ -286,6 +286,12 @@ pub struct ServerProperties {
     /// `plank-max-connections-per-ip`: the most connections open at once from one client
     /// address; 0 means no limit. Read but never written.
     pub max_connections_per_ip: u32,
+    /// `plank-max-pending-connections`: the most connections that have not yet reached play,
+    /// in total; 0 means no limit. Read but never written.
+    pub max_pending_connections: u32,
+    /// `plank-max-pending-connections-per-ip`: the same for one client address; 0 means no
+    /// limit. Read but never written.
+    pub max_pending_connections_per_ip: u32,
     /// The server resource pack (`resource-pack` and friends): `None` when no URL is
     /// configured or the id cannot be parsed, as vanilla's pack info builder.
     pub resource_pack: Option<ResourcePackInfo>,
@@ -323,6 +329,18 @@ pub const MAX_CONNECTIONS_KEY: &str = "plank-max-connections";
 
 /// The Plank-only key holding the per-address connection cap (read, never written).
 pub const MAX_CONNECTIONS_PER_IP_KEY: &str = "plank-max-connections-per-ip";
+
+/// The Plank-only key capping the connections that have not reached play (read, never written).
+pub const MAX_PENDING_CONNECTIONS_KEY: &str = "plank-max-pending-connections";
+
+/// The Plank-only key capping them per address (read, never written).
+pub const MAX_PENDING_CONNECTIONS_PER_IP_KEY: &str = "plank-max-pending-connections-per-ip";
+
+/// The default when [`MAX_PENDING_CONNECTIONS_KEY`] is absent.
+pub const DEFAULT_MAX_PENDING_CONNECTIONS: u32 = 512;
+
+/// The default when [`MAX_PENDING_CONNECTIONS_PER_IP_KEY`] is absent.
+pub const DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP: u32 = 32;
 
 /// The default total connection cap when [`MAX_CONNECTIONS_KEY`] is absent: far past any
 /// normal server, so it never affects ordinary play.
@@ -682,6 +700,12 @@ impl ServerProperties {
         let max_connections = connection_limit(MAX_CONNECTIONS_KEY, DEFAULT_MAX_CONNECTIONS)?;
         let max_connections_per_ip =
             connection_limit(MAX_CONNECTIONS_PER_IP_KEY, DEFAULT_MAX_CONNECTIONS_PER_IP)?;
+        let max_pending_connections =
+            connection_limit(MAX_PENDING_CONNECTIONS_KEY, DEFAULT_MAX_PENDING_CONNECTIONS)?;
+        let max_pending_connections_per_ip = connection_limit(
+            MAX_PENDING_CONNECTIONS_PER_IP_KEY,
+            DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP,
+        )?;
         let num = |key: &str| -> i64 {
             let fallback = DEFAULTS
                 .iter()
@@ -769,6 +793,8 @@ impl ServerProperties {
             hide_online_players: java_bool("hide-online-players"),
             max_connections,
             max_connections_per_ip,
+            max_pending_connections,
+            max_pending_connections_per_ip,
             resource_pack: read_resource_pack(props),
         })
     }
@@ -856,6 +882,23 @@ mod tests {
         let set = parse("plank-max-connections=0\nplank-max-connections-per-ip=7\n").unwrap();
         assert_eq!(set.max_connections, 0, "zero disables the cap");
         assert_eq!(set.max_connections_per_ip, 7);
+        assert_eq!(
+            (
+                defaults.max_pending_connections,
+                defaults.max_pending_connections_per_ip
+            ),
+            (512, 32)
+        );
+        let pending =
+            parse("plank-max-pending-connections=0\nplank-max-pending-connections-per-ip=5\n")
+                .unwrap();
+        assert_eq!(
+            (
+                pending.max_pending_connections,
+                pending.max_pending_connections_per_ip
+            ),
+            (0, 5)
+        );
         assert!(parse("plank-max-connections=many\n").is_err());
         assert!(parse("plank-max-connections-per-ip=-1\n").is_err());
 

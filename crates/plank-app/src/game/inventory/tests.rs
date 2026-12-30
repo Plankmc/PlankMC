@@ -2554,3 +2554,64 @@ fn a_creative_stack_nested_too_deeply_is_left_out() {
         assert!(!thrown_out && !slot.is_empty(), "{levels}");
     }
 }
+
+// ----- stacks over what a client may send -----
+
+/// A stack with more `custom_model_data` floats than a client may send.
+fn over_cap() -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let stored = Compound::new()
+        .with("id", "minecraft:stone")
+        .with("count", 1)
+        .with(
+            "components",
+            Compound::new().with(
+                "minecraft:custom_model_data",
+                Compound::new().with("floats", Tag::List(vec![Tag::Float(1.0); 2000])),
+            ),
+        );
+    ItemStack::from_nbt(&stored).unwrap()
+}
+
+fn set_creative(slot: i16, stack: DelimitedStack) -> play::Serverbound {
+    play::Serverbound::SetCreativeModeSlot(SetCreativeModeSlot { slot, stack })
+}
+
+fn creative_game() -> Game {
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.take();
+    game
+}
+
+#[test]
+fn a_creative_stack_over_a_limit_leaves_the_slot_and_resends() {
+    let mut game = creative_game();
+    game.packet(creative_stone(36, 1));
+    game.take();
+    game.packet(set_creative(36, delimited(&over_cap())));
+    assert!(!game.state.players[&ALEX].is_disconnected());
+    assert_eq!(game.inv().stack(0).unwrap(), stone(1));
+    assert!(
+        game.take()
+            .iter()
+            .any(|(id, _)| *id == cb::CONTAINER_SET_CONTENT)
+    );
+}
+
+#[test]
+fn a_held_stack_over_a_limit_can_be_moved() {
+    let mut game = creative_game();
+    let held = over_cap();
+    set_slot(&mut game, 0, held.clone());
+    // The source is cleared first, then the destination set.
+    game.packet(set_creative(36, DelimitedStack::Empty));
+    game.packet(set_creative(37, delimited(&held)));
+    assert!(!game.state.players[&ALEX].is_disconnected());
+    assert!(game.inv().stack(0).unwrap().is_empty());
+    assert_eq!(game.inv().stack(1).unwrap(), held);
+}

@@ -68,6 +68,52 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
 /// connections from one address. 0 disables the cap.
 pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 1024;
 
+/// The default cap on connections that have not reached play
+/// (`plank-max-pending-connections`). 0 disables the cap.
+pub const DEFAULT_MAX_PENDING_CONNECTIONS: usize = 512;
+
+/// The default per-address cap on connections that have not reached play
+/// (`plank-max-pending-connections-per-ip`). 0 disables the cap.
+pub const DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP: usize = 32;
+
+/// What all connections that have not reached play may hold together in their decoders, above
+/// [`PREPLAY_FREE_BYTES`] each.
+const PREPLAY_BUFFER_BUDGET: usize = 64 * 1024 * 1024;
+
+/// What one connection's decoder may hold before it counts against the shared budget.
+pub(crate) const PREPLAY_FREE_BYTES: usize = 16 * 1024;
+
+/// The decoded packet bytes all connections together may have queued for the game.
+const INBOUND_BYTES_TOTAL: usize = 256 * 1024 * 1024;
+
+/// The bytes held for connections that have not reached play, against a fixed limit.
+pub(crate) struct PreplayBudget {
+    used: AtomicUsize,
+    limit: usize,
+}
+
+impl PreplayBudget {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            used: AtomicUsize::new(0),
+            limit,
+        })
+    }
+
+    /// Takes `bytes` more, or nothing when that would pass the limit.
+    pub(crate) fn take(&self, bytes: usize) -> bool {
+        self.used
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                used.checked_add(bytes).filter(|total| *total <= self.limit)
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn give_back(&self, bytes: usize) {
+        self.used.fetch_sub(bytes, Ordering::SeqCst);
+    }
+}
+
 /// How long the accept loops pause after an accept error (1 second, as in Netty): at the
 /// file-descriptor limit the listener stays readable, so retrying at once would spin.
 pub(crate) const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_secs(1);
@@ -95,11 +141,23 @@ impl ConnectionLimiter {
     /// Takes a slot for a connection from `ip`, or returns `None` when a cap is reached
     /// (a cap of 0 disables that limit).
     fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<ConnectionGuard> {
+        self.try_acquire_with(ip, true)
+    }
+
+    /// [`Self::try_acquire`], with the per-address cap only when `per_address` is set.
+    pub(crate) fn try_acquire_with(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        per_address: bool,
+    ) -> Option<ConnectionGuard> {
         let mut per_ip = self.per_ip.lock().unwrap_or_else(PoisonError::into_inner);
         if self.max_total > 0 && self.total.load(Ordering::SeqCst) >= self.max_total {
             return None;
         }
-        if self.max_per_ip > 0 && per_ip.get(&ip).copied().unwrap_or(0) >= self.max_per_ip {
+        if per_address
+            && self.max_per_ip > 0
+            && per_ip.get(&ip).copied().unwrap_or(0) >= self.max_per_ip
+        {
             return None;
         }
         self.total.fetch_add(1, Ordering::SeqCst);
@@ -177,6 +235,12 @@ pub struct NetSettings {
     /// `plank-max-connections-per-ip`: the most connections open at once from one client
     /// address (the socket peer, before any proxy header); 0 means no limit.
     pub max_connections_per_ip: usize,
+    /// `plank-max-pending-connections`: the most connections that have not reached play yet;
+    /// 0 means no limit.
+    pub max_pending_connections: usize,
+    /// `plank-max-pending-connections-per-ip`: the same for one client address (after any
+    /// PROXY header); 0 means no limit. Not applied to loopback or behind proxy forwarding.
+    pub max_pending_connections_per_ip: usize,
     /// The Minecraft release this server speaks: its protocol is accepted in the handshake
     /// and advertised in the status.
     pub game_version: GameVersion,
@@ -235,6 +299,12 @@ pub(crate) struct Shared {
     pub(crate) throttle: throttle::ConnectionThrottle,
     /// The open-connection caps (total and per address), counted from accept to close.
     pub connections: Arc<ConnectionLimiter>,
+    /// The caps on connections that have not reached play.
+    pub(crate) pending: Arc<ConnectionLimiter>,
+    /// The bytes held for connections that have not reached play.
+    pub(crate) preplay: Arc<PreplayBudget>,
+    /// The bytes of the packets queued for the game, over all connections.
+    pub(crate) inbound_bytes: Arc<Semaphore>,
     /// Clientbound play packets the version adapter could not translate and dropped.
     pub(crate) dropped_packets: Arc<AtomicU64>,
 }
@@ -264,6 +334,10 @@ impl NetServer {
         let throttle = throttle::ConnectionThrottle::new(settings.connection_throttle);
         let connections =
             ConnectionLimiter::new(settings.max_connections, settings.max_connections_per_ip);
+        let pending = ConnectionLimiter::new(
+            settings.max_pending_connections,
+            settings.max_pending_connections_per_ip,
+        );
         Ok(Self {
             listener,
             shared: Arc::new(Shared {
@@ -274,6 +348,9 @@ impl NetServer {
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
                 throttle,
                 connections,
+                pending,
+                preplay: PreplayBudget::new(PREPLAY_BUFFER_BUDGET),
+                inbound_bytes: Arc::new(Semaphore::new(INBOUND_BYTES_TOTAL)),
                 dropped_packets: Arc::new(AtomicU64::new(0)),
                 unnamed: login::QuietLog::default(),
             }),
@@ -364,6 +441,26 @@ mod tests {
     }
 
     #[test]
+    fn the_per_address_cap_can_be_left_out() {
+        let limiter = ConnectionLimiter::new(3, 1);
+        let first = limiter.try_acquire_with(ip(1), false).expect("first");
+        let second = limiter.try_acquire_with(ip(1), false).expect("second");
+        let third = limiter.try_acquire_with(ip(1), false).expect("third");
+        assert!(limiter.try_acquire_with(ip(1), false).is_none());
+        drop((first, second, third));
+    }
+
+    #[test]
+    fn the_preplay_budget_refuses_what_would_pass_it() {
+        let budget = PreplayBudget::new(10);
+        assert!(budget.take(6));
+        assert!(!budget.take(5));
+        assert!(budget.take(4));
+        budget.give_back(10);
+        assert!(budget.take(10));
+    }
+
+    #[test]
     fn a_zero_cap_disables_its_limit() {
         let limiter = ConnectionLimiter::new(0, 0);
         let guards: Vec<_> = (0..300)
@@ -389,6 +486,8 @@ mod tests {
             connection_throttle: Duration::ZERO,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP,
+            max_pending_connections: DEFAULT_MAX_PENDING_CONNECTIONS,
+            max_pending_connections_per_ip: DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP,
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
             log_ips: true,

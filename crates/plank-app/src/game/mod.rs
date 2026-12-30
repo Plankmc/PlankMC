@@ -258,6 +258,9 @@ impl GameLoop {
         if matches!(message, Inbound::Packet { .. } | Inbound::Join(_)) {
             let _ = self.credit_tx.try_send(());
         }
+        if matches!(message, Inbound::Packet { .. }) {
+            self.state.shared.packet_holds.release_one();
+        }
         let suspect = match &message {
             Inbound::Packet { connection, .. }
             | Inbound::Kick { connection, .. }

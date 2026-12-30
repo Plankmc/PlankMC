@@ -907,6 +907,12 @@ impl ComponentValue {
     /// Reads a value with the type's stream codec. Types not modelled yet fail with an
     /// unsupported error.
     pub fn read_wire(ty: ComponentType, r: &mut Reader<'_>) -> Result<Self> {
+        let value = Self::read_wire_value(ty, r)?;
+        crate::caps::component(&value)?;
+        Ok(value)
+    }
+
+    fn read_wire_value(ty: ComponentType, r: &mut Reader<'_>) -> Result<Self> {
         if ty.is_nbt_on_wire() {
             let tag = r
                 .nested(Reader::nbt)?

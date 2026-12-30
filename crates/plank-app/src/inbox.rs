@@ -9,15 +9,46 @@
 //! message, so at most [`NETWORK_CREDITS`] network messages can be waiting ahead of the
 //! game thread.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use plank_ports::{IoCompletion, IoCompletionSink};
+use plank_ports::{IoCompletion, IoCompletionSink, PacketHold};
 
 use crate::Inbound;
 
 /// How many network-originated messages (packets and joins) may wait in the game loop's
 /// inbox at once.
 pub(crate) const NETWORK_CREDITS: usize = 4096;
+
+/// The [`PacketHold`]s of the network packets waiting in the inbox, in the order the packets
+/// were queued: one entry per [`Inbound::Packet`] a frontend sends.
+#[derive(Debug, Default)]
+pub(crate) struct PacketHolds(Mutex<VecDeque<Option<PacketHold>>>);
+
+impl PacketHolds {
+    /// Runs `send`, which queues one packet, and records `hold` for it when it succeeds. The
+    /// lock is held across both, so entries stay in the queue's order.
+    pub(crate) fn queue<E>(
+        &self,
+        hold: &mut Option<PacketHold>,
+        send: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        send()?;
+        holds.push_back(hold.take());
+        Ok(())
+    }
+
+    /// Drops the oldest entry: the game loop has received its packet.
+    pub(crate) fn release_one(&self) {
+        let hold = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front();
+        drop(hold);
+    }
+}
 
 /// The channel into the game loop, created before the storage adapter so the adapter can be
 /// handed [`GameInbox::io_sink`] and then passed to [`Server::new`](crate::Server::new)

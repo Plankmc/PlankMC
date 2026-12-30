@@ -37,7 +37,7 @@ pub enum FrameError {
     /// A frame of length zero.
     #[error("empty frame")]
     Empty,
-    /// A frame larger than [`MAX_FRAME_LEN`].
+    /// A frame larger than the decoder's limit ([`MAX_FRAME_LEN`] unless lowered).
     #[error("frame of {0} bytes is too large")]
     TooLarge(usize),
     /// A compressed packet declares a size below the threshold (vanilla rejects these).
@@ -69,11 +69,25 @@ pub fn split_packet_id(mut packet: &[u8]) -> Result<(i32, &[u8]), DecodeError> {
 }
 
 /// Incremental frame decoder: queue bytes as they arrive, then pull whole packets.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FrameDecoder {
     buf: BytesMut,
     threshold: Option<usize>,
     cipher_applied: bool,
+    max_frame: usize,
+    max_uncompressed: usize,
+}
+
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self {
+            buf: BytesMut::new(),
+            threshold: None,
+            cipher_applied: false,
+            max_frame: MAX_FRAME_LEN,
+            max_uncompressed: MAX_UNCOMPRESSED_LEN,
+        }
+    }
 }
 
 impl FrameDecoder {
@@ -85,6 +99,13 @@ impl FrameDecoder {
     /// Enables (`Some(threshold)`) or disables compression for subsequent frames.
     pub fn set_compression(&mut self, threshold: Option<usize>) {
         self.threshold = threshold;
+    }
+
+    /// Sets the largest frame body and the largest declared uncompressed size accepted from
+    /// the next packet on. Neither can exceed [`MAX_FRAME_LEN`] or [`MAX_UNCOMPRESSED_LEN`].
+    pub fn set_limits(&mut self, max_frame: usize, max_uncompressed: usize) {
+        self.max_frame = max_frame.min(MAX_FRAME_LEN);
+        self.max_uncompressed = max_uncompressed.min(MAX_UNCOMPRESSED_LEN);
     }
 
     /// Appends received (already decrypted) bytes.
@@ -129,7 +150,8 @@ impl FrameDecoder {
         if len == 0 {
             return Err(FrameError::Empty);
         }
-        if len > MAX_FRAME_LEN {
+        // Refused on the header, before the body is buffered.
+        if len > self.max_frame {
             return Err(FrameError::TooLarge(len));
         }
         if self.buf.len() < header + len {
@@ -153,7 +175,7 @@ impl FrameDecoder {
                 threshold,
             });
         }
-        if data_len > MAX_UNCOMPRESSED_LEN {
+        if data_len > self.max_uncompressed {
             return Err(FrameError::BadUncompressedSize(data_len));
         }
         let mut packet = Vec::with_capacity(data_len);
@@ -407,6 +429,49 @@ mod tests {
         assert_eq!(decoder.next_packet().unwrap().unwrap(), [1, 0xAA]);
         assert_eq!(decoder.next_packet().unwrap().unwrap(), [2, 0xBB]);
         assert!(decoder.next_packet().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_frame_over_the_set_limit_is_refused_on_its_header() {
+        let mut header = Vec::new();
+        VarInt(101).encode(&mut header).unwrap();
+        let mut decoder = FrameDecoder::new();
+        decoder.set_limits(100, 100);
+        decoder.queue(&header);
+        assert!(matches!(
+            decoder.next_packet(),
+            Err(FrameError::TooLarge(101))
+        ));
+
+        // The limit itself is accepted.
+        let mut wire = Vec::new();
+        FrameEncoder::new().encode(&[1; 100], &mut wire).unwrap();
+        let mut decoder = FrameDecoder::new();
+        decoder.set_limits(100, 100);
+        decoder.queue(&wire);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [1; 100]);
+    }
+
+    #[test]
+    fn a_declared_size_over_the_set_limit_is_refused_before_inflating() {
+        // Declares 4 MiB; the body is not zlib data, so inflating it would fail differently.
+        let mut body = Vec::new();
+        VarInt(4 * 1024 * 1024).encode(&mut body).unwrap();
+        body.extend_from_slice(&[0xAB; 8]);
+        let mut wire = Vec::new();
+        VarInt(i32::try_from(body.len()).unwrap())
+            .encode(&mut wire)
+            .unwrap();
+        wire.extend_from_slice(&body);
+
+        let mut decoder = FrameDecoder::new();
+        decoder.set_compression(Some(256));
+        decoder.set_limits(1024, 131_072);
+        decoder.queue(&wire);
+        assert!(matches!(
+            decoder.next_packet(),
+            Err(FrameError::BadUncompressedSize(4_194_304))
+        ));
     }
 
     const SECRET: [u8; 16] = [7; 16];

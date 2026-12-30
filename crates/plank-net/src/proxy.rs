@@ -16,7 +16,7 @@
 //!   client IP. Paper closes the first two (its handler cannot build an address from the null
 //!   source) and cannot use a Unix path either, so all three are rejected here.
 //!
-//! Reads are bounded (107 bytes for v1, the 16-bit length field for v2), happen in the
+//! Reads are bounded (107 bytes for v1, 16 KiB for v2), happen in the
 //! per-connection task rather than the accept loop, and share the login deadline.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -33,8 +33,9 @@ const V1_MAX_LEN: usize = 107;
 /// The fixed part of a v2 header: signature, version/command, family/protocol and length.
 const V2_FIXED_LEN: usize = 16;
 
-/// The largest v2 header: the fixed part plus the 16-bit length field.
-const V2_MAX_LEN: usize = V2_FIXED_LEN + u16::MAX as usize;
+/// The largest accepted v2 header, fixed part included. Real headers are far smaller; the
+/// margin is for TLS TLVs.
+const V2_MAX_LEN: usize = 16 * 1024;
 
 /// What the header says about the connection's remote address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,9 @@ where
             Some(Form::V2) if buf.len() >= V2_FIXED_LEN => {
                 let length = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
                 let total = V2_FIXED_LEN + length;
+                if total > V2_MAX_LEN {
+                    return Err(Error::Malformed("v2 header longer than 16 KiB"));
+                }
                 if buf.len() >= total {
                     let header = parse(&buf[..total])?;
                     return Ok((header, buf.split_off(total)));
@@ -133,7 +137,7 @@ where
             return Err(Error::Closed);
         }
         buf.extend_from_slice(&chunk[..read]);
-        // The v2 length field bounds v2 and V1_MAX_LEN bounds v1, so the buffer cannot grow
+        // V2_MAX_LEN bounds v2 and V1_MAX_LEN bounds v1, so the buffer cannot grow
         // past one chunk beyond the largest header.
         if buf.len() > V2_MAX_LEN + chunk.len() {
             return Err(Error::Malformed("header too long"));
@@ -523,6 +527,20 @@ mod tests {
         assert!(matches!(
             read(&mut server, deadline).await,
             Err(Error::Timeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn reader_refuses_a_v2_header_over_16_kib_without_waiting() {
+        let (mut client, mut server) = tokio::io::duplex(256);
+        let mut header = V2_SIGNATURE.to_vec();
+        header.extend_from_slice(&[0x21, 0x11]);
+        header.extend_from_slice(&20_000u16.to_be_bytes());
+        client.write_all(&header).await.unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        assert!(matches!(
+            read(&mut server, deadline).await,
+            Err(Error::Malformed(_))
         ));
     }
 

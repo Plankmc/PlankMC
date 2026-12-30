@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConfigurationPlan, ConnectionId, ForwardedPlayer,
-    GameGateway, JoinRequest, LoginAttempt, LoginDecision, Outbound, PacketLimiter, SessionQuery,
-    SpawnGate, SpawnRequest,
+    GameGateway, JoinRequest, LoginAttempt, LoginDecision, Outbound, PacketHold, PacketLimiter,
+    SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{
-    FrameCompressor, FrameDecoder, FrameEncoder, FrameError, split_packet_id,
+    FrameCompressor, FrameDecoder, FrameEncoder, FrameError, MAX_FRAME_LEN, MAX_UNCOMPRESSED_LEN,
+    split_packet_id,
 };
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation, KnownPack};
 use plank_protocol::packets::handshake::{Intent, Intention};
@@ -34,13 +35,14 @@ use plank_types::{GameProfile, Identifier, TextComponent, log_text};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{AcquireError, Semaphore};
 use tokio::time::Instant as TokioInstant;
 use tracing::{debug, info, trace, warn};
 
-use crate::Shared;
 use crate::login as login_flow;
 use crate::sink::{Batch, QUEUE_CAPACITY, QueueSink};
 use crate::tap;
+use crate::{ConnectionGuard, PREPLAY_FREE_BYTES, Shared};
 
 /// Vanilla's `ReadTimeoutHandler(30)`.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,6 +60,30 @@ const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 const WRITE_BUFFER_RETAINED_CAPACITY: usize = 64 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
+// What one serverbound packet may measure in each state, as frame body and as declared
+// uncompressed size. The protocol's own maximum applies only in play.
+
+/// Handshake: the host of `BungeeCord` legacy forwarding is the largest content.
+const HANDSHAKE_PACKET_LIMIT: usize = 102_400;
+/// Status: a status request and a ping.
+const STATUS_PACKET_LIMIT: usize = 64;
+/// Login: hello, key and the acknowledgements.
+const LOGIN_PACKET_LIMIT: usize = 8_192;
+/// Login while the Velocity forwarding answer is awaited.
+const VELOCITY_ANSWER_LIMIT: usize = 65_536;
+/// Configuration: a plugin channel message is the largest content.
+const CONFIGURATION_PACKET_LIMIT: usize = 131_072;
+/// Play: the frame body.
+const PLAY_FRAME_LIMIT: usize = MAX_FRAME_LEN;
+/// Play: the declared uncompressed size.
+const PLAY_UNCOMPRESSED_LIMIT: usize = MAX_UNCOMPRESSED_LEN;
+/// The decoded packet bytes one connection may have queued for the game. Over it, or over the
+/// server's total, the reader waits. It holds at least one packet of the largest size.
+const INBOUND_BYTES_PER_CONNECTION: usize = 16 * 1024 * 1024;
+/// How long the configuration phase may last (a large resource pack takes a while).
+const CONFIGURATION_TIMEOUT: Duration = Duration::from_mins(10);
+/// How long the client has to answer `finish_configuration`.
+const FINISH_ACK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Packets one connection may have waiting between its reader and the game. When the queue
 /// is full the reader waits instead of reading more from the socket (backpressure), so one
 /// connection can never fill the game thread's inbox.
@@ -200,13 +226,46 @@ struct Conn {
     login_name: Option<String>,
     /// The English reason the server disconnected this client in configuration.
     reason: Option<String>,
+    /// The slot among the connections not yet in play; released on entry to play.
+    pending: Option<ConnectionGuard>,
+    /// This connection's share of the shared pre-play budget; released on entry to play.
+    preplay: Option<PreplayCharge>,
+}
+
+/// What one connection that has not reached play holds of the shared budget.
+struct PreplayCharge {
+    shared: Arc<Shared>,
+    peer: SocketAddr,
+    held: usize,
+}
+
+impl PreplayCharge {
+    /// Accounts for a decoder holding `buffered` bytes; `false` when the budget is full.
+    fn set(&mut self, buffered: usize) -> bool {
+        let wanted = buffered.saturating_sub(PREPLAY_FREE_BYTES);
+        if wanted > self.held {
+            if !self.shared.preplay.take(wanted - self.held) {
+                return false;
+            }
+        } else {
+            self.shared.preplay.give_back(self.held - wanted);
+        }
+        self.held = wanted;
+        true
+    }
+}
+
+impl Drop for PreplayCharge {
+    fn drop(&mut self) {
+        self.shared.preplay.give_back(self.held);
+    }
 }
 
 impl Conn {
     fn new(stream: TcpStream, adapter: VersionAdapter) -> Self {
         let (reader, writer) = stream.into_split();
         let client_protocol = adapter.session().protocol();
-        Self {
+        let mut conn = Self {
             reader,
             writer,
             decoder: FrameDecoder::new(),
@@ -220,11 +279,57 @@ impl Conn {
             address: String::new(),
             login_name: None,
             reason: None,
+            pending: None,
+            preplay: None,
+        };
+        conn.set_state(State::Handshake);
+        conn
+    }
+
+    /// Every change of state goes through here: it selects the packet size limits, and play
+    /// releases what was held for a connection not yet in play.
+    fn set_state(&mut self, state: State) {
+        self.state = state;
+        self.apply_state_limits();
+        if state == State::Play {
+            self.pending = None;
+            self.preplay = None;
         }
     }
 
-    fn set_state(&mut self, state: State) {
-        self.state = state;
+    fn apply_state_limits(&mut self) {
+        let (frame, uncompressed) = match self.state {
+            State::Handshake => (HANDSHAKE_PACKET_LIMIT, HANDSHAKE_PACKET_LIMIT),
+            State::Status => (STATUS_PACKET_LIMIT, STATUS_PACKET_LIMIT),
+            State::Login => (LOGIN_PACKET_LIMIT, LOGIN_PACKET_LIMIT),
+            State::Configuration => (CONFIGURATION_PACKET_LIMIT, CONFIGURATION_PACKET_LIMIT),
+            State::Play => (PLAY_FRAME_LIMIT, PLAY_UNCOMPRESSED_LIMIT),
+        };
+        self.decoder.set_limits(frame, uncompressed);
+    }
+
+    /// The next complete packet already buffered.
+    fn next_frame(&mut self) -> Result<Option<Vec<u8>>> {
+        let packet = self.decoder.next_packet()?;
+        if packet.is_some() {
+            self.charge_buffered()?;
+        }
+        Ok(packet)
+    }
+
+    /// Charges what the decoder holds to the shared pre-play budget, and ends the connection
+    /// when the budget is full.
+    fn charge_buffered(&mut self) -> Result<()> {
+        let buffered = self.decoder.buffered();
+        let Some(charge) = &mut self.preplay else {
+            return Ok(());
+        };
+        if charge.set(buffered) {
+            return Ok(());
+        }
+        let reason = "too much data is held for connections that have not logged in";
+        log_unnamed_refusal(&charge.shared, charge.peer, reason);
+        Err(ConnectionError::Disconnected(reason.to_owned()))
     }
 
     fn set_deadline(&mut self, deadline: Option<TokioInstant>) {
@@ -245,7 +350,7 @@ impl Conn {
             {
                 return Err(ConnectionError::Timeout);
             }
-            if let Some(packet) = self.decoder.next_packet()? {
+            if let Some(packet) = self.next_frame()? {
                 return self.translate_serverbound(&packet);
             }
             self.fill().await?;
@@ -275,7 +380,7 @@ impl Conn {
             cipher.read.decrypt(chunk);
         }
         self.decoder.queue(chunk);
-        Ok(())
+        self.charge_buffered()
     }
 
     async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
@@ -493,6 +598,10 @@ async fn proxied_peer(
 }
 
 /// Runs a connection to completion.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the handshake and its intents in order"
+)]
 pub(crate) async fn handle(
     id: ConnectionId,
     stream: TcpStream,
@@ -507,6 +616,20 @@ pub(crate) async fn handle(
 
     let peer = proxied_peer(id, &mut conn, &shared, peer, deadline).await?;
     conn.address = shared.settings.loggable_address(peer);
+    // Behind proxy forwarding every player comes from the proxy's address.
+    let per_address = !(peer.ip().to_canonical().is_loopback()
+        || shared.ports.forwarding.velocity_request().is_some()
+        || shared.ports.forwarding.bungee_forwarding());
+    let Some(slot) = shared.pending.try_acquire_with(peer.ip(), per_address) else {
+        log_unnamed_refusal(&shared, peer, "too many connections are waiting to log in");
+        return Ok(());
+    };
+    conn.pending = Some(slot);
+    conn.preplay = Some(PreplayCharge {
+        shared: Arc::clone(&shared),
+        peer,
+        held: 0,
+    });
 
     let packet = conn.read_packet().await?;
     let (packet_id, body) = split_packet_id(&packet)?;
@@ -578,7 +701,6 @@ pub(crate) async fn handle(
                 return login_disconnect(&mut conn, reason).await;
             }
             // The address is the forwarded one behind a proxy (design D13).
-            conn.state = State::Login;
             let (profile, address) =
                 match login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await {
                     Ok(joining) => joining,
@@ -598,7 +720,7 @@ pub(crate) async fn handle(
                 profile: &profile,
                 address,
             };
-            conn.state = State::Configuration;
+            conn.set_state(State::Configuration);
             let configured = configuration_phase(&mut conn, &shared, spawn).await?;
             conn.set_state(State::Play);
             play_phase(id, conn, &shared, profile, configured, address).await
@@ -620,7 +742,6 @@ async fn status_intent(conn: &mut Conn, shared: &Shared) -> Result<()> {
     // The status exchange keeps the connection deadline from the accept: it is absolute,
     // so bytes trickled in slowly cannot hold the connection open past it (a normal ping
     // completes in milliseconds).
-    conn.state = State::Status;
     status_phase(conn, shared).await
 }
 
@@ -1360,7 +1481,11 @@ async fn velocity_query(conn: &mut Conn, protocol: u8) -> Result<Option<Vec<u8>>
     .await?;
 
     {
+        // The forwarding answer is the one large packet of the login.
+        conn.decoder
+            .set_limits(VELOCITY_ANSWER_LIMIT, VELOCITY_ANSWER_LIMIT);
         let packet = read_login_packet(conn).await?;
+        conn.apply_state_limits();
         match login::Serverbound::decode_packet(&packet) {
             Ok(login::Serverbound::CustomQueryAnswer(answer)) => {
                 if answer.transaction_id.0 != transaction_id {
@@ -1529,10 +1654,16 @@ async fn configuration_loop(
     // Set once `finish_configuration` went out: only then may the client answer it.
     let mut finish_sent = false;
     let mut pack_done = plan.resource_pack_push.is_none();
+    // The whole phase, shortened once `finish_configuration` is out.
+    let mut deadline = TokioInstant::now() + CONFIGURATION_TIMEOUT;
 
     loop {
+        if TokioInstant::now() >= deadline {
+            let reason = TextComponent::translatable("disconnect.timeout", vec![]);
+            return config_disconnect(conn, reason).await;
+        }
         // Drain every complete packet before waiting for more bytes.
-        while let Some(packet) = conn.decoder.next_packet()? {
+        while let Some(packet) = conn.next_frame()? {
             if !limiter.allow(Instant::now()) {
                 return config_disconnect(conn, packet_rate_reason()).await;
             }
@@ -1597,6 +1728,8 @@ async fn configuration_loop(
         let waiting = gate.clone();
         tokio::select! {
             filled = conn.fill() => filled?,
+            // The top of the loop disconnects.
+            () = tokio::time::sleep_until(deadline) => {}
             _ = ticker.tick() => {
                 let elapsed = keep_alive_sent.elapsed();
                 if keep_alive_pending.is_some() {
@@ -1623,6 +1756,7 @@ async fn configuration_loop(
                     Ok(SpawnGate::Ready) => {
                         conn.send_raw(&plan.finish).await?;
                         finish_sent = true;
+                        deadline = deadline.min(TokioInstant::now() + FINISH_ACK_TIMEOUT);
                     }
                     Ok(SpawnGate::Refused(reason)) => return config_disconnect(conn, reason).await,
                     Err(_) => {
@@ -1670,6 +1804,19 @@ impl Drop for LeaveOnDrop {
     }
 }
 
+/// Takes a packet's size from the connection's byte budget and then from the server's,
+/// waiting until both have room. Dropping the result releases it.
+async fn hold_bytes(
+    connection: &Arc<Semaphore>,
+    total: &Arc<Semaphore>,
+    len: usize,
+) -> std::result::Result<PacketHold, AcquireError> {
+    let bytes = u32::try_from(len.min(INBOUND_BYTES_PER_CONNECTION)).unwrap_or(u32::MAX);
+    let own = Arc::clone(connection).acquire_many_owned(bytes).await?;
+    let shared = Arc::clone(total).acquire_many_owned(bytes).await?;
+    Ok(Box::new((own, shared)))
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "join, reader and writer in one sequence"
@@ -1696,6 +1843,8 @@ async fn play_phase(
         address: _,
         login_name: _,
         reason: _,
+        pending: _,
+        preplay: _,
     } = conn;
     let (read_cipher, write_cipher) = match cipher {
         Some(pair) => (Some(pair.read), Some(pair.write)),
@@ -1756,16 +1905,17 @@ async fn play_phase(
     let forwarder_stop = Arc::clone(&stop);
     let forwarder_game = Arc::clone(&shared.ports.game);
     let forwarder = tokio::spawn(async move {
-        while let Ok(mut packet) = inbound_rx.recv_async().await {
+        while let Ok((mut packet, mut hold)) = inbound_rx.recv_async().await {
             // Queueing never blocks this task: when the game's network credits are all
             // in use the packet comes back and the forwarder waits (asynchronously)
             // for the loop to receive one and hand a credit back. The reader pauses
             // behind its bounded queue meanwhile, not a runtime thread.
             while !forwarder_stop.is_stopped() {
-                match forwarder_game.packet(id, packet) {
+                match forwarder_game.packet_held(id, packet, hold) {
                     Ok(()) => break,
-                    Err(returned) => {
+                    Err((returned, kept)) => {
                         packet = returned;
+                        hold = kept;
                         tokio::time::sleep(Duration::from_millis(1)).await;
                     }
                 }
@@ -1773,6 +1923,8 @@ async fn play_phase(
         }
     });
 
+    let connection_bytes = Arc::new(Semaphore::new(INBOUND_BYTES_PER_CONNECTION));
+    let total_bytes = Arc::clone(&shared.inbound_bytes);
     let session = adapter.session();
     let serverbound_ids = version_ids::table(session.family(), "play", "serverbound");
     let mut limiter = PacketLimiter::all_packets();
@@ -1822,7 +1974,18 @@ async fn play_phase(
                     );
                     continue;
                 }
-                if inbound_tx.send_async(decoded).await.is_err() {
+                // Wait for room in the byte budgets before queueing: the reader stops
+                // reading meanwhile.
+                let hold = tokio::select! {
+                    hold = hold_bytes(&connection_bytes, &total_bytes, packet.len()) => hold.ok(),
+                    () = stop.notify.notified() => None,
+                };
+                let Some(hold) = hold else {
+                    return Err::<(), _>(ConnectionError::Disconnected(
+                        "the connection was closed".to_owned(),
+                    ));
+                };
+                if inbound_tx.send_async((decoded, hold)).await.is_err() {
                     return Err::<(), _>(ConnectionError::Disconnected(
                         "the connection was closed".to_owned(),
                     ));

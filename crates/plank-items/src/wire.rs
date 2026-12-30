@@ -541,6 +541,7 @@ impl<T, M: WireAs<T>, const MAX: usize> WireAs<Vec<T>> for List<M, MAX> {
                 "{n} elements exceed the limit of {MAX}"
             )));
         }
+        crate::caps::elements(n)?;
         // Never trust the count for the allocation: each element takes at least one byte or
         // none (unit codecs), so cap the reservation.
         let mut items = Vec::with_capacity(n.min(r.remaining().len()).min(65_536));

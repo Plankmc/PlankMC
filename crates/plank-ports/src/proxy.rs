@@ -58,6 +58,12 @@ pub trait ProxyForwarding: Send + Sync {
     /// Handles `BungeeCord` legacy forwarding: the address and UUID are encoded in the handshake
     /// host string. Returns `None` for an ordinary host with no forwarding data.
     fn bungee_host(&self, host: &str) -> Result<Option<ForwardedPlayer>, ForwardingError>;
+
+    /// Whether `BungeeCord` legacy forwarding is enabled: every player then shares the
+    /// proxy's address until the handshake is read.
+    fn bungee_forwarding(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

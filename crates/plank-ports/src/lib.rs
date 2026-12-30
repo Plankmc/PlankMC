@@ -275,6 +275,10 @@ pub enum SpawnGate {
     Refused(TextComponent),
 }
 
+/// What the network adapter holds for one queued packet (its share of the inbound byte
+/// budgets). The game drops it once it has taken the packet, which releases the share.
+pub type PacketHold = Box<dyn std::any::Any + Send>;
+
 /// The game, as seen from the network adapter. All calls are non-blocking hand-offs.
 pub trait GameGateway: Send + Sync {
     /// A client in the configuration phase asks the game to prepare its spawn; configuration
@@ -304,6 +308,27 @@ pub trait GameGateway: Send + Sync {
         connection: ConnectionId,
         packet: play::Serverbound,
     ) -> Result<(), play::Serverbound>;
+    /// [`Self::packet`] with the packet's [`PacketHold`], which a game that queues the packet
+    /// keeps until it takes it from its queue. On `Err` both come back. The default drops the
+    /// hold as soon as the packet is accepted, for games that do not queue.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the packet comes back for the retry"
+    )]
+    fn packet_held(
+        &self,
+        connection: ConnectionId,
+        packet: play::Serverbound,
+        hold: PacketHold,
+    ) -> Result<(), (play::Serverbound, PacketHold)> {
+        match self.packet(connection, packet) {
+            Ok(()) => {
+                drop(hold);
+                Ok(())
+            }
+            Err(packet) => Err((packet, hold)),
+        }
+    }
     /// Disconnects a player with `reason`: the network reader calls this when a connection
     /// must stop at once (its packet rate is over the limit, or it sent a packet the protocol
     /// has no id for), before it stops reading. The connection's own `leave` still follows.

@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use plank_ports::{
     ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginAttempt,
-    LoginDecision, LoginGate, Outbound, RconGateway, ServerStatus, SpawnGate, SpawnRequest,
-    StatusProvider,
+    LoginDecision, LoginGate, Outbound, PacketHold, RconGateway, ServerStatus, SpawnGate,
+    SpawnRequest, StatusProvider,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -275,20 +275,22 @@ impl GameGateway for Frontend {
         connection: ConnectionId,
         packet: play::Serverbound,
     ) -> Result<(), play::Serverbound> {
-        // Take a network credit first: at most a bounded number of packets may be
-        // queued ahead of the game thread. Taking one never blocks: with no credit
-        // free the packet comes back so the async forwarder can wait and retry.
-        // Everything else (storage, console, kicks, leaves) uses the inbox directly
-        // and never waits on this.
-        if self.credit_rx.try_recv().is_err() {
-            return Err(packet);
-        }
-        match self.inbox.send(Inbound::Packet { connection, packet }) {
+        self.queue_packet(connection, packet, &mut None)
+    }
+
+    fn packet_held(
+        &self,
+        connection: ConnectionId,
+        packet: play::Serverbound,
+        hold: PacketHold,
+    ) -> Result<(), (play::Serverbound, PacketHold)> {
+        let mut hold = Some(hold);
+        match self.queue_packet(connection, packet, &mut hold) {
             Ok(()) => Ok(()),
-            Err(error) => match error.into_inner() {
-                Inbound::Packet { packet, .. } => Err(packet),
-                // The send above only ever queues a packet.
-                _ => Ok(()),
+            // The hold is only taken once the packet is queued.
+            Err(packet) => match hold {
+                Some(hold) => Err((packet, hold)),
+                None => Ok(()),
             },
         }
     }
@@ -303,6 +305,39 @@ impl GameGateway for Frontend {
 
     fn lost(&self, connection: ConnectionId, reason: String) {
         let _ = self.inbox.send(Inbound::Lost { connection, reason });
+    }
+}
+
+impl Frontend {
+    /// Queues one play packet for the game loop, or hands it back when no network credit is
+    /// free. `hold` is taken only when the packet is queued.
+    fn queue_packet(
+        &self,
+        connection: ConnectionId,
+        packet: play::Serverbound,
+        hold: &mut Option<PacketHold>,
+    ) -> Result<(), play::Serverbound> {
+        // Take a network credit first: at most a bounded number of packets may be
+        // queued ahead of the game thread. Taking one never blocks: with no credit
+        // free the packet comes back so the async forwarder can wait and retry.
+        // Everything else (storage, console, kicks, leaves) uses the inbox directly
+        // and never waits on this.
+        if self.credit_rx.try_recv().is_err() {
+            return Err(packet);
+        }
+        let sent = self.shared.packet_holds.queue(hold, || {
+            self.inbox
+                .send(Inbound::Packet { connection, packet })
+                .map_err(Box::new)
+        });
+        match sent {
+            Ok(()) => Ok(()),
+            Err(error) => match (*error).into_inner() {
+                Inbound::Packet { packet, .. } => Err(packet),
+                // The send above only ever queues a packet.
+                _ => Ok(()),
+            },
+        }
     }
 }
 

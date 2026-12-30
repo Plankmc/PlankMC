@@ -117,6 +117,10 @@ impl ProxyForwarding for ProxyForwarder {
         })
     }
 
+    fn bungee_forwarding(&self) -> bool {
+        self.settings.bungee.enabled
+    }
+
     fn bungee_host(&self, host: &str) -> Result<Option<ForwardedPlayer>, ForwardingError> {
         let parts = split_bungee_parts(host);
         let structured = (parts.len() == 3 || parts.len() == 4)

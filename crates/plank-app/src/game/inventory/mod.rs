@@ -121,6 +121,9 @@ pub(crate) struct InventoryState {
     /// What building the large stacks of this player's menus came to, oldest first, so they
     /// are not built again for nothing.
     measured: VecDeque<(StackIdentity, Measured)>,
+    /// The stacks with components the player last took out of a creative slot, oldest first
+    /// (at most [`LET_GO_STACKS`]): the client may put one back however large it is.
+    let_go: VecDeque<ItemStack>,
 }
 
 impl InventoryState {
@@ -177,16 +180,60 @@ impl InventoryState {
         if self.unshown & (1 << slot) == 0 {
             return None;
         }
+        self.window_stack(slot).filter(|current| current != new)
+    }
+
+    /// The stack of window 0's `slot`, if it holds one.
+    fn window_stack(&self, slot: usize) -> Option<ItemStack> {
         let menu = &self.menus.inventory;
         let at = menu.core.slots.get(slot)?;
-        let current = match at.source {
+        let stack = match at.source {
             Source::Inventory => self.items.stack(at.index)?,
             _ => match menu.local.get(at.index)? {
                 ItemSlot::Stack(stack) => stack.clone(),
                 _ => return None,
             },
         };
-        (!current.is_empty() && current != *new).then_some(current)
+        (!stack.is_empty()).then_some(stack)
+    }
+
+    /// Notes that a creative change puts `new` where window 0's `slot` held something else.
+    pub(crate) fn note_let_go(&mut self, slot: usize, new: &ItemStack) {
+        // A stack without components is within every limit.
+        let Some(old) = self
+            .window_stack(slot)
+            .filter(|old| !old.patch().is_empty() && old != new)
+        else {
+            return;
+        };
+        self.let_go.retain(|kept| *kept != old);
+        if self.let_go.len() >= LET_GO_STACKS {
+            self.let_go.pop_front();
+        }
+        self.let_go.push_back(old);
+    }
+
+    /// The stacks with components the player holds in window 0 or lately took out of it.
+    fn kept_stacks(&self) -> impl Iterator<Item = ItemStack> + '_ {
+        let slots = 0..self.menus.inventory.core.slots.len();
+        self.let_go
+            .iter()
+            .cloned()
+            .chain(slots.filter_map(|slot| self.window_stack(slot)))
+            .filter(|kept| !kept.patch().is_empty())
+    }
+
+    /// Whether some kept stack is of the item with the wire id `item`.
+    pub(crate) fn keeps_item(&self, item: i32) -> bool {
+        self.kept_stacks()
+            .any(|kept| i32::from(kept.item().raw()) == item)
+    }
+
+    /// Whether `stack` is one the player holds or lately took out of a slot, whatever its
+    /// count (a creative client splits stacks).
+    pub(crate) fn keeps(&self, stack: &ItemStack) -> bool {
+        self.kept_stacks()
+            .any(|kept| kept.item() == stack.item() && kept.patch() == stack.patch())
     }
 
     /// The player's random (`Entity.random`).
@@ -205,6 +252,7 @@ impl InventoryState {
             warned_oversized: false,
             unshown: 0,
             measured: VecDeque::new(),
+            let_go: VecDeque::new(),
         }
     }
 
@@ -284,6 +332,8 @@ fn count_built(bytes: usize) {
 /// The most large stacks remembered per player: more than one menu shows (an open double
 /// chest with the inventory is 91 slots).
 const MEASURED_STACKS: usize = 128;
+/// How many stacks taken out of creative slots are remembered.
+const LET_GO_STACKS: usize = 4;
 
 /// Stacks longer than this are remembered: a shorter one's packet always fits a frame.
 const REMEMBERED_FROM: usize = MAX_FRAME_LEN - 32;

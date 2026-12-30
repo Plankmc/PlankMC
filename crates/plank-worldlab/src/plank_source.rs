@@ -125,6 +125,8 @@ pub fn plank_server_gen(
             connection_throttle: std::time::Duration::ZERO,
             max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
             max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
+            max_pending_connections: plank_net::DEFAULT_MAX_PENDING_CONNECTIONS,
+            max_pending_connections_per_ip: plank_net::DEFAULT_MAX_PENDING_CONNECTIONS_PER_IP,
             allowed_connection_ids: String::new(),
             log_ips: true,
             enable_status: true,

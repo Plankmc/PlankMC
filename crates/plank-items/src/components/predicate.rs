@@ -302,6 +302,7 @@ impl Wire for StateProperties {
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.length()?;
+        crate::caps::elements(n)?;
         let mut properties = BTreeMap::new();
         for _ in 0..n {
             let name = r.string(MAX_STRING)?;
@@ -450,6 +451,7 @@ impl Wire for BlockPredicate {
         };
         let nbt = if r.bool()? { Some(r.compound()?) } else { None };
         let n = r.length()?;
+        crate::caps::elements(n)?;
         let mut components: Vec<(ComponentType, ComponentValue)> = Vec::new();
         for _ in 0..n {
             let ty = ComponentType::read(r)?;
@@ -521,6 +523,8 @@ impl Wire for AdventurePredicate {
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.length()?;
+        crate::caps::at_most(n, crate::caps::MAX_ENTRIES, "block predicates")?;
+        crate::caps::elements(n)?;
         let mut predicates = Vec::with_capacity(n.min(r.remaining().len()).min(1024));
         for _ in 0..n {
             predicates.push(BlockPredicate::read(r)?);

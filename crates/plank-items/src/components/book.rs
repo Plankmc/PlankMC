@@ -143,6 +143,7 @@ impl Wire for WritableBookContent {
                 "{n} elements exceed the limit of {MAX_PAGES}"
             )));
         }
+        crate::caps::elements(n)?;
         let pages = (0..n)
             .map(|_| read_string(MAX_PAGE_CHARS, r))
             .collect::<Result<_>>()?;
@@ -256,6 +257,8 @@ impl Wire for WrittenBookContent {
         // The record constructor refuses other generations.
         check_int(generation, 0, 3).map_err(|e| e.at("generation"))?;
         let n = r.length()?;
+        crate::caps::at_most(n, crate::caps::MAX_WRITTEN_PAGES, "written book pages")?;
+        crate::caps::elements(n)?;
         let mut pages = Vec::with_capacity(n.min(r.remaining().len()).min(1024));
         for _ in 0..n {
             let raw = Text::read(r)?;
