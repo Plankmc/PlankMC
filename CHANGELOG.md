@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.0.1
+
+Minecraft versions: 26.3, 26.4, 26.4.1
+
+A security release. Everyone who runs v1.0.0 should update, above all servers that people they do
+not know can join. Worlds and settings stay as they are.
+
+- A player on the server could make it stop answering with a changed client. The check of how far a
+  player or a ridden vehicle moves has an upper limit now, also while the game is frozen and where
+  the movement check is off.
+- A command that waits for a player's name to be looked up (`/op`, `/ban`, `/whitelist` and others)
+  is dropped when its sender leaves or loses their operator level meanwhile.
+- A command that follows more than 256 redirects (`execute ... run execute ...`) is refused. A far
+  longer one from an operator could end the server.
+- RCON accepts at most 32 connections that have not logged in.
+- Two log lines about refused or closed connections can no longer be filled or broken by whoever
+  connects.
+
 ## v1.0.0
 
 Minecraft versions: 26.3, 26.4, 26.4.1

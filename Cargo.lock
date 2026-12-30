@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "plank-anvil"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "libdeflater",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "plank-app"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "flume",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "plank-auth"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "hmac",
@@ -1104,14 +1104,14 @@ dependencies = [
 
 [[package]]
 name = "plank-brigadier"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "plank-config"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "getrandom 0.4.3",
  "md-5",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "plank-data"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "plank-mojang",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "plank-game"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "plank-data",
  "plank-items",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "plank-items"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "plank-data",
  "plank-mojang",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "plank-macros"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "plank-mojang"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "plank-nbt"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "indexmap",
  "proptest",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "plank-net"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "flume",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "plank-ports"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "flume",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "plank-protocol"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes",
  "bytes",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "plank-server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "plank-testkit"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "plank-types"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "md-5",
  "proptest",
@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "plank-userfiles"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "jiff",
  "plank-ports",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "plank-world"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "plank-data",
  "plank-mojang",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "plank-worldgen"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "plank-data",
  "plank-game",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "plank-worldlab"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -2492,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "cargo_metadata",
