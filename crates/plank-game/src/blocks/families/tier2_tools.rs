@@ -37,7 +37,7 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_types::BlockPos;
 use serde_json::Value;
 
-use super::state::{self, dir_from_name, in_tag, step};
+use super::state::{self, dir_from_name, in_static_tag, in_tag, step};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::blocks::sign;
 use crate::interaction::place::Capture;
@@ -634,7 +634,7 @@ pub fn transform_block_named(
     }
     world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context(shaped));
     if transform.copper_chest
-        && in_tag(old, "minecraft:copper_chests")
+        && in_static_tag(old, "minecraft:copper_chests")
         && state::get(old, "type").is_some_and(|t| t != "single")
         && let Some(connected) = super::facing::chest_connected_direction(old)
     {
@@ -775,7 +775,7 @@ pub fn stop_plant_head(
 
 /// Whether `state` is a copper chest (`CopperChestBlock.chestCanConnectTo`).
 pub fn is_copper_chest(state: u16) -> bool {
-    in_tag(state, "minecraft:copper_chests") && state::has(state, "type")
+    in_static_tag(state, "minecraft:copper_chests") && state::has(state, "type")
 }
 
 /// Whether `state` is a waxed copper chest (its block name carries the wax).

@@ -109,7 +109,11 @@ use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
 use crate::world::game_event::{GameEvent, GameEventContext};
-use rustc_hash::FxHashSet;
+use judged::{Judged, States};
+use reader::Reader;
+
+mod judged;
+mod reader;
 
 /// `Explosion.BlockInteraction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -583,6 +587,13 @@ fn source_silent(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
 // Positions
 // =============================================================================================
 
+/// Paper's `Block.isDestroyable` under the settings of `world`: with
+/// `allow-permanent-block-break-exploits` every block is.
+pub fn is_destroyable_in(world: &dyn BlockWorld, state: u16) -> bool {
+    let unsupported = world.context_ref().environment.unsupported;
+    unsupported.allow_permanent_block_break_exploits || is_destroyable(state)
+}
+
 /// Paper's `Block.isDestroyable` (with `allow-permanent-block-break-exploits` off): every
 /// block but bedrock, end portal frames, end portals, end gateways, command blocks, barriers,
 /// structure blocks and jigsaws.
@@ -628,10 +639,27 @@ pub fn block_resistance(state: u16) -> Option<f32> {
     Some(block.max(fluid))
 }
 
-/// `Mth.floor` of a coordinate, saturating like Java.
+/// `Mth.floor` of a coordinate, saturating like Java (0 for NaN): Java's own truncate and
+/// step down, which needs no library call where the processor has no rounding instruction.
+#[inline]
 #[allow(clippy::cast_possible_truncation, reason = "Java's Mth.floor")]
 fn floor(value: f64) -> i32 {
-    value.floor() as i32
+    let truncated = value as i32;
+    if value < f64::from(truncated) {
+        truncated.saturating_sub(1)
+    } else {
+        truncated
+    }
+}
+
+/// The part of `value` above its [`f64::floor`], `value - value.floor()`.
+#[inline]
+fn fraction(value: f64) -> f64 {
+    if value.abs() < 2_147_483_647.0 {
+        value - f64::from(floor(value))
+    } else {
+        value - value.floor()
+    }
 }
 
 /// `BlockPos.containing`.
@@ -644,9 +672,11 @@ fn containing(x: f64, y: f64, z: f64) -> BlockPos {
 /// per ray.
 #[allow(clippy::cast_precision_loss, reason = "grid indices below 16")]
 pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams) -> Vec<BlockPos> {
-    let mut judged: FxHashSet<BlockPos> = FxHashSet::default();
     let mut list = Vec::new();
+    let mut reader = Reader::default();
+    let mut states = States::new(world.as_dyn(), params);
     let center = params.center;
+    let mut judged = Judged::around(center, params.radius);
     for j in 0..16 {
         for k in 0..16 {
             for l in 0..16 {
@@ -666,24 +696,26 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                 let step = f64::from(0.3_f32);
                 while power > 0.0 {
                     let pos = containing(x, y, z);
-                    if !world.in_world_bounds(pos) {
+                    let Some(state) = reader.state_in_bounds(world.as_dyn(), pos) else {
                         break;
-                    }
-                    let state = world.state(pos);
+                    };
                     let spared =
                         params.damage.spares_rails && rail_at_or_above(world.as_dyn(), pos, state);
-                    if let Some(resistance) = params.damage.resistance_at(pos, state) {
+                    let judgement = states.of(state);
+                    let resistance = match params.damage.resistance_override {
+                        Some((at, resistance)) if at == pos => Some(resistance),
+                        _ => judgement.resistance,
+                    };
+                    if let Some(resistance) = resistance {
                         let resistance = if spared { 0.0 } else { resistance };
                         power -= (resistance + 0.3) * 0.3;
                     }
-                    if power > 0.0
-                        && !spared
-                        && params.damage.should_block_explode(state)
-                        && judged.insert(pos)
-                        && is_destroyable(state)
-                        && (params.fire || !plank_data::blocks::is_air(state))
-                    {
+                    // Only a position that would be listed is remembered: whether it would
+                    // is the same at every visit.
+                    if power > 0.0 && !spared && judgement.listable && judged.insert(pos) {
                         list.push(pos);
+                        // It may write the moving piston's block entity.
+                        reader.forget();
                         headless_piston_base(world, state, pos, &mut list);
                     }
                     x += dx * step;
@@ -700,7 +732,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
 /// Whether `state`, at `pos`, or the block above it is a rail (`#minecraft:rails`), as the
 /// level holds it now.
 fn rail_at_or_above(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
-    let is_rail = |state| crate::blocks::families::state::in_tag(state, "minecraft:rails");
+    let is_rail = |state| crate::blocks::families::state::in_static_tag(state, "minecraft:rails");
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
     is_rail(state) || (world.in_valid_bounds(above) && is_rail(world.state(above)))
 }
@@ -713,7 +745,10 @@ fn headless_piston_base(
     pos: BlockPos,
     list: &mut Vec<BlockPos>,
 ) {
-    if crate::blocks::families::state::name(state) != "minecraft:moving_piston" {
+    let unsupported = world.context_ref().environment.unsupported;
+    if unsupported.allow_headless_pistons
+        || crate::blocks::families::state::name(state) != "minecraft:moving_piston"
+    {
         return;
     }
     if let Some(moving) = crate::piston::moving::get(world, pos)
@@ -1414,6 +1449,16 @@ pub fn seen_percent(
     let (off_x, off_z) = (gx + aabb[0], gz + aabb[2]);
     let mut seen = 0_u16;
     let mut total = 0_u16;
+    let mut reader = Reader::default();
+    // With nothing but air between the points and the centre every ray misses.
+    let from_box = [
+        [off_x, off_x + diff_x],
+        [aabb[1], aabb[1] + diff_y],
+        [off_z, off_z + diff_z],
+    ];
+    if all_air(world, &mut reader, center, from_box) {
+        return 1.0;
+    }
     let mut fx: f64 = 0.0;
     while fx <= 1.0 {
         let from_x = fx.mul_add(diff_x, off_x);
@@ -1423,7 +1468,7 @@ pub fn seen_percent(
             let mut fz: f64 = 0.0;
             while fz <= 1.0 {
                 let from = Vec3::new(from_x, from_y, fz.mul_add(diff_z, off_z));
-                if !collider_hit(world, from, center, context) {
+                if !collider_hit(world, &mut reader, from, center, context) {
                     seen = seen.saturating_add(1);
                 }
                 total = total.saturating_add(1);
@@ -1439,10 +1484,51 @@ pub fn seen_percent(
     f32::from(seen) / f32::from(total)
 }
 
+/// The most cells [`all_air`] reads before the rays are the cheaper way.
+const AIR_BOX_CELLS: i64 = 1_024;
+
+/// Whether every cell a ray of [`seen_percent`] could visit is air: the cells of the box
+/// around the ray starts (`from`, the two ends per axis) and the centre, widened as the walk
+/// lengthens its segments (1e-7 of each) and by 1e-6 for the rounding of its steps. `false`
+/// also for a box too large or not finite: the rays answer then.
+fn all_air(world: &dyn BlockWorld, reader: &mut Reader, center: Vec3, from: [[f64; 2]; 3]) -> bool {
+    let mut low = [0; 3];
+    let mut high = [0; 3];
+    let mut cells = 1_i64;
+    for (axis, to) in [center.x, center.y, center.z].into_iter().enumerate() {
+        let [a, b] = from[axis];
+        // Past the horizontal world limit, and no coordinate the walk could overflow on.
+        if ![a, b, to].iter().all(|v| v.abs() < 1.0e8) {
+            return false;
+        }
+        let (min, max) = (a.min(b).min(to), a.max(b).max(to));
+        let margin = 1.0e-7 * (max - min) + 1.0e-6;
+        low[axis] = floor(min - margin);
+        high[axis] = floor(max + margin);
+        cells = cells.saturating_mul(i64::from(high[axis]) - i64::from(low[axis]) + 1);
+    }
+    if cells > AIR_BOX_CELLS {
+        return false;
+    }
+    // Bottom up: the ground is what a box most often holds.
+    (low[1]..=high[1]).all(|y| {
+        (low[2]..=high[2]).all(|z| {
+            (low[0]..=high[0])
+                .all(|x| plank_data::blocks::is_air(reader.state(world, BlockPos::new(x, y, z))))
+        })
+    })
+}
+
 /// `Level.clip(new ClipContext(from, to, COLLIDER, NONE, entity))` reduced to hit or miss:
 /// the cells along the segment (lengthened by 1e-7 of itself at both ends, Moonrise's walk)
 /// until one holds a collision box the segment starts inside or enters.
-fn collider_hit(world: &dyn BlockWorld, from: Vec3, to: Vec3, context: &CollisionContext) -> bool {
+fn collider_hit(
+    world: &dyn BlockWorld,
+    reader: &mut Reader,
+    from: Vec3,
+    to: Vec3,
+    context: &CollisionContext,
+) -> bool {
     const EPSILON: f64 = 1.0e-7;
     let adjust = [
         EPSILON * (from.x - to.x),
@@ -1470,12 +1556,12 @@ fn collider_hit(world: &dyn BlockWorld, from: Vec3, to: Vec3, context: &Collisio
         if step[axis] != 0 {
             delta[axis] = f64::from(step[axis]) / diff;
         }
-        let frac = start[axis] - start[axis].floor();
+        let frac = fraction(start[axis]);
         next[axis] = delta[axis] * if diff > 0.0 { 1.0 - frac } else { frac };
     }
     loop {
         let pos = BlockPos::new(cell[0], cell[1], cell[2]);
-        if cell_hit(world, pos, from, to, context) {
+        if cell_hit(world, reader, pos, from, to, context) {
             return true;
         }
         if next[0] > 1.0 && next[1] > 1.0 && next[2] > 1.0 {
@@ -1496,12 +1582,13 @@ fn collider_hit(world: &dyn BlockWorld, from: Vec3, to: Vec3, context: &Collisio
 /// `VoxelShape.clip` of the collision shape at `pos` reduced to hit or miss.
 fn cell_hit(
     world: &dyn BlockWorld,
+    reader: &mut Reader,
     pos: BlockPos,
     from: Vec3,
     to: Vec3,
     context: &CollisionContext,
 ) -> bool {
-    let state = world.state(pos);
+    let state = reader.state(world, pos);
     if plank_data::blocks::is_air(state) {
         return false;
     }
@@ -1649,7 +1736,7 @@ pub fn default_on_explosion_hit(
 /// The air state.
 fn air() -> u16 {
     static AIR: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    *AIR.get_or_init(|| plank_data::blocks::default_state("minecraft:air").unwrap_or(0))
+    *AIR.get_or_init(|| plank_data::default_state!("minecraft:air").unwrap_or(0))
 }
 
 /// The loot of `state` at `pos` broken by `explosion`: origin the block's centre, the empty
@@ -1711,5 +1798,9 @@ fn is_solid_render(state: u16) -> bool {
         .is_some_and(|p| p.flags & plank_data::light::SOLID_RENDER != 0)
 }
 
+#[cfg(test)]
+mod floor_tests;
+#[cfg(test)]
+mod reference_tests;
 #[cfg(test)]
 mod tests;

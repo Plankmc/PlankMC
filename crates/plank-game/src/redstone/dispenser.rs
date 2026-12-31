@@ -110,7 +110,7 @@ use plank_types::{BlockPos, GameMode, Vec3};
 use crate::block_entity;
 use crate::blocks::families::block_entity::{apply_block_entity_data, apply_components};
 use crate::blocks::families::state::{
-    self, get_bool, get_dir, get_int, in_tag, same_block, step, with_bool, with_int,
+    self, get_bool, get_dir, get_int, in_static_tag, same_block, step, with_bool, with_int,
 };
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::sign::play_block_sound;
@@ -1009,9 +1009,9 @@ fn execute_unit(
         }
         DispenseBehaviorKind::PlaceMinecart => {
             let front_state = world.state(target);
-            let placeable = in_tag(front_state, "minecraft:rails")
+            let placeable = in_static_tag(front_state, "minecraft:rails")
                 || (state::is_air(front_state)
-                    && in_tag(
+                    && in_static_tag(
                         world.state(relative(target, Direction::Down)),
                         "minecraft:rails",
                     ));
@@ -1022,7 +1022,7 @@ fn execute_unit(
                 return Chain::Continue(stack);
             }
             let [sx, sy, sz] = step(source.facing);
-            let y_offset = if in_tag(front_state, "minecraft:rails") {
+            let y_offset = if in_static_tag(front_state, "minecraft:rails") {
                 if crate::rail::state::shape(front_state).is_slope() {
                     0.6
                 } else {
@@ -1065,8 +1065,7 @@ fn execute_unit(
             if state::is_air(world.state(target))
                 && crate::blocks::golem_pattern::can_spawn_golem(world.as_dyn(), target)
             {
-                let pumpkin =
-                    plank_data::blocks::default_state("minecraft:carved_pumpkin").unwrap_or(0);
+                let pumpkin = plank_data::default_state!("minecraft:carved_pumpkin").unwrap_or(0);
                 world.set_block_default(target, pumpkin, UpdateFlags::ALL);
                 world.post_game_event(
                     GameEvent::BLOCK_PLACE,
@@ -1127,8 +1126,8 @@ fn execute_unit(
                 && crate::blocks::wither_build::can_spawn_mob(world.as_dyn(), target)
             {
                 let segment = state::rotation_segment(state::to_y_rot(source.facing));
-                let skull = plank_data::blocks::default_state("minecraft:wither_skeleton_skull")
-                    .unwrap_or(0);
+                let skull =
+                    plank_data::default_state!("minecraft:wither_skeleton_skull").unwrap_or(0);
                 let skull = with_int(skull, "rotation", segment);
                 world.set_block_default(target, skull, UpdateFlags::ALL);
                 world.post_game_event(
@@ -1227,7 +1226,9 @@ fn convert_mud(
     stack: ItemStack,
 ) -> Result<ItemStack, ItemStack> {
     let target = source.target();
-    if !is_water_bottle(&stack) || !in_tag(world.state(target), "minecraft:convertible_to_mud") {
+    if !is_water_bottle(&stack)
+        || !in_static_tag(world.state(target), "minecraft:convertible_to_mud")
+    {
         return Err(stack);
     }
     // Five splash particles at random points above the dispenser: drawn, not sent.
@@ -1241,7 +1242,7 @@ fn convert_mud(
         block_center(source.pos),
         &GameEventContext::default(),
     );
-    if let Some(mud) = state::default_of("minecraft:mud") {
+    if let Some(mud) = plank_data::default_state!("minecraft:mud") {
         world.set_block_default(target, mud, UpdateFlags::ALL);
     }
     Ok(consume_with_remainder(
@@ -1306,11 +1307,11 @@ fn boat(world: &dyn BlockWorld, source: &Source) -> Behaviour {
 fn minecart(world: &dyn BlockWorld, source: &Source) -> Behaviour {
     let front = source.target();
     let front_state = world.state(front);
-    if in_tag(front_state, "minecraft:rails") {
+    if in_static_tag(front_state, "minecraft:rails") {
         return Behaviour::Minecart;
     }
     let below = world.state(relative(front, Direction::Down));
-    if !state::is_air(front_state) || !in_tag(below, "minecraft:rails") {
+    if !state::is_air(front_state) || !in_static_tag(below, "minecraft:rails") {
         return Behaviour::NestedDefault;
     }
     Behaviour::Minecart
@@ -1558,7 +1559,7 @@ fn execute(
                     let [sx, sy, sz] = step(source.facing);
                     let front = source.target();
                     let front_state = world.state(front);
-                    let y_offset = if in_tag(front_state, "minecraft:rails") {
+                    let y_offset = if in_static_tag(front_state, "minecraft:rails") {
                         if crate::rail::state::shape(front_state).is_slope() {
                             0.6
                         } else {
@@ -1646,8 +1647,7 @@ fn execute(
             if state::is_air(world.state(target))
                 && crate::blocks::golem_pattern::can_spawn_golem(world.as_dyn(), target)
             {
-                let pumpkin =
-                    plank_data::blocks::default_state("minecraft:carved_pumpkin").unwrap_or(0);
+                let pumpkin = plank_data::default_state!("minecraft:carved_pumpkin").unwrap_or(0);
                 world.set_block_default(target, pumpkin, UpdateFlags::ALL);
                 world.post_game_event(
                     GameEvent::BLOCK_PLACE,
@@ -1675,8 +1675,8 @@ fn execute(
                 && crate::blocks::wither_build::can_spawn_mob(world.as_dyn(), target)
             {
                 let segment = state::rotation_segment(state::to_y_rot(source.facing));
-                let skull = plank_data::blocks::default_state("minecraft:wither_skeleton_skull")
-                    .unwrap_or(0);
+                let skull =
+                    plank_data::default_state!("minecraft:wither_skeleton_skull").unwrap_or(0);
                 let skull = with_int(skull, "rotation", segment);
                 world.set_block_default(target, skull, UpdateFlags::ALL);
                 world.post_game_event(
@@ -2482,7 +2482,7 @@ fn pickup(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<ItemStack> {
 
 /// A beehive or bee nest at `state` with a full honey level.
 fn full_beehive(state: u16) -> bool {
-    in_tag(state, "minecraft:beehives")
+    in_static_tag(state, "minecraft:beehives")
         && get_int(state, "honey_level").is_some_and(|level| level >= FULL_HONEY)
 }
 

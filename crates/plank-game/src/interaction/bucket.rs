@@ -62,7 +62,7 @@ use super::use_on::{
     GiveItem, InteractionResult, ItemUse, SwingSource, UseContext, UseOutcome, can_place_on,
     may_interact,
 };
-use crate::blocks::families::state::{default_of, name};
+use crate::blocks::families::state::name;
 use crate::blocks::sign::sound_id;
 use crate::entity::EntityRef;
 use crate::fluids::state::{FluidState, fluid_state, is_water_type};
@@ -539,7 +539,7 @@ fn place_powder_snow(world: &mut dyn BlockWorld, user: Option<&Placer>, pos: Blo
     if !world.in_world_bounds(pos) || !plank_data::blocks::is_air(world.state(pos)) {
         return false;
     }
-    let snow = default_of("minecraft:powder_snow").unwrap_or(0);
+    let snow = plank_data::default_state!("minecraft:powder_snow").unwrap_or(0);
     world.set_block_default(pos, snow, UpdateFlags::ALL);
     play_sound(
         world,

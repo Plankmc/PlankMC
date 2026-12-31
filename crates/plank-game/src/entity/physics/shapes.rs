@@ -246,7 +246,7 @@ fn moving_piston(
         return Cow::Owned(boxes);
     }
     let shown = if piston.source {
-        let head = plank_data::blocks::default_state("minecraft:piston_head").unwrap_or(0);
+        let head = plank_data::default_state!("minecraft:piston_head").unwrap_or(0);
         let head = with_dir(head, "facing", piston.direction);
         // `extending != (1 − progress < 0.25)`.
         with_bool(

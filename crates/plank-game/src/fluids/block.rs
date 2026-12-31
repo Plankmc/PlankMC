@@ -182,7 +182,7 @@ fn should_spread_liquid(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) -
                 continue;
             }
             if name(world.state(relative(pos, direction.opposite()))) == "minecraft:blue_ice" {
-                if let Some(brittle) = default_of("minecraft:brittle_ice") {
+                if let Some(brittle) = plank_data::default_state!("minecraft:brittle_ice") {
                     world.set_block_default(pos, brittle, UpdateFlags::ALL);
                 }
                 return false;

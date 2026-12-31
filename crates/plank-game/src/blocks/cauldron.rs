@@ -100,8 +100,8 @@ pub fn handle_precipitation(
                 return;
             }
             let filled = match kind {
-                Precipitation::Rain => default_of("minecraft:water_cauldron"),
-                Precipitation::Snow => default_of("minecraft:powder_snow_cauldron"),
+                Precipitation::Rain => plank_data::default_state!("minecraft:water_cauldron"),
+                Precipitation::Snow => plank_data::default_state!("minecraft:powder_snow_cauldron"),
                 Precipitation::None => None,
             };
             let Some(filled) = filled else {
@@ -157,12 +157,13 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     }
     let (new_state, event) = match (reactor(state), fluid) {
         (Reactor::Cauldron(CauldronKind::Empty), DripFluid::Water) => (
-            default_of("minecraft:water_cauldron"),
+            plank_data::default_state!("minecraft:water_cauldron"),
             LEVEL_EVENT_DRIP_WATER,
         ),
-        (Reactor::Cauldron(CauldronKind::Empty), DripFluid::Lava) => {
-            (default_of("minecraft:lava_cauldron"), LEVEL_EVENT_DRIP_LAVA)
-        }
+        (Reactor::Cauldron(CauldronKind::Empty), DripFluid::Lava) => (
+            plank_data::default_state!("minecraft:lava_cauldron"),
+            LEVEL_EVENT_DRIP_LAVA,
+        ),
         (Reactor::Cauldron(CauldronKind::Water), _) => {
             let level = get_int(state, "level").unwrap_or(MAX_FILL_LEVEL);
             if level >= MAX_FILL_LEVEL {
@@ -199,7 +200,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 pub fn lower_fill_level(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
     let level = get_int(state, "level").unwrap_or(1);
     let new_state = if level <= 1 {
-        default_of("minecraft:cauldron").unwrap_or(state)
+        plank_data::default_state!("minecraft:cauldron").unwrap_or(state)
     } else {
         with_int(state, "level", level - 1)
     };
@@ -309,7 +310,7 @@ fn fill_bucket(
     set_fluid(
         world,
         pos,
-        default_of("minecraft:cauldron").unwrap_or(0),
+        plank_data::default_state!("minecraft:cauldron").unwrap_or(0),
         sound,
         GameEvent::FLUID_PICKUP,
     );
@@ -364,7 +365,7 @@ fn pour_bucket(
             placer,
             stack,
             pos,
-            default_of("minecraft:lava_cauldron").unwrap_or(0),
+            plank_data::default_state!("minecraft:lava_cauldron").unwrap_or(0),
             "minecraft:item.bucket.empty_lava",
             replies,
         ),
@@ -432,7 +433,7 @@ pub fn use_item_on(
                 set_fluid(
                     world,
                     pos,
-                    default_of("minecraft:water_cauldron").unwrap_or(0),
+                    plank_data::default_state!("minecraft:water_cauldron").unwrap_or(0),
                     "minecraft:item.bottle.empty",
                     GameEvent::FLUID_PLACE,
                 );

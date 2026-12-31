@@ -776,7 +776,12 @@ fn run_kind(
     active: bool,
 ) {
     match kind {
-        Kind::Falling if active => falling_block::tick(world, id),
+        // A falling block that left through an end portal has had its portal step.
+        Kind::Falling if active => {
+            if falling_block::tick(world, id) {
+                return;
+            }
+        }
         Kind::Tnt if active => tnt::tick(world, id),
         Kind::Projectile if active => projectile::tick(world, players, id),
         Kind::Projectile => projectile::inactive_tick(world, players, id),
@@ -877,19 +882,20 @@ fn sync_parts(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// `Entity.handlePortal` of a stored entity (Paper's `postTick`): the cooldown counts down
-/// and a fired portal goes to the entity outbox ([`events::EntityEvent::Portal`]).
-fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
+/// and a fired portal goes to the entity outbox ([`events::EntityEvent::Portal`]); `true`
+/// when one fired.
+fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) -> bool {
     use crate::fire::portal::process::{dimension_changing_delay, handle_portal};
     let Some(entity) = world.context_ref().entities.get(id) else {
-        return;
+        return false;
     };
     if !portal_alive(entity) || (entity.base.portal.is_none() && entity.base.portal_cooldown <= 0) {
-        return;
+        return false;
     }
     // Asked while the riders are still on (`handlePortal` restarts it before the travel).
     let delay = dimension_changing_delay(world.as_dyn(), entity);
     let Some(entity) = world.context().entities.get_mut(id) else {
-        return;
+        return false;
     };
     let can_use = can_use_portal(entity);
     let base = &mut entity.base;
@@ -909,7 +915,9 @@ fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
                 kind: fired.kind,
                 entry: fired.entry,
             });
+        return true;
     }
+    false
 }
 
 /// Whether a stored entity is alive for portal purposes: still in the level and, for a

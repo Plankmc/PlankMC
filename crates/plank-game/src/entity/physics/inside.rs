@@ -1312,7 +1312,10 @@ fn check_between(
         // the position path enters resets the fall distance (26.3 does it with a clip ray
         // inside `Entity.move`).
         if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-            && crate::blocks::families::state::in_tag(state, "minecraft:fall_damage_resetting")
+            && crate::blocks::families::state::in_static_tag(
+                state,
+                "minecraft:fall_damage_resetting",
+            )
             && centre_enters(state, pos, from, to)
         {
             collector.body.fall_distance = 0.0;

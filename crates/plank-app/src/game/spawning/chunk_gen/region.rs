@@ -144,6 +144,12 @@ impl<S: BuildHasher> BlockWorld for RegionWorld<'_, S> {
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
     }
 
+    /// One chunk lookup where the default asks `is_loaded` and then `state`.
+    fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {
+        let (x, z) = local(pos);
+        self.chunk(pos).map(|chunk| chunk.block(x, pos.y, z))
+    }
+
     // The pass never writes blocks: the view is read-only.
     fn write_state(&mut self, _pos: BlockPos, _state: u16) -> Option<BlockWrite> {
         None

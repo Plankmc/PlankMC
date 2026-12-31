@@ -289,8 +289,7 @@ impl LaunchConfig {
                 plank.command_blocks.permissions_level,
             ),
             game_version: plank.world.game_version,
-            status_contact_details: Some(props.status_contact_details.clone())
-                .filter(|text| !text.is_empty()),
+            status_contact_details: contact_details(props),
             hide_online_players: props.hide_online_players,
             max_world_size: props.max_world_size,
             log_ips: props.log_ips,
@@ -311,6 +310,7 @@ impl LaunchConfig {
             enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
             nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
             disable_end_credits: plank.portals.disable_end_credits,
+            unsupported: plank.unsupported,
             // Of the Spigot and Paper files only the proxy settings are read; see
             // `PlankConfig` and `report_ignored_settings`.
             ..ServerSettings::default()
@@ -1270,6 +1270,11 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
         log_ips: props.log_ips,
         enable_status: props.enable_status,
     }
+}
+
+/// `status-contact-details`, nothing when empty.
+fn contact_details(props: &ServerProperties) -> Option<String> {
+    Some(props.status_contact_details.clone()).filter(|text| !text.is_empty())
 }
 
 /// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).

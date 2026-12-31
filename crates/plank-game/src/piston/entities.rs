@@ -176,7 +176,7 @@ fn collision_related_state(piston: &MovingPiston) -> u16 {
     {
         return moved;
     }
-    let Some(head) = plank_data::blocks::default_state("minecraft:piston_head") else {
+    let Some(head) = plank_data::default_state!("minecraft:piston_head") else {
         return moved;
     };
     let head = with_bool(head, "short", piston.progress > 0.25);

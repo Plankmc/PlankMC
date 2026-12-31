@@ -92,6 +92,7 @@ mod differential_statistics;
 mod differential_stored_ids;
 mod differential_structure_blocks;
 mod differential_swim;
+mod differential_technical;
 mod differential_ticks;
 mod differential_trades;
 mod differential_vehicles;

@@ -24,7 +24,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{get, get_dir, in_tag, same_block, sturdy, with, with_bool, with_dir};
+use super::state::{get, get_dir, in_static_tag, same_block, sturdy, with, with_bool, with_dir};
 use crate::blocks::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
 use crate::world::flags::UPDATE_LIMIT;
@@ -54,7 +54,7 @@ fn tip_of(state: u16) -> Option<Direction> {
 
 /// `isSpeleothemWithDirection`: any `#speleothems` block pointing `tip`.
 fn points(state: u16, tip: Direction) -> bool {
-    in_tag(state, SPELEOTHEMS) && tip_of(state) == Some(tip)
+    in_static_tag(state, SPELEOTHEMS) && tip_of(state) == Some(tip)
 }
 
 /// `isValidSpeleothemPlacement` for a speleothem of the block of `state` at `pos` pointing

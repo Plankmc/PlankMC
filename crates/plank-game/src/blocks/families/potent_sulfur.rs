@@ -16,7 +16,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{self, get, in_tag, is_water_source, with};
+use super::state::{self, get, in_static_tag, is_water_source, with};
 use crate::world::BlockWorld;
 
 /// The state property.
@@ -40,10 +40,10 @@ pub fn valid_block_state(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u
     let below_pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let below = world.state(below_pos);
     let source_if_fluid = state::fluid_empty(below) || state::fluid_source(below);
-    if in_tag(below, CAUSES_CONTINUOUS_GEYSER_ERUPTIONS) && source_if_fluid {
+    if in_static_tag(below, CAUSES_CONTINUOUS_GEYSER_ERUPTIONS) && source_if_fluid {
         return with(state, PROPERTY, "continuous");
     }
-    if in_tag(below, CAUSES_PERIODIC_GEYSER_ERUPTIONS) && source_if_fluid {
+    if in_static_tag(below, CAUSES_PERIODIC_GEYSER_ERUPTIONS) && source_if_fluid {
         return if value(state) == Some("erupting") {
             state
         } else {

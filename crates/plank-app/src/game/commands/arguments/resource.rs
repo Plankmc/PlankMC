@@ -8,7 +8,7 @@ use plank_brigadier::{
 use plank_ports::LevelId;
 use plank_types::Identifier;
 
-use super::suggest::suggest_resources;
+use super::suggest::{suggest_resources, suggest_resources_prefixed};
 use super::world::CommandWorld;
 use super::{command_error, encode_identifier, text_arg};
 use crate::game::commands::CommandSource;
@@ -164,6 +164,19 @@ pub fn registry_entries(registry: &str) -> Option<Vec<&'static str>> {
             .filter(|name| plank_data::registry::name_in_version(registry, name))
             .collect(),
     )
+}
+
+/// The completion of a structure argument (the registry is not synchronized, so the client
+/// asks): its tags with `#` when `tags`, and the structures.
+fn suggest_structures(builder: &mut SuggestionsBuilder, tags: bool) {
+    if tags {
+        let version = plank_data::game_data::current();
+        let names = plank_data::tags::structure_tags(version)
+            .iter()
+            .map(|tag| tag.name);
+        suggest_resources_prefixed(names, builder, "#");
+    }
+    suggest_resources(plank_data::worldgen::structure_ids(), builder);
 }
 
 /// Whether the running version's registry `registry` has an element `id`: the generated
@@ -332,7 +345,9 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
             }
             return Ok(builder.build());
         }
-        if let Some(entries) = registry_entries(self.registry.as_str()) {
+        if self.registry.as_str() == "minecraft:worldgen/structure" {
+            suggest_structures(&mut builder, false);
+        } else if let Some(entries) = registry_entries(self.registry.as_str()) {
             suggest_resources(entries.iter().copied(), &mut builder);
         }
         Ok(builder.build())
@@ -577,7 +592,9 @@ impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
         _context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
-        if let Some(entries) = registry_entries(self.registry.as_str()) {
+        if self.registry.as_str() == "minecraft:worldgen/structure" {
+            suggest_structures(&mut builder, true);
+        } else if let Some(entries) = registry_entries(self.registry.as_str()) {
             suggest_resources(entries.iter().copied(), &mut builder);
         }
         Ok(builder.build())

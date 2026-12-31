@@ -752,8 +752,10 @@ pub fn check_spawn_rules(
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
     let bright = matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
         || crate::world::light::raw_brightness(world, pos, 0) > 8;
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:animals_spawnable_on")
-        && bright
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:animals_spawnable_on",
+    ) && bright
 }
 
 // =============================================================================================
@@ -932,7 +934,7 @@ fn can_reach(world: &dyn BlockWorld, id: i32, start: Vec3, travel: Vec3) -> bool
         if plank_data::blocks::is_air(state) {
             return true;
         }
-        if crate::blocks::families::state::in_tag(state, "minecraft:happy_ghast_avoids") {
+        if crate::blocks::families::state::in_static_tag(state, "minecraft:happy_ghast_avoids") {
             return false;
         }
         let boxes: Vec<_> = collision_shape_for(world, state, block, &CollisionContext::empty())
@@ -962,7 +964,7 @@ fn traversal_possible(world: &dyn BlockWorld, block: plank_types::BlockPos) -> b
     if plank_data::blocks::is_air(state) {
         return true;
     }
-    if crate::blocks::families::state::in_tag(state, "minecraft:happy_ghast_avoids") {
+    if crate::blocks::families::state::in_static_tag(state, "minecraft:happy_ghast_avoids") {
         return false;
     }
     if !crate::fluids::state::fluid_state(state).is_empty() {

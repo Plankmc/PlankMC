@@ -874,7 +874,7 @@ impl PathNavigation {
             let node = path.nodes[i];
             let next = path.nodes.get(i + 1).copied();
             let state = mob.world.state(node.pos());
-            if crate::blocks::families::state::in_tag(state, "minecraft:cauldrons") {
+            if crate::blocks::families::state::in_static_tag(state, "minecraft:cauldrons") {
                 path.replace(i, node.moved(node.x, node.y + 1, node.z));
                 if let Some(next) = next
                     && node.y >= next.y

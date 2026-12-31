@@ -3,6 +3,7 @@
 //! concrete powder in water), the timeouts, anvil damage and chipping, stalactite columns,
 //! scaffolding, brushable blocks, the block-entity data merge and the dragon egg.
 
+use crate::blocks::families::state::in_tag;
 use plank_data::blocks::{block, default_state};
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -937,4 +938,56 @@ fn a_players_hurt_carries_the_falling_blocks_position() {
         })
         .collect();
     assert_eq!(positions, [Some(at)]);
+}
+
+// =============================================================================================
+// End portals
+// =============================================================================================
+
+/// Sand one tick above the floor, fast enough to enter the portal block and land in that same
+/// tick. The portal is the cell beside it, which the box reaches: the landing cell stays air.
+fn into_the_portal(open: bool, end_loaded: bool) -> (MemoryWorld, i32, bool) {
+    let mut world = floor_world();
+    let environment = &mut world.context().environment;
+    environment
+        .unsupported
+        .allow_unsafe_end_portal_teleportation = open;
+    environment.end_loaded = end_loaded;
+    world.put(p(1, 61, 0), s("end_portal"));
+    let id = summon(&mut world, s("sand"), p(0, 63, 0));
+    let base = &mut world.context().entities.get_mut(id).unwrap().base;
+    base.pos.x = 0.6;
+    base.motion.y = -2.0;
+    world.step(1);
+    let travels = landing_events(&mut world)
+        .iter()
+        .any(|e| matches!(e, EntityEvent::Portal { id: moved, .. } if *moved == id));
+    (world, id, travels)
+}
+
+#[test]
+fn a_block_that_enters_an_end_portal_and_lands_travels() {
+    let (world, id, travels) = into_the_portal(false, true);
+    assert!(travels);
+    assert!(!gone(&world, id));
+    assert_eq!(world.state(p(0, 61, 0)), 0);
+    assert!(items(&world).is_empty());
+}
+
+#[test]
+fn open_end_portal_lands_the_block_and_sends_it_too() {
+    let (world, id, travels) = into_the_portal(true, true);
+    assert!(travels);
+    assert_eq!(world.state(p(0, 61, 0)), s("sand"));
+    assert_eq!(block_of(&world, id).state, s("sand"));
+}
+
+#[test]
+fn without_an_end_the_block_just_lands() {
+    for open in [false, true] {
+        let (world, id, travels) = into_the_portal(open, false);
+        assert!(!travels);
+        assert!(gone(&world, id));
+        assert_eq!(world.state(p(0, 61, 0)), s("sand"));
+    }
 }

@@ -99,9 +99,9 @@ impl EatBlockGoal {
         if !is_grass_block(cx.mob.world.state(below)) {
             return;
         }
-        let dirt = plank_data::blocks::default_state("minecraft:dirt").unwrap_or(0);
+        let dirt = plank_data::default_state!("minecraft:dirt").unwrap_or(0);
         if change_allowed(cx, below, dirt) {
-            let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap_or(0);
+            let grass = plank_data::default_state!("minecraft:grass_block").unwrap_or(0);
             let silent = cx.mob.base().silent;
             crate::world::destroy_particles_event(cx.mob.world, silent, below, grass);
             cx.mob.set_block(below, dirt, UpdateFlags::CLIENTS);
@@ -122,7 +122,7 @@ fn below(pos: BlockPos) -> BlockPos {
 
 /// `#edible_for_sheep`.
 fn is_edible(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, EDIBLE)
+    crate::blocks::families::state::in_static_tag(state, EDIBLE)
 }
 
 /// `is(Blocks.GRASS_BLOCK)`.

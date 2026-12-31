@@ -61,7 +61,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
 use super::{LiveState, numeric_int};
-use crate::blocks::families::state::{get_bool, get_dir, in_tag};
+use crate::blocks::families::state::{get_bool, get_dir, in_static_tag};
 use crate::container::block_entity::ContainerContents;
 use crate::container::insert::{self, Receiver, ReceiverKind, Sender};
 use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
@@ -310,7 +310,7 @@ fn suck_in(world: &mut dyn BlockWorld, tick: &mut Tick) -> bool {
 fn suck_in_entities(world: &mut dyn BlockWorld, tick: &mut Tick, above: BlockPos) -> bool {
     let state = world.state(above);
     let full = plank_data::physics::state(state).is_some_and(|p| p.full_collision);
-    if full && !in_tag(state, "minecraft:does_not_block_hoppers") {
+    if full && !in_static_tag(state, "minecraft:does_not_block_hoppers") {
         return false;
     }
     let area = suck_area(tick.pos);

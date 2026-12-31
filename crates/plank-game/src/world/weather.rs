@@ -124,7 +124,7 @@ pub fn should_snow(world: &dyn BlockWorld, biome: u32, pos: BlockPos) -> bool {
         return false;
     }
     let present = world.state(pos);
-    let Some(layer) = plank_data::blocks::default_state("minecraft:snow") else {
+    let Some(layer) = plank_data::default_state!("minecraft:snow") else {
         return false;
     };
     (plank_data::blocks::is_air(present) || super::block_id(present) == super::block_id(layer))

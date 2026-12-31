@@ -33,6 +33,7 @@ use plank_data::shapes::Aabb;
 use plank_game::entity::EntityRef;
 use plank_game::entity::physics::fluid;
 use plank_game::entity::physics::shapes::CollisionContext;
+use plank_game::entity::store::EntityStore;
 use plank_game::fluids::state::fluid_state;
 use plank_game::interaction::shoot;
 use plank_game::world::{BlockWorld, PlayerFacts};
@@ -94,6 +95,26 @@ const MAX_SWEPT_BLOCKS: f64 = 1_048_576.0;
 const MOVE_XZ: f64 = 3.0E7;
 /// Vanilla's bound on y move targets.
 const MOVE_Y: f64 = 2.0E7;
+
+/// What a player's move collides with in its level: the blocks and the solid entities. A
+/// client's move reads them only inside the box it sweeps, after [`Movement::may_sweep`].
+#[derive(Clone, Copy)]
+pub(in crate::game) struct MoveLevel<'a> {
+    /// The level's blocks.
+    pub chunks: &'a ChunkManager,
+    /// The level's entities.
+    pub entities: &'a EntityStore,
+}
+
+impl<'a> MoveLevel<'a> {
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "the facts move into the view"
+    )]
+    fn blocks(self, player: Option<PlayerFacts>) -> ChunkBlocks<'a> {
+        ChunkBlocks::new(self.chunks, player).with_entities(self.entities)
+    }
+}
 
 /// Per-connection movement state (the movement fields of `ServerGamePacketListenerImpl`).
 #[derive(Debug, Clone)]
@@ -408,7 +429,7 @@ impl Player {
         pos: Option<Vec3>,
         rot: Option<(f32, f32)>,
         flags: u8,
-        chunks: &ChunkManager,
+        level: MoveLevel<'_>,
         settings: &ServerSettings,
     ) {
         // Absent values are checked as 0, so rotation-only packets check only rotation.
@@ -448,7 +469,7 @@ impl Player {
             yaw,
             pitch,
             on_ground,
-            chunks,
+            level,
             settings,
         );
     }
@@ -464,7 +485,7 @@ impl Player {
     pub(super) fn handle_accept_teleport(
         &mut self,
         packet: &play::AcceptTeleportation,
-        chunks: &ChunkManager,
+        level: MoveLevel<'_>,
         settings: &ServerSettings,
     ) {
         if packet.teleport_id.0 != self.movement.awaiting_id {
@@ -484,7 +505,7 @@ impl Player {
         // `hasChangedDimension`.
         self.movement.changing_level = false;
         self.movement.awaiting = None;
-        self.position_change(echoed, packet.yaw, packet.pitch, false, chunks, settings);
+        self.position_change(echoed, packet.yaw, packet.pitch, false, level, settings);
     }
 
     /// `handleClientTickEnd`.
@@ -569,11 +590,12 @@ impl Player {
         requested_yaw: f32,
         requested_pitch: f32,
         on_ground: bool,
-        chunks: &ChunkManager,
+        level: MoveLevel<'_>,
         settings: &ServerSettings,
     ) {
+        let chunks = level.chunks;
         // The server-side travel of the ticks since the last move (D42).
-        self.catch_up_travel(chunks);
+        self.catch_up_travel(level);
         let target = Vec3::new(
             requested.x.clamp(-MOVE_XZ, MOVE_XZ),
             requested.y.clamp(-MOVE_Y, MOVE_Y),
@@ -672,7 +694,7 @@ impl Player {
         if !version_26_4 && on_ground && !stands_on_something {
             self.force_send_player_support_blocks(chunks, start);
         }
-        let world = ChunkBlocks::new(chunks, None);
+        let world = level.blocks(None);
         let old_box = self.pose_box(start);
         let context = self.collision_context(start);
         let move_input = self.move_input();
@@ -1039,9 +1061,9 @@ impl Player {
     /// One tick of the server-side travel (`aiStep`'s `travel` with no input): the motion
     /// evolves and "stands on something" follows the travel's collisions. Marks the tick's
     /// travel as done; [`ServerState::players_server_travel`] calls it once per tick.
-    pub(in crate::game) fn server_travel(&mut self, chunks: &ChunkManager) -> Vec3 {
+    pub(in crate::game) fn server_travel(&mut self, level: MoveLevel<'_>) -> Vec3 {
         self.movement.travel_due = 0;
-        self.travel_once(chunks, true)
+        self.travel_once(level, true)
     }
 
     /// The ground state the player facts carry: the server travel's result between
@@ -1053,17 +1075,17 @@ impl Player {
 
     /// Runs the travel of the ticks that have not run it yet (at most
     /// [`MAX_TRAVEL_CATCH_UP`]), from the current position.
-    fn catch_up_travel(&mut self, chunks: &ChunkManager) {
+    fn catch_up_travel(&mut self, level: MoveLevel<'_>) {
         let due = std::mem::take(&mut self.movement.travel_due);
         for _ in 0..due {
-            self.travel_once(chunks, false);
+            self.travel_once(level, false);
         }
     }
 
     /// One travel tick. Vanilla's `doTick` moves the player with the motion and snaps it back
     /// to the last accepted position afterwards (`tickPlayer`): the position stays, but the
     /// move's step sounds (`emit`) are played where the move ended (M10b FX2).
-    fn travel_once(&mut self, chunks: &ChunkManager, emit: bool) -> Vec3 {
+    fn travel_once(&mut self, level: MoveLevel<'_>, emit: bool) -> Vec3 {
         // `Player.tick`: a spectator is not on the ground when its tick starts, and a move
         // with no physics never puts it there. A passenger's flag is cleared by `ride_tick`.
         if self.is_spectator() {
@@ -1084,7 +1106,7 @@ impl Player {
         body.motion = motion;
         let pos = self.pos;
         let facts = self.movement_facts(pos);
-        let mut world = ChunkBlocks::new(chunks, Some(facts));
+        let mut world = level.blocks(Some(facts));
         let fluids = physics::fluid_heights(&mut world, self.entity_id());
         let attribute = |name: &str| self.living.attributes.value(name);
         let input = TravelInput {
@@ -1183,7 +1205,7 @@ impl Player {
         on_ground: bool,
         swim_motion: Option<Vec3>,
     ) {
-        use plank_game::blocks::families::state::in_tag;
+        use plank_game::blocks::families::state::in_static_tag;
         use plank_game::entity::physics::support;
 
         // `Player.getMovementEmission`: `NONE` while flying or sneaking on the ground.
@@ -1208,7 +1230,8 @@ impl Player {
         let on_pos = support::on_pos(world, at, supporting, support::ON_POS_OFFSET);
         let legacy = support::on_pos(world, at, supporting, support::LEGACY_OFFSET);
         let supporting_state = world.state(on_pos);
-        let climbable = |state: u16| in_tag(state, "minecraft:climbable") || is_powder_snow(state);
+        let climbable =
+            |state: u16| in_static_tag(state, "minecraft:climbable") || is_powder_snow(state);
         let walk = f64::from(0.6_f32);
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's float distances")]
         let (length, lateral) = (
@@ -1299,7 +1322,7 @@ impl Player {
         in_water: bool,
         swim_motion: Option<Vec3>,
     ) {
-        use plank_game::blocks::families::state::in_tag;
+        use plank_game::blocks::families::state::in_static_tag;
         if in_water {
             let motion = swim_motion.unwrap_or(self.movement.vitals.body.motion);
             self.push_swim_sound(at, motion);
@@ -1310,8 +1333,8 @@ impl Player {
         // sound block.
         let above = BlockPos::new(on_pos.x, on_pos.y + 1, on_pos.z);
         let above_state = world.state(above);
-        let primary = if in_tag(above_state, "minecraft:inside_step_sound_blocks")
-            || in_tag(above_state, "minecraft:combination_step_sound_blocks")
+        let primary = if in_static_tag(above_state, "minecraft:inside_step_sound_blocks")
+            || in_static_tag(above_state, "minecraft:combination_step_sound_blocks")
         {
             above
         } else {
@@ -1322,7 +1345,7 @@ impl Player {
             return;
         }
         let primary_state = world.state(primary);
-        if in_tag(primary_state, "minecraft:combination_step_sound_blocks") {
+        if in_static_tag(primary_state, "minecraft:combination_step_sound_blocks") {
             // `playCombinationStepSounds`: the surface, then `playMuffledStepSound` of the
             // block under it.
             self.push_block_step(primary_state, 0.15, 1.0, at);
@@ -1355,8 +1378,8 @@ impl Player {
     /// 0.07 (capped at one), and sets the volume `0.1 + 1.2 × intensity` and the pitch
     /// `0.5 + intensity × U × 1.2`.
     fn play_amethyst_step(&mut self, at: Vec3, state: u16) {
-        use plank_game::blocks::families::state::in_tag;
-        if !in_tag(state, "minecraft:crystal_sound_blocks") {
+        use plank_game::blocks::families::state::in_static_tag;
+        if !in_static_tag(state, "minecraft:crystal_sound_blocks") {
             return;
         }
         let tick = self.movement.vitals.body.tick_count;
@@ -1448,9 +1471,9 @@ impl Player {
 
     /// The server's part of a Riptide release off the ground: `move(SELF, (0, 1.1999999f, 0))`
     /// (the client does the same itself; M10b FX4).
-    pub(in crate::game) fn riptide_lift(&mut self, chunks: &ChunkManager) {
+    pub(in crate::game) fn riptide_lift(&mut self, level: MoveLevel<'_>) {
         self.push_move(
-            chunks,
+            level,
             Vec3::new(0.0, f64::from(1.199_999_9_f32), 0.0),
             false,
             0,
@@ -1501,7 +1524,7 @@ impl Player {
     /// takes the new position as the base of the speed check.
     pub(in crate::game) fn push_move(
         &mut self,
-        chunks: &ChunkManager,
+        level: MoveLevel<'_>,
         mut delta: Vec3,
         piston: bool,
         game_time: i64,
@@ -1512,7 +1535,7 @@ impl Player {
                 return;
             }
         }
-        let world = ChunkBlocks::new(chunks, None);
+        let world = level.blocks(None);
         let start = self.pos;
         let aabb = self.pose_box(start);
         let context = self.collision_context(start);
@@ -2261,7 +2284,10 @@ impl ServerState {
             }
             player.set_movement_pose(shift_key_down, sprinting);
             let before = player.pose_box(player.pos());
-            let moved_to = player.server_travel(&self.world.chunks);
+            let moved_to = player.server_travel(MoveLevel {
+                chunks: &self.world.chunks,
+                entities: &self.block_changes.context.entities,
+            });
             // `aiStep`'s Riptide check, between the travel and `pushEntities`.
             self.spin_attack(connection, &facts, &before, moved_to);
             // M10b FX2: `aiStep`'s `pushEntities` after the travel, from where the travel's

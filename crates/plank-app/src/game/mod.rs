@@ -1249,7 +1249,8 @@ impl ServerState {
                 // M4 W1-A: what entity tracking needs from the packet, and the position before.
                 let input = tracking::PacketInput::of(&packet);
                 let before = player.pos();
-                player.handle_packet(packet, &self.world, &self.settings);
+                let entities = &self.block_changes.context.entities;
+                player.handle_packet(packet, &self.world, entities, &self.settings);
                 if client_information {
                     // The status sample reads the shared list: republish the listing choice.
                     let (uuid, allows) = (player.uuid(), player.allows_listing());

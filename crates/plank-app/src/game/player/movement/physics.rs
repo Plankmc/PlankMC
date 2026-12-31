@@ -32,9 +32,10 @@
 use std::cell::OnceCell;
 
 use plank_data::shapes::Aabb;
-use plank_game::blocks::families::state::in_tag;
+use plank_game::blocks::families::state::in_static_tag;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::entity::EntityRef;
+use plank_game::entity::collider::collider_boxes;
 use plank_game::entity::physics::collide::{
     collide_entity, for_each_block_shape, has_new_border_collision, moved, no_collision,
     strict_intersects, voxel_intersect,
@@ -43,6 +44,7 @@ use plank_game::entity::physics::fluid::{self, FluidHeights};
 use plank_game::entity::physics::movement::{MoveFacts, block_speed_factor};
 use plank_game::entity::physics::shapes::{CollisionContext, FULL_BLOCK};
 use plank_game::entity::physics::support;
+use plank_game::entity::store::EntityStore;
 use plank_game::living::travel::{self, TravelBody, TravelMoveFacts, below_probe};
 use plank_game::world::{BlockWorld, ContainerViewer, PlayerFacts, WorldBorder, WorldContext};
 use plank_types::{BlockPos, ChunkPos, Vec3};
@@ -147,6 +149,8 @@ thread_local! {
 pub(in crate::game) struct ChunkBlocks<'a> {
     chunks: &'a ChunkManager,
     players: Vec<PlayerFacts>,
+    /// The level's entities, for a move that collides with the solid ones.
+    entities: Option<&'a EntityStore>,
     scratch: OnceCell<Box<WorldContext>>,
 }
 
@@ -160,8 +164,15 @@ impl<'a> ChunkBlocks<'a> {
         Self {
             chunks,
             players: player.into_iter().collect(),
+            entities: None,
             scratch: OnceCell::new(),
         }
+    }
+
+    /// The view with `entities` to collide with.
+    pub(super) fn with_entities(mut self, entities: &'a EntityStore) -> Self {
+        self.entities = Some(entities);
+        self
     }
 
     fn chunk(&self, pos: BlockPos) -> Option<&Chunk> {
@@ -176,6 +187,10 @@ impl BlockWorld for ChunkBlocks<'_> {
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
         self
+    }
+
+    fn collider_entities(&self) -> &EntityStore {
+        self.entities.unwrap_or(&self.context_ref().entities)
     }
 
     fn min_y(&self) -> i32 {
@@ -195,6 +210,14 @@ impl BlockWorld for ChunkBlocks<'_> {
         #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
         let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
+    }
+
+    /// One chunk lookup where the default asks `is_loaded` and then `state`.
+    fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {
+        // `& 15` keeps 0..=15.
+        #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+        let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
+        self.chunk(pos).map(|chunk| chunk.block(x, pos.y, z))
     }
 
     fn write_state(&mut self, _pos: BlockPos, _state: u16) -> Option<BlockWrite> {
@@ -308,8 +331,8 @@ pub(super) fn player_box(pos: Vec3, size: (f32, f32), scale: f64) -> Aabb {
 }
 
 /// `Player.canPlayerFitWithinBlocksAndEntitiesWhen(pose)` at `pos`: the pose's box, deflated
-/// by 1e-7, meets no block collision shape (`Level.noCollision`; Plank's players collide with
-/// no entity).
+/// by 1e-7, meets no block collision shape (`Level.noCollision`; this fit does not look at
+/// solid entities).
 pub(super) fn fits(
     world: &dyn BlockWorld,
     context: &CollisionContext,
@@ -351,8 +374,9 @@ fn bottom_centre(aabb: &Aabb) -> Vec3 {
 }
 
 /// Paper's `hasNewCollision(oldBox, newBox)` (its replacement of
-/// `isEntityCollidingWithAnythingNew`): whether a block collision shape touching `new_box`
-/// (by more than 1e-7; a full block strictly) does not touch `old_box`. A chunk that is not
+/// `isEntityCollidingWithAnythingNew`): whether a block collision shape or a solid
+/// entity touching `new_box` (by more than 1e-7; a full block strictly) does not touch
+/// `old_box`. A chunk that is not
 /// loaded collides like a solid box over the part of the searched range inside it
 /// (Moonrise's `COLLIDE_WITH_UNLOADED_CHUNKS`), and the world border counts when the new
 /// box crosses it and the old one did not (`COLLISION_FLAG_CHECK_BORDER`).
@@ -366,6 +390,12 @@ pub(super) fn has_new_collision(
         return true;
     }
     if unloaded_collision(world, old_box, new_box) {
+        return true;
+    }
+    let new_entity = collider_boxes(world, new_box, context.entity)
+        .iter()
+        .any(|b| voxel_intersect(new_box, b) && !voxel_intersect(old_box, b));
+    if new_entity {
         return true;
     }
     let mut found = false;
@@ -587,7 +617,7 @@ fn restitute(
         if below {
             restitution = if !(-current.y <= input.gravity)
                 && !input.suppresses_bounce
-                && !in_tag(effect_state, "minecraft:suppresses_bounce")
+                && !in_static_tag(effect_state, "minecraft:suppresses_bounce")
             {
                 f64::from(support::bounce_restitution(effect_state))
             } else {

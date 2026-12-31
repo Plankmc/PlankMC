@@ -45,7 +45,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
 use super::{Live, LiveState, commit, ensure, quiet_write_through, with_live_ticking};
-use crate::blocks::families::state::{get_bool, in_tag, with_bool};
+use crate::blocks::families::state::{get_bool, in_static_tag, with_bool};
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::container::ContainerKind;
@@ -87,7 +87,7 @@ pub fn is_in_playlist_mode(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     }
     let above = above_pos(pos);
     let above_state = world.state(above);
-    if !in_tag(above_state, "minecraft:jukebox_containers") {
+    if !in_static_tag(above_state, "minecraft:jukebox_containers") {
         return false;
     }
     let Some(entity) = world.block_entity(above) else {

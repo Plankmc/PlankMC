@@ -260,6 +260,11 @@ pub fn structure(id: &str) -> Option<&'static str> {
     find(current_tables().structures, id)
 }
 
+/// The ids of the `minecraft:worldgen/structure` entries.
+pub fn structure_ids() -> impl Iterator<Item = &'static str> {
+    current_tables().structures.iter().map(|(id, _)| *id)
+}
+
 /// The JSON of the `minecraft:worldgen/structure_set` entry `id` (e.g. `minecraft:villages`).
 pub fn structure_set(id: &str) -> Option<&'static str> {
     find(current_tables().structure_sets, id)

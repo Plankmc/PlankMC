@@ -22,7 +22,7 @@
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
-use crate::blocks::families::state::{default_of, get_int, name, with_int};
+use crate::blocks::families::state::{get_int, name, with_int};
 use crate::entity::EntityRef;
 use crate::entity::events::EntityEvent;
 use crate::entity::index::IndexEntry;
@@ -216,7 +216,7 @@ pub fn turn_to_dirt(
     pos: BlockPos,
     source: Option<(EntityRef, crate::world::game_event::SourceFlags)>,
 ) {
-    let Some(dirt) = default_of("minecraft:dirt") else {
+    let Some(dirt) = plank_data::default_state!("minecraft:dirt") else {
         return;
     };
     let dirt = push_entities_up(world, state, dirt, pos);

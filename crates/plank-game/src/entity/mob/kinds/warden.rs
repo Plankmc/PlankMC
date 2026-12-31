@@ -1354,7 +1354,7 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
 }
 
 /// The mob's sound events: the anger level's ambient sound (none while roaring or digging),
-/// the data's hurt, death and step.
+/// its hurt, death and step.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = type_id;
     let pose = mob.warden_pose();
@@ -1373,8 +1373,9 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let step = super::super::sounds::sound_id("minecraft:entity.warden.step");
     MobSoundSet {
         ambient,
+        hurt: super::super::sounds::sound_id("minecraft:entity.warden.hurt"),
+        death: super::super::sounds::sound_id("minecraft:entity.warden.death"),
         step,
-        ..MobSoundSet::default()
     }
 }
 

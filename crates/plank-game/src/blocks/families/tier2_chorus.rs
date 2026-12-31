@@ -11,7 +11,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{dir_name, in_tag, is_air, name, same_block, with_bool};
+use super::state::{dir_name, in_static_tag, is_air, name, same_block, with_bool};
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
@@ -31,7 +31,7 @@ fn is(state: u16, block: &str) -> bool {
 fn plant_connects(neighbour: u16, direction: Direction) -> bool {
     is(neighbour, PLANT)
         || is(neighbour, FLOWER)
-        || (direction == Direction::Down && in_tag(neighbour, SUPPORTS_PLANT))
+        || (direction == Direction::Down && in_static_tag(neighbour, SUPPORTS_PLANT))
 }
 
 /// `ChorusPlantBlock.getStateWithConnections`.
@@ -64,15 +64,15 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
                         return false;
                     }
                     let under = world.state(relative(side, Direction::Down));
-                    if same_block(under, state) || in_tag(under, SUPPORTS_PLANT) {
+                    if same_block(under, state) || in_static_tag(under, SUPPORTS_PLANT) {
                         return true;
                     }
                 }
             }
-            same_block(below, state) || in_tag(below, SUPPORTS_PLANT)
+            same_block(below, state) || in_static_tag(below, SUPPORTS_PLANT)
         }
         Family::ChorusFlower => {
-            if is(below, PLANT) || in_tag(below, SUPPORTS_FLOWER) {
+            if is(below, PLANT) || in_static_tag(below, SUPPORTS_FLOWER) {
                 return true;
             }
             if !is_air(below) {

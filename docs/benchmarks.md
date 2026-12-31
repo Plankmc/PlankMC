@@ -6304,3 +6304,60 @@ until the fix of 2026-12-20, so the farm was not growing.
 | 26.3 | 2 | TNT 12×12, tick mean, ms | 1.20 [1.15–1.35] | 2.88 [2.75–3.30] | 5.65 [5.55–6.20] | 1.05 [1.05–1.05] | 0.41 / 0.20 / 1.14 |
 | 26.3 | 2 | TNT 12×12, tick p99, ms | 86.0 [82.2–90.1] | 170.5 [161.0–186.3] | 409.2 [383.3–418.9] | 91.3 [91.2–91.8] | 0.51 / 0.21 / 0.94 |
 | 26.3 | 2 | TNT 12×12, CPU, % of a core | 2.8 [2.8–3.1] | 26.5 [22.7–37.5] | 33.1 [32.5–38.3] | 2.3 [2.2–2.3] | 0.11 / 0.08 / 1.25 |
+
+## 2026-12-30 - Surface writes and the biome search tree
+
+Seed 1234567, structures on, fresh normal world, 26.4.1, cold view join at radius 32, on a
+6-vCPU cloud VM with the server on 2 or 4 logical CPUs. Three machines; on each, the base
+twice and the new build, four passes in alternating order. CPU is the server's user plus
+system time over the stream, median [min-max] of the three machines' ratios to the base. The
+two base runs differ by at most 0.6 % (CPU), 0.3 % (time) and 0.2 % (peak memory).
+
+| Cell | CPU | Time | Peak memory |
+|---|---|---|---|
+| 2 CPUs | -1.9 % [-2.0, -1.9] | -2.2 % [-2.5, -2.2] | +0.3 % [+0.1, +0.3] |
+| 4 CPUs | -2.0 % [-2.4, -1.9] | -2.3 % [-2.5, -1.9] | -0.1 % [-0.4, +0.1] |
+
+Kept, about half of the gain each in the earlier rounds:
+
+- The climate search walks one flat node list instead of a tree of shared pointers, and the
+  distance of a node is computed without a branch per axis. Visit order and the rule for
+  ties are unchanged.
+- The surface pass no longer writes the settings' default block over itself, which was
+  most of its writes.
+
+Measured and dropped:
+
+- Jumping over the surface conditions whose answer is fixed for a column: 1.4 to 2.0 %
+  slower on every machine.
+- Looking up rule noises and random factories once, and reading a block's biome only when a
+  condition asks: 0.1 to 0.5 % each, inside the difference between the two base runs.
+- Taking each neighbour's noise biomes from the shared cache once per upscale instead of
+  once per cell: no change.
+
+Exactness: generated chunks of 40 cases (six seeds in the overworld, nether and end, large
+biomes and amplified, 26.3 and 26.4, 625 chunks each, structures on) are equal to the base's
+in blocks, biomes, heightmaps, structures, block entities, entities and scheduled ticks.
+
+## 2026-12-30 - Memory of the speed changes built with a training profile (PGO)
+
+Four programs: v1.0.0 (`dff61378e`), the same file under a second name (the noise), the head with
+the speed changes (`781c2d4fd`) and that head built with a training profile. 26.4.1, server on 2
+CPUs of a 6-vCPU cloud VM, three VMs, four rounds of the four programs on each (every program once
+in every position), 12 pairs from each VM for every comparison. Each pair is a program against
+the mean of the two v1.0.0 runs of its round; median and 96 % sign interval.
+
+| peak resident set | speed changes | with the profile | v1.0.0 against itself |
+|---|---|---|---|
+| 2,200 mobs, 25 bots, 60 s warm-up and 60 s measured (about 510 MiB) | +0.0 % [-1.1..+0.5] | -0.5 % [-2.4..+0.4] | -0.4 % [-1.0..+2.2] |
+| the same, including the save at its end (about 545 MiB) | -1.7 % [-6.1..+0.0] | -0.4 % [-2.6..+0.3] | -0.5 % [-1.3..+1.9] |
+| saved world, 45 s idle (about 63 MiB) | +0.6 % [+0.2..+0.9] | -4.6 % [-6.0..-4.3] | -0.1 % [-0.3..+0.4] |
+
+With the profile the program file is smaller (150 MB against 167 MB), and its resident pages of
+the file are 4.4 MiB fewer under the mobs and 3.1 MiB fewer idle. The anonymous memory (heap and
+mappings) is +1.6 MiB [-6.9..+6.3] under the mobs and +0.2 MiB idle against v1.0.0, so under the
+mobs the lower total comes from the file pages; for the anonymous memory alone the interval does
+not exclude a rise of 1 % of the total.
+
+The profiles of this measurement came from the script that the release option replaced; the gain
+of speed of a profile made with `cargo xtask pgo-train` has not been measured.

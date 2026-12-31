@@ -115,13 +115,13 @@ pub fn facing(state: u16) -> Direction {
 
 /// `moving_piston[facing=…, type=…]`; `sticky` gives `type=sticky`.
 pub fn moving_state(facing: Direction, sticky: bool) -> u16 {
-    let state = default_of("minecraft:moving_piston").unwrap_or(0);
+    let state = plank_data::default_state!("minecraft:moving_piston").unwrap_or(0);
     with(with_dir(state, "facing", facing), "type", type_name(sticky))
 }
 
 /// `piston_head[facing=…, short=false, type=…]`, the head an extension carries out.
 pub fn head_state(facing: Direction, sticky: bool) -> u16 {
-    let state = default_of("minecraft:piston_head").unwrap_or(0);
+    let state = plank_data::default_state!("minecraft:piston_head").unwrap_or(0);
     with(with_dir(state, "facing", facing), "type", type_name(sticky))
 }
 

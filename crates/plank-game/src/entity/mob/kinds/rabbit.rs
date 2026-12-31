@@ -482,8 +482,10 @@ fn rabbit_biome(world: &dyn BlockWorld, block: BlockPos) -> (bool, bool) {
 /// position is bright enough (raw brightness above 8).
 pub fn check_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:rabbits_spawnable_on")
-        && crate::world::light::raw_brightness(world, pos, 0) > 8
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:rabbits_spawnable_on",
+    ) && crate::world::light::raw_brightness(world, pos, 0) > 8
 }
 
 /// `PathfinderMob.checkSpawnRules` for the rabbit: `getWalkTargetValue(pos) >= 0`. `Animal`

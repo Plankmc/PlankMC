@@ -55,8 +55,8 @@ use plank_types::BlockPos;
 
 use super::plants::has_crop_light;
 use super::state::{
-    self, default_of, dir_name, get, get_bool, get_dir, get_int, in_tag, is_air, name, same_block,
-    sturdy, with, with_bool, with_dir, with_int,
+    self, default_of, dir_name, get, get_bool, get_dir, get_int, in_static_tag, in_tag, is_air,
+    name, same_block, sturdy, with, with_bool, with_dir, with_int,
 };
 use super::tier2_multiface::can_attach_to;
 use super::{Family, family};
@@ -146,7 +146,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     let below = world.state(relative(pos, Direction::Down));
     let above = world.state(relative(pos, Direction::Up));
     match family(state) {
-        Family::Bamboo | Family::BambooSapling => in_tag(below, "minecraft:supports_bamboo"),
+        Family::Bamboo | Family::BambooSapling => in_static_tag(below, "minecraft:supports_bamboo"),
         Family::GrowingHead | Family::GrowingBody => {
             growing(state).is_none_or(|(kind, _)| growing_can_survive(world, kind, pos))
         }
@@ -156,23 +156,23 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
                 return false;
             }
             double_plant_can_survive(state, below, |soil| {
-                in_tag(soil, "minecraft:supports_crops")
+                in_static_tag(soil, "minecraft:supports_crops")
             })
         }
         Family::AttachedStem => attached_stem(state).is_none_or(|stem| in_tag(below, stem.support)),
         Family::Propagule => {
             if get_bool(state, "hanging") {
-                in_tag(above, "minecraft:supports_hanging_mangrove_propagule")
+                in_static_tag(above, "minecraft:supports_hanging_mangrove_propagule")
             } else {
-                in_tag(below, "minecraft:supports_mangrove_propagule")
+                in_static_tag(below, "minecraft:supports_mangrove_propagule")
             }
         }
         Family::SmallDripleaf => double_plant_can_survive(state, below, |soil| {
             // `SmallDripleafBlock.mayPlaceOn`: the water source is read at the dripleaf's
             // position (at placement, the block it replaces).
-            in_tag(soil, "minecraft:supports_small_dripleaf")
+            in_static_tag(soil, "minecraft:supports_small_dripleaf")
                 || (state::is_water_source(world.state(pos))
-                    && in_tag(soil, "minecraft:supports_vegetation"))
+                    && in_static_tag(soil, "minecraft:supports_vegetation"))
         }),
         Family::HangingMoss => can_attach_to(above, Direction::Up) || same_block(above, state),
         Family::MossyCarpet => {
@@ -195,7 +195,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
                     plank_data::shapes::Face::Up,
                 )
             } else {
-                in_tag(below, "minecraft:overrides_mushroom_light_requirement")
+                in_static_tag(below, "minecraft:overrides_mushroom_light_requirement")
                     || (raw_brightness(world, pos, 0) < MUSHROOM_MAX_LIGHT
                         && is_solid_render(below))
             }
@@ -230,7 +230,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
             if !survives(world.as_dyn()) {
                 0
             } else if update.direction == Direction::Up && name(update.neighbor_state) == BAMBOO {
-                default_of(BAMBOO).unwrap_or(state)
+                plank_data::default_state!(BAMBOO).unwrap_or(state)
             } else {
                 state
             }
@@ -438,7 +438,7 @@ fn growing_for_placement(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u
 fn growing_can_survive(world: &dyn BlockWorld, kind: GrowingKind, pos: BlockPos) -> bool {
     let plant = growing_plant(kind);
     let attached = world.state(relative(pos, plant.growth.opposite()));
-    if kind == GrowingKind::Kelp && in_tag(attached, "minecraft:cannot_support_kelp") {
+    if kind == GrowingKind::Kelp && in_static_tag(attached, "minecraft:cannot_support_kelp") {
         return false;
     }
     is_part_of(attached, kind) || sturdy(attached, plant.growth)
@@ -507,10 +507,10 @@ fn bamboo_for_placement(world: &dyn BlockWorld, pos: BlockPos) -> Option<u16> {
         return None;
     }
     let below = world.state(relative(pos, Direction::Down));
-    if !in_tag(below, "minecraft:supports_bamboo") {
+    if !in_static_tag(below, "minecraft:supports_bamboo") {
         return None;
     }
-    let bamboo = default_of(BAMBOO)?;
+    let bamboo = plank_data::default_state!(BAMBOO)?;
     if name(below) == BAMBOO_SAPLING {
         Some(with_int(bamboo, "age", 0))
     } else if name(below) == BAMBOO {
@@ -520,7 +520,7 @@ fn bamboo_for_placement(world: &dyn BlockWorld, pos: BlockPos) -> Option<u16> {
         if name(above) == BAMBOO {
             Some(with_int(bamboo, "age", age(above)))
         } else {
-            default_of(BAMBOO_SAPLING)
+            plank_data::default_state!(BAMBOO_SAPLING)
         }
     }
 }
@@ -652,6 +652,10 @@ fn topper_candidate(world: &dyn BlockWorld, pos: BlockPos) -> Option<(u16, u16)>
     {
         return None;
     }
-    let no_base = with_bool(default_of(PALE_MOSS_CARPET)?, "bottom", false);
+    let no_base = with_bool(
+        plank_data::default_state!(PALE_MOSS_CARPET)?,
+        "bottom",
+        false,
+    );
     Some((previous, mossy_updated(world, no_base, above, true)))
 }

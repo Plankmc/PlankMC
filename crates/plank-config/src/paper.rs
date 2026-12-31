@@ -37,8 +37,37 @@ pub(crate) struct PaperProxies {
     pub bungee_enabled: Option<Stated<bool>>,
     pub bungee_online_mode: Option<Stated<bool>>,
     pub proxy_protocol: Option<Stated<bool>>,
+    /// The `unsupported-settings` of `paper-global.yml`.
+    pub unsupported: PaperUnsupported,
     /// Warnings for the log. They never quote a value.
     pub notes: Vec<String>,
+}
+
+/// What `paper-global.yml` states under `unsupported-settings`, for the keys Plank follows.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_field_names, reason = "Paper's key names")]
+pub(crate) struct PaperUnsupported {
+    pub allow_piston_duplication: Option<bool>,
+    pub allow_unsafe_end_portal_teleportation: Option<bool>,
+    pub allow_headless_pistons: Option<bool>,
+    pub allow_permanent_block_break_exploits: Option<bool>,
+}
+
+/// A value that is not a switch leaves the key unstated, with a warning: unlike a proxy
+/// setting it cannot open the server to anybody.
+fn unsupported(root: &Node, notes: &mut Vec<String>) -> PaperUnsupported {
+    let mut key = |name: &str| {
+        switch(root, &["unsupported-settings", name]).unwrap_or_else(|problem| {
+            notes.push(format!("{GLOBAL_FILE}: {problem}; it is ignored"));
+            None
+        })
+    };
+    PaperUnsupported {
+        allow_piston_duplication: key("allow-piston-duplication"),
+        allow_unsafe_end_portal_teleportation: key("allow-unsafe-end-portal-teleportation"),
+        allow_headless_pistons: key("allow-headless-pistons"),
+        allow_permanent_block_break_exploits: key("allow-permanent-block-break-exploits"),
+    }
 }
 
 /// Reads the proxy settings of the Paper files in `dir`, with the rules of the release
@@ -72,6 +101,10 @@ pub(crate) fn read(dir: &Path, version: GameVersion) -> Result<PaperProxies, Con
         if global.is_none() {
             proxies = legacy;
         }
+    }
+
+    if let Some(root) = &global {
+        proxies.unsupported = unsupported(root, &mut proxies.notes);
     }
 
     let merged = global.as_ref().is_some_and(holds_spigot);
@@ -383,6 +416,7 @@ fn keys(root: &Node, file: &'static str) -> Result<PaperProxies, String> {
         bungee_enabled: stated(bungee_enabled, file),
         bungee_online_mode: stated(flag(bungee_online)?, file),
         proxy_protocol: stated(flag(&["proxy-protocol"])?, file),
+        unsupported: PaperUnsupported::default(),
         notes: Vec::new(),
     })
 }

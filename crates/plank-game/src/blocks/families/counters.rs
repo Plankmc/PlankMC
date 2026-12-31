@@ -3,7 +3,9 @@
 
 use plank_types::BlockPos;
 
-use super::state::{self, get_int, in_tag, same_block, supports_center, with_dir, with_int};
+use super::state::{
+    self, get_int, in_static_tag, in_tag, same_block, supports_center, with_dir, with_int,
+};
 use super::{Family, Soil, default_can_be_replaced, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
@@ -74,10 +76,10 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     let below = world.state(below_pos);
     match family(state) {
         Family::SnowLayer => {
-            if in_tag(below, "minecraft:cannot_support_snow_layer") {
+            if in_static_tag(below, "minecraft:cannot_support_snow_layer") {
                 return false;
             }
-            in_tag(below, "minecraft:support_override_snow_layer")
+            in_static_tag(below, "minecraft:support_override_snow_layer")
                 || crate::blocks::support::is_face_full(
                     crate::blocks::support::collision_shape(below),
                     Direction::Up,

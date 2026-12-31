@@ -678,12 +678,12 @@ fn settings_that_change_play_are_listed_in_the_26_3_files() {
             ("packet-limiter.all-packets.action", "KICK", "DROP"),
             ("spam-limiter.recipe-spam-limit", "20", "2000"),
             (
-                "unsupported-settings.allow-headless-pistons",
-                "false",
+                "unsupported-settings.perform-username-validation",
                 "true",
+                "false",
             ),
             (
-                "unsupported-settings.allow-piston-duplication",
+                "unsupported-settings.skip-tripwire-hook-placement-validation",
                 "false",
                 "true",
             ),
@@ -758,7 +758,7 @@ fn settings_that_change_play_are_listed_in_the_26_4_files() {
             ("anticheat.moved-wrongly-threshold", "0.0625", "1.0"),
             ("collisions.enable-player-collisions", "true", "false"),
             (
-                "unsupported-settings.allow-piston-duplication",
+                "unsupported-settings.skip-tripwire-hook-placement-validation",
                 "false",
                 "true",
             ),
@@ -913,4 +913,117 @@ fn a_value_plank_toml_already_holds_is_not_listed() {
         let report = report(&folder, GameVersion::V26_3);
         assert_eq!(report.settings.len(), expected, "{toml:?}: {report}");
     }
+}
+
+/// Paper's four `unsupported-settings` keys that Plank follows.
+const TECHNIQUES: [&str; 4] = [
+    "allow-piston-duplication",
+    "allow-unsafe-end-portal-teleportation",
+    "allow-headless-pistons",
+    "allow-permanent-block-break-exploits",
+];
+
+const PAPER_GLOBAL_DEFAULT: &str = include_str!("../src/defaults/paper-global.yml");
+
+fn in_effect(config: &PlankConfig) -> [bool; 4] {
+    let settings = config.unsupported;
+    [
+        settings.allow_piston_duplication,
+        settings.allow_unsafe_end_portal_teleportation,
+        settings.allow_headless_pistons,
+        settings.allow_permanent_block_break_exploits,
+    ]
+}
+
+/// A `paper-global.yml` that states `value` for each of `keys`.
+fn unsupported_yml(keys: &[&str], value: &str) -> String {
+    let mut text = String::from("_version: 31\nunsupported-settings:\n");
+    for key in keys {
+        writeln!(text, "  {key}: {value}").unwrap();
+    }
+    text
+}
+
+fn one(index: usize) -> [bool; 4] {
+    std::array::from_fn(|at| at == index)
+}
+
+#[test]
+fn no_files_and_paper_s_own_file_open_nothing() {
+    for version in BOTH {
+        assert_eq!(in_effect(&Folder::new().loaded(version)), [false; 4]);
+        let folder = Folder::with(&[("config/paper-global.yml", PAPER_GLOBAL_DEFAULT)]);
+        assert_eq!(in_effect(&folder.loaded(version)), [false; 4]);
+    }
+}
+
+#[test]
+fn each_key_of_paper_global_opens_its_own_technique_and_is_not_listed() {
+    for version in BOTH {
+        for (index, key) in TECHNIQUES.iter().enumerate() {
+            let text = unsupported_yml(&[key], "true");
+            let folder = Folder::with(&[("config/paper-global.yml", &text)]);
+            assert_eq!(in_effect(&folder.loaded(version)), one(index), "{key}");
+            assert_eq!(listed(&report(&folder, version)), [], "{key}");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_key_leaves_the_default() {
+    for version in BOTH {
+        for value in ["perhaps", "[true, true]", "{}"] {
+            let text = unsupported_yml(&TECHNIQUES, value);
+            let folder = Folder::with(&[("config/paper-global.yml", &text)]);
+            assert_eq!(in_effect(&folder.loaded(version)), [false; 4], "{value}");
+        }
+    }
+}
+
+/// `plank.toml` first, then the mode, then the Paper file, then false.
+#[test]
+fn a_written_key_wins_over_the_mode_and_the_mode_over_the_paper_file() {
+    for (index, key) in TECHNIQUES.iter().enumerate() {
+        let others: [bool; 4] = std::array::from_fn(|at| at != index);
+        let cases = [
+            // A written key over the mode, both ways.
+            (format!("mode = true\n{key} = false\n"), "false", others),
+            (format!("mode = false\n{key} = true\n"), "false", one(index)),
+            // A written key over the Paper file.
+            (format!("{key} = false\n"), "true", others),
+            (format!("{key} = true\n"), "false", one(index)),
+            // The mode over the Paper file.
+            ("mode = true\n".to_owned(), "false", [true; 4]),
+            // No mode: the Paper file.
+            ("mode = false\n".to_owned(), "true", [true; 4]),
+        ];
+        for (toml, paper, expected) in cases {
+            let toml = format!("[technical]\n{toml}");
+            let paper_yml = unsupported_yml(&TECHNIQUES, paper);
+            let folder = Folder::with(&[
+                ("plank.toml", &toml),
+                ("config/paper-global.yml", &paper_yml),
+            ]);
+            let config = folder.loaded(GameVersion::V26_3);
+            assert_eq!(in_effect(&config), expected, "{toml}paper: {paper}");
+        }
+    }
+}
+
+#[test]
+fn a_paper_key_that_plank_toml_overrules_is_listed() {
+    let key = "unsupported-settings.allow-headless-pistons";
+    let paper = unsupported_yml(&["allow-headless-pistons"], "true");
+    let folder = Folder::with(&[
+        (
+            "plank.toml",
+            "[technical]\nallow-headless-pistons = false\n",
+        ),
+        ("config/paper-global.yml", &paper),
+    ]);
+    let listed = listed(&report(&folder, GameVersion::V26_3));
+    assert_eq!(
+        listed,
+        [("config/paper-global.yml".to_owned(), key.to_owned())]
+    );
 }

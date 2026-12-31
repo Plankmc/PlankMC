@@ -10,7 +10,7 @@ use plank_types::{BlockPos, GameMode};
 
 use crate::block_entity::LiveState;
 use crate::block_entity::beehive::{self, BeeReleaseStatus};
-use crate::blocks::families::state::{get_int, in_tag};
+use crate::blocks::families::state::{get_int, in_static_tag};
 use crate::blocks::sign::{play_block_sound, sound_id};
 use crate::entity::EntityRef;
 use crate::entity::ai::goal::target::inflate;
@@ -243,7 +243,7 @@ pub fn anger_nearby_bees(world: &mut dyn BlockWorld, pos: BlockPos) {
 
 /// Whether the block at `pos` is a beehive or a bee nest.
 pub fn is_hive(state: u16) -> bool {
-    in_tag(state, "minecraft:beehives")
+    in_static_tag(state, "minecraft:beehives")
 }
 
 #[cfg(test)]

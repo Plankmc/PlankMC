@@ -132,7 +132,7 @@ pub fn tnt_type_id() -> i32 {
 /// The default state of `minecraft:tnt`.
 pub fn tnt_block() -> u16 {
     static STATE: OnceLock<u16> = OnceLock::new();
-    *STATE.get_or_init(|| plank_data::blocks::default_state("minecraft:tnt").unwrap_or(0))
+    *STATE.get_or_init(|| plank_data::default_state!("minecraft:tnt").unwrap_or(0))
 }
 
 /// `setFuse`: the record's fuse and the synched value (left at the class default while it is

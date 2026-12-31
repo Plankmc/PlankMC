@@ -745,3 +745,20 @@ fn a_size_change_in_water_splashes_one_time_in_twenty() {
         }
     }
 }
+
+#[test]
+fn the_children_of_a_named_slime_show_the_name_at_once() {
+    let mut world = MemoryWorld::new();
+    let parent = add_slime(&mut world, 4, AT);
+    let entity = world.context().entities.get_mut(parent).unwrap();
+    entity.base.custom_name = Some(plank_nbt::Tag::String("Bob".into()));
+    mob_mut(&mut world, parent).living.health = 0.0;
+    super::super::super::remove_mob(&mut world, parent, RemovalReason::Killed);
+    let slot = crate::entity::data::index(ty(), "DATA_CUSTOM_NAME").unwrap();
+    let children = slimes(&world);
+    assert!(!children.is_empty());
+    for child in children {
+        let entity = world.context_ref().entities.get(child).unwrap();
+        assert!(entity.base.data.get(slot).is_some(), "{child}");
+    }
+}

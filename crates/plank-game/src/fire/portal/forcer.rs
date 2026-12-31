@@ -38,12 +38,12 @@ use std::collections::HashSet;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::{is_portal, portal_default};
-use crate::blocks::families::state::{self, Axis, fluid_empty, get, is_solid, replaceable, with};
+use crate::blocks::families::state::{Axis, fluid_empty, get, is_solid, replaceable, with};
 use crate::entity::physics::collide::find_free_position;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::util::mth::{cos, sin};
 use crate::world::BlockWorld;
-use crate::world::explosion::is_destroyable;
+use crate::world::explosion::is_destroyable_in;
 use crate::world::flags::UpdateFlags;
 
 /// `PortalForcer.TICKET_RADIUS`: the radius of a portal ticket.
@@ -383,7 +383,7 @@ fn can_host_frame(
             );
             loaded.insert(cell.chunk());
             let found = world.state(cell);
-            is_destroyable(found)
+            is_destroyable_in(world, found)
                 && if up < 0 {
                     is_solid(found)
                 } else {
@@ -523,7 +523,7 @@ pub fn create_portal(
         max_placeable,
         loaded,
     );
-    let obsidian = state::default_of("minecraft:obsidian").unwrap_or(0);
+    let obsidian = plank_data::default_state!("minecraft:obsidian").unwrap_or(0);
     let air = 0;
     let mut captured = CapturedWrites::default();
     let corner = if let Some(corner) = full {

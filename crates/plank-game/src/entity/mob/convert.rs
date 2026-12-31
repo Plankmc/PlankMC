@@ -403,6 +403,7 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
     base.silent = old.silent;
     base.tags = old.tags;
     base.custom_data = old.custom_data;
+    crate::entity::data::sync_loaded_name(base);
     let type_id = base.type_id;
     for (name, value) in [
         ("DATA_SILENT", base.silent),

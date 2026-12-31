@@ -32,6 +32,10 @@ names a directory of the build machine or a linked crate has no licence text.
 the Minecraft EULA for that unpacked folder). A tag `v<version>` that matches `Cargo.toml` makes
 `.github/workflows/release.yml` build both archives and a draft release.
 
+For a faster Linux program, `cargo xtask pgo-train` makes a training profile and
+`cargo xtask dist --pgo-profile <file>` builds with it. It is off unless asked for; see
+[release builds with a training profile](release-pgo.md).
+
 The release checklist, with the decoding of recorded frames by the real client's codecs, is in
 [docs/testing.md](testing.md#release-checklist).
 

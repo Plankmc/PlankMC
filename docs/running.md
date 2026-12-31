@@ -358,9 +358,45 @@ nerf-pigmen-from-nether-portals = false         # Paper's switch: portal piglins
 
 A disabled level is not listed at login, its portals do nothing, a player saved in it joins the
 overworld at their saved position, and commands naming it fail as for an unknown dimension. Paper's other redstone and fluid settings are
-fixed to their defaults (vanilla redstone, no piston duplication, `water-over-lava-flow-speed`
-5); a world that enables the `redstone_experiments` feature logs a warning and runs vanilla
+fixed to their defaults (vanilla redstone, `water-over-lava-flow-speed`
+5; piston duplication is off unless you open it, see [Techniques Paper shuts](#techniques-paper-shuts)); a world that enables the `redstone_experiments` feature logs a warning and runs vanilla
 redstone.
+
+## Techniques Paper shuts
+
+Paper closes a few techniques that technical players use. Plank keeps Paper's way unless you
+open them, and everything here is off by default. **Open, they let players duplicate TNT,
+carpets, rails and sand, and break bedrock and end portals**, so open them only on a server
+whose players you trust with that.
+
+`mode = true` under `[technical]` in `plank.toml` opens the four together:
+
+```toml
+[technical]
+mode = true
+allow-permanent-block-break-exploits = false   # this one stays shut
+```
+
+| Key, with Paper's name | What it opens |
+|---|---|
+| `allow-piston-duplication` | A piston moves the blocks as it read them before the move, also when one has changed meanwhile |
+| `allow-unsafe-end-portal-teleportation` | A falling block that goes through an end portal also finishes its tick on the side it left |
+| `allow-headless-pistons` | A blast on a moving piston head can leave the base without its head |
+| `allow-permanent-block-break-exploits` | Bedrock, end portal frames, portals, barriers, command and structure blocks are no longer protected against pistons, growing trees and mushrooms, blasts and nether portals being built |
+
+Each key can also be set on its own, under `[technical]` or, as on Paper, under
+`unsupported-settings` in `config/paper-global.yml`. The first of these that says something
+wins:
+
+1. the key written in `[technical]`;
+2. `mode = true`, which opens the four;
+3. `config/paper-global.yml`;
+4. otherwise the technique is shut.
+
+The mode goes before Paper's file because Paper writes all four keys as `false` into every
+server folder, so a `false` there does not show that somebody chose it. To keep one technique
+shut with the mode on, write it in `plank.toml`. When any of the four is open, the start says
+which in one log line. Other keys of `unsupported-settings` are not followed.
 
 ## Entities, living players and combat
 

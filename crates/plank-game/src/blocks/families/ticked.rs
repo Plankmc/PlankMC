@@ -63,7 +63,7 @@ pub fn tilled(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// `FarmlandBlock.turnToDirt`: dirt with flags 3, entities standing on the block pushed up
 /// first ([`crate::entity::push_up`], M10 design D40).
 fn turn_to_dirt(world: &mut dyn BlockWorld, pos: BlockPos) {
-    if let Some(dirt) = state::default_of(DIRT) {
+    if let Some(dirt) = plank_data::default_state!(DIRT) {
         let old = world.state(pos);
         let dirt = crate::entity::push_up::push_entities_up(world, old, dirt, pos);
         world.set_block_default(pos, dirt, UpdateFlags::ALL);

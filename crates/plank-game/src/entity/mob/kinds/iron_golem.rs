@@ -406,8 +406,8 @@ pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
 }
 
 /// `IronGolem.checkSpawnObstruction`: the block below has a full top face under the golem's
-/// own collision context, the two blocks above the feet block and the feet block itself are
-/// valid empty spawn blocks, and the box is unobstructed. A village summon, a spawner and a
+/// own collision context, the two blocks above the feet block are valid empty spawn blocks,
+/// the feet block is one apart from its fluid, and the box is unobstructed. A village summon, a spawner and a
 /// command all ask it; the generic liquid test does not apply.
 pub fn check_spawn_obstruction(world: &dyn BlockWorld, golem: &Entity) -> bool {
     use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
@@ -418,11 +418,12 @@ pub fn check_spawn_obstruction(world: &dyn BlockWorld, golem: &Entity) -> bool {
     if !crate::blocks::support::is_face_full(&shape, plank_data::shapes::Face::Up) {
         return false;
     }
-    // The two cells over the feet are asked first, bottom up, and the feet cell last.
+    // The two cells over the feet are asked first, bottom up, and the feet cell last, which
+    // may hold water.
     let free =
         |rise: i32| super::zombie::valid_empty(world, BlockPos::new(pos.x, pos.y + rise, pos.z));
     (1..3).all(free)
-        && free(0)
+        && super::zombie::valid_empty_block(world, pos)
         && crate::entity::mob::placement::is_unobstructed(world, &golem.base.bounding_box())
 }
 

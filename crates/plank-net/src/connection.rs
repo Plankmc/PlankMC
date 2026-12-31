@@ -569,6 +569,12 @@ pub(crate) async fn handle(
             }
             let game_version = shared.settings.game_version;
             if let Some(reason) = protocol_mismatch(intention.protocol_version.0, game_version) {
+                let line = format!(
+                    "{} (client protocol {})",
+                    login_flow::english(&reason),
+                    intention.protocol_version.0
+                );
+                log_unnamed_refusal(&shared, peer, &line);
                 return login_disconnect(&mut conn, reason).await;
             }
             // The address is the forwarded one behind a proxy (design D13).

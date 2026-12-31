@@ -6,7 +6,7 @@
 
 use plank_items::ItemStack;
 
-use crate::blocks::families::state::{Axis, axis, default_of, name, step, with_dir};
+use crate::blocks::families::state::{Axis, axis, name, step, with_dir};
 use crate::blocks::families::tier2_tools;
 use crate::blocks::sign::play_block_sound;
 use crate::entity::EntityRef;
@@ -76,7 +76,8 @@ pub fn use_item_on(
         });
     }
     play_block_sound(world, pos, CARVE_SOUND);
-    let carved = default_of(CARVED).map_or(0, |carved| with_dir(carved, "facing", direction));
+    let carved = plank_data::default_state!(CARVED)
+        .map_or(0, |carved| with_dir(carved, "facing", direction));
     // Flags 11: `UPDATE_ALL_IMMEDIATE`.
     world.set_block_default(pos, carved, UpdateFlags::ALL_IMMEDIATE);
     let placer = context.placer;

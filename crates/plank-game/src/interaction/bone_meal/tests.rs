@@ -1,6 +1,7 @@
 //! Bone meal (M9b design D34) on [`MemoryWorld`]: the target classes, every target's growth,
 //! the level random's draws, Paper's capture and replay, the level event and the dispatch.
 
+use crate::blocks::families::state::in_tag;
 use plank_data::blocks::{BLOCKS, block, default_state};
 use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};

@@ -19,7 +19,7 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{
-    default_of, dir_name, get_int, in_tag, is_air, name, with_bool, with_int,
+    dir_name, get_int, in_static_tag, is_air, name, with_bool, with_int,
 };
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
@@ -71,14 +71,14 @@ pub fn random_tick(
     let mut grow_up = false;
     let mut on_support = false;
     let below = world.state(relative(pos, Direction::Down));
-    if in_tag(below, SUPPORTS_FLOWER) {
+    if in_static_tag(below, SUPPORTS_FLOWER) {
         grow_up = true;
     } else if name(below) == PLANT {
         let mut height = 1;
         for _ in 0..4 {
             let test = world.state(BlockPos::new(pos.x, pos.y - height - 1, pos.z));
             if name(test) != PLANT {
-                on_support = in_tag(test, SUPPORTS_FLOWER);
+                on_support = in_static_tag(test, SUPPORTS_FLOWER);
                 break;
             }
             height += 1;
@@ -128,7 +128,7 @@ fn all_sides_empty(world: &dyn BlockWorld, pos: BlockPos, ignore: Option<Directi
 }
 
 fn place_flower(world: &mut dyn BlockWorld, pos: BlockPos, age: i32) {
-    if let Some(flower) = default_of(FLOWER) {
+    if let Some(flower) = plank_data::default_state!(FLOWER) {
         world.set_block_default(pos, with_int(flower, "age", age), UpdateFlags::CLIENTS);
     }
 }
@@ -141,14 +141,14 @@ fn die(world: &mut dyn BlockWorld, pos: BlockPos) {
 /// The block at `pos` becomes a chorus plant connected to its neighbours
 /// (`ChorusPlantBlock.getStateWithConnections`).
 fn turn_into_plant(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let Some(plant) = default_of(PLANT) else {
+    let Some(plant) = plank_data::default_state!(PLANT) else {
         return;
     };
     let connected = Direction::ALL.into_iter().fold(plant, |state, direction| {
         let neighbour = world.state(relative(pos, direction));
         let connects = name(neighbour) == PLANT
             || name(neighbour) == FLOWER
-            || (direction == Direction::Down && in_tag(neighbour, SUPPORTS_PLANT));
+            || (direction == Direction::Down && in_static_tag(neighbour, SUPPORTS_PLANT));
         with_bool(state, dir_name(direction), connects)
     });
     world.set_block_default(pos, connected, UpdateFlags::CLIENTS);

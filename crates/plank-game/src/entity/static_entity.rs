@@ -869,7 +869,7 @@ pub(crate) fn kill_entity(world: &mut dyn BlockWorld, id: i32, by: Option<Entity
 
 /// The block id of air, the `Blocks.AIR` of `updateNeighbourForOutputSignal`.
 pub(crate) fn air_block() -> u32 {
-    crate::world::block_id(plank_data::blocks::default_state("minecraft:air").unwrap_or(0))
+    crate::world::block_id(plank_data::default_state!("minecraft:air").unwrap_or(0))
 }
 
 /// Converts a stored `CustomName` into the item's `custom_name` component.

@@ -29,8 +29,8 @@ use crate::entity::EntityKind;
 use crate::entity::vehicle::rail;
 use crate::entity::vehicle::record::MinecartKind;
 use crate::loot::random::RandomSource;
-use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
+use crate::world::{BlockWorld, PlayerFacts};
 
 /// The fixture origin of the oracle world (`MobSupport.OX/OY/OZ`).
 const OX: i32 = 64;
@@ -1314,4 +1314,70 @@ fn spawned_minecart_saves_its_type_id() {
     let entity = world.context_ref().entities.get(id).unwrap().clone();
     let saved = crate::entity::nbt::encode(&entity).expect("a saved compound");
     assert_eq!(saved.string("id"), Some("minecraft:chest_minecart"));
+}
+
+/// One tick of a cart on level rails of `block` with the player in it looking east, holding
+/// forward or nothing: the cart's x motion before the tick is `speed`, the result after it.
+fn ridden_tick(block: &str, powered: Option<bool>, speed: f64, forward: bool) -> f64 {
+    const RIDER: i32 = 9_000;
+    let mut world = MemoryWorld::new();
+    for x in 0..4 {
+        world.put(BlockPos::new(x, 63, 0), rail_state("stone", &[]));
+        rail(
+            &mut world,
+            x - OX,
+            64 - OY,
+            -OZ,
+            block,
+            "east_west",
+            powered,
+        );
+    }
+    let at = Vec3::new(1.5, 64.0625, 0.5);
+    let motion = Vec3::new(speed, 0.0, 0.0);
+    let id = spawn(&mut world, MinecartKind::Rideable, at, motion).unwrap();
+    world.add_player(PlayerFacts::standing(RIDER, at));
+    let cart = world.context().entities.get_mut(id).unwrap();
+    cart.base.passenger_ids.push(RIDER);
+    let mut players = world.memory_players().clone();
+    let rider = players.get_mut(RIDER).unwrap();
+    rider.yaw = -90.0;
+    rider.ride_input.forward = forward;
+    crate::entity::vehicle::tick::tick(&mut world, &mut players, id);
+    world.context_ref().entities.get(id).unwrap().base.motion.x
+}
+
+/// What a rider's push leaves of `speed` after the tick.
+fn pushed(speed: f64) -> f64 {
+    (speed + 0.001) * super::SLOWDOWN_WITH_RIDER
+}
+
+/// `OldMinecartBehavior.moveAlongTrack`: the rider's movement keys push a slow or standing
+/// cart by a thousandth of a block a tick.
+#[test]
+fn a_rider_pushes_a_slow_cart() {
+    for speed in [0.0, 0.05] {
+        let after = ridden_tick("rail", None, speed, true);
+        assert!((after - pushed(speed)).abs() < 1.0e-6, "{speed}: {after}");
+    }
+}
+
+/// A fast cart, and a cart whose rider presses nothing, change only by their slowdown.
+#[test]
+fn a_fast_cart_or_an_idle_rider_gets_no_push() {
+    for (speed, forward) in [(0.2, true), (0.0, false), (0.05, false)] {
+        let after = ridden_tick("rail", None, speed, forward);
+        let want = speed * super::SLOWDOWN_WITH_RIDER;
+        assert!((after - want).abs() < 1.0e-6, "{speed} {forward}: {after}");
+    }
+}
+
+/// An unpowered golden rail does not halt a cart in the tick its rider pushes it.
+#[test]
+fn a_pushed_cart_leaves_an_unpowered_golden_rail() {
+    for speed in [0.0, 0.02] {
+        let after = ridden_tick("powered_rail", Some(false), speed, true);
+        assert!((after - pushed(speed)).abs() < 1.0e-6, "{speed}: {after}");
+        assert_eq!(ridden_tick("powered_rail", Some(false), speed, false), 0.0);
+    }
 }

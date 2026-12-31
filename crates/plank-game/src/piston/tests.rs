@@ -1151,3 +1151,68 @@ fn a_pull_posts_its_destroyed_block_before_block_deactivate() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Paper's `unsupported-settings`
+// ---------------------------------------------------------------------------------------------
+
+/// The state a moving block carries when the move itself changed the block it came from: a
+/// fence loses its connection to the block ahead once that block is on its way.
+fn carried_after_a_push(open: bool) -> u16 {
+    let mut scene = Scene::new();
+    let settings = &mut scene.world.context().environment.unsupported;
+    settings.allow_piston_duplication = open;
+    scene.world.put(at(0, 0), piston_east(false));
+    let fence = sw("oak_fence", &[("east", "true")]);
+    scene.world.put(at(1, 0), fence);
+    scene.world.put(at(2, 0), s("stone"));
+    scene.command(at(-1, 0), s("redstone_block"));
+    scene.step();
+    moving::get(&mut scene.world, at(2, 0)).unwrap().moved_state
+}
+
+#[test]
+fn a_move_carries_the_block_as_it_is_read_again() {
+    assert_eq!(carried_after_a_push(false), s("oak_fence"));
+}
+
+#[test]
+fn open_piston_duplication_carries_the_block_read_before_the_move() {
+    assert_eq!(
+        carried_after_a_push(true),
+        sw("oak_fence", &[("east", "true")])
+    );
+}
+
+#[test]
+fn open_block_breaking_runs_the_event_of_a_turned_piston() {
+    let mut scene = Scene::new();
+    let settings = &mut scene.world.context().environment.unsupported;
+    settings.allow_permanent_block_break_exploits = true;
+    let piston = at(0, 0);
+    let north = sw("piston", &[("facing", "north")]);
+    scene.world.put(piston, north);
+    scene
+        .world
+        .put(BlockPos::new(-1, Y, 0), s("redstone_block"));
+    // Data 5: queued while the piston faced east.
+    assert!(base::trigger_event(&mut scene.world, north, piston, 0, 5));
+}
+
+#[test]
+fn open_block_breaking_lets_a_retraction_remove_whatever_is_in_front() {
+    let mut scene = Scene::new();
+    let settings = &mut scene.world.context().environment.unsupported;
+    settings.allow_permanent_block_break_exploits = true;
+    let piston = at(0, 0);
+    let extended = sw("piston", &[("facing", "east"), ("extended", "true")]);
+    scene.world.put(piston, extended);
+    let short = sw(
+        "piston_head",
+        &[("facing", "east"), ("short", "true"), ("type", "normal")],
+    );
+    scene.world.put(at(1, 0), short);
+    base::check_if_extend(&mut scene.world, extended, piston);
+    let (_, broadcast) = scene.step();
+    assert_eq!(broadcast, lines(&["(1, -57, 0) air"]));
+}

@@ -45,6 +45,7 @@ use crate::ServerSettings;
 /// The spectator camera.
 mod camera;
 mod movement;
+pub(in crate::game) use movement::MoveLevel;
 // M10 (design D45): the player's living tick, falls, item use, experience, death and respawn.
 mod death;
 // M12 (T2): changing level, the API cross-level `/tp` and the portals call.
@@ -1504,6 +1505,7 @@ impl Player {
         &mut self,
         packet: play::Serverbound,
         world: &World,
+        entities: &plank_game::entity::store::EntityStore,
         settings: &ServerSettings,
     ) {
         use play::Serverbound as S;
@@ -1512,6 +1514,7 @@ impl Player {
             return;
         }
         let chunks = &world.chunks;
+        let level = MoveLevel { chunks, entities };
         self.movement.runs_normally = world.ticking.runs_normally;
         // `shouldCheckPlayerMovement` reads the level's rules (M4 D3).
         let rules = world.level_state.rules();
@@ -1519,20 +1522,20 @@ impl Player {
         self.movement.elytra_movement_check = rules.get_bool("elytra_movement_check");
         match packet {
             // Movement (see `movement`).
-            S::AcceptTeleportation(p) => self.handle_accept_teleport(&p, chunks, settings),
+            S::AcceptTeleportation(p) => self.handle_accept_teleport(&p, level, settings),
             S::MovePlayerPos(p) => {
                 let pos = Vec3::new(p.x, p.y, p.z);
-                self.handle_move(Some(pos), None, p.flags, chunks, settings);
+                self.handle_move(Some(pos), None, p.flags, level, settings);
             }
             S::MovePlayerPosRot(p) => {
                 let pos = Vec3::new(p.x, p.y, p.z);
                 let rot = Some((p.yaw, p.pitch));
-                self.handle_move(Some(pos), rot, p.flags, chunks, settings);
+                self.handle_move(Some(pos), rot, p.flags, level, settings);
             }
             S::MovePlayerRot(p) => {
-                self.handle_move(None, Some((p.yaw, p.pitch)), p.flags, chunks, settings);
+                self.handle_move(None, Some((p.yaw, p.pitch)), p.flags, level, settings);
             }
-            S::MovePlayerStatusOnly(p) => self.handle_move(None, None, p.flags, chunks, settings),
+            S::MovePlayerStatusOnly(p) => self.handle_move(None, None, p.flags, level, settings),
             S::ClientTickEnd(_) => self.handle_client_tick_end(),
             S::PlayerAbilities(p) => self.handle_player_abilities(&p),
             S::ChunkBatchReceived(p) => self.chunks.on_batch_received(p.desired_chunks_per_tick),

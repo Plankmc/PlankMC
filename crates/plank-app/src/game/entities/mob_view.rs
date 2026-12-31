@@ -55,47 +55,29 @@ const SLOTS: [EquipmentSlot; 8] = [
     reason = "the kinds' view signature: `None` gives the generic view"
 )]
 pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView> {
+    let mut view = outline(entity, mob, range);
+    view.data = data_values(entity);
+    add_pairing_packets(&mut view, entity, mob);
+    Some(view)
+}
+
+/// [`view`] without the synced values and without the pairing and dirty packets: all that an
+/// update of a mob the tracker already has reads while no viewer is added and no dirty data
+/// is sent. The tracker pass builds the rest when it is asked for.
+pub(super) fn outline(entity: &Entity, mob: &Mob, range: i32) -> EntityView {
     let base = &entity.base;
     let mut pairing = Pairing {
         head_yaw: Some(mob.mob.body.head_yaw),
+        // Paper (spike X0): the first update after the pairing repeats the data and the
+        // attributes behind its position sync.
+        dirty_on_add: true,
         ..Pairing::default()
     };
-    let attributes = attribute_snapshots(&mob.living.attributes);
-    if !attributes.is_empty()
-        && let Some(packet) = encode(&UpdateAttributes {
-            entity_id: VarInt(base.id),
-            attributes,
-        })
-    {
-        pairing.packets.push(packet.clone());
-        pairing.dirty_packets.push(packet);
-    }
-    // Paper (spike X0): the first update after the pairing repeats the data and the
-    // attributes behind its position sync.
-    pairing.dirty_on_add = true;
-    let equipped: Vec<(EquipmentSlot, ItemStack)> = SLOTS
-        .iter()
-        .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
-        .filter(|(_, stack)| !stack.is_empty())
-        .collect();
-    if let Some(packet) = equipment_packet(base.id, &equipped) {
-        pairing.packets.push(packet);
-    }
     // M11b (design D11): `set_passengers` of the mob as a vehicle in its pairing; the
     // packet of its vehicle carries that vehicle's full passenger list and is added by
     // the tracker at pairing time.
     pairing.passengers.clone_from(&base.passenger_ids);
     pairing.vehicle = base.vehicle;
-    if !base.passenger_ids.is_empty()
-        && let Some(packet) = encode(&SetPassengers {
-            vehicle: VarInt(base.id),
-            passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
-        })
-    {
-        pairing.packets.push(packet);
-    }
-    // Tracking review 1: the pairing ends with the leash link when the mob is leashed; the
-    // tracker resolves the holder to its entity id at pairing time.
     // `Warden.getAddEntityPacket`: 1 while it emerges, asked at each pairing of the synched
     // pose, which a death replaces.
     if matches!(mob.species, Species::Warden(_)) {
@@ -103,12 +85,14 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
             == Some(&DataValue::Int(WardenPose::Emerging.id()));
         pairing.spawn_data = Some(i32::from(emerging));
     }
+    // Tracking review 1: the pairing ends with the leash link when the mob is leashed; the
+    // tracker resolves the holder to its entity id at pairing time.
     pairing.leash_holder = mob
         .mob
         .leash
         .as_ref()
         .and_then(plank_game::entity::leash::LeashData::holder);
-    Some(EntityView {
+    EntityView {
         id: base.id,
         uuid: Uuid::from_u128(base.uuid),
         kind: base.type_id,
@@ -120,12 +104,47 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
         vertical_collision: base.vertical_collision,
         horizontal_collision: base.horizontal_collision,
         needs_sync: base.needs_sync,
-        data: data_values(entity),
+        data: Vec::new(),
         data_dirty: base.data.is_dirty(),
         range,
         is_item: false,
         pairing,
-    })
+    }
+}
+
+/// Puts the mob's pairing packets (attributes, equipment, passengers, in that order) and its
+/// dirty packets (the attributes) into `view`, replacing what it holds.
+pub(super) fn add_pairing_packets(view: &mut EntityView, entity: &Entity, mob: &Mob) {
+    let base = &entity.base;
+    let pairing = &mut view.pairing;
+    pairing.packets.clear();
+    pairing.dirty_packets.clear();
+    let attributes = attribute_snapshots(&mob.living.attributes);
+    if !attributes.is_empty()
+        && let Some(packet) = encode(&UpdateAttributes {
+            entity_id: VarInt(base.id),
+            attributes,
+        })
+    {
+        pairing.packets.push(packet.clone());
+        pairing.dirty_packets.push(packet);
+    }
+    let equipped: Vec<(EquipmentSlot, ItemStack)> = SLOTS
+        .iter()
+        .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
+        .filter(|(_, stack)| !stack.is_empty())
+        .collect();
+    if let Some(packet) = equipment_packet(base.id, &equipped) {
+        pairing.packets.push(packet);
+    }
+    if !base.passenger_ids.is_empty()
+        && let Some(packet) = encode(&SetPassengers {
+            vehicle: VarInt(base.id),
+            passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
+        })
+    {
+        pairing.packets.push(packet);
+    }
 }
 
 /// The mob's synced values that differ from the type's defaults, in wire form

@@ -193,7 +193,7 @@ pub(crate) fn use_on(
         });
     if let Some(front) = find_portal_shape(world, pos) {
         let base = portal_base(front);
-        let portal = plank_data::blocks::default_state("minecraft:end_portal").unwrap_or(0);
+        let portal = plank_data::default_state!("minecraft:end_portal").unwrap_or(0);
         for dx in 0..3 {
             for dz in 0..3 {
                 let cell = BlockPos::new(base.x + dx, base.y, base.z + dz);

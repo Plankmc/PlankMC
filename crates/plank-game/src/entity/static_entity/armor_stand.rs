@@ -437,7 +437,7 @@ fn play_broken_sound(world: &mut dyn BlockWorld, pos: Vec3) {
 
 /// `showBreakingParticles`: ten oak plank block particles around the stand.
 fn show_breaking_particles(world: &mut dyn BlockWorld, snapshot: &Entity) {
-    let Some(state) = plank_data::blocks::default_state("minecraft:oak_planks") else {
+    let Some(state) = plank_data::default_state!("minecraft:oak_planks") else {
         return;
     };
     let base = &snapshot.base;

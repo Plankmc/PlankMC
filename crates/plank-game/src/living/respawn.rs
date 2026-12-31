@@ -28,7 +28,7 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::HeightmapKind;
 use serde_json::Value as Json;
 
-use crate::blocks::families::state::{self, get_dir, get_int, in_tag, name, with_int};
+use crate::blocks::families::state::{self, get_dir, get_int, in_static_tag, name, with_int};
 use crate::blocks::support::is_face_full;
 use crate::entity::collider::collidable;
 use crate::entity::mob::kinds::happy_ghast;
@@ -728,7 +728,7 @@ fn safe_dismount(
     if !can_dismount_to(world, feet, who.width, who.height) {
         return None;
     }
-    let invalid = |state: u16| in_tag(state, "minecraft:invalid_spawn_inside");
+    let invalid = |state: u16| in_static_tag(state, "minecraft:invalid_spawn_inside");
     if who.player && (invalid(here) || invalid(world.state(pos.offset(0, 1, 0)))) {
         return None;
     }
@@ -780,7 +780,7 @@ pub(crate) fn floor_height(here: u16, below: u16) -> Option<f64> {
 /// an open trapdoor.
 fn non_climbable_shape(state: u16) -> &'static [[f64; 6]] {
     let open_trapdoor = name(state).ends_with("_trapdoor") && state::get_bool(state, "open");
-    if in_tag(state, "minecraft:climbable") || open_trapdoor {
+    if in_static_tag(state, "minecraft:climbable") || open_trapdoor {
         return &[];
     }
     plank_data::physics::state(state).map_or(&[], |p| p.collision_shape())
@@ -791,7 +791,7 @@ fn non_climbable_shape(state: u16) -> &'static [[f64; 6]] {
 fn is_dangerous(state: u16, fire_immune: bool) -> bool {
     let block = name(state);
     let lit_campfire = block.ends_with("campfire") && state::get_bool(state, "lit");
-    let burning = in_tag(state, "minecraft:fire")
+    let burning = in_static_tag(state, "minecraft:fire")
         || lit_campfire
         || matches!(
             block,

@@ -214,7 +214,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     if !cx.rules().mob_griefing {
         return;
     }
-    let Some(snow) = plank_data::blocks::default_state("minecraft:snow") else {
+    let Some(snow) = plank_data::default_state!("minecraft:snow") else {
         return;
     };
     let pos = cx.base().pos;

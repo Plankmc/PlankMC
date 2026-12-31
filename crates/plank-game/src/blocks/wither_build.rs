@@ -253,7 +253,7 @@ pub fn is_wither_skull(state: u16) -> bool {
 
 /// A block of `#wither_summon_base_blocks`.
 fn is_base(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, SUMMON_BASE_BLOCKS)
+    crate::blocks::families::state::in_static_tag(state, SUMMON_BASE_BLOCKS)
 }
 
 /// `CarvedPumpkinBlock.clearPatternBlocks`: every pattern block becomes air with flag 2 and
@@ -263,7 +263,7 @@ fn clear_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
         for down in 0..PATTERN_SIZE {
             let pos = block_at(found, right, down, 0);
             let old = world.state(pos);
-            let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+            let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
             // `Level.setBlock` sends nothing when the state does not change (the already-air
             // cells of the pattern), but the break event plays for every pattern block.
             if old != air {
@@ -285,7 +285,7 @@ fn clear_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
 
 /// `CarvedPumpkinBlock.updatePatternBlocks`: the neighbours of every cleared block hear it.
 fn update_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
-    let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+    let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
     for right in 0..PATTERN_SIZE {
         for down in 0..PATTERN_SIZE {
             let pos = block_at(found, right, down, 0);

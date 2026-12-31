@@ -10,19 +10,22 @@
 //! finished program is searched for them.
 //!
 //! The program names the commit it is built from (see [`source_commit`]).
+//!
+//! With `--pgo-profile` the program is optimised with a training profile (see [`crate::pgo`]);
+//! without it nothing changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use sha2::{Digest, Sha256};
 
-use crate::util;
+use crate::{pgo, util};
 
 /// The package whose program is published.
 const PACKAGE: &str = "plank-server";
@@ -38,6 +41,17 @@ pub enum System {
     Windows,
 }
 
+/// What a build does with a training profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pgo<'a> {
+    /// No profile: the release build.
+    Off,
+    /// The training build: every run of the program writes its counts into the folder.
+    Generate(&'a Path),
+    /// Optimised with the profile file, which holds this many functions.
+    Use(&'a Path, usize),
+}
+
 /// The host this command builds for.
 #[derive(Debug)]
 pub struct Target {
@@ -47,6 +61,14 @@ pub struct Target {
 }
 
 impl Target {
+    pub fn triple(&self) -> &str {
+        &self.triple
+    }
+
+    pub fn is_linux(&self) -> bool {
+        self.system == System::Linux
+    }
+
     fn from_triple(triple: &str) -> Result<Self> {
         let (arch, rest) = triple
             .split_once('-')
@@ -64,7 +86,7 @@ impl Target {
     }
 
     /// The host of the toolchain, from `rustc -vV`.
-    fn host() -> Result<Self> {
+    pub fn host() -> Result<Self> {
         let text = util::output(Command::new("rustc").arg("-vV"))?;
         let triple = text
             .lines()
@@ -73,7 +95,7 @@ impl Target {
         Self::from_triple(triple.trim())
     }
 
-    fn program(&self) -> &'static str {
+    pub fn program(&self) -> &'static str {
         match self.system {
             System::Linux => "plank",
             System::Windows => "plank.exe",
@@ -108,13 +130,13 @@ pub struct Entry {
 
 /// A directory of the build machine, and what the program says instead.
 #[derive(Debug)]
-struct Remap {
+pub struct Remap {
     from: PathBuf,
     to: &'static str,
 }
 
 /// Builds the program and writes the archive and `SHA256SUMS.txt` into `out`.
-pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
+pub fn run(out: Option<&Path>, tag: Option<&str>, pgo_profile: Option<&Path>) -> Result<()> {
     let root = util::workspace_root();
     let metadata = cargo_metadata::MetadataCommand::new()
         .current_dir(&root)
@@ -133,10 +155,13 @@ pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
     }
     let target = Target::host()?;
     let target_dir = metadata.target_directory.clone().into_std_path_buf();
-    let remaps = remaps(&root, &target_dir);
-
     let commit = source_commit(&root)?;
-    let program = build(&root, &target_dir, &target, &remaps, commit.as_deref())?;
+
+    let Built {
+        program,
+        remaps,
+        profile,
+    } = build_release(&root, &target_dir, &target, commit.as_deref(), pgo_profile)?;
     let data = fs::read(&program).with_context(|| format!("reading {}", program.display()))?;
     check_paths(&data, &remaps, target.system)?;
     let requirement = match target.system {
@@ -161,12 +186,15 @@ pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
     let crates = linked_crates(&root, &metadata, &target)?;
     println!("{} third-party crates are linked in", crates.len());
     let licences = licence_document(&crates, &root.join(REVIEWED_TEXTS), &target.triple)?;
-    let readme = readme(
+    let mut readme = readme(
         &fs::read_to_string(root.join("packaging/README.txt"))?,
         &version,
         &requirement,
         target.program(),
     )?;
+    if let Some(meta) = &profile {
+        readme.push_str(&pgo_note(meta));
+    }
 
     let read = |path: &Path| fs::read(path).with_context(|| format!("reading {}", path.display()));
     let entries = vec![
@@ -200,7 +228,73 @@ pub fn run(out: Option<&Path>, tag: Option<&str>) -> Result<()> {
     let sums = write_sums(&out, &version)?;
     println!("Wrote {}", archive.display());
     print!("{sums}");
+    if let Some(meta) = &profile {
+        println!("PGO build, profile sha256 {}", meta.sha256);
+    }
     Ok(())
+}
+
+/// The finished program, the build directories it must not name, and the profile it was
+/// built with.
+struct Built {
+    program: PathBuf,
+    remaps: Vec<Remap>,
+    profile: Option<pgo::Meta>,
+}
+
+/// The release build, with the training profile at `pgo_profile` if one is given.
+fn build_release(
+    root: &Path,
+    target_dir: &Path,
+    target: &Target,
+    commit: Option<&str>,
+    pgo_profile: Option<&Path>,
+) -> Result<Built> {
+    let profile = pgo_profile
+        .map(|path| stage_profile(path, target_dir, target))
+        .transpose()?;
+    // A build with a profile has its own build directory, so it never mixes with others.
+    let build_dir = match profile {
+        Some(_) => target_dir.join("pgo").join("use"),
+        None => target_dir.to_path_buf(),
+    };
+    let remaps = remaps(root, &build_dir);
+    let pgo_use = profile
+        .as_ref()
+        .map_or(Pgo::Off, |(path, meta)| Pgo::Use(path, meta.functions));
+    let program = build(root, &build_dir, target, &remaps, commit, pgo_use)?;
+    Ok(Built {
+        program,
+        remaps,
+        profile: profile.map(|(_, meta)| meta),
+    })
+}
+
+/// Checks the profile and copies it into the build directory under its own checksum: the
+/// compiler flags then name the content, so a changed profile rebuilds everything, and the
+/// place the profile came from does not reach the build.
+fn stage_profile(path: &Path, target_dir: &Path, target: &Target) -> Result<(PathBuf, pgo::Meta)> {
+    let (data, meta) = pgo::load(path, &pgo::rustc_version()?, &target.triple)?;
+    let folder = target_dir.join("pgo").join("use");
+    fs::create_dir_all(&folder)?;
+    let staged = folder.join(format!("{}.profdata", meta.sha256));
+    fs::write(&staged, data)?;
+    println!(
+        "PGO: profile sha256 {}, trained at commit {}",
+        meta.sha256,
+        meta.commit.as_deref().unwrap_or("unknown")
+    );
+    Ok((staged, meta))
+}
+
+/// The end of `README.txt` in an archive built with a profile.
+fn pgo_note(meta: &pgo::Meta) -> String {
+    format!(
+        "\n\nBuild\n-----\n\nThis program was optimised with a training profile (PGO).\n\
+         Profile SHA-256: {}\nProfile trained at commit: {}\n",
+        meta.sha256,
+        meta.commit.as_deref().unwrap_or("unknown")
+    )
 }
 
 /// A release tag is `v` and the version of `Cargo.toml`.
@@ -250,7 +344,7 @@ fn homes() -> Vec<PathBuf> {
 
 /// The build directories to hide, shortest first: the compiler applies the last match, so the
 /// most specific one wins.
-fn remaps(root: &Path, target_dir: &Path) -> Vec<Remap> {
+pub fn remaps(root: &Path, target_dir: &Path) -> Vec<Remap> {
     let homes = homes();
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -276,14 +370,8 @@ fn remaps(root: &Path, target_dir: &Path) -> Vec<Remap> {
     remaps
 }
 
-/// `cargo build --release --locked` with the remapped paths; the path of the program.
-fn build(
-    root: &Path,
-    target_dir: &Path,
-    target: &Target,
-    remaps: &[Remap],
-    commit: Option<&str>,
-) -> Result<PathBuf> {
+/// The compiler flags of a build.
+fn rustflags(system: System, remaps: &[Remap], pgo: Pgo<'_>) -> Vec<OsString> {
     let mut rustflags: Vec<OsString> = Vec::new();
     for remap in remaps {
         let mut flag = OsString::from("--remap-path-prefix=");
@@ -292,7 +380,7 @@ fn build(
         flag.push(remap.to);
         rustflags.push(flag);
     }
-    match target.system {
+    match system {
         // The C runtime is linked in, and the program records no directory of its `.pdb`.
         System::Windows => rustflags.extend(
             [
@@ -303,12 +391,42 @@ fn build(
         ),
         System::Linux => {}
     }
+    let profile = |option: &str, path: &Path| {
+        let mut flag = OsString::from(option);
+        flag.push(path);
+        flag
+    };
+    match pgo {
+        Pgo::Off => {}
+        Pgo::Generate(folder) => rustflags.push(profile("-Cprofile-generate=", folder)),
+        Pgo::Use(file, _) => {
+            rustflags.push(profile("-Cprofile-use=", file));
+            // Names every function the profile has no record for.
+            rustflags.push("-Cllvm-args=-pgo-warn-missing-function".into());
+        }
+    }
+    rustflags
+}
+
+/// `cargo build --release --locked` with the remapped paths; the path of the program.
+pub fn build(
+    root: &Path,
+    target_dir: &Path,
+    target: &Target,
+    remaps: &[Remap],
+    commit: Option<&str>,
+    pgo: Pgo<'_>,
+) -> Result<PathBuf> {
+    let rustflags = rustflags(target.system, remaps, pgo);
     let mut command = Command::new("cargo");
     command
         .current_dir(root)
         .args(["build", "--release", "--locked", "-p", PACKAGE, "--target"])
         .arg(&target.triple)
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}".as_ref()));
+    if pgo != Pgo::Off {
+        command.env("CARGO_TARGET_DIR", target_dir);
+    }
     match commit {
         Some(commit) => command.env("PLANK_COMMIT", commit),
         None => command.env_remove("PLANK_COMMIT"),
@@ -328,11 +446,41 @@ fn build(
             flags.join(" "),
         );
     }
-    util::run(&mut command)?;
+    match pgo {
+        Pgo::Use(_, functions) => run_counting(&mut command, functions)?,
+        Pgo::Off | Pgo::Generate(_) => util::run(&mut command)?,
+    }
     Ok(target_dir
         .join(&target.triple)
         .join("release")
         .join(target.program()))
+}
+
+/// Runs the build with a profile: passes its messages on, except the warnings about functions
+/// without a record, and fails when those are too many (see [`pgo::check_unmatched`]).
+fn run_counting(command: &mut Command, functions: usize) -> Result<()> {
+    // Without colour codes, so that the names are read as they are.
+    command
+        .env("CARGO_TERM_COLOR", "never")
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().context("failed to start cargo")?;
+    let messages = child.stderr.take().context("cargo has no error output")?;
+    let mut unmatched = BTreeSet::new();
+    for line in BufReader::new(messages).split(b'\n') {
+        let line = String::from_utf8_lossy(&line?).into_owned();
+        match pgo::unmatched_function(&line) {
+            Some(function) => {
+                unmatched.insert(function.to_owned());
+            }
+            None => eprintln!("{line}"),
+        }
+    }
+    let status = child.wait()?;
+    ensure!(
+        status.success(),
+        "the build with the profile failed with {status}"
+    );
+    pgo::check_unmatched(&unmatched, functions)
 }
 
 /// `text` as one word of a POSIX shell.

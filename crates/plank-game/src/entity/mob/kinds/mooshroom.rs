@@ -494,8 +494,10 @@ pub fn check_spawn_rules(
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let bright = matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
         || crate::world::light::raw_brightness(world, pos, 0) > 8;
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:mooshrooms_spawnable_on")
-        && bright
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:mooshrooms_spawnable_on",
+    ) && bright
 }
 
 /// `PathfinderMob.checkSpawnRules` for the mooshroom: `MushroomCow.getWalkTargetValue` at

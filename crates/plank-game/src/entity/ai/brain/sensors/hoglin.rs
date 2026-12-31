@@ -13,7 +13,6 @@
 //! ([`crate::entity::mob::kinds::hoglin::HoglinData`]), which code outside the brain tick
 //! reads while the AI is detached (the walk target value, a hurt during its own tick).
 
-use plank_data::tags::registry_tag;
 use plank_types::BlockPos;
 
 use crate::entity::ai::AiCx;
@@ -97,11 +96,6 @@ pub fn is_repellent(state: u16) -> bool {
 }
 
 /// Whether the block of `state` is in the block tag `tag`.
-pub fn block_in_tag(state: u16, tag: &str) -> bool {
-    let Some(tag) = registry_tag("minecraft:block", tag) else {
-        return false;
-    };
-    plank_data::blocks::block_index(state)
-        .and_then(|index| u32::try_from(index).ok())
-        .is_some_and(|id| tag.contains(id))
+pub fn block_in_tag(state: u16, tag: &'static str) -> bool {
+    crate::blocks::families::state::in_static_tag(state, tag)
 }

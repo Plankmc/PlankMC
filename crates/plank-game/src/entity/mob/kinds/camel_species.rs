@@ -71,8 +71,10 @@ impl super::d1::Hooks for Hooks {
         _l: &mut dyn crate::loot::random::RandomSource,
     ) -> bool {
         let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-        crate::blocks::families::state::in_tag(world.state(below), "minecraft:camels_spawnable_on")
-            && crate::world::light::raw_brightness(world, pos, 0) > 8
+        crate::blocks::families::state::in_static_tag(
+            world.state(below),
+            "minecraft:camels_spawnable_on",
+        ) && crate::world::light::raw_brightness(world, pos, 0) > 8
     }
 
     fn custom_server_ai_step(

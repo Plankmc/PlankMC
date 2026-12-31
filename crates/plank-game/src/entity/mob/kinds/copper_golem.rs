@@ -675,7 +675,7 @@ pub const STATUE_POSES: [&str; 4] = ["standing", "sitting", "running", "star"];
 /// golem discarded and its leash dropped (or removed without the entity drops gamerule).
 pub fn turn_to_statue(cx: &mut MobCtx<'_>) {
     let pos = cx.base().block_pos();
-    let Some(block) = plank_data::blocks::block("minecraft:oxidized_copper_golem_statue") else {
+    let Some(block) = plank_data::block!("minecraft:oxidized_copper_golem_statue") else {
         return;
     };
     let pose_count = i32::try_from(STATUE_POSES.len()).unwrap_or(i32::MAX);

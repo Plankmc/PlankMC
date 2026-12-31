@@ -60,7 +60,7 @@ pub fn prevent_other_half_drop(
         return;
     };
     let replacement = if state::is_water_source(other_state) {
-        state::default_of("minecraft:water").unwrap_or(0)
+        plank_data::default_state!("minecraft:water").unwrap_or(0)
     } else {
         0
     };
@@ -186,7 +186,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
             if get(state, "half") == Some("upper") {
                 same_block(below, state) && get(below, "half") == Some("lower")
             } else {
-                state::in_tag(below, "minecraft:supports_vegetation")
+                state::in_static_tag(below, "minecraft:supports_vegetation")
             }
         }
         _ => true,

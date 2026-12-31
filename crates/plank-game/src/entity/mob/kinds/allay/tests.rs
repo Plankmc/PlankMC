@@ -1147,3 +1147,53 @@ fn a_killed_allay_drops_and_unequips_its_held_item_once() {
         .count();
     assert_eq!(drops, 1);
 }
+
+/// An allay with an emerald in its hand, a floor and a second emerald six blocks away; runs
+/// 300 ticks and returns whether the allay has fetched it.
+fn fetches_an_item_six_blocks_away(flag: bool) -> bool {
+    let mut world = MemoryWorld::new();
+    let floor = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -12..=12 {
+        for z in -12..=12 {
+            world.put(BlockPos::new(x, 63, z), floor);
+        }
+    }
+    let id = world.add_mob("minecraft:allay", AT);
+    {
+        let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+            panic!("not a mob");
+        };
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, stack("minecraft:emerald", 1));
+        mob.mob.can_pick_up_loot = flag;
+    }
+    let spec = crate::entity::item::SpawnSpec {
+        pos: [6.5, 64.0, 0.5],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    crate::entity::item::spawn(&mut world, stack("minecraft:emerald", 1), &spec).unwrap();
+    for _ in 0..300 {
+        world.step(1);
+        if allay_data(&world, id).inventory.is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// `Allay.canPickUpLoot` is asked by `GoToWantedItem` too: a held item is enough, whatever
+/// the stored flag says.
+#[test]
+fn an_allay_flies_to_an_item_like_the_one_it_holds() {
+    assert!(
+        fetches_an_item_six_blocks_away(true),
+        "control: with the stored flag on, the allay fetches the item"
+    );
+    assert!(
+        fetches_an_item_six_blocks_away(false),
+        "a new allay (flag off) fetches the item"
+    );
+}

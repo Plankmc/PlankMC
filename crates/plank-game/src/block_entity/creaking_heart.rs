@@ -21,7 +21,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::{LiveState, with_live_ticking};
 use crate::blocks::creaking_heart::{AWAKE, PALE_OAK_LOGS, STATE, UPROOTED, heart_state};
-use crate::blocks::families::state::{dir_name, get_bool, in_tag, with, with_bool};
+use crate::blocks::families::state::{dir_name, get_bool, in_static_tag, with, with_bool};
 use crate::entity::mob::kinds::creaking;
 use crate::entity::mob::spawn;
 use crate::entity::{EntityKind, EntityRef};
@@ -571,7 +571,7 @@ fn spread_resin(
         visited.push(current);
         let status = {
             let state = world.state(current);
-            if in_tag(state, PALE_OAK_LOGS) {
+            if in_static_tag(state, PALE_OAK_LOGS) {
                 process_log(world, current, random, &mut placed)
             } else {
                 Status::Accept
@@ -590,7 +590,7 @@ fn spread_resin(
             shuffle(&mut directions, random);
             for direction in directions {
                 let neighbour = crate::world::relative(current, direction);
-                if in_tag(world.state(neighbour), PALE_OAK_LOGS) {
+                if in_static_tag(world.state(neighbour), PALE_OAK_LOGS) {
                     queue.push_back((neighbour, depth + 1));
                 }
             }
@@ -622,15 +622,15 @@ fn process_log(
         let mut neighbour = world.state(neighbour_pos);
         let opposite = direction.opposite();
         if crate::blocks::families::state::is_air(neighbour) {
-            neighbour = plank_data::blocks::default_state(RESIN_CLUMP).unwrap_or(neighbour);
+            neighbour = plank_data::default_state!(RESIN_CLUMP).unwrap_or(neighbour);
         } else if crate::blocks::families::state::is_water_source(neighbour)
-            && let Some(clump) = plank_data::blocks::default_state(RESIN_CLUMP)
+            && let Some(clump) = plank_data::default_state!(RESIN_CLUMP)
         {
             neighbour = with_bool(clump, WATERLOGGED, true);
         }
         let is_clump = crate::blocks::families::state::same_block(
             neighbour,
-            plank_data::blocks::default_state(RESIN_CLUMP).unwrap_or(neighbour),
+            plank_data::default_state!(RESIN_CLUMP).unwrap_or(neighbour),
         );
         if is_clump && !get_bool(neighbour, dir_name(opposite)) {
             let updated = with_bool(neighbour, dir_name(opposite), true);
@@ -828,7 +828,7 @@ fn can_spawn_on(
 ) -> bool {
     let _ = (world, pos, above);
     crate::blocks::support::collision_shape(above_state).is_empty()
-        && !in_tag(state, "minecraft:leaves")
+        && !in_static_tag(state, "minecraft:leaves")
         && crate::blocks::support::is_face_full(
             crate::blocks::support::collision_shape(state),
             Direction::Up,

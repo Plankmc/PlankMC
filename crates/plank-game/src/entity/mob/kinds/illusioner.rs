@@ -1,7 +1,8 @@
 //! `minecraft:illusioner` (M11c1 IS): a `SpellcasterIllager` ([`super::spellcaster`]) that
 //! shoots a bow and casts two spells.
 //!
-//! **Goals** (priority): float 0, the casting goal 1, avoid creakings 8 blocks (1.0, 1.2) 3,
+//! **Goals** (priority): the raider goals ([`register_raider_goals`]), float 0, the casting
+//! goal 1, avoid creakings 8 blocks (1.0, 1.2) 3,
 //! mirror spell 4, blindness spell 5, bow attack 0.5 every 20 ticks within 15 blocks 6, stroll
 //! 0.6 at 8, look at players within 3 (probability 1.0) 9, look at mobs within 8 at 10;
 //! targets as the evoker's, with memory 300 on the iron golems too.
@@ -30,6 +31,7 @@ use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::combat::RangedBowAttackGoal;
 use crate::entity::ai::goal::look::LookAtPlayerGoal;
 use crate::entity::ai::goal::movement::{AvoidEntityGoal, FloatGoal, RandomStrollGoal};
+use crate::entity::ai::goal::raider::register_raider_goals;
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::SynchedData;
@@ -78,6 +80,7 @@ pub const KEYS: &[&str] = &[
 /// `registerGoals` (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
+    register_raider_goals(ai);
     let float = FloatGoal::new(&mut ai.navigation);
     let creaking =
         EntityClass::Exact(crate::entity::types::type_id("minecraft:creaking").unwrap_or(-1));

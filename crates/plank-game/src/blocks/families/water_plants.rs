@@ -24,7 +24,7 @@
 use plank_types::BlockPos;
 
 use super::growth_plants;
-use super::state::{default_of, get, in_tag, name, sturdy, with_int};
+use super::state::{get, in_static_tag, name, sturdy, with_int};
 use crate::blocks::reactor::GrowingKind;
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::fluids::state::{AMOUNT_FULL, fluid_state};
@@ -96,11 +96,11 @@ fn kelp_for_placement(world: &dyn BlockWorld, pos: BlockPos) -> u16 {
 }
 
 fn kelp_plant() -> u16 {
-    default_of("minecraft:kelp_plant").unwrap_or(0)
+    plank_data::default_state!("minecraft:kelp_plant").unwrap_or(0)
 }
 
 fn kelp_head() -> u16 {
-    default_of("minecraft:kelp").unwrap_or(0)
+    plank_data::default_state!("minecraft:kelp").unwrap_or(0)
 }
 
 /// `canSurvive` (water plants).
@@ -116,7 +116,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
             }
         }
         Some(Species::Kelp | Species::KelpPlant) => {
-            !in_tag(below, "minecraft:cannot_support_kelp")
+            !in_static_tag(below, "minecraft:cannot_support_kelp")
                 && (is_kelp(below) || sturdy(below, Direction::Up))
         }
         None => true,
@@ -125,7 +125,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 
 /// `SeagrassBlock.mayPlaceOn`: a sturdy top that is not `#cannot_support_seagrass`.
 fn seagrass_soil(below: u16) -> bool {
-    sturdy(below, Direction::Up) && !in_tag(below, "minecraft:cannot_support_seagrass")
+    sturdy(below, Direction::Up) && !in_static_tag(below, "minecraft:cannot_support_seagrass")
 }
 
 /// `updateShape` (water plants).

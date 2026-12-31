@@ -91,7 +91,7 @@ pub fn flow_down_into_water(world: &mut dyn BlockWorld, pos: BlockPos, state: u1
         return false;
     }
     if is_liquid_block(state) {
-        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap_or(1);
+        let stone = plank_data::default_state!("minecraft:stone").unwrap_or(1);
         world.set_block_default(pos, stone, UpdateFlags::ALL);
     }
     fizz(world, pos);

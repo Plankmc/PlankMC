@@ -604,7 +604,7 @@ pub fn is_hive_valid(
         return false;
     };
     !is_too_far_away(pos, hive)
-        && crate::blocks::families::state::in_tag(world.state(hive), "minecraft:beehives")
+        && crate::blocks::families::state::in_static_tag(world.state(hive), "minecraft:beehives")
         && crate::block_entity::ensure(world, hive).is_some()
 }
 

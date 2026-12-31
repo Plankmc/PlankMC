@@ -77,7 +77,7 @@ use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::blocks::families;
 use crate::blocks::families::growth_plants::mossy_carpet_topper;
 use crate::blocks::families::state::{
-    self, default_of, default_state, dir_name, get, get_bool, get_dir, get_int, has, in_tag,
+    self, default_of, default_state, dir_name, get, get_bool, get_dir, get_int, has, in_static_tag,
     is_air, is_horizontal, is_water_source, name, same_block, sturdy, with, with_bool, with_dir,
     with_int,
 };
@@ -341,7 +341,7 @@ fn water_plant_attempt(
     face: Option<Direction>,
     attempt: i32,
 ) {
-    let Some(seagrass) = default_of(SEAGRASS) else {
+    let Some(seagrass) = plank_data::default_state!(SEAGRASS) else {
         return;
     };
     let mut at = pos;
@@ -375,7 +375,7 @@ fn water_plant_attempt(
             }
         }
     }
-    if in_tag(grow, "minecraft:wall_corals") && has(grow, "facing") {
+    if in_static_tag(grow, "minecraft:wall_corals") && has(grow, "facing") {
         let mut turns = 0;
         while !families::can_survive(world.as_dyn(), grow, at) && turns < 4 {
             let index = world.context().random.next_int_bounded(4);
@@ -462,7 +462,8 @@ pub fn is_valid_target(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) ->
         Target::BigDripleafStem => dripleaf_head(world, state, pos)
             .is_some_and(|head| big_dripleaf_room(world, relative(head, Direction::Up))),
         Target::SeaPickle => {
-            get_bool(state, "waterlogged") && in_tag(world.state(below), "minecraft:coral_blocks")
+            get_bool(state, "waterlogged")
+                && in_static_tag(world.state(below), "minecraft:coral_blocks")
         }
         Target::GlowLichen => lichen_valid(world, state, pos),
         Target::HangingMoss => {
@@ -476,7 +477,7 @@ pub fn is_valid_target(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) ->
         Target::MangroveLeaves => is_air(world.state(below)),
         Target::Seagrass => seagrass_valid(world, pos),
         Target::SpreadingBush => spread_target(world, pos, default_state(state), PLANE).is_some(),
-        Target::TallDryGrass => default_of(SHORT_DRY_GRASS)
+        Target::TallDryGrass => plank_data::default_state!(SHORT_DRY_GRASS)
             .is_some_and(|short| spread_target(world, pos, short, PLANE).is_some()),
         Target::RootedDirt => is_air(world.state(below)) && inside_build_height(world, below.y),
         Target::Netherrack => {
@@ -562,7 +563,7 @@ pub fn perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
             world.set_block_default(pos, with_int(state, "age", age + 1), UpdateFlags::CLIENTS);
         }
         Target::MangroveLeaves => {
-            if let Some(propagule) = default_of("minecraft:mangrove_propagule") {
+            if let Some(propagule) = plank_data::default_state!("minecraft:mangrove_propagule") {
                 let hanging = with_int(with_bool(propagule, "hanging", true), "age", 0);
                 world.set_block_default(below, hanging, UpdateFlags::CLIENTS);
             }
@@ -571,17 +572,17 @@ pub fn perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         Target::TallFlower => pop_item(world, state, pos),
         Target::SpreadingBush => spread(world, pos, default_state(state)),
         Target::ShortDryGrass => {
-            if let Some(tall) = default_of("minecraft:tall_dry_grass") {
+            if let Some(tall) = plank_data::default_state!("minecraft:tall_dry_grass") {
                 world.set_block_default(pos, tall, UpdateFlags::ALL);
             }
         }
         Target::TallDryGrass => {
-            if let Some(short) = default_of(SHORT_DRY_GRASS) {
+            if let Some(short) = plank_data::default_state!(SHORT_DRY_GRASS) {
                 spread(world, pos, short);
             }
         }
         Target::RootedDirt => {
-            if let Some(roots) = default_of("minecraft:hanging_roots") {
+            if let Some(roots) = plank_data::default_state!("minecraft:hanging_roots") {
                 world.set_block_default(below, roots, UpdateFlags::ALL);
             }
         }
@@ -640,7 +641,8 @@ fn seagrass_valid(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 
 /// `SeagrassBlock.performBonemeal`: tall seagrass, the lower then the upper half, flags 2.
 fn seagrass_perform(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let Some(lower) = default_of("minecraft:tall_seagrass").map(|s| with(s, "half", "lower"))
+    let Some(lower) =
+        plank_data::default_state!("minecraft:tall_seagrass").map(|s| with(s, "half", "lower"))
     else {
         return;
     };
@@ -742,7 +744,7 @@ fn small_dripleaf_has_other_half(world: &dyn BlockWorld, state: u16, pos: BlockP
 /// a coral block gets a sea pickle with `nextInt(4) + 1` pickles (`setBlockAndUpdate`). Then
 /// the pickle itself has 4 (flags 2).
 fn sea_pickle_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let Some(pickle) = default_of("minecraft:sea_pickle") else {
+    let Some(pickle) = plank_data::default_state!("minecraft:sea_pickle") else {
         return;
     };
     let mut z_span = 1;
@@ -758,7 +760,7 @@ fn sea_pickle_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
                     continue;
                 }
                 let soil = world.state(relative(spot, Direction::Down));
-                if in_tag(soil, "minecraft:coral_blocks") {
+                if in_static_tag(soil, "minecraft:coral_blocks") {
                     let pickles = world.context().random.next_int_bounded(4) + 1;
                     let grown = with_int(pickle, "pickles", pickles);
                     world.set_block_default(spot, grown, UpdateFlags::ALL);
@@ -850,7 +852,7 @@ fn nylium_around(world: &dyn BlockWorld, pos: BlockPos) -> Nylium {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let state = world.state(BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz));
-                if !in_tag(state, "minecraft:nylium") {
+                if !in_static_tag(state, "minecraft:nylium") {
                     continue;
                 }
                 found.any = true;

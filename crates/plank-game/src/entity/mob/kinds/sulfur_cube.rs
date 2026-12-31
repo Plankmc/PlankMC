@@ -614,7 +614,7 @@ fn cold_disk() -> Option<crate::enchant::effects::ReplaceDisk> {
     use crate::enchant::value::LevelBasedValue;
     use crate::loot::table::{IdSet, PropertyMatcher};
 
-    let water_state = plank_data::blocks::default_state("minecraft:water")?;
+    let water_state = plank_data::default_state!("minecraft:water")?;
     let water_block = u32::try_from(plank_data::blocks::block_index(water_state)?).ok()?;
     let water_fluid = plank_items::registry::id_of("minecraft:fluid", "minecraft:water")?;
     Some(ReplaceDisk {
@@ -645,7 +645,7 @@ fn cold_disk() -> Option<crate::enchant::effects::ReplaceDisk> {
             },
             BlockTest::Unobstructed { offset: [0, 0, 0] },
         ])),
-        state: plank_data::blocks::default_state("minecraft:frosted_ice")?,
+        state: plank_data::default_state!("minecraft:frosted_ice")?,
         game_event: Some(String::from("minecraft:block_place")),
     })
 }
@@ -1842,8 +1842,10 @@ pub fn bucket_stack(entity: &Entity) -> Option<ItemStack> {
 }
 
 /// `loadFromBucketTag` and `setFromBucket(true)` on the new cube `entity` from the bucket
-/// `stack` (`applyImplicitComponents` sets the body item from the content component).
+/// `stack`, with its custom name (`applyImplicitComponents` sets the body item from the
+/// content component).
 pub fn load_from_bucket(entity: &mut Entity, stack: &ItemStack) {
+    super::super::bucket::load_bucket_name(entity, stack);
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
     };

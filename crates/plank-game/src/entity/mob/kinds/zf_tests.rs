@@ -1276,3 +1276,18 @@ fn gates_a_trident_drowned_stops_in_range() {
         .map(|version| game_data::with_version(version, run));
     assert_eq!(stopped, [true, true], "stopped in range (26.3, 26.4)");
 }
+
+#[test]
+fn a_converted_creature_shows_its_name_at_once() {
+    let mut world = MemoryWorld::new();
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
+    let entity = world.context().entities.get_mut(zombie).unwrap();
+    entity.base.custom_name = Some(Tag::String("Bob".into()));
+    let new = with_cx(&mut world, zombie, |cx| {
+        crate::entity::mob::convert::convert_to(cx, ty("drowned"), TransformReason::Drowned)
+    })
+    .expect("converted");
+    let slot = crate::entity::data::index(ty("drowned"), "DATA_CUSTOM_NAME").unwrap();
+    let drowned = world.context_ref().entities.get(new).unwrap();
+    assert!(drowned.base.data.get(slot).is_some());
+}

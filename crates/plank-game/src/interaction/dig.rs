@@ -792,7 +792,7 @@ fn mine_block_damage(tool: &ItemStack, state: u16) -> i32 {
         return 0;
     };
     let wears = if tool.item().name() == "minecraft:shears" {
-        !crate::blocks::families::state::in_tag(state, "minecraft:fire")
+        !crate::blocks::families::state::in_static_tag(state, "minecraft:fire")
     } else {
         super::destroy_speed::hardness(state) != 0.0
     };

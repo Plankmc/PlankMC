@@ -26,7 +26,7 @@ use plank_types::BlockPos;
 use super::WATER;
 use super::state::{fluid_state, is_liquid_block};
 use crate::blocks::families::schedule_water_tick;
-use crate::blocks::families::state::{default_of, in_tag, name, with_bool};
+use crate::blocks::families::state::{in_static_tag, name, with_bool};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::flags::UpdateFlags;
 use crate::world::ticks;
@@ -109,13 +109,13 @@ fn column_state(below: u16, occupy: u16) -> u16 {
     if is_column(below) {
         return below;
     }
-    let column = default_of("minecraft:bubble_column").unwrap_or(0);
-    if in_tag(below, PUSH_UP) {
+    let column = plank_data::default_state!("minecraft:bubble_column").unwrap_or(0);
+    if in_static_tag(below, PUSH_UP) {
         with_bool(column, "drag", false)
-    } else if in_tag(below, DRAG_DOWN) {
+    } else if in_static_tag(below, DRAG_DOWN) {
         with_bool(column, "drag", true)
     } else if is_column(occupy) {
-        default_of("minecraft:water").unwrap_or(0)
+        plank_data::default_state!("minecraft:water").unwrap_or(0)
     } else {
         occupy
     }
@@ -138,7 +138,7 @@ pub fn is_column(state: u16) -> bool {
 
 /// Whether `state` starts a column: soul sand or magma (the two `enables_bubble_column` tags).
 pub fn is_column_base(state: u16) -> bool {
-    in_tag(state, PUSH_UP) || in_tag(state, DRAG_DOWN)
+    in_static_tag(state, PUSH_UP) || in_static_tag(state, DRAG_DOWN)
 }
 
 /// `BubbleColumnBlock.pickupBlock`: the column becomes air (flags 11), a water bucket.

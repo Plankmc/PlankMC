@@ -27,7 +27,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use plank_data::blocks::default_state;
 use plank_game::entity::boss_bar::ServerBossEvent;
 use plank_game::entity::mob::kinds::ender_dragon::boss;
 use plank_game::entity::mob::kinds::ender_dragon::phases::{DragonFightLink, DragonPhase};
@@ -1011,7 +1010,7 @@ fn spawn_new_gateway(state: &mut ServerState, fight: &mut EndFight) {
 /// `setDragonKilled`'s egg: the dragon egg on the podium's heightmap position
 /// (`getHeightmapPos(MOTION_BLOCKING, getPodiumLocation(origin))`).
 fn place_dragon_egg(world: &mut dyn BlockWorld) {
-    let Some(egg) = default_state("minecraft:dragon_egg") else {
+    let Some(egg) = plank_data::default_state!("minecraft:dragon_egg") else {
         return;
     };
     let y = height_at_origin(&*world, HeightmapKind::MotionBlocking);
@@ -1025,13 +1024,13 @@ fn place_dragon_egg(world: &mut dyn BlockWorld) {
 /// `findExitPortal` loop of `respawnDragon`: every matching exit portal's bedrock and end
 /// portal blocks become end stone.
 fn deactivate_exit_portal(world: &mut dyn BlockWorld, state: &mut EndFightState) {
-    let Some(bedrock) = default_state("minecraft:bedrock") else {
+    let Some(bedrock) = plank_data::default_state!("minecraft:bedrock") else {
         return;
     };
-    let Some(portal) = default_state("minecraft:end_portal") else {
+    let Some(portal) = plank_data::default_state!("minecraft:end_portal") else {
         return;
     };
-    let Some(end_stone) = default_state("minecraft:end_stone") else {
+    let Some(end_stone) = plank_data::default_state!("minecraft:end_stone") else {
         return;
     };
     // Vanilla loops until no pattern matches any more; the cap only guards a broken world.

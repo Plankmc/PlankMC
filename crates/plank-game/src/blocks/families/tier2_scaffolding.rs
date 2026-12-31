@@ -91,7 +91,7 @@ pub fn schedule_check(world: &mut dyn BlockWorld, pos: BlockPos) {
         world,
         TickKind::Block,
         pos,
-        block_id(plank_data::blocks::default_state(SCAFFOLDING).unwrap_or(0)),
+        block_id(plank_data::default_state!(SCAFFOLDING).unwrap_or(0)),
         1,
         TickPriority::Normal,
     );

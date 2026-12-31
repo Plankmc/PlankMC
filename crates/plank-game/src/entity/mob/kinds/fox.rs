@@ -432,8 +432,10 @@ pub fn check_spawn_rules(
 ) -> bool {
     let _ = reason;
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:foxes_spawnable_on")
-        && crate::world::light::raw_brightness(world, pos, 0) > 8
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:foxes_spawnable_on",
+    ) && crate::world::light::raw_brightness(world, pos, 0) > 8
 }
 
 /// `isFood`: `#minecraft:fox_food`.

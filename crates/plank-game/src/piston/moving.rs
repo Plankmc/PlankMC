@@ -266,7 +266,13 @@ fn land(world: &mut dyn BlockWorld, pos: BlockPos, piston: &MovingPiston) {
     }
     let shaped = update_from_neighbour_shapes(world, piston.moved_state, pos);
     if is_air(shaped) {
-        world.set_block_default(pos, piston.moved_state, LANDED_AS_AIR);
+        let unsupported = world.context_ref().environment.unsupported;
+        let flags = if unsupported.allow_piston_duplication {
+            UpdateFlags(LANDED_AS_AIR.0 & !UpdateFlags::CLIENTS.0)
+        } else {
+            LANDED_AS_AIR
+        };
+        world.set_block_default(pos, piston.moved_state, flags);
         update_or_destroy(
             world,
             piston.moved_state,

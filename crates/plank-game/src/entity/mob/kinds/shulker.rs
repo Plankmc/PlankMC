@@ -54,7 +54,7 @@ use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::attribute::{AttributeModifier, Operation};
-use crate::blocks::families::state::{in_tag, is_air};
+use crate::blocks::families::state::{in_static_tag, is_air};
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, LookControl, MoveControl, rotate_towards};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
@@ -654,7 +654,7 @@ pub fn teleport_somewhere(cx: &mut MobCtx<'_>) -> bool {
         let Some(face) = find_attachable_surface(cx, target) else {
             continue;
         };
-        if in_tag(
+        if in_static_tag(
             cx.world.state(relative(target, face)),
             "minecraft:shulker_does_not_teleport_to",
         ) {

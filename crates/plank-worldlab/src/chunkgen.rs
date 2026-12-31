@@ -205,6 +205,8 @@ pub struct ViewOptions {
     pub quiet: Duration,
     /// Give up after this long.
     pub limit: Duration,
+    /// The release the client speaks.
+    pub client_version: plank_data::GameVersion,
 }
 
 /// `chunkgen view`: see the module documentation.
@@ -274,9 +276,14 @@ struct Stream {
 }
 
 async fn receive(options: &ViewOptions, started: Instant) -> Result<Stream> {
-    let mut session = PlaySession::join(options.game, PLAYER_NAME, KnownPacks::Echo)
-        .await
-        .context("joining")?;
+    let mut session = PlaySession::join_as(
+        options.game,
+        PLAYER_NAME,
+        KnownPacks::Echo,
+        options.client_version,
+    )
+    .await
+    .context("joining")?;
     session.set_view_distance(options.view_distance).await?;
     let mut received = BTreeSet::new();
     let mut arrivals = Vec::new();

@@ -34,7 +34,7 @@
 
 use std::borrow::Cow;
 
-use plank_data::blocks::{block_of_state, default_state};
+use plank_data::blocks::block_of_state;
 use plank_data::registry::full_name;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
@@ -1050,7 +1050,7 @@ fn encode_orb(out: &mut Compound, orb: &ExperienceOrb) {
 
 /// `FallingBlockEntity.readAdditionalSaveData`.
 fn decode_falling(stored: &Compound) -> FallingBlockEntity {
-    let sand = default_state("minecraft:sand").unwrap_or(0);
+    let sand = plank_data::default_state!("minecraft:sand").unwrap_or(0);
     let state = stored
         .get("BlockState")
         .and_then(read_state_tag)
@@ -1088,7 +1088,7 @@ fn encode_falling(out: &mut Compound, falling: &FallingBlockEntity) {
 
 /// `PrimedTnt.readAdditionalSaveData`.
 fn decode_tnt(stored: &Compound) -> PrimedTnt {
-    let tnt = default_state("minecraft:tnt").unwrap_or(0);
+    let tnt = plank_data::default_state!("minecraft:tnt").unwrap_or(0);
     let state = stored
         .get("block_state")
         .and_then(read_state_tag)

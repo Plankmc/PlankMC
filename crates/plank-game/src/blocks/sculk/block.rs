@@ -87,7 +87,7 @@ fn can_place_growth(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         for y in 0..=2 {
             for z in -GROWTH_INHIBITOR_RANGE..=GROWTH_INHIBITOR_RANGE {
                 let at = BlockPos::new(pos.x + x, pos.y + y, pos.z + z);
-                if state::in_tag(world.state(at), "minecraft:sculk_growth_inhibitors") {
+                if state::in_static_tag(world.state(at), "minecraft:sculk_growth_inhibitors") {
                     inhibitors += 1;
                     if inhibitors >= 3 {
                         return false;
@@ -119,10 +119,10 @@ fn random_growth_state(
         false
     };
     let mut growth = if shrieker_roll {
-        let shrieker = state::default_of(SCULK_SHRIEKER).unwrap_or(0);
+        let shrieker = plank_data::default_state!(SCULK_SHRIEKER).unwrap_or(0);
         state::with_bool(shrieker, "can_summon", is_world_gen)
     } else {
-        state::default_of(SCULK_SENSOR).unwrap_or(0)
+        plank_data::default_state!(SCULK_SENSOR).unwrap_or(0)
     };
     if state::has(growth, "waterlogged") && !state::fluid_empty(world.state(pos)) {
         growth = state::with_bool(growth, "waterlogged", true);

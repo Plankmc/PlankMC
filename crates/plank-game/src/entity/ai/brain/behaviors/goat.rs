@@ -529,7 +529,10 @@ fn has_rammed_horn_breaking_block(cx: &mut AiCx<'_, '_>) -> bool {
     ));
     let above = BlockPos::new(facing.x, facing.y + 1, facing.z);
     let snaps = |pos: BlockPos| {
-        crate::blocks::families::state::in_tag(cx.mob.world.state(pos), "minecraft:snaps_goat_horn")
+        crate::blocks::families::state::in_static_tag(
+            cx.mob.world.state(pos),
+            "minecraft:snaps_goat_horn",
+        )
     };
     snaps(facing) || snaps(above)
 }

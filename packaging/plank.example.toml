@@ -1,7 +1,8 @@
 # Plank's own settings, next to server.properties.
 #
 # Copy this file to plank.toml in the server folder and uncomment what you
-# change. Every key stands here commented out at its default value; a server
+# change. Every key stands here commented out at its default value, except four
+# of [technical] that have none and are only described; a server
 # with no plank.toml, or a key missing from it, runs with the defaults.
 # An unknown key, a wrong type, or a malformed value stops the start.
 
@@ -94,3 +95,17 @@
 #nerf-pigmen-from-nether-portals = false
 # Leaving the End marks the credits as seen instead of showing them.
 #disable-end-credits = false
+
+[technical]
+# Techniques of technical Minecraft that Paper shuts. They are off by default. Open, they
+# let players duplicate TNT, carpets, rails and sand, and break bedrock and end portals.
+# This opens all four of them:
+#mode = false
+# Each of them also has a key of its own, with Paper's name, that takes true or false.
+# Leave a key out unless you want to set that one apart: a key written here wins over mode
+# and over config/paper-global.yml, so false keeps it shut even with mode = true. Left out,
+# mode decides, and then config/paper-global.yml.
+# allow-piston-duplication: TNT, carpet and rail duplication with pistons.
+# allow-unsafe-end-portal-teleportation: sand duplication with an end portal.
+# allow-headless-pistons: a blast can leave a piston base without its head.
+# allow-permanent-block-break-exploits: breaking bedrock, end portals and their frames.

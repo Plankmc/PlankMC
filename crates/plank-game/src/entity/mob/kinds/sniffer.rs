@@ -380,7 +380,7 @@ pub fn head_block(cx: &AiCx<'_, '_>) -> BlockPos {
 /// `canDig(pos)`: the block is diggable, not explored yet in this dimension, and a path to
 /// it reaches.
 pub fn can_dig_at(cx: &mut AiCx<'_, '_>, memories: &Memories, pos: BlockPos) -> bool {
-    let diggable = crate::blocks::families::state::in_tag(
+    let diggable = crate::blocks::families::state::in_static_tag(
         cx.mob.world.state(pos),
         "minecraft:sniffer_diggable_block",
     );

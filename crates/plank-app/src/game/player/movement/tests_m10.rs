@@ -916,8 +916,19 @@ fn glide_into_wall_deals_fly_into_wall() {
         "{glide:?}"
     );
     {
-        let ServerState { players, world, .. } = &mut rig.state;
-        players.get_mut(&1).unwrap().server_travel(&world.chunks);
+        let ServerState {
+            players,
+            world,
+            block_changes,
+            ..
+        } = &mut rig.state;
+        players
+            .get_mut(&1)
+            .unwrap()
+            .server_travel(super::MoveLevel {
+                chunks: &world.chunks,
+                entities: &block_changes.context.entities,
+            });
     }
     let player = &rig.state.players[&1];
     assert_eq!(player.movement.vitals.body.motion.z, 0.0);
@@ -1008,7 +1019,10 @@ fn knockback_travel_steps_where_it_lands() {
             .players
             .get_mut(&1)
             .unwrap()
-            .server_travel(&state.world.chunks);
+            .server_travel(super::MoveLevel {
+                chunks: &state.world.chunks,
+                entities: &state.block_changes.context.entities,
+            });
         if tick == 1 {
             assert!(
                 (moved_to.x - start.x - knocked.x).abs() < 1e-9,
@@ -1161,7 +1175,10 @@ fn travel_queues_step_game_events() {
         .players
         .get_mut(&1)
         .unwrap()
-        .server_travel(&state.world.chunks);
+        .server_travel(super::MoveLevel {
+            chunks: &state.world.chunks,
+            entities: &state.block_changes.context.entities,
+        });
     let events = rig.player().take_game_events();
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(
@@ -1195,7 +1212,10 @@ fn position_reminder_in_the_air_plays_no_step() {
             .players
             .get_mut(&1)
             .unwrap()
-            .server_travel(&state.world.chunks);
+            .server_travel(super::MoveLevel {
+                chunks: &state.world.chunks,
+                entities: &state.block_changes.context.entities,
+            });
         rig.player().take_step_sounds()
     };
     for _ in 1..=4 {
@@ -2122,4 +2142,98 @@ fn amethyst_steps_chime_with_rising_intensity() {
         (second.volume - (0.1 + intensity * 1.2)).abs() < 1e-5,
         "{second:?}"
     );
+}
+
+/// Keeps the player standing still six blocks above the floor for 100 ticks and returns
+/// whether it was kicked for floating.
+fn kicked_while_standing_high(rig: &mut Rig) -> bool {
+    let top = rig.offset(0.0, 6.0, 0.0);
+    for _ in 0..100 {
+        rig.move_to(top, play::move_flags::ON_GROUND);
+        rig.tick();
+        if !rig.online() {
+            return rig.kicked_for_flying();
+        }
+    }
+    false
+}
+
+/// [`kicked_while_standing_high`] on top of a `type_name` hanging in the air, with no block
+/// near it.
+fn kicked_on(type_name: &str, height: f64, nbt: &plank_nbt::Compound) -> bool {
+    let mut rig = Rig::new();
+    rig.tick();
+    rig.state
+        .summon_entity(type_name, rig.offset(0.0, 6.0 - height, 0.0), Some(nbt))
+        .unwrap();
+    kicked_while_standing_high(&mut rig)
+}
+
+/// The control of the two tests below: nothing under the feet is a kick, a stone is not.
+#[test]
+fn standing_in_the_air_is_floating_and_on_a_stone_it_is_not() {
+    let mut rig = Rig::new();
+    rig.tick();
+    assert!(kicked_while_standing_high(&mut rig));
+
+    let mut rig = Rig::new();
+    rig.tick();
+    let top = rig.offset(0.0, 6.0, 0.0);
+    rig.set_block(
+        BlockPos::new(
+            floor_block(top.x),
+            floor_block(top.y) - 1,
+            floor_block(top.z),
+        ),
+        "minecraft:stone",
+    );
+    assert!(!kicked_while_standing_high(&mut rig));
+    assert!(rig.online());
+}
+
+/// `HappyGhast.canBeCollidedWith`: an adult that stays still for a player above it carries it,
+/// so the player is not floating (`verticalCollisionBelow`).
+#[test]
+fn a_player_on_a_still_happy_ghast_is_not_floating() {
+    assert!(!kicked_on(
+        "minecraft:happy_ghast",
+        4.0,
+        &plank_nbt::Compound::new()
+            .with("NoAI", true)
+            .with("NoGravity", true)
+            .with("still_timeout", 10)
+    ));
+}
+
+/// The same on a boat, which is solid too (`AbstractBoat.canBeCollidedWith`).
+#[test]
+fn a_player_on_a_hanging_boat_is_not_floating() {
+    assert!(!kicked_on(
+        "minecraft:oak_boat",
+        0.5625,
+        &plank_nbt::Compound::new().with("NoGravity", true)
+    ));
+}
+
+/// Moves the player 0.7 along x on the floor, where a boat there would overlap its box by
+/// less than "moved wrongly" tolerates, and returns how far it got.
+fn step_east(rig: &mut Rig, with_boat: bool) -> f64 {
+    rig.tick();
+    if with_boat {
+        let at = rig.offset(1.5, 0.0, 0.0);
+        rig.state
+            .summon_entity("minecraft:oak_boat", at, None)
+            .unwrap();
+    }
+    let target = rig.offset(0.7, 0.0, 0.0);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    rig.pos().x - rig.spawn.x
+}
+
+/// Paper's `hasNewCollision` counts solid entities: a move into a boat is taken back.
+#[test]
+fn a_move_into_a_boat_is_taken_back() {
+    assert!((step_east(&mut Rig::new(), false) - 0.7).abs() < 1.0e-9);
+    let walked = step_east(&mut Rig::new(), true);
+    assert!(walked.abs() < 1.0e-9, "{walked}");
 }

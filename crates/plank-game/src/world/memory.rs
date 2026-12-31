@@ -1445,6 +1445,10 @@ impl BlockWorld for MemoryWorld {
         !self.unloaded.contains(&pos.chunk())
     }
 
+    fn state_reads_chunks(&self) -> bool {
+        true
+    }
+
     fn state(&self, pos: BlockPos) -> u16 {
         self.chunks
             .get(&pos.chunk())

@@ -177,12 +177,8 @@ const fn validated_memory(memory: MemoryId) -> MemoryId {
 }
 
 /// Whether `state` is a block of the block tag `tag`.
-fn in_block_tag(state: u16, tag: &str) -> bool {
-    let Some(index) = plank_data::blocks::block_index(state) else {
-        return false;
-    };
-    plank_data::tags::registry_tag("minecraft:block", tag)
-        .is_some_and(|tag| tag.contains(u32::try_from(index).unwrap_or(u32::MAX)))
+fn in_block_tag(state: u16, tag: &'static str) -> bool {
+    crate::blocks::families::state::in_static_tag(state, tag)
 }
 
 /// `BlockTags.VILLAGERS_CAN_SLEEP_ON_BED` and an unoccupied bed (`VillagerGoalPackages

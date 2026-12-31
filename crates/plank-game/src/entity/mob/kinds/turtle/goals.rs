@@ -659,7 +659,7 @@ impl LayEgg {
                 Decision::Modify(count) => Some(count),
             };
             let state = count.and_then(|count| {
-                let state = plank_data::blocks::block("minecraft:turtle_egg")
+                let state = plank_data::block!("minecraft:turtle_egg")
                     .and_then(|block| block.state_with(&[("eggs", &count.to_string())]))?;
                 change_allowed(cx, egg_pos, state).then_some(state)
             });
@@ -728,7 +728,7 @@ impl LayEgg {
 fn valid_lay_egg(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
     crate::blocks::families::state::is_air(cx.mob.world.state(above))
-        && crate::blocks::families::state::in_tag(cx.mob.world.state(pos), "minecraft:sand")
+        && crate::blocks::families::state::in_static_tag(cx.mob.world.state(pos), "minecraft:sand")
 }
 
 /// `TurtleGoToWaterGoal`: walks to water while dry.

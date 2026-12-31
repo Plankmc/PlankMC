@@ -35,7 +35,7 @@ pub fn use_on(
     if stack.item().name() != "minecraft:potion"
         || hit.face == crate::world::Direction::Down
         || !is_water_bottle(stack)
-        || !state::in_tag(world.state(hit.pos), "minecraft:convertible_to_mud")
+        || !state::in_static_tag(world.state(hit.pos), "minecraft:convertible_to_mud")
     {
         return None;
     }
@@ -70,7 +70,7 @@ pub fn use_on(
         block_center(hit.pos),
         &GameEventContext::default(),
     );
-    if let Some(mud) = state::default_of("minecraft:mud") {
+    if let Some(mud) = plank_data::default_state!("minecraft:mud") {
         world.set_block_default(hit.pos, mud, UpdateFlags::ALL);
     }
     Some(UseOutcome {

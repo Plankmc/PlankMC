@@ -341,7 +341,7 @@ pub fn check_spawn_rules(
     }
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let floor = world.state(below);
-    if !crate::blocks::families::state::in_tag(floor, "minecraft:bats_spawnable_on") {
+    if !crate::blocks::families::state::in_static_tag(floor, "minecraft:bats_spawnable_on") {
         return false;
     }
     matches!(reason, SpawnReason::Spawner | SpawnReason::TrialSpawner)

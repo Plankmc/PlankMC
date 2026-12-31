@@ -80,7 +80,7 @@ pub fn use_item_on(
     };
     if placer.mode != GameMode::Adventure && tnt::prime_owned(world, hit.pos, Some(owner)).is_some()
     {
-        let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+        let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
         world.set_block_default(hit.pos, air, UpdateFlags::ALL_IMMEDIATE);
         // 26.4 plays the lighter's sound here (26.3 plays none) and draws its pitch first.
         if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {

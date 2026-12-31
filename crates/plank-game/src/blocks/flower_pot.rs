@@ -115,7 +115,7 @@ pub fn use_without_item(
     // application runs it after the block change, as vanilla adds the item first.
     world.set_block_default(
         hit.pos,
-        plank_data::blocks::default_state("minecraft:flower_pot")?,
+        plank_data::default_state!("minecraft:flower_pot")?,
         UpdateFlags::ALL,
     );
     world.post_game_event(

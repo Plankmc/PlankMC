@@ -141,6 +141,23 @@ fn water_resistance_100() {
     assert_eq!(world.state(BlockPos::new(8, 64, 8)), water);
 }
 
+/// `allow-permanent-block-break-exploits`: a blast lists a block Paper calls undestroyable, if
+/// its power gets through (here a wind charge, to which only its immune blocks resist).
+#[test]
+fn a_blast_lists_undestroyable_blocks_only_with_the_break_setting() {
+    for open in [false, true] {
+        let mut world = seeded(3);
+        let pos = BlockPos::new(8, 64, 8);
+        world.put(pos, s("end_portal"));
+        let settings = &mut world.context().environment.unsupported;
+        settings.allow_permanent_block_break_exploits = open;
+        let mut blast = params(C, 3.0, BlockInteraction::Destroy);
+        blast.damage = ExplosionDamage::WIND;
+        let listed = calculate_positions(&mut world, &blast);
+        assert_eq!(listed.contains(&pos), open);
+    }
+}
+
 #[test]
 fn undestroyable_filter() {
     for name in [
@@ -2127,4 +2144,33 @@ fn vehicles_ignore_a_mobs_explosion_without_mob_griefing() {
             }
         }
     });
+}
+
+/// Whether the blast on a moving head lists the blast-proof block behind it, which no ray
+/// reaches on its own account.
+fn takes_the_base(open: bool) -> bool {
+    use crate::piston::moving::{self, MovingPiston};
+    let mut world = seeded(7);
+    let settings = &mut world.context().environment.unsupported;
+    settings.allow_headless_pistons = open;
+    let (head, base) = (BlockPos::new(8, 65, 8), BlockPos::new(7, 65, 8));
+    world.put(head, crate::piston::moving_state(Direction::East, false));
+    world.put(base, s("obsidian"));
+    let carried = crate::piston::head_state(Direction::East, false);
+    moving::create(
+        &mut world,
+        head,
+        MovingPiston::new(carried, Direction::East, true, true),
+    );
+    calculate_positions(&mut world, &params(C, 4.0, BlockInteraction::Destroy)).contains(&base)
+}
+
+#[test]
+fn a_blast_on_a_moving_head_takes_the_base() {
+    assert!(takes_the_base(false));
+}
+
+#[test]
+fn open_headless_pistons_leave_the_base() {
+    assert!(!takes_the_base(true));
 }

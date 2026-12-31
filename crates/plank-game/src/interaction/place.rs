@@ -322,7 +322,7 @@ fn place_flags(
             let above = relative(pos, Direction::Up);
             // `LevelReader.isWaterAt`: any water fluid, flowing or waterlogged included.
             let cleared = if state::is_water(world.state(above)) {
-                state::default_of("minecraft:water").unwrap_or(0)
+                plank_data::default_state!("minecraft:water").unwrap_or(0)
             } else {
                 0
             };

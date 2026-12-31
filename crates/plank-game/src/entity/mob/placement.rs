@@ -323,7 +323,7 @@ fn ocelot_ground_ok(world: &dyn BlockWorld, mob: &Entity) -> bool {
     let below_pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let below = world.state(below_pos);
     crate::blocks::families::state::name(below) == "minecraft:grass_block"
-        || crate::blocks::families::state::in_tag(below, "minecraft:leaves")
+        || crate::blocks::families::state::in_static_tag(below, "minecraft:leaves")
 }
 
 /// The constructed mob's collision/obstruction gate.
@@ -531,7 +531,7 @@ pub(crate) fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn Ran
 
 pub(crate) fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bool {
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
-    crate::blocks::families::state::in_tag(below, "minecraft:animals_spawnable_on")
+    crate::blocks::families::state::in_static_tag(below, "minecraft:animals_spawnable_on")
         // `isBrightEnoughToSpawn`: the raw brightness without the sky darkening.
         && (ignores_light(reason) || light::raw_brightness(world, pos, 0) > 8)
 }
@@ -541,7 +541,7 @@ pub(crate) fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: Bloc
 /// does not lift the light rule as it does for the other animals.
 fn armadillo_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
-    crate::blocks::families::state::in_tag(below, "minecraft:armadillo_spawnable_on")
+    crate::blocks::families::state::in_static_tag(below, "minecraft:armadillo_spawnable_on")
         && light::raw_brightness(world, pos, 0) > 8
 }
 

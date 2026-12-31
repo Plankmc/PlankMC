@@ -230,6 +230,12 @@ impl BlockWorld for SpawnWorld<'_> {
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
     }
 
+    /// One chunk lookup where the default asks `is_loaded` and then `state`.
+    fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {
+        let (x, z) = local(pos);
+        self.chunk(pos).map(|chunk| chunk.block(x, pos.y, z))
+    }
+
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
         for_each_chunk_state(min, max, |chunk| self.chunks.get(chunk).map(Some), visit);
     }

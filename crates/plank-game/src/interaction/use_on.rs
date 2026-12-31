@@ -1406,7 +1406,7 @@ pub fn client_predicts_interaction(placer: &Placer, state: u16, stack: &ItemStac
             | "minecraft:sulfur_cube_bucket"
             | "minecraft:tadpole_bucket"
     );
-    (water_potion && state::in_tag(state, "minecraft:convertible_to_mud"))
+    (water_potion && state::in_static_tag(state, "minecraft:convertible_to_mud"))
         || (name(state) == "minecraft:lodestone" && item == "minecraft:compass")
         || bucket
         || item == "minecraft:glass_bottle"

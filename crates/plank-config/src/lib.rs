@@ -44,8 +44,10 @@ pub use paper::{NamedContainer, WorldContainer, WorldContainers, world_container
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
     DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,
-    PortalsConfig, ProxiesConfig, TicksConfig, VelocityConfig, WorldCopyPolicy, WorldSettings,
+    PortalsConfig, ProxiesConfig, TechnicalConfig, TicksConfig, VelocityConfig, WorldCopyPolicy,
+    WorldSettings,
 };
+pub use plank_types::UnsupportedSettings;
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};
 

@@ -19,7 +19,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::{State, decode_exact};
 
-use crate::client::{JoinTrace, KnownPacks, TestClient, teleported};
+use crate::client::{JoinTrace, KnownPacks, LoginOptions, TestClient, teleported};
 
 /// One client tick.
 const CLIENT_TICK: Duration = Duration::from_millis(50);
@@ -151,10 +151,21 @@ impl BenchBot {
     /// Logs in offline as `name`, completes the configuration and reads until the client sent
     /// `player_loaded`.
     pub async fn join(addr: SocketAddr, name: &str) -> Result<Self> {
+        Self::join_as(addr, name, plank_data::GameVersion::V26_3).await
+    }
+
+    /// [`BenchBot::join`] with a client of `version`.
+    pub async fn join_as(
+        addr: SocketAddr,
+        name: &str,
+        version: plank_data::GameVersion,
+    ) -> Result<Self> {
         let mut trace = JoinTrace::default();
-        let client = TestClient::login_and_configure(addr, name, &mut trace, KnownPacks::Echo)
-            .await
-            .with_context(|| format!("{name}: login"))?;
+        let login = LoginOptions::for_version(addr, version);
+        let client =
+            TestClient::login_and_configure_with(addr, name, &mut trace, KnownPacks::Echo, &login)
+                .await
+                .with_context(|| format!("{name}: login"))?;
         let mut bot = Self {
             name: name.to_owned(),
             client,

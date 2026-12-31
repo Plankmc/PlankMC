@@ -123,13 +123,37 @@ fn spellcasters_register_their_goals_in_vanilla_order() {
     let evoker = world.add_mob("minecraft:evoker", AT);
     let illusioner = world.add_mob("minecraft:illusioner", AT);
     let vex = world.add_mob("minecraft:vex", AT);
+    // `super.registerGoals()` comes first: the goals of every patrolling monster and raider.
+    for id in [evoker, illusioner] {
+        let ai = mob(&mut world, id).ai.as_deref_mut().unwrap();
+        let first: Vec<&str> = ai.goals.goals[..5]
+            .iter()
+            .map(|w| w.goal.java_name())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                "LongDistancePatrolGoal",
+                "ObtainRaidLeaderBannerGoal",
+                "PathfindToRaidGoal",
+                "RaiderMoveThroughVillageGoal",
+                "RaiderCelebration",
+            ]
+        );
+    }
     assert_eq!(
         goal_priorities(&mut world, evoker),
-        (vec![0, 1, 2, 3, 4, 5, 6, 8, 9, 10], vec![1, 2, 3, 3])
+        (
+            vec![4, 1, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10],
+            vec![1, 2, 3, 3]
+        )
     );
     assert_eq!(
         goal_priorities(&mut world, illusioner),
-        (vec![0, 1, 3, 4, 5, 6, 8, 9, 10], vec![1, 2, 3, 3])
+        (
+            vec![4, 1, 3, 4, 5, 0, 1, 3, 4, 5, 6, 8, 9, 10],
+            vec![1, 2, 3, 3]
+        )
     );
     assert_eq!(
         goal_priorities(&mut world, vex),

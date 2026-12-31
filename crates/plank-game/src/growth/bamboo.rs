@@ -19,7 +19,7 @@
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{default_of, get, get_int, is_air, name, with, with_int};
+use crate::blocks::families::state::{get, get_int, is_air, name, with, with_int};
 use crate::loot::random::RandomSource;
 use crate::world::flags::UpdateFlags;
 use crate::world::light::raw_brightness;
@@ -61,7 +61,7 @@ pub fn random_tick(
         }
         BAMBOO_SAPLING => {
             if can_grow(world, pos, random)
-                && let Some(bamboo) = default_of(BAMBOO)
+                && let Some(bamboo) = plank_data::default_state!(BAMBOO)
             {
                 let above = relative(pos, Direction::Up);
                 world.set_block_default(above, with(bamboo, "leaves", "small"), UpdateFlags::ALL);
@@ -119,7 +119,7 @@ fn grow(
     let thick = get_int(state, "age") == Some(1) || is_bamboo(two_below);
     let last = height == MAX_BAMBOO_HEIGHT - 1
         || (height >= MIN_BAMBOO_HEIGHT && random.next_float() < LAST_STAGE_CHANCE);
-    let Some(bamboo) = default_of(BAMBOO) else {
+    let Some(bamboo) = plank_data::default_state!(BAMBOO) else {
         return;
     };
     let top = with_int(bamboo, "age", i32::from(thick));
@@ -186,7 +186,7 @@ pub fn is_valid_bonemeal_target(world: &dyn BlockWorld, state: u16, pos: BlockPo
 pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     match name(state) {
         BAMBOO_SAPLING => {
-            if let Some(bamboo) = default_of(BAMBOO) {
+            if let Some(bamboo) = plank_data::default_state!(BAMBOO) {
                 let above = relative(pos, Direction::Up);
                 world.set_block_default(above, with(bamboo, "leaves", "small"), UpdateFlags::ALL);
             }

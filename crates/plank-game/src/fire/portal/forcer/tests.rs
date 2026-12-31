@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::*;
+use crate::blocks::families::state;
 use crate::world::memory::MemoryWorld;
 
 fn block(name: &str) -> u16 {
@@ -372,4 +373,30 @@ fn absolute_placement_turns_the_motion() {
     let absolute = calculate_absolute(source, change, 0);
     assert_eq!(absolute.motion, Vec3::ZERO);
     assert_eq!((absolute.yaw, absolute.pitch), (90.0, 0.0));
+}
+
+#[test]
+fn open_block_breaking_lets_a_portal_stand_on_bedrock() {
+    let mut world = MemoryWorld::new();
+    for width in -1..3 {
+        world.write_state(BlockPos::new(width, 63, 0), block("minecraft:bedrock"));
+    }
+    let origin = BlockPos::new(0, 64, 0);
+    let frame = ((1, 0), (0, 1));
+    assert!(!can_host_frame(
+        &world,
+        origin,
+        frame,
+        0,
+        &mut HashSet::new()
+    ));
+    let settings = &mut world.context().environment.unsupported;
+    settings.allow_permanent_block_break_exploits = true;
+    assert!(can_host_frame(
+        &world,
+        origin,
+        frame,
+        0,
+        &mut HashSet::new()
+    ));
 }

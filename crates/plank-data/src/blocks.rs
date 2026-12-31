@@ -254,6 +254,30 @@ pub fn default_state(name: &str) -> Option<u16> {
     block(name).map(|b| b.default_state)
 }
 
+/// [`default_state`] of a name fixed in the code, looked up once per call site. The canonical
+/// table does not depend on the running version, so the value kept is the same whichever
+/// version asked first. The name must be a constant.
+#[macro_export]
+macro_rules! default_state {
+    ($name:expr $(,)?) => {{
+        const NAME: &str = $name;
+        static FOUND: ::std::sync::OnceLock<Option<u16>> = ::std::sync::OnceLock::new();
+        *FOUND.get_or_init(|| $crate::blocks::default_state(NAME))
+    }};
+}
+
+/// [`block`] of a name fixed in the code, looked up once per call site (see
+/// [`default_state!`](crate::default_state)).
+#[macro_export]
+macro_rules! block {
+    ($name:expr $(,)?) => {{
+        const NAME: &str = $name;
+        static FOUND: ::std::sync::OnceLock<Option<&'static $crate::blocks::Block>> =
+            ::std::sync::OnceLock::new();
+        *FOUND.get_or_init(|| $crate::blocks::block(NAME))
+    }};
+}
+
 /// Properties 26.4 added to a block 26.3 already has, as `(block, property)` from a
 /// comparison of `data/26.3/blocks.json` and `data/26.4/blocks.json`: the canonical table is
 /// 26.4's, so a 26.3 session must not know them (none went the other way).

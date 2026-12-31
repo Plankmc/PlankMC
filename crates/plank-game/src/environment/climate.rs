@@ -83,9 +83,12 @@ fn climates() -> &'static [Climate] {
                     .find(|(id, _)| id == name)
                     .and_then(|(_, json)| parse_climate(&serde_json::from_str(json).ok()?))
                     .unwrap_or_else(|| {
-                        tracing::warn!(
-                            "The biome {name} has no readable climate; using plains' climate"
-                        );
+                        // The table lists the other version's biomes too.
+                        if plank_data::registry::name_in_version(BIOME_REGISTRY, name) {
+                            tracing::warn!(
+                                "The biome {name} has no readable climate; using plains' climate"
+                            );
+                        }
                         PLAINS
                     })
             })
@@ -228,5 +231,58 @@ mod tests {
             ),
             Precipitation::Snow
         );
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use std::sync::{Arc, Mutex};
+
+    use plank_data::GameVersion;
+    use tracing::field::{Field, Visit};
+    use tracing::span;
+
+    /// Keeps the message of every event.
+    #[derive(Clone, Default)]
+    struct Messages(Arc<Mutex<Vec<String>>>);
+
+    impl Visit for Messages {
+        fn record_debug(&mut self, _: &Field, value: &dyn std::fmt::Debug) {
+            self.0.lock().expect("messages").push(format!("{value:?}"));
+        }
+    }
+
+    impl tracing::Subscriber for Messages {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut self.clone());
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    #[test]
+    fn no_warning_about_a_biome_the_running_version_does_not_have() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let messages = Messages::default();
+            tracing::subscriber::with_default(messages.clone(), || {
+                plank_data::game_data::with_version(version, || {
+                    assert!(!super::climates().is_empty());
+                });
+            });
+            let messages = messages.0.lock().expect("messages");
+            assert!(
+                !messages.iter().any(|m| m.contains("readable climate")),
+                "{version:?}: {messages:?}"
+            );
+        }
     }
 }

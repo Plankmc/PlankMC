@@ -22,7 +22,7 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{
-    default_of, get, get_bool, get_dir, in_tag, is_water_source, name, with_bool, with_dir,
+    get, get_bool, get_dir, in_static_tag, is_water_source, name, with_bool, with_dir,
 };
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::entity::EntityRef;
@@ -95,7 +95,7 @@ impl Tilt {
 /// `BigDripleafBlock.canSurvive`: on a big dripleaf, its stem or `#supports_big_dripleaf`.
 pub fn can_survive(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = world.state(relative(pos, Direction::Down));
-    matches!(name(below), LEAF | STEM) || in_tag(below, "minecraft:supports_big_dripleaf")
+    matches!(name(below), LEAF | STEM) || in_static_tag(below, "minecraft:supports_big_dripleaf")
 }
 
 /// `BigDripleafStemBlock.canSurvive`: a stem or `#supports_big_dripleaf` below, and a
@@ -103,7 +103,7 @@ pub fn can_survive(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 pub fn stem_can_survive(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = world.state(relative(pos, Direction::Down));
     let above = world.state(relative(pos, Direction::Up));
-    (matches!(name(below), STEM) || in_tag(below, "minecraft:supports_big_dripleaf"))
+    (matches!(name(below), STEM) || in_static_tag(below, "minecraft:supports_big_dripleaf"))
         && matches!(name(above), STEM | LEAF)
 }
 
@@ -140,7 +140,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         crate::blocks::families::schedule_water_tick(world, pos);
     }
     if update.direction == Direction::Up && name(update.neighbor_state) == LEAF {
-        return default_of(STEM).map_or(state, |stem| {
+        return plank_data::default_state!(STEM).map_or(state, |stem| {
             crate::blocks::families::tier2_tools::with_properties_of(stem, state)
         });
     }

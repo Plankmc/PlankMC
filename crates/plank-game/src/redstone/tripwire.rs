@@ -266,7 +266,7 @@ pub fn calculate_state(
     }
     attached &= receiver > 1;
     powered &= attached;
-    let hook = plank_data::blocks::default_state(HOOK).unwrap_or(state);
+    let hook = plank_data::default_state!(HOOK).unwrap_or(state);
     let fresh = with_bool(with_bool(hook, "attached", attached), "powered", powered);
     if receiver > 0 {
         let receiver_pos = offset(pos, direction, receiver);

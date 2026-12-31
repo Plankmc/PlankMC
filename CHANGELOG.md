@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- An allay with an item in its hand flies to matching items again.
+- Iron golems appear where the block at their feet holds water, as on many iron farms.
+- A named creature shows its name at once when it comes out of a bucket, converts, splits (slimes)
+  or comes out of a copper golem statue.
+- A named sulfur cube keeps its name in a bucket.
+- Evokers and illusioners take part in patrols and raids like the other illagers: they walk to the
+  raid and through the village, pick up the leader's banner and celebrate.
+- The warden's sonic boom can be seen, and the warden has its own hurt and death sounds.
+- Tab completion offers the structures for `/locate structure` and `/place structure`, and the
+  structure tags for `/locate structure`.
+- A login refused because of the client's version is written to the log with its protocol number.
+- A 26.3 server no longer warns at start about the climate of a biome only 26.4 has.
+- A player standing on a happy ghast that waits in the air, or on a boat that hangs in the air,
+  is no longer kicked for flying. Mobs and items stand on a waiting happy ghast too.
+- A player sitting in a slow or standing minecart sets it rolling with the movement keys.
+- Paper's `unsupported-settings` `allow-piston-duplication`,
+  `allow-unsafe-end-portal-teleportation`, `allow-headless-pistons` and
+  `allow-permanent-block-break-exploits` work, with Paper's names, meaning and defaults (off).
+- `plank.toml` has a `[technical]` section: `mode = true` opens those four together, and each
+  can be set on its own. Off by default.
+- A falling block that touches an end portal and reaches the ground in the same tick travels
+  through it instead of breaking.
+
 ## v1.0.1
 
 Minecraft versions: 26.3, 26.4, 26.4.1

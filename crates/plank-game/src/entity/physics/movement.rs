@@ -51,7 +51,7 @@ use plank_types::{BlockPos, Vec3};
 use super::collide::collide_entity;
 use super::shapes::CollisionContext;
 use super::support::{self, Support};
-use crate::blocks::families::state::{in_tag, name};
+use crate::blocks::families::state::{in_static_tag, name};
 use crate::entity::mob::step_sounds;
 use crate::entity::{Entity, EntityBase, EntityKind, EntityRef};
 use crate::fluids::state::fluid_state;
@@ -1205,8 +1205,9 @@ fn apply_movement_emission(
         support::ON_POS_OFFSET,
     );
     let supporting_state = world.state(supporting_pos);
-    let climbable =
-        |state: u16| in_tag(state, "minecraft:climbable") || name(state) == "minecraft:powder_snow";
+    let climbable = |state: u16| {
+        in_static_tag(state, "minecraft:climbable") || name(state) == "minecraft:powder_snow"
+    };
     let walk = f64::from(0.6_f32);
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's float distances")]
     let (length, lateral) = (
@@ -1369,8 +1370,8 @@ fn vibration_and_sound_effects(
     if plank_data::blocks::is_air(block_state) {
         return false;
     }
-    let climbable =
-        in_tag(block_state, "minecraft:climbable") || name(block_state) == "minecraft:powder_snow";
+    let climbable = in_static_tag(block_state, "minecraft:climbable")
+        || name(block_state) == "minecraft:powder_snow";
     if (on_ground
         || climbable
         || emission.is_crouching && movement.y == 0.0
@@ -1444,7 +1445,7 @@ fn restitute(
         if below {
             restitution = if !(-current.y <= facts.gravity)
                 && !facts.suppresses_bounce
-                && !in_tag(effect_state, "minecraft:suppresses_bounce")
+                && !in_static_tag(effect_state, "minecraft:suppresses_bounce")
             {
                 restitution.max(block_bounciness(effect_state, facts.living))
             } else {
@@ -1558,7 +1559,7 @@ fn fall_reset_ray_hits(world: &dyn BlockWorld, pos: Vec3, movement: Vec3) -> boo
             return false;
         }
         let origin = [f64::from(cell.x), f64::from(cell.y), f64::from(cell.z)];
-        if in_tag(state, "minecraft:fall_damage_resetting") {
+        if in_static_tag(state, "minecraft:fall_damage_resetting") {
             let full = [
                 origin[0],
                 origin[1],

@@ -158,3 +158,66 @@ fn a_vehicle_mover_collides_with_pushable_entities() {
     let found = colliding_entities(&world, &area, Some(EntityRef::Stored(chicken)));
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// A happy ghast of age `age` with `still` ticks of standing still left.
+fn spawn_ghast(world: &mut MemoryWorld, pos: [f64; 3], uuid: i32, still: i32, age: i32) -> i32 {
+    let compound = stored("minecraft:happy_ghast", pos, uuid)
+        .with("still_timeout", still)
+        .with("Age", age);
+    let Decoded::Record(record) = decode(&compound) else {
+        panic!("a happy ghast record");
+    };
+    let mut entity = *record;
+    entity.base.id = world.context().entity_ids.next();
+    world.context().entities.add(entity)
+}
+
+/// `HappyGhast.canBeCollidedWith`: an adult that stays still, not a moving one or a baby.
+#[test]
+fn a_still_adult_happy_ghast_is_a_collider() {
+    let mut world = MemoryWorld::new();
+    let still = spawn_ghast(&mut world, [0.5, -60.0, 0.5], 1, 10, 0);
+    spawn_ghast(&mut world, [6.5, -60.0, 0.5], 2, 0, 0);
+    spawn_ghast(&mut world, [-6.5, -60.0, 0.5], 3, 10, -24_000);
+    let found = colliding_entities(&world, &around([0.5, -60.0, 0.5], 16.0), None);
+    assert_eq!(ids(&found), [still], "{found:?}");
+}
+
+/// A creature and an item falling onto a still happy ghast rest on its top, 4 blocks up.
+#[test]
+fn creatures_and_items_rest_on_a_still_happy_ghast() {
+    let mut world = MemoryWorld::new();
+    spawn_ghast(&mut world, [0.5, -60.0, 0.5], 1, 10, 0);
+    for (id, uuid) in [("minecraft:chicken", 2), ("minecraft:item", 3)] {
+        let falling = spawn_falling(&mut world, id, [0.5, -55.8, 0.5], uuid);
+        move_entity(
+            &mut world,
+            falling,
+            MoverType::SelfMove,
+            Vec3::new(0.0, -0.5, 0.0),
+        );
+        let y = world
+            .context_ref()
+            .entities
+            .get(falling)
+            .unwrap()
+            .base
+            .pos
+            .y;
+        assert!((y - (-56.0)).abs() < 1.0e-9, "{id}: {y}");
+    }
+}
+
+/// [`spawn`], with the stack an item entity needs.
+fn spawn_falling(world: &mut MemoryWorld, id: &str, pos: [f64; 3], uuid: i32) -> i32 {
+    let stack = Compound::new()
+        .with("id", "minecraft:stone")
+        .with("count", 1);
+    let compound = stored(id, pos, uuid).with("Item", stack);
+    let Decoded::Record(record) = decode(&compound) else {
+        panic!("{id}: a record");
+    };
+    let mut entity = *record;
+    entity.base.id = world.context().entity_ids.next();
+    world.context().entities.add(entity)
+}

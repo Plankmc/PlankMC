@@ -680,6 +680,8 @@ pub struct SurfaceGenerator<'a> {
     dirt: u16,
     lava: u16,
     default_fluid: u16,
+    /// The settings' default block: what the noise fill leaves at every solid position.
+    base: u16,
     resolver: Option<BiomeResolver<'a>>,
 }
 
@@ -1030,6 +1032,7 @@ impl<'a> SurfaceGenerator<'a> {
             dirt: required_block("minecraft:dirt")?,
             lava: required_block("minecraft:lava")?,
             default_fluid: required_block(settings.default_fluid())?,
+            base: required_block(settings.default_block())?,
             resolver: None,
         })
     }
@@ -1185,8 +1188,12 @@ impl<'a> SurfaceGenerator<'a> {
                         self.evaluate_program(&context),
                         "tree and program disagree at {world_x} {y} {world_z}"
                     );
-                    if let Some(state) =
-                        self.evaluate_program_prepared::<false>(&context, &mut column)
+                    // Most solid blocks keep the default block the noise fill left: writing
+                    // it again changes nothing, so it is not written.
+                    debug_assert_eq!(chunk.block(x, y, z), self.base);
+                    if let Some(state) = self
+                        .evaluate_program_prepared::<false>(&context, &mut column)
+                        .filter(|&state| state != self.base)
                     {
                         chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
@@ -1429,7 +1436,12 @@ impl<'a> SurfaceGenerator<'a> {
                 }
                 carved_top = false;
             }
-            chunk.set_block_unmapped(x, y, z, state.unwrap_or(self.air));
+            // Most solid blocks keep the default block the noise fill left: writing it again
+            // changes nothing, so it is not written.
+            debug_assert_eq!(chunk.block(x, y, z), self.base);
+            if state != Some(self.base) {
+                chunk.set_block_unmapped(x, y, z, state.unwrap_or(self.air));
+            }
             if state.is_some_and(blocks::has_fluid) {
                 chunk.mark_post_processing(x, y, z);
             }

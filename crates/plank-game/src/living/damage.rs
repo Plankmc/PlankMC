@@ -1570,12 +1570,8 @@ fn fall_location(state: &LivingState, ctx: &mut dyn LivingCtx) -> Option<FallLoc
         let block_state = ctx.world().state(pos);
         let block = plank_data::blocks::block_of_state(block_state);
         let name = block.map_or("minecraft:air", |b| b.name);
-        let trapdoor = plank_data::blocks::block_index(block_state)
-            .and_then(|index| u32::try_from(index).ok())
-            .is_some_and(|id| {
-                plank_data::tags::registry_tag("minecraft:block", "minecraft:trapdoors")
-                    .is_some_and(|t| t.contains(id))
-            });
+        let trapdoor =
+            crate::blocks::families::state::in_static_tag(block_state, "minecraft:trapdoors");
         return Some(FallLocation::of_block(name, trapdoor));
     }
     ctx.in_water().then_some(FallLocation::Water)

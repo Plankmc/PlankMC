@@ -1763,3 +1763,28 @@ fn reaching_the_last_stage_draws_nothing() {
     assert_eq!(data.weather_state, WeatherState::Oxidized);
     assert_eq!(data.next_weather_age, 0);
 }
+
+#[test]
+fn a_golem_from_a_named_statue_shows_the_name_at_once() {
+    let mut world = MemoryWorld::new();
+    let pos = plank_types::BlockPos::new(2, 64, 2);
+    let statue = plank_data::blocks::default_state("minecraft:copper_golem_statue").unwrap();
+    world.put(pos, statue);
+    let kind = plank_world::expected_block_entity(statue).unwrap();
+    let mut be = plank_world::BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap();
+    be.nbt
+        .insert("CustomName", plank_nbt::Tag::String("Statue".into()));
+    world.put_block_entity(pos, be);
+    let mut axe = ItemStack::of(ItemId::from_name("minecraft:iron_axe").unwrap(), 1);
+    statue_use(&mut world, &mut axe, pos).unwrap();
+    let golem = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| {
+            crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:copper_golem")
+        })
+        .expect("the golem is back");
+    let slot = crate::entity::data::index(golem.base.type_id, "DATA_CUSTOM_NAME").unwrap();
+    assert!(golem.base.data.get(slot).is_some());
+}

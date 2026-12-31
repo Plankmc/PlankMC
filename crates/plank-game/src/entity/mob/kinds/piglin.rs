@@ -1816,7 +1816,7 @@ pub const GUARDED_BY_PIGLINS: &str = "minecraft:guarded_by_piglins";
 /// Whether `state` is in `#guarded_by_piglins` (chests, barrels, shulker boxes, gold blocks
 /// and ores, ...).
 pub fn is_guarded(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, GUARDED_BY_PIGLINS)
+    crate::blocks::families::state::in_static_tag(state, GUARDED_BY_PIGLINS)
 }
 
 #[cfg(test)]

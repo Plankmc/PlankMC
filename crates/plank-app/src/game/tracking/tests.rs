@@ -3528,3 +3528,236 @@ fn soul_speed_boots_are_detected_once() {
     }
     assert!(failures.is_empty(), "(times, first round): {failures:#?}");
 }
+
+/// The id a snapshot is sent with is the registry's id of that name, in both versions.
+#[test]
+fn attribute_ids_are_the_registry_ids() {
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let registry = plank_data::registry::static_registry("minecraft:attribute").unwrap();
+            for id in 0..u32::try_from(registry.len()).unwrap() {
+                let name = registry.entry(id).unwrap();
+                assert_eq!(registry.id_of(name), Some(id));
+                assert_eq!(attributes::attribute_id(name), i32::try_from(id).unwrap());
+                // The same name at another address, as a drained dirty name is.
+                let owned = name.to_owned();
+                assert_eq!(attributes::attribute_id(&owned), i32::try_from(id).unwrap());
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The whole entity packet stream of a scripted scene, byte for byte and in order
+// ---------------------------------------------------------------------------------------------
+
+/// The packet kinds that speak about entities.
+const ENTITY_STREAM: [i32; 17] = [
+    cb::BUNDLE_DELIMITER,
+    cb::ADD_ENTITY,
+    cb::SET_ENTITY_DATA,
+    cb::UPDATE_ATTRIBUTES,
+    cb::SET_EQUIPMENT,
+    cb::SET_PASSENGERS,
+    cb::SET_ENTITY_LINK,
+    cb::REMOVE_ENTITIES,
+    cb::MOVE_ENTITY_POS,
+    cb::MOVE_ENTITY_POS_ROT,
+    cb::MOVE_ENTITY_ROT,
+    cb::ENTITY_POSITION_SYNC,
+    cb::SET_ENTITY_MOTION,
+    cb::ROTATE_HEAD,
+    cb::TELEPORT_ENTITY,
+    cb::DAMAGE_EVENT,
+    cb::UPDATE_MOB_EFFECT,
+];
+
+/// Moves every recorded entity packet into `lines`, per viewer in send order. A mob's UUID is
+/// random, so `add_entity`'s is blanked.
+fn take_stream(step: &str, viewers: &[(&str, &Recorder)], lines: &mut Vec<String>) {
+    use std::fmt::Write as _;
+    for (name, recorder) in viewers {
+        for message in std::mem::take(&mut *recorder.0.lock().unwrap()) {
+            let Outbound::Packet(bytes) = message else {
+                continue;
+            };
+            let mut rest: &[u8] = &bytes;
+            let id = plank_protocol::types::VarInt::decode(&mut rest)
+                .expect("packet id")
+                .0;
+            if !ENTITY_STREAM.contains(&id) {
+                continue;
+            }
+            let mut body = rest.to_vec();
+            if id == cb::ADD_ENTITY {
+                plank_protocol::types::VarInt::decode(&mut rest).expect("entity id");
+                let at = body.len() - rest.len();
+                body[at..at + 16].fill(0);
+            }
+            let mut line = format!("{step} {name} {id} ");
+            for byte in body {
+                let _ = write!(line, "{byte:02x}");
+            }
+            lines.push(line);
+        }
+    }
+}
+
+fn stream_mob(game: &mut Game, id: i32, change: impl FnOnce(&mut plank_game::entity::Entity)) {
+    let entities = &mut game.state.block_changes.context.entities;
+    change(entities.get_mut(id).expect("the mob"));
+    entities.moved(id);
+}
+
+fn mob_of(entity: &mut plank_game::entity::Entity) -> &mut plank_game::entity::mob::Mob {
+    match &mut entity.kind {
+        plank_game::entity::EntityKind::Mob(mob) => mob,
+        _ => panic!("a mob"),
+    }
+}
+
+/// Mobs that only change when the script changes them, watched by two players: pairing,
+/// equipment, attributes, effects (changed in the entity tick, between the two passes of
+/// 26.4), names, passengers, a leash, moves and head turns, a viewer that joins in the tick
+/// of a change, one that leaves the range and returns, damage and removal.
+#[allow(clippy::too_many_lines, reason = "one scripted scene, in order")]
+fn scripted_stream() -> Vec<String> {
+    use plank_game::entity::leash::{Holder, LeashData};
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ItemId, ItemStack};
+
+    let mut lines = Vec::new();
+    let mut game = game(4);
+    let alex = game.join(1, "Alex", Some(stored_at([8.5, -60.0, -8.5], true)), 4);
+    game.ticks(6);
+    alex.0.lock().unwrap().clear();
+    // Night and no drops: sunlight would set the undead on fire by chance, and drops fly off
+    // by chance.
+    for rule in [
+        "gamerule advance_time false",
+        "time set midnight",
+        "gamerule mob_drops false",
+        "gamerule entity_drops false",
+    ] {
+        game.state.console_command(rule);
+    }
+    let still = plank_nbt::Compound::new()
+        .with("NoAI", true)
+        .with("NoGravity", true)
+        .with("Silent", true)
+        .with("PersistenceRequired", true);
+    let ids: Vec<i32> = ["cow", "zombie", "pig", "skeleton", "sheep"]
+        .iter()
+        .zip([0.0_f64, 1.5, 3.0, 4.5, 6.0])
+        .map(|(kind, dx)| {
+            game.state
+                .summon_entity(
+                    &format!("minecraft:{kind}"),
+                    Vec3::new(10.5 + dx, -60.0, -8.5),
+                    Some(&still),
+                )
+                .expect("summoned")
+        })
+        .collect();
+    let [cow, zombie, pig, skeleton, sheep] = ids[..] else {
+        panic!("five mobs");
+    };
+    take_stream("summon", &[("alex", &alex)], &mut lines);
+    let mut step = |game: &mut Game, name: &str, viewers: &[(&str, &Recorder)], ticks: usize| {
+        for tick in 0..ticks {
+            game.tick();
+            take_stream(&format!("{name}.{tick}"), viewers, &mut lines);
+        }
+    };
+    let one: [(&str, &Recorder); 1] = [("alex", &alex)];
+    step(&mut game, "first", &one, 4);
+    let helmet = ItemStack::of(ItemId::from_name("minecraft:iron_helmet").unwrap(), 1);
+    stream_mob(&mut game, cow, |e| {
+        let mob = mob_of(e);
+        mob.mob.equipment.set(EquipmentSlot::Head, helmet.clone());
+        mob.mob.body.head_yaw += 45.0;
+        e.base.yaw += 30.0;
+    });
+    stream_mob(&mut game, pig, |e| {
+        e.base.pos.x += 0.5;
+    });
+    step(&mut game, "equip", &one, 4);
+    game.state
+        .console_command("effect give @e[type=!player] minecraft:glowing 100 0");
+    game.state
+        .console_command("effect give @e[type=cow] minecraft:speed 100 1");
+    game.state
+        .console_command("attribute @e[type=sheep,limit=1] minecraft:scale base set 1.5");
+    let player_uuid = game.player(1).uuid().as_u128();
+    stream_mob(&mut game, pig, |e| {
+        mob_of(e).mob.leash = Some(LeashData::new(Holder::Entity(player_uuid)));
+    });
+    step(&mut game, "effects", &one, 5);
+    game.state
+        .console_command("ride @e[type=zombie,limit=1] mount @e[type=cow,limit=1]");
+    step(&mut game, "ride", &one, 4);
+
+    // A second viewer joins, and the data changes before the tick that pairs it.
+    let bob = game.join(2, "Bob", Some(stored_at([8.5, -60.0, -6.5], true)), 4);
+    let boots = ItemStack::of(ItemId::from_name("minecraft:iron_boots").unwrap(), 1);
+    stream_mob(&mut game, zombie, |e| {
+        mob_of(e)
+            .mob
+            .equipment
+            .set(EquipmentSlot::Feet, boots.clone());
+    });
+    game.state
+        .console_command("effect give @e[type=skeleton] minecraft:invisibility 100 0");
+    game.state
+        .console_command("attribute @e[type=cow,limit=1] minecraft:max_health base set 30");
+    let two: [(&str, &Recorder); 2] = [("alex", &alex), ("bob", &bob)];
+    step(&mut game, "join", &two, 8);
+    // Out of range and back, with changes in the ticks in which it unpairs and pairs.
+    game.state.console_command("tp Bob 300.5 -60 -6.5");
+    game.state
+        .console_command("effect clear @e[type=sheep] minecraft:glowing");
+    step(&mut game, "away", &two, 4);
+    game.state.console_command("tp Bob 8.5 -60 -6.5");
+    stream_mob(&mut game, sheep, |e| {
+        e.base.pos.z += 1.0;
+        mob_of(e).mob.body.head_yaw -= 60.0;
+    });
+    game.state
+        .console_command("damage @e[type=skeleton,limit=1] 3");
+    step(&mut game, "back", &two, 8);
+    game.state
+        .console_command("ride @e[type=zombie,limit=1] dismount");
+    game.state.console_command("kill @e[type=pig]");
+    step(&mut game, "end", &two, 30);
+    let _ = skeleton;
+    lines
+}
+
+fn fingerprint(lines: &[String]) -> u64 {
+    lines
+        .iter()
+        .flat_map(|line| line.bytes().chain(*b"\n"))
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// The entity packets of the scripted scene are what the eagerly built tracker views sent:
+/// the fingerprints were recorded before the views became lazy.
+#[test]
+fn entity_packet_stream_of_a_scripted_scene() {
+    let mut got = Vec::new();
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        let lines = plank_data::game_data::with_version(version, scripted_stream);
+        let again = plank_data::game_data::with_version(version, scripted_stream);
+        assert_eq!(lines, again, "{version:?}: the scene is not deterministic");
+        got.push((lines.len(), fingerprint(&lines)));
+    }
+    assert_eq!(
+        got,
+        [(200, 0x681e_c133_36f8_4e9a), (202, 0xd866_378d_1953_bef8)]
+    );
+}

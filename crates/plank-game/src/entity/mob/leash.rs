@@ -1370,7 +1370,7 @@ pub(crate) fn in_lava(world: &dyn BlockWorld, id: i32) -> bool {
 
 /// Whether the block at `pos` is a fence (a lead can tie to it).
 pub fn is_fence(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    crate::blocks::families::state::in_tag(world.state(pos), "minecraft:fences")
+    crate::blocks::families::state::in_static_tag(world.state(pos), "minecraft:fences")
 }
 
 /// Posts `event` at `pos` as `player`'s doing, with the spectator and sneaking facts

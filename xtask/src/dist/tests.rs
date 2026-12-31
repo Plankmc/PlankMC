@@ -306,3 +306,39 @@ fn a_source_archive_has_no_commit_of_its_own() {
         .filter(|commit| !commit.is_empty());
     assert_eq!(source_commit(dir.path()).unwrap(), named);
 }
+
+#[test]
+fn without_a_profile_the_compiler_flags_are_those_of_the_release() {
+    let remaps = [Remap {
+        from: PathBuf::from("/src"),
+        to: "/plank",
+    }];
+    let flags = |system, pgo| -> Vec<String> {
+        rustflags(system, &remaps, pgo)
+            .into_iter()
+            .map(|flag| flag.into_string().unwrap())
+            .collect()
+    };
+    let linux = ["--remap-path-prefix=/src=/plank"];
+    assert_eq!(flags(System::Linux, Pgo::Off), linux);
+    assert_eq!(
+        flags(System::Windows, Pgo::Off),
+        [
+            linux[0],
+            "-Ctarget-feature=+crt-static",
+            "-Clink-arg=/PDBALTPATH:%_PDB%"
+        ]
+    );
+    assert_eq!(
+        flags(System::Linux, Pgo::Generate(Path::new("/counts"))),
+        [linux[0], "-Cprofile-generate=/counts"]
+    );
+    assert_eq!(
+        flags(System::Linux, Pgo::Use(Path::new("/a.profdata"), 1)),
+        [
+            linux[0],
+            "-Cprofile-use=/a.profdata",
+            "-Cllvm-args=-pgo-warn-missing-function"
+        ]
+    );
+}

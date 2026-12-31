@@ -1363,7 +1363,7 @@ fn highest_count(counts: &[(MapColor, u32)]) -> MapColor {
 
 /// The state of bedrock (`Blocks.BEDROCK`), for columns below the world.
 fn bedrock_state() -> u16 {
-    plank_data::blocks::default_state("minecraft:bedrock").unwrap_or(0)
+    plank_data::default_state!("minecraft:bedrock").unwrap_or(0)
 }
 
 /// The fluid of a state, from the physics table.

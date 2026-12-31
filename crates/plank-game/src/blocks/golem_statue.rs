@@ -125,6 +125,7 @@ fn remove_statue(
     golem.base.old_yaw = yaw;
     golem.base.pitch = 0.0;
     golem.base.custom_name = custom_name;
+    crate::entity::data::sync_loaded_name(&mut golem.base);
     if let crate::entity::EntityKind::Mob(mob) = &mut golem.kind {
         mob.mob.body.head_yaw = yaw;
         mob.mob.body.body_yaw = yaw;
@@ -132,7 +133,7 @@ fn remove_statue(
     crate::entity::mob::spawn::sync_data(&mut golem);
     let id = crate::entity::mob::spawn::add_mob(world, golem, crate::hooks::SpawnReason::Default);
     // The block goes without drops.
-    let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+    let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
     world.set_block(pos, air, UpdateFlags::ALL, UPDATE_LIMIT);
     let mut replies = Vec::new();
     crate::blocks::families::tier2_tools::hurt_held_item(

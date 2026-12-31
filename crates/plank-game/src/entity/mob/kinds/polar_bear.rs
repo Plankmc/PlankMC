@@ -172,7 +172,7 @@ pub fn check_spawn_rules(
     if alternate {
         let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
         bright_enough(world, reason, pos)
-            && crate::blocks::families::state::in_tag(
+            && crate::blocks::families::state::in_static_tag(
                 world.state(below),
                 "minecraft:polar_bears_spawnable_on_alternate",
             )
@@ -189,8 +189,10 @@ fn animal_rule(
     pos: plank_types::BlockPos,
 ) -> bool {
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:animals_spawnable_on")
-        && bright_enough(world, reason, pos)
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:animals_spawnable_on",
+    ) && bright_enough(world, reason, pos)
 }
 
 /// `Mob.isBrightEnoughToSpawn`: raw brightness above 8 (a trial spawner skips the light).

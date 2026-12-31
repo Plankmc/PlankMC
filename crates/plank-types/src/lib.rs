@@ -14,6 +14,7 @@ mod log_text;
 mod pos;
 mod profile;
 pub mod text;
+mod unsupported;
 mod vec;
 
 pub use game_mode::{Difficulty, GameMode};
@@ -24,4 +25,5 @@ pub use profile::{
     GameProfile, ProfileBody, ProfileProperty, ResolvableProfile, SkinPatch, offline_uuid,
 };
 pub use text::TextComponent;
+pub use unsupported::UnsupportedSettings;
 pub use vec::Vec3;

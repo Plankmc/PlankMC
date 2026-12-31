@@ -1425,7 +1425,7 @@ mod tests {
 
     #[test]
     fn m11e_po_block_states_map_to_types() {
-        let bed = plank_data::blocks::default_state("minecraft:red_bed").unwrap();
+        let bed = plank_data::default_state!("minecraft:red_bed").unwrap();
         let head = plank_data::blocks::block_of_state(bed)
             .unwrap()
             .state_with(&[("part", "head")])
@@ -1433,7 +1433,7 @@ mod tests {
         assert_eq!(PoiKind::for_state(head), Some(PoiKind::Home));
         assert_eq!(PoiKind::for_state(bed), None, "the foot half is not a POI");
         // `PoiTypes.BEDS` holds the 16 dyed beds: a straw bed is nobody's home.
-        let straw = plank_data::blocks::block("minecraft:straw_bed")
+        let straw = plank_data::block!("minecraft:straw_bed")
             .unwrap()
             .state_with(&[("part", "head")])
             .unwrap();
@@ -1449,34 +1449,29 @@ mod tests {
             .count();
         assert_eq!(homes, 16);
         assert_eq!(
-            PoiKind::for_state(plank_data::blocks::default_state("minecraft:bell").unwrap()),
+            PoiKind::for_state(plank_data::default_state!("minecraft:bell").unwrap()),
             Some(PoiKind::Meeting)
         );
         assert_eq!(
-            PoiKind::for_state(
-                plank_data::blocks::default_state("minecraft:water_cauldron").unwrap()
-            ),
+            PoiKind::for_state(plank_data::default_state!("minecraft:water_cauldron").unwrap()),
             Some(PoiKind::Leatherworker)
         );
         assert_eq!(
             PoiKind::for_state(
-                plank_data::blocks::default_state("minecraft:waxed_oxidized_lightning_rod")
-                    .unwrap()
+                plank_data::default_state!("minecraft:waxed_oxidized_lightning_rod").unwrap()
             ),
             Some(PoiKind::LightningRod)
         );
         assert_eq!(
-            PoiKind::for_state(
-                plank_data::blocks::default_state("minecraft:blast_furnace").unwrap()
-            ),
+            PoiKind::for_state(plank_data::default_state!("minecraft:blast_furnace").unwrap()),
             Some(PoiKind::Armorer)
         );
         assert_eq!(
-            PoiKind::for_state(plank_data::blocks::default_state("minecraft:air").unwrap()),
+            PoiKind::for_state(plank_data::default_state!("minecraft:air").unwrap()),
             None
         );
         assert!(!PoiKind::is_poi_state(
-            plank_data::blocks::default_state("minecraft:stone").unwrap()
+            plank_data::default_state!("minecraft:stone").unwrap()
         ));
     }
 

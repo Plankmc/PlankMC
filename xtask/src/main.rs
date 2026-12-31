@@ -18,6 +18,8 @@ mod extract_game;
 mod fixtures;
 mod lang;
 mod packet_oracle;
+mod pgo;
+mod pgo_train;
 mod probe;
 mod reference;
 mod templates;
@@ -177,6 +179,20 @@ enum Command {
         /// Fail unless this release tag is `v` and the version in `Cargo.toml`.
         #[arg(long)]
         tag: Option<String>,
+        /// Optimise with this training profile (`cargo xtask pgo-train` writes it). Without it
+        /// the program is built as always.
+        #[arg(long, value_name = "FILE")]
+        pgo_profile: Option<std::path::PathBuf>,
+    },
+    /// Make a training profile for `dist --pgo-profile`: builds the program with counters,
+    /// runs it through world generation, redstone, farms, mobs, players and restarts for 26.3
+    /// and 26.4.1, and merges the counts. Linux only. It starts servers and so accepts the
+    /// Minecraft EULA for the folders under `target/pgo`, and downloads Mojang's server jar.
+    /// Needs the `llvm-tools` component of the toolchain.
+    PgoTrain {
+        /// The profile to write (default `pgo/plank.profdata` in the target directory).
+        #[arg(long, value_name = "FILE")]
+        out: Option<std::path::PathBuf>,
     },
     /// Unpack a release archive and start the program in it: once without the EULA, then
     /// twice with it, stopped from the console. Accepts the Minecraft EULA for that folder.
@@ -296,7 +312,12 @@ fn main() -> anyhow::Result<()> {
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
-        Command::Dist { out, tag } => dist::run(out.as_deref(), tag.as_deref()),
+        Command::Dist {
+            out,
+            tag,
+            pgo_profile,
+        } => dist::run(out.as_deref(), tag.as_deref(), pgo_profile.as_deref()),
+        Command::PgoTrain { out } => pgo_train::run(out.as_deref()),
         Command::DistCheck { archive } => dist_check::run(&archive),
         Command::CheckArch => arch::run(),
         Command::Export { paths } => export::run(&paths),

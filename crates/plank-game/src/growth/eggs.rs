@@ -29,7 +29,7 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::can_survive;
-use crate::blocks::families::state::{get_bool, get_int, in_tag, name, with_int};
+use crate::blocks::families::state::{get_bool, get_int, in_static_tag, name, with_int};
 use crate::blocks::sign::sound_id;
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
@@ -333,7 +333,7 @@ fn hatch_ghastling(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
 
 /// `TurtleEggBlock.onSand`: `#sand` below.
 fn on_sand(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    in_tag(
+    in_static_tag(
         world.state(relative(pos, Direction::Down)),
         "minecraft:sand",
     )
@@ -341,7 +341,7 @@ fn on_sand(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 
 /// `SnifferEggBlock.hatchBoost`: `#sniffer_egg_hatch_boost` below.
 fn hatch_boost(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    in_tag(
+    in_static_tag(
         world.state(relative(pos, Direction::Down)),
         "minecraft:sniffer_egg_hatch_boost",
     )

@@ -120,7 +120,7 @@ pub fn use_without_item(
     }
     world.context().award.award_stat(id, EAT_CAKE_SLICE, 1);
     let cake = if candle_cake {
-        default_of("minecraft:cake").unwrap_or(state)
+        plank_data::default_state!("minecraft:cake").unwrap_or(state)
     } else {
         state
     };

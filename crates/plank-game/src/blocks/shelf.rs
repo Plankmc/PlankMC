@@ -136,7 +136,7 @@ fn facing(state: u16) -> Direction {
 
 /// `isConnectable`: a powered wooden shelf.
 fn is_connectable(state: u16) -> bool {
-    state::in_tag(state, "minecraft:wooden_shelves")
+    state::in_static_tag(state, "minecraft:wooden_shelves")
         && state::has(state, "powered")
         && get_bool(state, "powered")
 }

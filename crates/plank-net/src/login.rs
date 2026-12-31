@@ -3184,6 +3184,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_client_version_is_logged_with_its_protocol() {
+        let (logs, _guard) = Logs::capture();
+        let server = plain_server(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            Arc::default(),
+        )
+        .await;
+        let mut client = TestClient::connect(server.address).await;
+        client
+            .send(&Intention {
+                protocol_version: VarInt(5),
+                host: BoundedString::from("localhost"),
+                port: 25565,
+                intent: Intent::Login,
+            })
+            .await;
+        let _ = client.read_login().await;
+        let lines = logs.wait_for_line().await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("Disconnecting 127.0.0.1:")
+                && lines[0].ends_with("(client protocol 5)"),
+            "{lines:?}"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
     async fn leaving_during_the_login_is_logged() {
         let (logs, _guard) = Logs::capture();
         let server = plain_server(

@@ -1,12 +1,12 @@
 //! `minecraft:evoker` (M11c1 IS): a `SpellcasterIllager` ([`super::spellcaster`]) with three
 //! spells.
 //!
-//! **Goals** (insertion order, priority): float 0, the casting goal 1, avoid players 8 blocks
+//! **Goals** (insertion order, priority): the raider goals ([`register_raider_goals`]), float
+//! 0, the casting goal 1, avoid players 8 blocks
 //! (0.6, 1.0) 2, avoid creakings the same 3, summon vexes 4, fangs 5, wololo 6, stroll 0.6 at
 //! 8, look at players within 3 (probability 1.0) 9, look at mobs within 8 at 10; targets: hurt
 //! by raiders (alerting its kind) 1, players 2 (must see, memory 300), villagers 3 (memory
-//! 300), iron golems 3. The raider and patrol goals of `PatrollingMonster` and `Raider` belong
-//! to the illager package and are not registered here.
+//! 300), iron golems 3.
 //!
 //! **Fangs** (cast 40, interval 100): the minimum and maximum y are the lower of the target's
 //! and the evoker's feet and the higher plus 1. Within 3 blocks (squared distance below 9) two
@@ -42,6 +42,7 @@ use crate::entity::ai::control::{JumpControl, MoveControl};
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::look::LookAtPlayerGoal;
 use crate::entity::ai::goal::movement::{AvoidEntityGoal, FloatGoal, RandomStrollGoal};
+use crate::entity::ai::goal::raider::register_raider_goals;
 use crate::entity::ai::goal::target::{
     EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal, TargetSelector, inflate,
 };
@@ -96,6 +97,7 @@ pub const KEYS: &[&str] = &[
 /// `registerGoals` (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
+    register_raider_goals(ai);
     let float = FloatGoal::new(&mut ai.navigation);
     let exact = |name: &str| EntityClass::Exact(crate::entity::types::type_id(name).unwrap_or(-1));
     let goals = &mut ai.goals;

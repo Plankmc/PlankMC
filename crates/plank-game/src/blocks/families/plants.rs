@@ -7,7 +7,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{self, get_int, has, in_tag, is_air, with_bool, with_int};
+use super::state::{self, get_int, has, in_static_tag, in_tag, is_air, with_bool, with_int};
 use super::{Family, Soil, family};
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::shape_update::ShapeUpdate;
@@ -50,7 +50,7 @@ pub fn state_for_placement(
 /// `LeavesBlock.getDistanceAt`: 0 next to a block that prevents decay (logs), a leaf's own
 /// distance, else 7.
 fn distance_at(state: u16) -> i32 {
-    if in_tag(state, "minecraft:prevents_nearby_leaf_decay") {
+    if in_static_tag(state, "minecraft:prevents_nearby_leaf_decay") {
         0
     } else if has(state, "distance") && family(state) == Family::Leaves {
         get_int(state, "distance").unwrap_or(MAX_DISTANCE)
@@ -79,7 +79,7 @@ fn leaf_distance(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
 
 /// `SnowyBlock.isSnowySetting`.
 fn is_snowy_setting(state: u16) -> bool {
-    in_tag(state, "minecraft:snow")
+    in_static_tag(state, "minecraft:snow")
 }
 
 /// `canSurvive` of plants, carpets, pressure plates, cakes and lily pads.
@@ -99,7 +99,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         Family::Cake => state::is_solid(below),
         // Water (or a supporting block) below, and no fluid where the pad goes.
         Family::LilyPad => {
-            (state::is_water_source(below) || in_tag(below, "minecraft:supports_lily_pad"))
+            (state::is_water_source(below) || in_static_tag(below, "minecraft:supports_lily_pad"))
                 && state::fluid_empty(world.state(pos))
         }
         _ => true,

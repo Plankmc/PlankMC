@@ -103,7 +103,9 @@ impl ServerState {
                 attributes::dimension_value(dimension, definition, &clock_ticks, levels)
                     .as_bool(false)
             });
+        let end_loaded = self.has_level(plank_ports::LevelId::END);
         let environment: &mut Environment = &mut self.block_changes.context.environment;
+        environment.end_loaded = end_loaded;
         environment.day_time = day_time;
         environment.moon_brightness = moon_brightness;
         environment.monsters_burn = monsters_burn;
@@ -115,6 +117,7 @@ impl ServerState {
         environment.enable_zombie_pigmen_portal_spawns =
             self.settings.enable_zombie_pigmen_portal_spawns;
         environment.nerf_pigmen_from_nether_portals = self.settings.nerf_pigmen_from_nether_portals;
+        environment.unsupported = self.settings.unsupported;
     }
 
     /// Refreshes the difficulty in the rules' snapshot (with every view, like the game rules:

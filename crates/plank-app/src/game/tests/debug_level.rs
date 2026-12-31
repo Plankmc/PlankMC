@@ -123,3 +123,49 @@ fn a_debug_level_runs_no_block_fluid_or_random_ticks() {
     assert!(phases.contains(&Phase::Scheduled), "{phases:?}");
     assert!(phases.contains(&Phase::Random), "{phases:?}");
 }
+
+/// The one-lookup `state_if_loaded` of the level view answers as `is_loaded` and `state` did:
+/// loaded and unloaded chunks, inside and outside the world's height, debug levels and others.
+fn assert_state_if_loaded_agrees(state: &mut ServerState, storage: &MemoryStorage, rx: &Channel) {
+    join(state, storage, rx, 1, "Alex");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(state, storage, rx);
+    }
+    let mut world = state.level_blocks();
+    let written = BlockPos::new(5, 80, 5);
+    world.write_state(written, STONE);
+    let (bottom, top) = (world.min_y(), world.min_y() + world.height());
+    let mut seen = [false; 2];
+    for x in [-1000, -17, -16, -1, 0, 3, 5, 15, 16, 1000] {
+        for z in [-1000, -1, 0, 3, 5, 15, 16] {
+            for y in [
+                bottom - 1,
+                bottom,
+                0,
+                60,
+                65,
+                70,
+                80,
+                top - 1,
+                top,
+                i32::MIN,
+                i32::MAX,
+            ] {
+                let pos = BlockPos::new(x, y, z);
+                let expected = world.is_loaded(pos).then(|| world.state(pos));
+                assert_eq!(world.state_if_loaded(pos), expected, "{pos}");
+                seen[usize::from(expected.is_some())] = true;
+            }
+        }
+    }
+    assert_eq!(seen, [true; 2], "loaded and unloaded positions");
+}
+
+#[test]
+fn state_if_loaded_answers_as_the_two_lookups_did() {
+    let (mut debug, storage, rx) = state_of(Arc::new(DebugTestGenerator));
+    assert_state_if_loaded_agrees(&mut debug, &storage, &rx);
+    let (mut normal, storage, rx) = super::state(2);
+    assert_state_if_loaded_agrees(&mut normal, &storage, &rx);
+}

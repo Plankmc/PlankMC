@@ -14,7 +14,7 @@
 
 use plank_types::BlockPos;
 
-use super::families::state::{Axis, get, get_bool, in_tag, with};
+use super::families::state::{Axis, get, get_bool, in_static_tag, with};
 use super::shape_update::ShapeUpdate;
 use crate::block_entity::creaking_heart;
 use crate::entity::EntityRef;
@@ -88,7 +88,7 @@ pub fn has_required_logs(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> b
         .into_iter()
         .all(|direction| {
             let neighbour = world.state(crate::world::relative(pos, direction));
-            in_tag(neighbour, PALE_OAK_LOGS) && get(neighbour, AXIS) == Some(axis)
+            in_static_tag(neighbour, PALE_OAK_LOGS) && get(neighbour, AXIS) == Some(axis)
         })
 }
 

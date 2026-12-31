@@ -2,7 +2,7 @@
 
 use plank_data::game_version::GameVersion;
 use plank_game::world::ticks::level::DEFAULT_MAX_TICKS;
-use plank_types::{Difficulty, GameMode, TextComponent};
+use plank_types::{Difficulty, GameMode, TextComponent, UnsupportedSettings};
 
 use crate::game::light::LightSettings;
 
@@ -163,6 +163,8 @@ pub struct ServerSettings {
     /// `plank.toml [portals] disable-end-credits` (Paper's `misc` switch, default
     /// false): leaving the End marks the credits seen instead of showing them.
     pub disable_end_credits: bool,
+    /// Paper's `unsupported-settings`, as `PlankConfig` settled them.
+    pub unsupported: UnsupportedSettings,
 }
 
 /// The server resource pack to offer in the configuration phase. The prompt is the raw
@@ -246,6 +248,7 @@ impl Default for ServerSettings {
             enable_zombie_pigmen_portal_spawns: true,
             nerf_pigmen_from_nether_portals: false,
             disable_end_credits: false,
+            unsupported: UnsupportedSettings::default(),
         }
     }
 }

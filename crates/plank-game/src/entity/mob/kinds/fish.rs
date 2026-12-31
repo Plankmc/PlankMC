@@ -941,6 +941,7 @@ pub fn load_from_bucket(entity: &mut Entity, stack: &ItemStack) {
         && let Ok(tag) = text_to_nbt(name)
     {
         entity.base.custom_name = Some(tag);
+        crate::entity::data::sync_loaded_name(&mut entity.base);
     }
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;

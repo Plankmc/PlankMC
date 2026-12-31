@@ -846,7 +846,7 @@ impl TransportItemsBetweenContainers {
 
 /// `TRANSPORT_ITEM_SOURCE_BLOCK`: any `#minecraft:copper_chests` block.
 pub fn is_source(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, "minecraft:copper_chests")
+    crate::blocks::families::state::in_static_tag(state, "minecraft:copper_chests")
 }
 
 /// `TRANSPORT_ITEM_DESTINATION_BLOCK`: a plain or trapped chest.

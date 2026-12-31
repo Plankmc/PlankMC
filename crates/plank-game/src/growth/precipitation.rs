@@ -16,7 +16,7 @@
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{default_of, get_int, with_int};
+use crate::blocks::families::state::{get_int, with_int};
 use crate::world::flags::UpdateFlags;
 use crate::world::weather::{should_freeze, should_snow};
 use crate::world::{BlockWorld, block_id};
@@ -30,7 +30,7 @@ pub fn freeze(world: &mut dyn BlockWorld, biome: u32, below: BlockPos) -> bool {
     if !should_freeze(world, biome, below, true) {
         return false;
     }
-    let Some(ice) = default_of("minecraft:ice") else {
+    let Some(ice) = plank_data::default_state!("minecraft:ice") else {
         return false;
     };
     world.set_block_default(below, ice, UpdateFlags::ALL)
@@ -44,7 +44,7 @@ pub fn pile_snow(world: &mut dyn BlockWorld, biome: u32, top: BlockPos) -> bool 
     if rule <= 0 || !should_snow(world, biome, top) {
         return false;
     }
-    let Some(snow) = default_of("minecraft:snow") else {
+    let Some(snow) = plank_data::default_state!("minecraft:snow") else {
         return false;
     };
     let state = world.state(top);

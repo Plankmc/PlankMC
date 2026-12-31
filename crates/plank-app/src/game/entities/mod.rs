@@ -111,8 +111,8 @@ use super::advancements::TriggerEvent;
 use super::commands::arguments::{EntitySelector, ParsedComponent, PlayerView};
 use super::commands::world_impl::StateWorld;
 use super::commands::{Anchor, CommandSource, PermissionSet, Sender, render_english};
-use super::player::Player;
-use super::tracking::{EntityExtras, EntityView, Pairing};
+use super::player::{MoveLevel, Player};
+use super::tracking::{EntityExtras, EntityView, LatePairing, Pairing};
 
 /// `PlayerList.broadcast` range of a level event (`level_event` within 64 blocks).
 const LEVEL_EVENT_RANGE: f64 = 64.0;
@@ -796,7 +796,8 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
 }
 
 /// [`tracked`] for the tracker pass, where `known` says the tracker has the record: a display
-/// or an interaction with nothing to send then builds no values.
+/// or an interaction with nothing to send then builds no values, and a mob gives its
+/// [`mob_view::outline`], which [`complete_send`] and [`late_pairing`] fill on demand.
 fn tracked_with(entity: &Entity, known: bool) -> Option<(EntityView, EntityExtras)> {
     let info = type_info(entity.base.type_id)?;
     let range = tracking_range(info.tracking)?;
@@ -816,6 +817,7 @@ fn tracked_with(entity: &Entity, known: bool) -> Option<(EntityView, EntityExtra
         EntityKind::Vehicle(_) => vehicle_view::view(entity),
         EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
         // M11a: TK's mob view; the generic view until it lands.
+        EntityKind::Mob(mob) if known => Some(mob_view::outline(entity, mob, range)),
         EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
         EntityKind::Display(_) | EntityKind::Interaction(_) => Some(inert_view(
             entity,
@@ -842,6 +844,36 @@ fn tracked_with(entity: &Entity, known: bool) -> Option<(EntityView, EntityExtra
         dirty_attributes: None,
     };
     Some((view, extras))
+}
+
+/// Fills a mob's outline with what this send reads: the synced values when data is to be sent
+/// (`data_dirty`, the packed dirty values, or the load's values still dirty), and for the
+/// load's values the dirty packets too.
+fn complete_send(
+    entity: &Entity,
+    view: &mut EntityView,
+    extras: &EntityExtras,
+    loaded_dirty: bool,
+) {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    if view.data_dirty || extras.dirty_data.is_some() || loaded_dirty {
+        view.data = mob_view::data_values(entity);
+    }
+    if loaded_dirty {
+        mob_view::add_pairing_packets(view, entity, mob);
+    }
+}
+
+/// The pairing packets of a mob's outline, for a viewer added by this pass.
+fn late_pairing(entity: &Entity, view: &EntityView) -> Vec<bytes::Bytes> {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return view.pairing.packets.clone();
+    };
+    let mut full = view.clone();
+    mob_view::add_pairing_packets(&mut full, entity, mob);
+    full.pairing.packets
 }
 
 /// Whether the record is a text display with a loaded text not resolved yet.
@@ -1062,6 +1094,10 @@ impl ServerState {
             let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
                 continue;
             };
+            let lazy = known && matches!(entity.kind, EntityKind::Mob(_));
+            // The tests check what the lazy pairing builds against the eager view.
+            #[cfg(test)]
+            let eager = lazy.then(|| tracked_with(entity, false)).flatten();
             let Some((mut view, mut extras)) = tracked_with(entity, known) else {
                 continue;
             };
@@ -1120,11 +1156,26 @@ impl ServerState {
             }
             if send && let Some(entity) = self.block_changes.context.entities.get_mut(id) {
                 pack_dirty_data(entity, &mut view, &mut extras);
+                if lazy {
+                    let loaded_dirty = self.tracking.loaded_dirty(id);
+                    complete_send(entity, &mut view, &extras, loaded_dirty);
+                }
             }
             let store = &self.block_changes.context.entities;
             // The `add_entity` data of a projectile: its owner's id, any stored entity.
             let owner_of = |uuid: u128| live_entity_with(store, uuid);
             let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
+            let build = || {
+                let packets = store
+                    .get(id)
+                    .map_or_else(Vec::new, |entity| late_pairing(entity, &view));
+                #[cfg(test)]
+                if let Some((eager, _)) = &eager {
+                    assert_eq!(packets, eager.pairing.packets, "late pairing of {id}");
+                }
+                packets
+            };
+            let late: LatePairing<'_> = lazy.then_some(&build);
             let updated = match (update, send) {
                 (true, true) => self.tracking.tick_entity_with(
                     &view,
@@ -1132,10 +1183,16 @@ impl ServerState {
                     &mut self.players,
                     &owner_of,
                     &knot_of,
+                    late,
                 ),
                 (true, false) => {
-                    self.tracking
-                        .update_entity_with(&view, &mut self.players, &owner_of, &knot_of);
+                    self.tracking.update_entity_with(
+                        &view,
+                        &mut self.players,
+                        &owner_of,
+                        &knot_of,
+                        late,
+                    );
                     true
                 }
                 (false, true) => {
@@ -2379,7 +2436,11 @@ impl ServerState {
                 if let Some(connection) = self.connection_of(*target)
                     && let Some(player) = self.players.get_mut(&connection)
                 {
-                    player.push_move(&self.world.chunks, *delta, piston, game_time);
+                    let level = MoveLevel {
+                        chunks: &self.world.chunks,
+                        entities: &self.block_changes.context.entities,
+                    };
+                    player.push_move(level, *delta, piston, game_time);
                     self.file_player_proxies();
                     self.flush_player_game_events(connection);
                 }

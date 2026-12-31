@@ -21,7 +21,7 @@
 use plank_types::BlockPos;
 use plank_world::light::{self as engine, FaceMask, LightTable, VanillaLightTable};
 
-use crate::blocks::families::state::{default_of, default_state, get_int, in_tag, with_bool};
+use crate::blocks::families::state::{default_state, get_int, in_static_tag, with_bool};
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::fluids::state::{AMOUNT_FULL, fluid_state};
 use crate::world::flags::UpdateFlags;
@@ -56,7 +56,7 @@ pub fn random_tick(
     if !world.is_loaded(pos) {
         return;
     }
-    let Some(dirt) = default_of("minecraft:dirt") else {
+    let Some(dirt) = plank_data::default_state!("minecraft:dirt") else {
         return;
     };
     if !can_stay_alive(world, state, pos) {
@@ -97,7 +97,7 @@ fn nylium_random_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if light_dampening_into(state, above, Direction::Up) < DECAY_DAMPENING {
         return;
     }
-    if let Some(netherrack) = default_of("minecraft:netherrack") {
+    if let Some(netherrack) = plank_data::default_state!("minecraft:netherrack") {
         world.set_block_default(pos, netherrack, UpdateFlags::ALL);
     }
 }
@@ -124,11 +124,12 @@ pub fn can_propagate(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool 
 
 /// `SnowyBlock.isSnowySetting`: the block above is in `#snow`.
 pub fn is_snowy_setting(above: u16) -> bool {
-    in_tag(above, "minecraft:snow")
+    in_static_tag(above, "minecraft:snow")
 }
 
 fn is_snow_layer(state: u16) -> bool {
-    default_of("minecraft:snow").is_some_and(|snow| block_id(snow) == block_id(state))
+    plank_data::default_state!("minecraft:snow")
+        .is_some_and(|snow| block_id(snow) == block_id(state))
 }
 
 /// `LightEngine.getLightDampeningInto(from, to, direction, to.getLightDampening())` over M8's
@@ -537,5 +538,34 @@ mod tests {
         assert_eq!(random, before);
         assert_eq!(view.state(p(9, 64, 8)), s("dirt"));
         assert_eq!(view.state(G), s("grass_block"));
+    }
+
+    /// The cached ids answer as the lookups by name did, for every state in both versions,
+    /// whichever version asked first.
+    #[test]
+    fn cached_names_answer_as_the_lookups_did() {
+        use plank_data::blocks::{BLOCKS, default_state};
+        use plank_data::{GameVersion, game_data::with_version};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4, GameVersion::V26_3] {
+            with_version(version, || {
+                assert_eq!(
+                    plank_data::default_state!("minecraft:dirt"),
+                    default_state("minecraft:dirt")
+                );
+                assert_eq!(
+                    plank_data::block!("minecraft:snow").map(|b| b.name),
+                    Some("minecraft:snow")
+                );
+                for block in BLOCKS {
+                    for offset in 0..block.state_count() {
+                        let state = block.first_state + u16::try_from(offset).unwrap();
+                        let by_name = default_state("minecraft:snow")
+                            .is_some_and(|snow| block_id(snow) == block_id(state));
+                        assert_eq!(is_snow_layer(state), by_name, "{}", block.name);
+                    }
+                }
+            });
+        }
     }
 }

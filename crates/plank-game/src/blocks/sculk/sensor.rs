@@ -157,7 +157,7 @@ pub fn try_resonate_vibration(
     for direction in Direction::ALL {
         let relative_pos = relative(pos, direction);
         let block_state = world.state(relative_pos);
-        if !state::in_tag(block_state, "minecraft:vibration_resonators") {
+        if !state::in_static_tag(block_state, "minecraft:vibration_resonators") {
             continue;
         }
         if let Some(event) =

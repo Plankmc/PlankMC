@@ -513,8 +513,8 @@ fn obstacle_top(mob: &MobCtx<'_>, pos: BlockPos) -> Option<f64> {
     let shape: Cow<'static, [Aabb]> =
         collision_shape_for(&*mob.world, state, pos, &CollisionContext::empty());
     if shape.is_empty()
-        || crate::blocks::families::state::in_tag(state, "minecraft:doors")
-        || crate::blocks::families::state::in_tag(state, "minecraft:fences")
+        || crate::blocks::families::state::in_static_tag(state, "minecraft:doors")
+        || crate::blocks::families::state::in_static_tag(state, "minecraft:fences")
     {
         return None;
     }

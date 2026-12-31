@@ -319,13 +319,22 @@ impl AttributeMap {
     /// `getSyncableAttributes` (the pairing snapshot): every created syncable instance, in
     /// registry order.
     pub fn syncable_instances(&self) -> Vec<(&'static str, &AttributeInstance)> {
-        self.instances
-            .iter()
-            .filter_map(|(&id, instance)| {
-                let definition = definition_by_id(id)?;
-                definition.syncable.then_some((definition.name, instance))
-            })
+        self.syncable_entries()
+            .map(|(_, name, instance)| (name, instance))
             .collect()
+    }
+
+    /// [`AttributeMap::syncable_instances`] with each attribute's registry id, so that a
+    /// packet builder does not look the id up by name again.
+    pub fn syncable_entries(
+        &self,
+    ) -> impl Iterator<Item = (u16, &'static str, &AttributeInstance)> {
+        self.instances.iter().filter_map(|(&id, instance)| {
+            let definition = definition_by_id(id)?;
+            definition
+                .syncable
+                .then_some((id, definition.name, instance))
+        })
     }
 
     /// Every created instance, in registry order.

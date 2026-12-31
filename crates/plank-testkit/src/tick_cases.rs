@@ -311,6 +311,8 @@ pub struct TickSetup {
     pub lockstep: bool,
     /// The game version both servers run (26.3 unless a 26.4 comparison asks).
     pub version: plank_data::GameVersion,
+    /// Paper's `unsupported-settings`, on both servers.
+    pub unsupported: plank_types::UnsupportedSettings,
 }
 
 impl Default for TickSetup {
@@ -330,6 +332,7 @@ impl Default for TickSetup {
             paper_properties: Vec::new(),
             dimensions: None,
             lockstep: false,
+            unsupported: plank_types::UnsupportedSettings::default(),
             version: plank_data::GameVersion::default(),
         }
     }
@@ -535,6 +538,7 @@ impl TickServer {
                     level_type.clone_into(&mut props.level_type);
                 }
                 props.simulation_distance = setup.simulation_distance;
+                props.unsupported = setup.unsupported;
                 for (key, value) in &setup.paper_properties {
                     props = props.with(key, value);
                 }
@@ -574,6 +578,8 @@ impl TickServer {
                 settings.view_distance = setup.view_distance;
                 settings.simulation_distance = setup.simulation_distance;
                 settings.spawn_protection = 0;
+                // The server binary takes these from `PlankConfig`; here the two are apart.
+                settings.unsupported = setup.unsupported;
                 for (key, value) in &setup.paper_properties {
                     if key == "pause-when-empty-seconds" {
                         settings.pause_when_empty_seconds = value
@@ -591,6 +597,7 @@ impl TickServer {
                 if let Some(cap) = setup.max_block_ticks {
                     plank.ticks.max_block_ticks = cap;
                 }
+                plank.unsupported = setup.unsupported;
                 let mut launch = launch_config_with(&world, settings, config, None, plank)?;
                 launch.rcon = Some(RconSettings {
                     bind: SocketAddr::from(([127, 0, 0, 1], 0)),

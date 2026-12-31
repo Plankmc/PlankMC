@@ -7,8 +7,8 @@ use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
 
 use super::state::{
-    self, Axis, axis, clockwise, dir_name, get, get_bool, get_dir, in_tag, is_horizontal, name,
-    with, with_bool,
+    self, Axis, axis, clockwise, dir_name, get, get_bool, get_dir, in_static_tag, is_horizontal,
+    name, with, with_bool,
 };
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
@@ -35,7 +35,7 @@ fn is_exception_for_connection(state: u16) -> bool {
                 | "minecraft:melon"
                 | "minecraft:pumpkin"
         )
-        || in_tag(state, "minecraft:shulker_boxes")
+        || in_static_tag(state, "minecraft:shulker_boxes")
 }
 
 /// `FenceGateBlock.connectsToDirection`: a gate connects along its wall axis.
@@ -46,8 +46,9 @@ fn gate_connects(state: u16, direction: Direction) -> bool {
 
 /// `FenceBlock.connectsTo`.
 fn fence_connects(fence: u16, neighbour: u16, face_solid: bool, direction: Direction) -> bool {
-    let wooden = |s| in_tag(s, "minecraft:wooden_fences");
-    let same_fence = in_tag(neighbour, "minecraft:fences") && wooden(neighbour) == wooden(fence);
+    let wooden = |s| in_static_tag(s, "minecraft:wooden_fences");
+    let same_fence =
+        in_static_tag(neighbour, "minecraft:fences") && wooden(neighbour) == wooden(fence);
     (!is_exception_for_connection(neighbour) && face_solid)
         || same_fence
         || gate_connects(neighbour, direction)
@@ -57,12 +58,12 @@ fn fence_connects(fence: u16, neighbour: u16, face_solid: bool, direction: Direc
 fn pane_attaches(neighbour: u16, face_solid: bool) -> bool {
     (!is_exception_for_connection(neighbour) && face_solid)
         || family(neighbour) == Family::Pane
-        || in_tag(neighbour, "minecraft:walls")
+        || in_static_tag(neighbour, "minecraft:walls")
 }
 
 /// `WallBlock.connectsTo`.
 fn wall_connects(neighbour: u16, face_solid: bool, direction: Direction) -> bool {
-    in_tag(neighbour, "minecraft:walls")
+    in_static_tag(neighbour, "minecraft:walls")
         || (!is_exception_for_connection(neighbour) && face_solid)
         || family(neighbour) == Family::Pane
         || gate_connects(neighbour, direction)
@@ -122,7 +123,7 @@ pub fn state_for_placement(
 }
 
 fn is_wall_at(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    in_tag(world.state(pos), "minecraft:walls")
+    in_static_tag(world.state(pos), "minecraft:walls")
 }
 
 /// `updateShape` of the connection families.
@@ -157,7 +158,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
             if facing_axis != Some(axis(direction)) {
                 return state;
             }
-            let in_wall = in_tag(update.neighbor_state, "minecraft:walls")
+            let in_wall = in_static_tag(update.neighbor_state, "minecraft:walls")
                 || is_wall_at(world.as_dyn(), relative(update.pos, direction.opposite()));
             with_bool(state, "in_wall", in_wall)
         }
@@ -185,7 +186,7 @@ fn wall_shape_with_above(state: u16, above: u16, sides: [bool; 4]) -> u16 {
     // 26.4 reads a `#wall_side_shape_override` block above (the honey block) through its
     // outline shape; 26.3 always reads the collision shape.
     let shape = if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-        && in_tag(above, "minecraft:wall_side_shape_override")
+        && in_static_tag(above, "minecraft:wall_side_shape_override")
     {
         crate::blocks::support::outline_shape(above)
     } else {
@@ -226,7 +227,7 @@ fn raise_post(state: u16, above: u16, face: &[[f64; 4]]) -> bool {
     if (n == "tall" && s == "tall") || (e == "tall" && w == "tall") {
         return false;
     }
-    in_tag(above, "minecraft:wall_post_override") || covered(face, POST_TEST)
+    in_static_tag(above, "minecraft:wall_post_override") || covered(face, POST_TEST)
 }
 
 /// `getFaceShape(DOWN)` of a shape: the `[x0, z0, x1, z1]` rectangles of the boxes that

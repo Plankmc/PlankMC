@@ -40,8 +40,10 @@ use crate::entity::ai::brain::sensor::SensorKind;
 use crate::entity::ai::brain::{Brain, BrainSpec, activity::Activity, activity::ActivitySpec};
 use crate::entity::ai::control::{DEFAULT_HEAD_ROT_SPEED, DEFAULT_MAX_HEAD_X_ROT};
 use crate::entity::ai::{AiCx, LivingFacts};
+use crate::entity::mob::MobCtx;
 use crate::entity::mob::kinds::piglin_ai::GoToTargetLocation;
 use crate::loot::random::RandomSource;
+use crate::world::events::{Particle, WorldEvent};
 
 /// `WardenAi.SPEED_MULTIPLIER_WHEN_IDLING`.
 pub const SPEED_MULTIPLIER_WHEN_IDLING: f32 = 0.5;
@@ -810,6 +812,34 @@ const SONIC_BOOM: &[(MemoryId, MemoryStatus)] = &[
     (MemoryId::SonicBoomSoundDelay, MemoryStatus::Registered),
 ];
 
+/// The line of particles from the warden's chest through the target's eyes and on: one a
+/// block, floor of the distance plus 6 of them.
+fn draw_sonic_boom(mob: &mut MobCtx<'_>, chest: Vec3, delta: Vec3, (x, y, z): (f64, f64, f64)) {
+    let Some(particle) = plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of("minecraft:sonic_boom"))
+    else {
+        return;
+    };
+    let length = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
+    let mut block = 1.0;
+    while block < length.floor() + 7.0 {
+        mob.world.context().events.push(WorldEvent::Particles {
+            particle: Particle::Simple(particle),
+            override_limiter: false,
+            always_show: false,
+            pos: [
+                chest.x + x * block,
+                chest.y + y * block,
+                chest.z + z * block,
+            ],
+            dist: [0.0; 3],
+            max_speed: [0.0; 3],
+            count: 1,
+        });
+        block += 1.0;
+    }
+}
+
 impl SonicBoom {
     /// The node: a leaf lasting `SONIC_BOOM_DURATION`.
     pub const fn node() -> BehaviorNode {
@@ -895,6 +925,7 @@ impl SonicBoom {
             facts.eye_pos.z - chest.z,
         );
         let normalize = normalize(delta);
+        draw_sonic_boom(cx.mob, chest, delta, normalize);
         if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.warden.sonic_boom") {
             cx.mob.sound(sound, 3.0, 1.0);
         }

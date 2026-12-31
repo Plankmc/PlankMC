@@ -256,6 +256,9 @@ struct ChunkgenViewArgs {
     /// Seconds after which the stream is cut.
     #[arg(long, default_value_t = 900)]
     limit: u64,
+    /// The release the client speaks (26.3, 26.4 or 26.4.1); the server must run it.
+    #[arg(long, default_value = "26.3")]
+    client_version: plank_data::GameVersion,
 }
 
 #[derive(Debug, Args)]
@@ -333,6 +336,9 @@ struct BenchRunArgs {
     /// 100-tick samples instead of the scenario's.
     #[arg(long)]
     windows: Option<u32>,
+    /// The release the bots' client speaks (26.3, 26.4 or 26.4.1); the server must run it.
+    #[arg(long, default_value = "26.3")]
+    client_version: plank_data::GameVersion,
 }
 
 #[derive(Debug, Args)]
@@ -1268,6 +1274,7 @@ fn run_bench(command: BenchCommand) -> Result<ExitCode> {
                 plank_bin: args.plank_bin,
                 warmup: args.warmup,
                 windows: args.windows,
+                client_version: args.client_version,
             })?;
         }
         BenchCommand::Report(args) => println!("{}", bench::report(&args.paths)?),
@@ -1298,6 +1305,7 @@ fn run_chunkgen(command: ChunkgenCommand) -> Result<ExitCode> {
                     view_distance: args.view_distance,
                     quiet: Duration::from_secs(args.quiet),
                     limit: Duration::from_secs(args.limit),
+                    client_version: args.client_version,
                 },
                 &args.labels.labels(),
             )?;

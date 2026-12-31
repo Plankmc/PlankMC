@@ -15,7 +15,7 @@ use plank_protocol::{State, decode_exact, ids_26_3 as ids};
 use tokio::time::Instant;
 
 use crate::client::{
-    Captured, JoinTrace, KnownPacks, TestClient, WALK_PACE, teleported, walk_step,
+    Captured, JoinTrace, KnownPacks, LoginOptions, TestClient, WALK_PACE, teleported, walk_step,
 };
 
 /// How long a real client needs to apply a teleport before confirming it (see
@@ -43,8 +43,21 @@ impl PlaySession {
     /// Logs in offline as `name`, completes configuration and enters play (no packet of the
     /// play state is read yet).
     pub async fn join(addr: SocketAddr, name: &str, known_packs: KnownPacks) -> Result<Self> {
+        Self::join_as(addr, name, known_packs, plank_data::GameVersion::V26_3).await
+    }
+
+    /// [`PlaySession::join`] with a client of `version`.
+    pub async fn join_as(
+        addr: SocketAddr,
+        name: &str,
+        known_packs: KnownPacks,
+        version: plank_data::GameVersion,
+    ) -> Result<Self> {
         let mut trace = JoinTrace::default();
-        let client = TestClient::login_and_configure(addr, name, &mut trace, known_packs).await?;
+        let login = LoginOptions::for_version(addr, version);
+        let client =
+            TestClient::login_and_configure_with(addr, name, &mut trace, known_packs, &login)
+                .await?;
         Ok(Self {
             client,
             trace,

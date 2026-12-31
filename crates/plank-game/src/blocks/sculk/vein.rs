@@ -13,7 +13,7 @@
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{self, get_bool, in_tag, name};
+use crate::blocks::families::state::{self, get_bool, in_static_tag, name};
 use crate::blocks::families::tier2_multiface;
 use crate::blocks::sculk::{
     SCULK, SCULK_CATALYST, SCULK_VEIN, SculkBehaviour, dist_manhattan, relative, shuffled,
@@ -264,7 +264,7 @@ pub fn get_state_for_placement(
 
 /// The default state of `minecraft:sculk_vein`.
 fn default_vein_state() -> u16 {
-    state::default_of(SCULK_VEIN).unwrap_or(0)
+    plank_data::default_state!(SCULK_VEIN).unwrap_or(0)
 }
 
 /// `SculkVeinSpreaderConfig.canSpreadInto` = `stateCanBeReplaced` and the multiface
@@ -299,7 +299,7 @@ pub fn state_can_be_replaced(
     if !state::fluid_empty(existing_state) && !state::is_water(existing_state) {
         return false;
     }
-    if in_tag(existing_state, "minecraft:fire") {
+    if in_static_tag(existing_state, "minecraft:fire") {
         return false;
     }
     state::replaceable(existing_state)
@@ -356,7 +356,7 @@ pub fn has_substrate_access(world: &dyn BlockWorld, state: u16, pos: BlockPos) -
     }
     Direction::ALL.into_iter().any(|direction| {
         has_face(state, direction)
-            && in_tag(
+            && in_static_tag(
                 world.state(relative(pos, direction)),
                 "minecraft:sculk_replaceable",
             )
@@ -382,9 +382,9 @@ pub fn on_discharged(
     }
     if !has_any_face(state) {
         state = if state::fluid_empty(world.state(pos)) {
-            plank_data::blocks::default_state("minecraft:air").unwrap_or(0)
+            plank_data::default_state!("minecraft:air").unwrap_or(0)
         } else {
-            plank_data::blocks::default_state("minecraft:water").unwrap_or(0)
+            plank_data::default_state!("minecraft:water").unwrap_or(0)
         };
     }
     world.set_block_default(pos, state, UpdateFlags::ALL);
@@ -477,7 +477,7 @@ fn convert_support_to_sculk(
     is_world_gen: bool,
     random: &mut LegacyRandom,
 ) {
-    let fresh_sculk = state::default_of(SCULK).unwrap_or(0);
+    let fresh_sculk = plank_data::default_state!(SCULK).unwrap_or(0);
     world.set_block_default(support_cell, fresh_sculk, UpdateFlags::ALL);
     crate::entity::push_up::push_entities_up(world, support_state, fresh_sculk, support_cell);
     play_spread_sound(world, support_cell);

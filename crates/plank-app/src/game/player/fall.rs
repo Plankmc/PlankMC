@@ -128,7 +128,7 @@ impl ServerState {
                 let portal = name == "minecraft:end_portal"
                     || name == "minecraft:end_gateway"
                     || (name == "minecraft:nether_portal" && portal_delay_zero);
-                let resets = plank_game::blocks::families::state::in_tag(
+                let resets = plank_game::blocks::families::state::in_static_tag(
                     state,
                     "minecraft:fall_damage_resetting",
                 ) && inside::centre_enters(state, pos, from, to);

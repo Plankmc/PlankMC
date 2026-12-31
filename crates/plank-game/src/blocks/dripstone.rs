@@ -41,7 +41,7 @@ use plank_types::BlockPos;
 
 use crate::blocks::cauldron;
 use crate::blocks::families::state::{
-    default_of, default_state, fluid_empty, get, get_bool, get_dir, in_tag, is_air, is_water,
+    default_state, fluid_empty, get, get_bool, get_dir, in_static_tag, in_tag, is_air, is_water,
     is_water_source, name, same_block, sturdy, with, with_bool, with_dir,
 };
 use crate::world::events::WorldEvent;
@@ -170,7 +170,7 @@ pub fn maybe_transfer_fluid(world: &mut dyn BlockWorld, state: u16, pos: BlockPo
         return;
     };
     if name(above.source_state) == MUD && fluid == DripFluid::Water {
-        if let Some(clay) = default_of("minecraft:clay") {
+        if let Some(clay) = plank_data::default_state!("minecraft:clay") {
             let clay = crate::entity::push_up::push_entities_up(
                 world,
                 above.source_state,
@@ -237,7 +237,7 @@ fn icicle_can_grow(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 fn would_melt(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     world.context_ref().environment.water_evaporates
         || crate::world::light::block_light(world, pos) > ICICLE_MAX_LIGHT
-        || in_tag(
+        || in_static_tag(
             world.state(relative(pos, Direction::Down)),
             MELTS_ICICLE_ABOVE,
         )
@@ -467,7 +467,7 @@ fn tip_of(state: u16) -> Option<Direction> {
 
 /// `isSpeleothemWithDirection`: any `#speleothems` block pointing `tip`.
 fn points(state: u16, tip: Direction) -> bool {
-    in_tag(state, SPELEOTHEMS) && tip_of(state) == Some(tip)
+    in_static_tag(state, SPELEOTHEMS) && tip_of(state) == Some(tip)
 }
 
 /// `isStalactite`: a speleothem pointing down.
@@ -488,7 +488,7 @@ pub fn is_stalactite_start(world: &dyn BlockWorld, state: u16, pos: BlockPos) ->
 /// `isTip`: a speleothem of thickness `tip` (or `tip_merge` with `include_merged`), in either
 /// direction.
 fn is_tip(state: u16, include_merged: bool) -> bool {
-    in_tag(state, SPELEOTHEMS)
+    in_static_tag(state, SPELEOTHEMS)
         && match get(state, THICKNESS) {
             Some(TIP) => true,
             Some(TIP_MERGE) => include_merged,

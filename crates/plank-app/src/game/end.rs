@@ -26,7 +26,6 @@
 //! feature `minecraft:end_podium_inactive`, so the same code that generates terrain builds
 //! it.
 
-use plank_data::blocks::default_state;
 use plank_data::registry::static_registry;
 use plank_game::entity::mob::kinds::ender_dragon;
 use plank_game::loot::random::{LegacyRandom, RandomSource};
@@ -218,7 +217,7 @@ fn spawn_exit_portal(world: &mut dyn BlockWorld, state: &mut EndFightState, acti
     let location = if let Some(known) = state.exit_portal_location {
         known
     } else {
-        let bedrock = default_state("minecraft:bedrock");
+        let bedrock = plank_data::default_state!("minecraft:bedrock");
         let mut y = height_at_origin(world, HeightmapKind::MotionBlockingNoLeaves) - 1;
         while Some(world.state(BlockPos::new(0, y, 0))) == bedrock && y > 63 {
             y -= 1;
@@ -337,7 +336,7 @@ fn pattern_matches(
 /// `BlockPattern.find`: the first orientation that matches at a position of the 7 by 7 by 7
 /// box from `origin` (x fastest, then y, then z, as `BlockPos.betweenClosed` walks it).
 fn find_pattern_match(world: &dyn BlockWorld, origin: BlockPos) -> Option<PortalMatch> {
-    let bedrock = default_state("minecraft:bedrock")?;
+    let bedrock = plank_data::default_state!("minecraft:bedrock")?;
     for dz in 0..7 {
         for dy in 0..7 {
             for dx in 0..7 {

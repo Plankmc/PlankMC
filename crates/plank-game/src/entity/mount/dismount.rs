@@ -6,7 +6,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::block_of;
-use crate::blocks::families::state::{in_tag, is_water};
+use crate::blocks::families::state::{in_static_tag, is_water};
 use crate::entity::vehicle::VehicleData;
 use crate::entity::{Entity, EntityKind};
 use crate::util::mth;
@@ -98,7 +98,7 @@ impl Dismount {
 /// block it is in is a portal.
 pub(super) fn from_vehicle(world: &dyn BlockWorld, vehicle: &Entity, rider: &Rider) -> Dismount {
     let pos = vehicle.base.pos;
-    if !vehicle.base.is_alive() || in_tag(world.state(block_of(pos)), "minecraft:portals") {
+    if !vehicle.base.is_alive() || in_static_tag(world.state(block_of(pos)), "minecraft:portals") {
         return Dismount::at(from_removed(world, pos, rider));
     }
     let top = Vec3::new(pos.x, vehicle.base.bounding_box()[4], pos.z);

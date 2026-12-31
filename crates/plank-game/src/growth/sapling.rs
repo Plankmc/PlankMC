@@ -23,7 +23,9 @@
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{get_bool, get_int, in_tag, name, same_block, with_int};
+use crate::blocks::families::state::{
+    get_bool, get_int, in_static_tag, name, same_block, with_int,
+};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::features::{FeatureRandom, weighted};
@@ -227,7 +229,7 @@ fn has_flowers(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         (-1..=1).any(|dy| {
             (-2..=2).any(|dz| {
                 let at = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-                in_tag(world.state(at), "minecraft:flowers")
+                in_static_tag(world.state(at), "minecraft:flowers")
             })
         })
     })

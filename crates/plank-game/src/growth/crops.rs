@@ -42,7 +42,8 @@ use plank_types::BlockPos;
 
 use crate::blocks::families::plants::has_crop_light;
 use crate::blocks::families::state::{
-    self, default_of, get, get_int, in_tag, is_air, same_block, with, with_dir, with_int,
+    self, default_of, get, get_int, in_static_tag, in_tag, is_air, same_block, with, with_dir,
+    with_int,
 };
 use crate::loot::random::RandomSource;
 use crate::world::flags::UpdateFlags;
@@ -156,7 +157,7 @@ pub fn growth_speed(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> f32 {
         for dz in -1..=1 {
             let soil = world.state(BlockPos::new(pos.x + dx, pos.y - 1, pos.z + dz));
             let mut block_speed = 0.0_f32;
-            if in_tag(soil, "minecraft:grows_crops") {
+            if in_static_tag(soil, "minecraft:grows_crops") {
                 block_speed = if get_int(soil, "moisture").unwrap_or(0) > 0 {
                     3.0
                 } else {
@@ -225,7 +226,7 @@ pub(crate) fn crop_max_age(class: &str) -> i32 {
 /// `torchflower` block at age 2.
 pub fn crop_state_for_age(state: u16, age: i32) -> u16 {
     if class(state) == "TorchflowerCropBlock" && age >= TORCHFLOWER_MAX_AGE {
-        return default_of("minecraft:torchflower").unwrap_or(state);
+        return plank_data::default_state!("minecraft:torchflower").unwrap_or(state);
     }
     with_int(state::default_state(state), "age", age)
 }

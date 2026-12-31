@@ -750,9 +750,8 @@ fn line_meets(
 }
 
 /// Whether the block of `state` is in the `minecraft:block` tag `tag`.
-fn block_is_in_tag(state: u16, tag: &str) -> bool {
-    let block = crate::world::block_id(state);
-    plank_data::tags::registry_tag("minecraft:block", tag).is_some_and(|tag| tag.contains(block))
+fn block_is_in_tag(state: u16, tag: &'static str) -> bool {
+    crate::blocks::families::state::in_static_tag(state, tag)
 }
 
 /// The position of `entity` in `world`.

@@ -40,7 +40,7 @@ use super::hit::{self, MoveHit};
 use super::motion::POTION_GRAVITY;
 use super::throwable::{SPLASH_EVENT, SPLASH_SOUND_EVENT, flight, hit_target, level_event};
 use super::{ProjectileKind, get, owner};
-use crate::blocks::families::state::{get as property, in_tag, with_bool};
+use crate::blocks::families::state::{get as property, in_static_tag, with_bool};
 use crate::entity::events::EntityEvent;
 use crate::entity::players::{PlayerChange, PlayerPort};
 use crate::entity::potion_targets::{
@@ -432,12 +432,14 @@ fn douse_fires(
 fn douse_fire(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<EntityRef>, potion: i32) {
     let state = world.state(pos);
     let lit = property(state, "lit") == Some("true");
-    if in_tag(state, "minecraft:fire") {
+    if in_static_tag(state, "minecraft:fire") {
         crate::world::destroy_block(world, pos, false, Some(potion), UPDATE_LIMIT);
-    } else if lit && (in_tag(state, "minecraft:candles") || in_tag(state, "minecraft:candle_cakes"))
+    } else if lit
+        && (in_static_tag(state, "minecraft:candles")
+            || in_static_tag(state, "minecraft:candle_cakes"))
     {
         crate::blocks::candle::extinguish(world, None, state, pos);
-    } else if lit && in_tag(state, "minecraft:campfires") {
+    } else if lit && in_static_tag(state, "minecraft:campfires") {
         world.context().events.push(WorldEvent::LevelEvent {
             event: DOUSE_EVENT,
             pos,

@@ -28,7 +28,7 @@ use plank_items::ItemStack;
 use plank_types::BlockPos;
 
 use super::place;
-use crate::blocks::families::state::{get_bool, has, in_tag, name, with_bool};
+use crate::blocks::families::state::{get_bool, has, in_static_tag, name, with_bool};
 use crate::blocks::families::tier2_tools::hurt_held_item;
 use crate::blocks::sign::sound_id;
 use crate::entity::EntityKind;
@@ -56,10 +56,10 @@ pub const FIRE_CHARGE_SOUND: &str = "minecraft:item.firecharge.use";
 pub fn can_light(state: u16) -> bool {
     let unlit = has(state, "lit") && !get_bool(state, "lit");
     let dry = has(state, "waterlogged") && !get_bool(state, "waterlogged");
-    if in_tag(state, "minecraft:campfires") || in_tag(state, "minecraft:candles") {
+    if in_static_tag(state, "minecraft:campfires") || in_static_tag(state, "minecraft:candles") {
         unlit && dry
     } else {
-        in_tag(state, "minecraft:candle_cakes") && unlit
+        in_static_tag(state, "minecraft:candle_cakes") && unlit
     }
 }
 

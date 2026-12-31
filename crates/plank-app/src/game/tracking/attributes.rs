@@ -18,12 +18,14 @@ use super::*;
 
 use plank_game::attribute::map::{AttributeInstance, AttributeMap};
 
-/// `minecraft:attribute` id of `name`.
+/// `minecraft:attribute` id of `name`: its place in the generated attribute table, which
+/// follows the registry (the canonical one in both served versions; an older client's ids are
+/// translated with the packet).
 pub(super) fn attribute_id(name: &str) -> i32 {
-    static_registry("minecraft:attribute")
-        .and_then(|registry| registry.id_of(name))
-        .and_then(|id| i32::try_from(id).ok())
-        .unwrap_or_else(|| panic!("attribute {name} is in the generated registry"))
+    plank_data::attributes::attribute_id(name).map_or_else(
+        || panic!("attribute {name} is in the generated registry"),
+        i32::from,
+    )
 }
 
 /// The tracker's side of a player's attributes.
@@ -35,9 +37,9 @@ pub(super) struct Attributes {
 }
 
 /// `AttributeSnapshot` of one instance: its base and every modifier in insertion order.
-fn snapshot(name: &str, instance: &AttributeInstance) -> AttributeSnapshot {
+fn snapshot(id: i32, instance: &AttributeInstance) -> AttributeSnapshot {
     AttributeSnapshot {
-        attribute: VarInt(attribute_id(name)),
+        attribute: VarInt(id),
         base: instance.base,
         modifiers: instance
             .modifiers
@@ -55,9 +57,8 @@ fn snapshot(name: &str, instance: &AttributeInstance) -> AttributeSnapshot {
 
 /// `getSyncableAttributes`: the pairing bundle's snapshot (every created syncable instance).
 pub(super) fn pairing(map: &AttributeMap) -> Vec<AttributeSnapshot> {
-    map.syncable_instances()
-        .into_iter()
-        .map(|(name, instance)| snapshot(name, instance))
+    map.syncable_entries()
+        .map(|(id, _, instance)| snapshot(i32::from(id), instance))
         .collect()
 }
 
@@ -67,7 +68,7 @@ pub(super) fn take_sync(map: &mut AttributeMap) -> Vec<AttributeSnapshot> {
         .into_iter()
         .filter_map(|name| {
             map.instance(&name)
-                .map(|instance| snapshot(&name, instance))
+                .map(|instance| snapshot(attribute_id(&name), instance))
         })
         .collect()
 }
@@ -84,10 +85,9 @@ pub(in crate::game) fn changed_snapshots(
     current: &AttributeMap,
 ) -> Vec<AttributeSnapshot> {
     current
-        .syncable_instances()
-        .into_iter()
-        .filter(|(name, instance)| last.instance(name) != Some(*instance))
-        .map(|(name, instance)| snapshot(name, instance))
+        .syncable_entries()
+        .filter(|(_, name, instance)| last.instance(name) != Some(*instance))
+        .map(|(id, _, instance)| snapshot(i32::from(id), instance))
         .collect()
 }
 
@@ -99,7 +99,10 @@ pub(in crate::game) fn dirty_attribute_names(
     let names = map.take_dirty();
     let snapshots = names
         .iter()
-        .filter_map(|name| map.instance(name).map(|instance| snapshot(name, instance)))
+        .filter_map(|name| {
+            map.instance(name)
+                .map(|instance| snapshot(attribute_id(name), instance))
+        })
         .collect();
     (names, snapshots)
 }

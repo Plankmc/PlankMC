@@ -440,7 +440,7 @@ fn credited_to_a_wither(world: &dyn BlockWorld, id: i32) -> bool {
 /// otherwise the rose drops at its feet, to be picked up at once.
 pub fn create_wither_rose(world: &mut dyn BlockWorld, victim: i32, pos: plank_types::Vec3) {
     if world.context_ref().rules.mob_griefing
-        && let Some(rose) = plank_data::blocks::default_state("minecraft:wither_rose")
+        && let Some(rose) = plank_data::default_state!("minecraft:wither_rose")
     {
         #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
         let block = BlockPos::new(

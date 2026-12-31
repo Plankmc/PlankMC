@@ -15,7 +15,7 @@
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{self, default_of, get_int, in_tag, with_int};
+use crate::blocks::families::state::{self, get_int, in_static_tag, with_int};
 use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
 use crate::world::weather::is_raining_at;
@@ -52,7 +52,7 @@ pub fn random_tick(
         let drier = with_int(state, "moisture", moisture - 1);
         world.set_block_default(pos, drier, UpdateFlags::CLIENTS);
     } else if !maintained(world.as_dyn(), pos)
-        && let Some(dirt) = default_of(BASE)
+        && let Some(dirt) = plank_data::default_state!(BASE)
     {
         let dirt = crate::entity::push_up::push_entities_up(world, state, dirt, pos);
         world.set_block_default(pos, dirt, UpdateFlags::ALL);
@@ -82,7 +82,7 @@ pub fn is_near_water(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 
 /// `FarmlandBlock.shouldMaintainFarmland`: the block above is in `#maintains_farmland`.
 fn maintained(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    in_tag(
+    in_static_tag(
         world.state(relative(pos, Direction::Up)),
         "minecraft:maintains_farmland",
     )

@@ -623,7 +623,7 @@ fn spawn_cobwebs(ctx: &mut dyn LivingCtx, feet: Vec3) {
             }
         }
     }
-    let Some(cobweb) = plank_data::blocks::default_state("minecraft:cobweb") else {
+    let Some(cobweb) = plank_data::default_state!("minecraft:cobweb") else {
         return;
     };
     for pos in chosen {

@@ -1259,8 +1259,10 @@ pub(crate) fn detach_player_rider(world: &mut dyn BlockWorld, vehicle: i32, ride
         .copied()
         .filter(|id| *id != rider)
         .collect();
-    let portal =
-        crate::blocks::families::state::in_tag(world.state(block_of(pos)), "minecraft:portals");
+    let portal = crate::blocks::families::state::in_static_tag(
+        world.state(block_of(pos)),
+        "minecraft:portals",
+    );
     let place = if portal {
         ReleasePlace::Removed(pos)
     } else {

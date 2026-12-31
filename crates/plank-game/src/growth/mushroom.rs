@@ -13,7 +13,7 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::can_survive;
-use crate::blocks::families::state::{in_tag, is_air, same_block};
+use crate::blocks::families::state::{in_static_tag, is_air, same_block};
 use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
 use crate::world::{BlockWorld, Direction, relative};
@@ -67,7 +67,7 @@ fn takes(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     }
     if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         let below_pos = relative(pos, Direction::Down);
-        if in_tag(
+        if in_static_tag(
             world.state(below_pos),
             "minecraft:overrides_mushroom_light_requirement",
         ) {
@@ -105,6 +105,7 @@ fn can_spread(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::blocks::families::state::in_tag;
     use plank_data::blocks::default_state;
 
     use super::*;

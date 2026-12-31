@@ -205,6 +205,10 @@ pub(in crate::game) struct EntityExtras {
     pub dirty_attributes: Option<Bytes>,
 }
 
+/// Builds a view's pairing packets when a viewer is added, for a view that was built without
+/// them; `None` pairs with the view's own.
+pub(in crate::game) type LatePairing<'a> = Option<&'a dyn Fn() -> Vec<Bytes>>;
+
 /// `ServerEntity.sendChanges`' item frame branch runs every 10 ticks.
 const ITEM_FRAME_DATA_PERIOD: u32 = 10;
 
@@ -419,10 +423,11 @@ impl EntityTracker {
     pub(super) fn pairing_bundle(
         &self,
         view: &EntityView,
+        pairing_packets: &[Bytes],
         spawn_data: i32,
         leash_dest: Option<i32>,
     ) -> Vec<Bytes> {
-        let mut packets = Vec::with_capacity(4 + view.pairing.packets.len());
+        let mut packets = Vec::with_capacity(4 + pairing_packets.len());
         packets.extend(encode(&BundleDelimiter));
         let at = view.pairing.spawn_pos.unwrap_or(view.pos);
         packets.extend(encode(&AddEntity {
@@ -444,7 +449,7 @@ impl EntityTracker {
                 items: self.tracked_values.clone(),
             }));
         }
-        packets.extend(view.pairing.packets.iter().cloned());
+        packets.extend(pairing_packets.iter().cloned());
         // `sendPairingData`: the vehicle's own passenger list (`ClientboundSetPassengersPacket`
         // of the vehicle), after this entity's passengers and before the leash link.
         if let Some(vehicle) = view.pairing.vehicle
@@ -520,6 +525,7 @@ impl EntityTracker {
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
         knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+        late: LatePairing<'_>,
     ) {
         let mut ids: Vec<ConnectionId> = players.keys().copied().collect();
         ids.sort_unstable();
@@ -555,7 +561,9 @@ impl EntityTracker {
                 .pairing
                 .leash_holder
                 .and_then(|holder| leash_dest_of(holder, players, owner_of, knot_of));
-            let bundle = self.pairing_bundle(view, spawn_data, leash_dest);
+            let built = late.map(|build| build());
+            let pairing_packets = built.as_deref().unwrap_or(&view.pairing.packets);
+            let bundle = self.pairing_bundle(view, pairing_packets, spawn_data, leash_dest);
             for id in added {
                 self.seen_by.insert(id);
                 self.force_resync = true;
@@ -896,8 +904,14 @@ impl Tracking {
             self.broadcast_range_percentage,
             self.server_view_distance,
         );
-        tracker.update_viewers(view, players, owner_of, knot_of);
+        tracker.update_viewers(view, players, owner_of, knot_of, None);
         self.entities.insert(view.id, tracker);
+    }
+
+    /// Whether the tracker of `id` still has the values of its load to send: its next update
+    /// sends the view's data and dirty packets.
+    pub(in crate::game) fn loaded_dirty(&self, id: i32) -> bool {
+        self.entities.get(&id).is_some_and(|t| t.loaded_dirty)
     }
 
     /// Whether the tracker of `id` is on its item-frame map period (`ServerEntity.tickCount
@@ -955,11 +969,12 @@ impl Tracking {
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
         knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+        late: LatePairing<'_>,
     ) -> bool {
         let Some(tracker) = self.entities.get_mut(&view.id) else {
             return false;
         };
-        tracker.update_viewers(view, players, owner_of, knot_of);
+        tracker.update_viewers(view, players, owner_of, knot_of, late);
         tracker.send_changes(view, extras, players)
     }
 
@@ -972,9 +987,10 @@ impl Tracking {
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
         knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+        late: LatePairing<'_>,
     ) {
         if let Some(tracker) = self.entities.get_mut(&view.id) {
-            tracker.update_viewers(view, players, owner_of, knot_of);
+            tracker.update_viewers(view, players, owner_of, knot_of, late);
         }
     }
 
@@ -1004,7 +1020,7 @@ impl Tracking {
         knot_of: &dyn Fn(BlockPos) -> Option<i32>,
     ) {
         if let Some(tracker) = self.entities.get_mut(&view.id) {
-            tracker.update_viewers(view, players, owner_of, knot_of);
+            tracker.update_viewers(view, players, owner_of, knot_of, None);
         }
     }
 

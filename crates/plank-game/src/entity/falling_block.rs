@@ -17,6 +17,9 @@
 //! with the entity's move state, where a landing with a fall runs [`cause_fall_damage`] (like
 //! `checkFallDamage`); the block contact pass; then:
 //!
+//! * a block inside an end portal asks for it before anything else; when it travels, nothing
+//!   below happens (with Paper's `allow-unsafe-end-portal-teleportation` it happens too, on the
+//!   side it left) and the motion keeps its drag for the traveller;
 //! * concrete powder counts as landed in water when its cell holds water, or, moving faster
 //!   than 1 block per tick, when a source-only ray from the old to the new position hits a
 //!   cell holding water (that cell becomes the landing cell);
@@ -68,7 +71,8 @@ use super::{
     Entity, EntityBase, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity,
 };
 use crate::blocks::falling;
-use crate::blocks::families::state::{self, in_tag};
+use crate::blocks::families::state::{self, in_static_tag};
+use crate::fire::portal::process::PortalKind;
 use crate::fluids::state::fluid_state;
 use crate::interaction::clip::{ClipFluid, clip};
 use crate::living::damage::DamageSource;
@@ -244,17 +248,18 @@ pub fn with_falling(
 // The tick
 // =============================================================================================
 
-/// One `FallingBlockEntity.tick` of the entity `id`; see the module documentation.
-pub fn tick(world: &mut dyn BlockWorld, id: i32) {
+/// One `FallingBlockEntity.tick` of the entity `id`; see the module documentation. `true`
+/// when it left through an end portal.
+pub fn tick(world: &mut dyn BlockWorld, id: i32) -> bool {
     let Some((_, block)) = falling_ref(world, id) else {
-        return;
+        return false;
     };
     if state::is_air(block.state) {
         remove_entity(world, id, RemovalReason::Discarded);
-        return;
+        return false;
     }
     let Some((base, block)) = falling_mut(world, id) else {
-        return;
+        return false;
     };
     // `Block block = blockState.getBlock()` before the move: what drops and breaks this tick,
     // even when the landing's fall damage chipped the anvil.
@@ -264,15 +269,55 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
         base.motion.y -= GRAVITY;
     }
     move_and_touch(world, id);
-    if falling_ref(world, id).is_some_and(|(base, _)| base.is_alive()) {
-        after_move(world, id, start_state);
+    let alive = falling_ref(world, id).is_some_and(|(base, _)| base.is_alive());
+    let travels = alive && leaves_through_end_portal(world, id);
+    // Paper's `allow-unsafe-end-portal-teleportation`: the block that left still finishes its
+    // tick here, while the traveller goes on.
+    let unsupported = world.context_ref().environment.unsupported;
+    if alive && !travels {
+        after_move(world, id, start_state, Body::Stored);
+    } else if travels && unsupported.allow_unsafe_end_portal_teleportation {
+        after_move(world, id, start_state, Body::LeftBehind);
     }
-    if let Some((base, _)) = falling_mut(world, id) {
+    if !travels && let Some((base, _)) = falling_mut(world, id) {
         base.motion = Vec3::new(
             base.motion.x * DRAG,
             base.motion.y * DRAG,
             base.motion.z * DRAG,
         );
+    }
+    travels
+}
+
+/// The portal is asked inside the tick, after the move and before the landing: a block that
+/// touched an end portal and reached the ground in one step travels and does not land.
+fn leaves_through_end_portal(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let environment = &world.context_ref().environment;
+    let leads_somewhere = environment.end_loaded || environment.level_id == "minecraft:the_end";
+    let inside = falling_ref(world, id).is_some_and(|(base, _)| {
+        base.portal
+            .is_some_and(|p| p.kind == PortalKind::End && p.inside_this_tick)
+    });
+    leads_somewhere && inside && super::post_tick_portal(world, id)
+}
+
+/// Which record the rest of the tick acts on.
+#[derive(Clone, Copy)]
+enum Body {
+    /// The stored entity.
+    Stored,
+    /// A block that left through an end portal: the stored record is the traveller's now, so
+    /// it is only read.
+    LeftBehind,
+}
+
+impl Body {
+    /// The record the block's end works with; a stored one leaves the level.
+    fn end(self, world: &mut dyn BlockWorld, id: i32) -> Option<Entity> {
+        match self {
+            Self::Stored => remove_entity(world, id, RemovalReason::Discarded),
+            Self::LeftBehind => world.context_ref().entities.get(id).cloned(),
+        }
     }
 }
 
@@ -312,7 +357,7 @@ fn is_concrete_powder(state: u16) -> bool {
 
 /// The server part of the tick after the move: the landing or the timeouts (`start_state`:
 /// the block at the start of the tick, which drops and breaks).
-fn after_move(world: &mut dyn BlockWorld, id: i32, start_state: u16) {
+fn after_move(world: &mut dyn BlockWorld, id: i32, start_state: u16, body: Body) {
     let Some((base, block)) = falling_ref(world, id) else {
         return;
     };
@@ -335,14 +380,16 @@ fn after_move(world: &mut dyn BlockWorld, id: i32, start_state: u16) {
         return;
     };
     if base.on_ground || clipped {
-        with_falling(world, id, |base, _| {
-            base.motion = Vec3::new(
-                base.motion.x * 0.7,
-                base.motion.y * -0.5,
-                base.motion.z * 0.7,
-            );
-        });
-        land(world, id, pos, concrete && clipped, start_state);
+        if matches!(body, Body::Stored) {
+            with_falling(world, id, |base, _| {
+                base.motion = Vec3::new(
+                    base.motion.x * 0.7,
+                    base.motion.y * -0.5,
+                    base.motion.z * 0.7,
+                );
+            });
+        }
+        land(world, id, pos, concrete && clipped, start_state, body);
         return;
     }
     let time = block.time;
@@ -352,7 +399,7 @@ fn after_move(world: &mut dyn BlockWorld, id: i32, start_state: u16) {
     let outside = pos.y <= world.min_y() || pos.y > max_y;
     let expired = (time > OUT_OF_WORLD_TICKS && outside) || (time > EXPIRE_TICKS && auto_expire);
     if expired
-        && let Some(removed) = remove_entity(world, id, RemovalReason::Discarded)
+        && let Some(removed) = body.end(world, id)
         && drop
     {
         spawn_block_item(world, &removed, start_state);
@@ -368,6 +415,7 @@ fn land(
     pos: BlockPos,
     clipped_into_water: bool,
     start_state: u16,
+    body: Body,
 ) {
     let here = world.state(pos);
     if state::name(here) == "minecraft:moving_piston" {
@@ -379,7 +427,7 @@ fn land(
     let mut falling_state = block.state;
     let drop = block.drop_item && world.context_ref().rules.entity_drops;
     if block.cancel_drop {
-        if let Some(removed) = remove_entity(world, id, RemovalReason::Discarded) {
+        if let Some(removed) = body.end(world, id) {
             falling::broken_after_fall(world, pos, start_state, &removed);
         }
         return;
@@ -390,7 +438,7 @@ fn land(
     let survives =
         crate::blocks::families::can_survive(world.as_dyn(), falling_state, pos) && !free;
     if !(replaceable && survives) {
-        if let Some(removed) = remove_entity(world, id, RemovalReason::Discarded)
+        if let Some(removed) = body.end(world, id)
             && drop
         {
             falling::broken_after_fall(world, pos, start_state, &removed);
@@ -400,7 +448,9 @@ fn land(
     }
     if state::has(falling_state, "waterlogged") && state::is_water_source(here) {
         falling_state = state::with_bool(falling_state, "waterlogged", true);
-        with_falling(world, id, |_, block| block.state = falling_state);
+        if matches!(body, Body::Stored) {
+            with_falling(world, id, |_, block| block.state = falling_state);
+        }
     }
     if world.set_block_default(pos, falling_state, UpdateFlags::ALL) {
         let placed = world.state(pos);
@@ -413,7 +463,7 @@ fn land(
                 pos,
                 state: placed,
             });
-        let Some(removed) = remove_entity(world, id, RemovalReason::Discarded) else {
+        let Some(removed) = body.end(world, id) else {
             return;
         };
         falling::landed(world, pos, falling_state, here, &removed);
@@ -541,7 +591,7 @@ pub fn damaged_anvil(state: u16) -> Option<u16> {
 
 /// The damage type of a falling block of `state` (`Fallable.getFallDamageSource`).
 fn damage_kind(state: u16) -> &'static str {
-    if in_tag(state, "minecraft:anvil") {
+    if in_static_tag(state, "minecraft:anvil") {
         "minecraft:falling_anvil"
     } else if falling::is_speleothem(state) {
         "minecraft:falling_stalactite"
@@ -625,7 +675,7 @@ pub fn cause_fall_damage(world: &mut dyn BlockWorld, id: i32, fall_distance: f64
             }
         }
     }
-    if in_tag(falling_state, "minecraft:anvil")
+    if in_static_tag(falling_state, "minecraft:anvil")
         && damage > 0.0
         && world.context().entity_random.next_float() < chip_chance(blocks)
     {

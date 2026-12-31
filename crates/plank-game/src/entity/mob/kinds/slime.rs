@@ -1186,6 +1186,7 @@ fn convert_common(parent: &crate::entity::EntityBase, from: &Mob, child: &mut En
             base.tags.push(tag.clone());
         }
     }
+    crate::entity::data::sync_loaded_name(base);
     let type_id = base.type_id;
     for (name, value) in [
         ("DATA_SILENT", base.silent),

@@ -27,8 +27,10 @@ use crate::blocks::families::state::get_bool;
 use crate::entity::physics::inside;
 use crate::entity::physics::movement::{MoveFacts, MovementEmissionFacts, MoverType, move_with};
 use crate::entity::physics::support;
+use crate::entity::players::PlayerPort;
 use crate::entity::{EntityBase, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::fluids::state::fluid_at;
+use crate::living::travel::move_relative;
 use crate::rail::state::{RailShape, shape};
 use crate::world::{BlockWorld, relative};
 
@@ -78,6 +80,7 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
         remove_entity(world, id, RemovalReason::Discarded);
         return;
     }
+    let intent = rider_intent(world, cx.players, id);
     // Gravity first, then the rail cell under the cart decides how it travels: along
     // the track (an activator rail there also switches the cart on) or off it.
     apply_gravity(world, id);
@@ -87,7 +90,7 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     let on_track = blocks::is_rail(rail_state);
     set_on_rails(world, id, on_track);
     if on_track {
-        move_along_track(world, id, track_cell, rail_state);
+        move_along_track(world, id, track_cell, rail_state, intent);
         if is_activator_rail(rail_state) {
             activate_minecart(world, id, track_cell, get_bool(rail_state, "powered"));
         }
@@ -151,7 +154,7 @@ fn apply_gravity(world: &mut dyn BlockWorld, id: i32) {
     clippy::many_single_char_names,
     reason = "vanilla's `OldMinecartBehavior.moveAlongTrack`, step by step"
 )]
-fn move_along_track(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, state: u16) {
+fn move_along_track(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, state: u16, intent: Vec3) {
     reset_fall_distance(world, id);
     let start = position(world, id);
     let mut x = start.x;
@@ -201,8 +204,10 @@ fn move_along_track(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, state: u
     let pow = horizontal_distance(movement).min(2.0);
     let movement = Vec3::new(pow * x_d / length, movement.y, pow * z_d / length);
     set_motion(world, id, movement);
-    // A player controlling passenger adds its input: no connected player in the domain tick
-    // yet (the app owns player input), so only the halt rule below runs.
+    // A pushed cart is not halted in the same tick.
+    if push_by_rider(world, id, intent) {
+        halt_track = false;
+    }
     if halt_track {
         let speed_length = horizontal_distance(motion(world, id));
         if speed_length < 0.03 {
@@ -339,6 +344,42 @@ fn move_along_track(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, state: u
             set_motion(world, id, Vec3::new(dx, dm.y, dz));
         }
     }
+}
+
+/// `ServerPlayer.getLastClientMoveIntent` of the cart's first passenger: the direction of
+/// the movement keys it holds, turned by its yaw; zero when that passenger is no player.
+fn rider_intent(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> Vec3 {
+    let first = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|e| e.base.passenger_ids.first().copied());
+    let Some((rider, living)) = first.and_then(|p| Some((p, players.living(p)?))) else {
+        return Vec3::ZERO;
+    };
+    let keys = players.ride_input(rider);
+    let axis = |plus: bool, minus: bool| f64::from(i8::from(plus) - i8::from(minus));
+    let input = Vec3::new(
+        axis(keys.left, keys.right),
+        0.0,
+        axis(keys.forward, keys.backward),
+    );
+    move_relative(Vec3::ZERO, 1.0, input, living.yaw)
+}
+
+/// The rider's keys push a slow or standing cart by a thousandth of a block a tick
+/// (`OldMinecartBehavior.moveAlongTrack`). Whether it did.
+fn push_by_rider(world: &mut dyn BlockWorld, id: i32, intent: Vec3) -> bool {
+    let m = motion(world, id);
+    let pushes = intent != Vec3::ZERO && m.x * m.x + m.z * m.z < 0.01;
+    if pushes {
+        set_motion(
+            world,
+            id,
+            add(m, Vec3::new(intent.x * 0.001, 0.0, intent.z * 0.001)),
+        );
+    }
+    pushes
 }
 
 /// `AbstractMinecart.comeOffTrack`: clamp to the top speed, halve a rolling cart's

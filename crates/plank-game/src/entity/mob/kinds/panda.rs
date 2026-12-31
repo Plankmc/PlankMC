@@ -642,7 +642,7 @@ pub fn check_spawn_rules(
         reason,
         crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
     );
-    let ground = crate::blocks::families::state::in_tag(
+    let ground = crate::blocks::families::state::in_static_tag(
         world.state(below),
         "minecraft:animals_spawnable_on",
     );

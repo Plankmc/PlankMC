@@ -256,7 +256,7 @@ pub fn sync_data(type_id: i32, turtle: &TurtleData, data: &mut SynchedData) {
 pub fn check_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
     pos.y < world.context_ref().environment.sea_level + SPAWN_SEA_LEVEL_MARGIN
-        && crate::blocks::families::state::in_tag(world.state(below), "minecraft:sand")
+        && crate::blocks::families::state::in_static_tag(world.state(below), "minecraft:sand")
         && crate::world::light::raw_brightness(world, pos, 0) > 8
 }
 
@@ -372,7 +372,7 @@ fn water_at(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 
 /// `TurtleEggBlock.onSand(level, pos)`: `#minecraft:sand` below `pos`.
 fn on_sand(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    crate::blocks::families::state::in_tag(
+    crate::blocks::families::state::in_static_tag(
         world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
         "minecraft:sand",
     )

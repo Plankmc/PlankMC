@@ -359,7 +359,10 @@ impl TryLaySpawnOnFluidNearLand {
                 .iter()
                 .all(|box_| box_[4] < 1.0);
             let supports = fluid_in_tag(state, "minecraft:supports_frogspawn")
-                || crate::blocks::families::state::in_tag(state, "minecraft:supports_frogspawn");
+                || crate::blocks::families::state::in_static_tag(
+                    state,
+                    "minecraft:supports_frogspawn",
+                );
             if !up_face_empty || !supports {
                 continue;
             }
@@ -980,8 +983,9 @@ pub(crate) fn acceptable_landing_spot(cx: &mut AiCx<'_, '_>, target: BlockPos) -
     }
     let target_state = cx.mob.world.state(target);
     let below_state = cx.mob.world.state(below);
-    let prefer =
-        |state| crate::blocks::families::state::in_tag(state, "minecraft:frog_prefer_jump_to");
+    let prefer = |state| {
+        crate::blocks::families::state::in_static_tag(state, "minecraft:frog_prefer_jump_to")
+    };
     if prefer(target_state) || prefer(below_state) {
         return true;
     }

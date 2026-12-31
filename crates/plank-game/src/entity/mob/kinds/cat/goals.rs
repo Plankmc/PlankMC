@@ -114,7 +114,7 @@ fn m11d_ct_lie_on_block_finds_a_bed() {
     let mut h = cat_harness();
     ground(&mut h);
     cat_mob(&mut h).tame.tame = true;
-    let bed = plank_data::blocks::default_state("minecraft:red_bed").unwrap();
+    let bed = plank_data::default_state!("minecraft:red_bed").unwrap();
     let bed = crate::blocks::families::state::with(bed, "part", "foot");
     // The vertical search of the lie goal starts at -2: the first layer is three below.
     h.world.put(BlockPos::new(2, 61, 0), bed);
@@ -173,7 +173,7 @@ fn m11d_ct_relax_on_owner_lies_and_gives_the_morning_gift() {
     let mut h = cat_harness();
     cat_mob(&mut h).tame.tame = true;
     cat_mob(&mut h).tame.owner = Some(900);
-    let bed = plank_data::blocks::default_state("minecraft:red_bed").unwrap();
+    let bed = plank_data::default_state!("minecraft:red_bed").unwrap();
     let bed = crate::blocks::families::state::with(bed, "part", "foot");
     h.world.put(BlockPos::new(2, 64, 0), bed);
     let owner = PlayerFacts::standing(900, Vec3::new(2.5, 64.0, 0.5));

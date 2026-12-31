@@ -42,7 +42,7 @@
 
 use plank_types::{BlockPos, Vec3};
 
-use crate::blocks::families::state::{default_of, get, get_bool, get_int, name, with_int};
+use crate::blocks::families::state::{get, get_bool, get_int, name, with_int};
 use crate::entity::events::EntityEvent;
 use crate::entity::physics::collide::floor;
 use crate::entity::physics::inside::{
@@ -230,7 +230,7 @@ fn ravager_tramples(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, ravag
     let allowed = if name(state) == "minecraft:pitcher_crop" {
         griefing
     } else {
-        let air = default_of("minecraft:air").unwrap_or_default();
+        let air = plank_data::default_state!("minecraft:air").unwrap_or_default();
         change_block(world, ravager, pos, air, !griefing)
     };
     if allowed {
@@ -478,9 +478,9 @@ pub fn lower_cauldron_on_fire(world: &mut dyn BlockWorld, pos: BlockPos) {
         _ => return,
     };
     let lowered = if level <= 1 {
-        default_of("minecraft:cauldron")
+        plank_data::default_state!("minecraft:cauldron")
     } else {
-        default_of("minecraft:water_cauldron").map(|water| {
+        plank_data::default_state!("minecraft:water_cauldron").map(|water| {
             let kept = if name(state) == "minecraft:water_cauldron" {
                 state
             } else {

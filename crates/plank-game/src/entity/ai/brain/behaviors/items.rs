@@ -13,6 +13,7 @@ use crate::entity::ai::brain::behavior::{BehaviorNode, OneShotKind};
 use crate::entity::ai::brain::memory::{
     Access, Memories, MemoryId, MemoryValue, PositionTracker, WalkTarget,
 };
+use crate::entity::mob::species::Species;
 use crate::entity::{EntityKind, EntityRef};
 
 /// `ItemEntity`'s eye height (`0.25 × 0.85`).
@@ -100,7 +101,7 @@ impl GoToWantedItem {
             return false;
         }
         let max = f64::from(self.max_dist);
-        if distance_sqr(at, cx.mob.base().pos) >= max * max || !cx.mob.mob().mob.can_pick_up_loot {
+        if distance_sqr(at, cx.mob.base().pos) >= max * max || !can_pick_up_loot(cx) {
             return false;
         }
         memories.set(
@@ -120,6 +121,16 @@ impl GoToWantedItem {
             }),
         );
         true
+    }
+}
+
+/// `Mob.canPickUpLoot`: the stored flag, but an allay's follows the item in its hand (the
+/// pickup cooldown is asked above).
+fn can_pick_up_loot(cx: &AiCx<'_, '_>) -> bool {
+    let mob = cx.mob.mob();
+    match mob.species {
+        Species::Allay(_) => crate::entity::mob::kinds::allay::can_pick_up_loot(cx.mob, false),
+        _ => mob.mob.can_pick_up_loot,
     }
 }
 

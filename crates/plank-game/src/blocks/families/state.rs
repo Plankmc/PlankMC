@@ -415,4 +415,30 @@ mod tests {
         assert_eq!(clockwise(Direction::North), Direction::East);
         assert_eq!(counter_clockwise(Direction::North), Direction::West);
     }
+
+    /// Every block tag answers the same through the cache of names fixed in the code as
+    /// through the lookup by name, for every state, in both versions and after a switch.
+    #[test]
+    fn static_tags_answer_as_the_lookups_did() {
+        use plank_data::game_data::with_version;
+        use plank_data::{GameVersion, tags};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let slots: usize = BLOCKS.iter().map(Block::state_count).sum();
+        for version in [GameVersion::V26_3, GameVersion::V26_4, GameVersion::V26_3] {
+            with_version(version, || {
+                let blocks = tags::network_tags(version)
+                    .iter()
+                    .find(|r| r.registry == "minecraft:block")
+                    .expect("block tags");
+                for tag in blocks.tags {
+                    let mut states = (0..=u16::MAX).take(slots + 1);
+                    let differs =
+                        states.find(|&s| in_static_tag(s, tag.name) != in_tag(s, tag.name));
+                    assert_eq!(differs, None, "{version} {}", tag.name);
+                }
+                assert!(!in_static_tag(0, "minecraft:no_such_tag"));
+            });
+        }
+    }
 }

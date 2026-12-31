@@ -66,7 +66,7 @@ pub fn collision_shape(state: u16) -> &'static [Aabb] {
 /// `CampfireBlock.isLitCampfire`: a `#minecraft:campfires` block with `lit=true` (26.4
 /// reads the property or false; every campfire state has it).
 pub fn is_lit_campfire(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, "minecraft:campfires")
+    crate::blocks::families::state::in_static_tag(state, "minecraft:campfires")
         && crate::blocks::families::state::get_bool(state, "lit")
 }
 

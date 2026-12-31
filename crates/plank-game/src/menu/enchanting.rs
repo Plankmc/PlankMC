@@ -64,10 +64,10 @@ pub fn bookshelf_offsets() -> impl Iterator<Item = (i32, i32, i32)> {
 pub fn count_bookshelves(state_at: &dyn Fn(i32, i32, i32) -> u16) -> i32 {
     let mut count = 0;
     for (dx, dy, dz) in bookshelf_offsets() {
-        if crate::blocks::families::state::in_tag(
+        if crate::blocks::families::state::in_static_tag(
             state_at(dx, dy, dz),
             "minecraft:enchantment_power_provider",
-        ) && crate::blocks::families::state::in_tag(
+        ) && crate::blocks::families::state::in_static_tag(
             // Java's integer division truncates towards zero.
             state_at(dx / 2, dy, dz / 2),
             "minecraft:enchantment_power_transmitter",

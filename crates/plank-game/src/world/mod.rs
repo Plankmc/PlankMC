@@ -75,7 +75,7 @@ pub mod updater;
 pub mod weather;
 
 use plank_data::shapes::Aabb;
-use plank_types::{BlockPos, ChunkPos, Vec3};
+use plank_types::{BlockPos, ChunkPos, UnsupportedSettings, Vec3};
 use plank_world::{BlockEntity, BlockWrite, Chunk, ScheduledTicks};
 
 pub use border::WorldBorder;
@@ -799,6 +799,11 @@ pub struct Environment {
     /// Paper's `entities.behavior.nerf-pigmen-from-nether-portals` (default false):
     /// portal-spawned piglins are unaware. Refreshed from the settings.
     pub nerf_pigmen_from_nether_portals: bool,
+    /// Paper's `unsupported-settings` (all off by default). Refreshed from the settings.
+    pub unsupported: UnsupportedSettings,
+    /// Whether the server loads the end (`allow-end`): without it an end portal leads
+    /// nowhere. Refreshed from the server's levels.
+    pub end_loaded: bool,
 }
 
 impl Environment {
@@ -843,6 +848,8 @@ impl Default for Environment {
             nether_ceiling_void_damage_height: None,
             enable_zombie_pigmen_portal_spawns: true,
             nerf_pigmen_from_nether_portals: false,
+            unsupported: UnsupportedSettings::default(),
+            end_loaded: true,
         }
     }
 }
@@ -1017,6 +1024,12 @@ pub trait BlockWorld {
     /// This world as a mutable trait object (implementations return `self`).
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld;
 
+    /// The entities a move can collide with: the context's, unless a view of the blocks
+    /// alone lends the level's store.
+    fn collider_entities(&self) -> &crate::entity::store::EntityStore {
+        &self.context_ref().entities
+    }
+
     /// Lowest block Y.
     fn min_y(&self) -> i32;
     /// Height in blocks.
@@ -1114,6 +1127,13 @@ pub trait BlockWorld {
     fn container_viewers(&self) -> &[ContainerViewer];
     /// The players in the level (M9b D4), as of the world's creation.
     fn players(&self) -> &[PlayerFacts];
+
+    /// Whether [`state`](BlockWorld::state) is exactly the block of the chunk
+    /// [`chunk_at`](BlockWorld::chunk_at) answers, and air without one. A pass that reads many
+    /// blocks may then keep a section of that chunk (the explosion's rays).
+    fn state_reads_chunks(&self) -> bool {
+        false
+    }
 
     /// Paper's `getBlockStateIfLoaded`: the state at `pos`, `None` in an unloaded chunk.
     fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {

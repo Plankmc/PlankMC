@@ -628,7 +628,7 @@ fn floored(value: f64) -> i32 {
 /// `WitherBoss.canDestroy(state)`: not air and not wither immune.
 pub fn can_destroy(state: u16) -> bool {
     !plank_data::blocks::is_air(state)
-        && !crate::blocks::families::state::in_tag(state, "minecraft:wither_immune")
+        && !crate::blocks::families::state::in_static_tag(state, "minecraft:wither_immune")
 }
 
 /// Spigot's `entity-tracking-range.monsters` default, in blocks: the furthest a player can

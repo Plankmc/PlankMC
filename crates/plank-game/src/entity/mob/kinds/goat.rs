@@ -272,8 +272,10 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
 ) -> bool {
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:goats_spawnable_on")
-        && (matches!(reason, SpawnReason::TrialSpawner) || light::raw_brightness(world, pos, 0) > 8)
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:goats_spawnable_on",
+    ) && (matches!(reason, SpawnReason::TrialSpawner) || light::raw_brightness(world, pos, 0) > 8)
 }
 
 /// `Goat.mobInteract`: milking, then the breeding core.

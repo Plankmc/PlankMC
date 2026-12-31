@@ -680,7 +680,7 @@ impl ServerState {
         let dimension = self.world.chunks.dimension();
         let y = pos.y - dimension.min_y;
         if y < 0 || y >= dimension.height {
-            return plank_data::blocks::default_state("minecraft:void_air").unwrap_or(0);
+            return plank_data::default_state!("minecraft:void_air").unwrap_or(0);
         }
         // `& 15` keeps 0..=15.
         #[allow(clippy::cast_sign_loss)]

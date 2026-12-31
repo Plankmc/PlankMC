@@ -364,7 +364,7 @@ pub fn random_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64) -> bool {
     while pos.y > cx.world.min_y() {
         pos = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
         let floor = cx.world.state(pos);
-        if state::in_tag(floor, "minecraft:entities_can_teleport_to") {
+        if state::in_static_tag(floor, "minecraft:entities_can_teleport_to") {
             return check_position_and_teleport(cx, x, y, z, floor);
         }
         y -= 1.0;
@@ -377,7 +377,7 @@ pub fn random_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64) -> bool {
 fn check_position_and_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64, floor: u16) -> bool {
     use crate::blocks::families::state;
 
-    let avoided = |block: u16| state::in_tag(block, "minecraft:cat_does_not_teleport_to");
+    let avoided = |block: u16| state::in_static_tag(block, "minecraft:cat_does_not_teleport_to");
     if avoided(floor) {
         return false;
     }

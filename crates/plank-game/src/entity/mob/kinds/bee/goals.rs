@@ -536,7 +536,7 @@ impl ValidateFlowerGoal {
 pub fn attracts_bees(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     use crate::blocks::families::state;
     let block = world.state(pos);
-    if !state::in_tag(block, "minecraft:bee_attractive") {
+    if !state::in_static_tag(block, "minecraft:bee_attractive") {
         return false;
     }
     if state::get_bool(block, "waterlogged") {
@@ -662,7 +662,10 @@ impl GoToHiveGoal {
         if has_reached_target(cx, hive) {
             return false;
         }
-        crate::blocks::families::state::in_tag(cx.mob.world.state(hive), "minecraft:beehives")
+        crate::blocks::families::state::in_static_tag(
+            cx.mob.world.state(hive),
+            "minecraft:beehives",
+        )
     }
 
     /// `canContinueToUse`: its `canUse`.
@@ -1296,7 +1299,7 @@ impl GrowCropGoal {
         for i in 1..=2 {
             let below = BlockPos::new(base.x, base.y - i, base.z);
             let state = cx.mob.world.state(below);
-            if !crate::blocks::families::state::in_tag(state, "minecraft:bee_growables") {
+            if !crate::blocks::families::state::in_static_tag(state, "minecraft:bee_growables") {
                 continue;
             }
             if let Some(grown) = grow_one(cx.mob.world.as_dyn_mut(), state, below) {

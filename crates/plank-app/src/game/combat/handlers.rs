@@ -732,7 +732,7 @@ impl ServerState {
         let pos = block_of(player.pos());
         let blocks = self.level_blocks();
         let state = blocks.state(pos);
-        if block_state::in_tag(state, "minecraft:climbable") {
+        if block_state::in_static_tag(state, "minecraft:climbable") {
             return true;
         }
         if !block_state::name(state).ends_with("_trapdoor") || !block_state::get_bool(state, "open")

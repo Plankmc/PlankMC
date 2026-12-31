@@ -26,7 +26,7 @@
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{default_of, get_int, with_int};
+use crate::blocks::families::state::{get_int, with_int};
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::loot::random::RandomSource;
 use crate::world::events::WorldEvent;
@@ -100,7 +100,7 @@ pub fn melt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         remove_block(world, pos, false);
         return;
     }
-    let Some(water) = default_of("minecraft:water") else {
+    let Some(water) = plank_data::default_state!("minecraft:water") else {
         return;
     };
     world.set_block_default(pos, water, UpdateFlags::ALL);

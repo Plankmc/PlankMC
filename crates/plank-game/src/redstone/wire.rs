@@ -164,7 +164,7 @@ fn with_power(state: u16, power: i32) -> u16 {
 pub fn dot(power: i32) -> u16 {
     static DOT: OnceLock<u16> = OnceLock::new();
     let dot = *DOT.get_or_init(|| {
-        state::default_of("minecraft:redstone_wire")
+        plank_data::default_state!("minecraft:redstone_wire")
             .map_or(AIR, |wire| with_sides(with_power(wire, 0), [Side::None; 4]))
     });
     with_power(dot, power)

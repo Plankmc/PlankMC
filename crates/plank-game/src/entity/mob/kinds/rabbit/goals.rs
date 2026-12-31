@@ -468,7 +468,7 @@ impl RaidGardenGoal {
                 .and_then(|age| age.parse::<i32>().ok())
                 .unwrap_or(0);
             if age == 0 {
-                let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+                let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
                 cx.mob
                     .set_block(crops, air, crate::world::flags::UpdateFlags::CLIENTS);
                 crate::world::destroy_block(
@@ -544,7 +544,7 @@ impl Default for RaidGardenGoal {
 /// The carrot block state at `age`.
 fn carrot_at(age: i32) -> u16 {
     let age = age.to_string();
-    plank_data::blocks::block("minecraft:carrots")
+    plank_data::block!("minecraft:carrots")
         .and_then(|block| block.state_with(&[("age", age.as_str())]))
         .unwrap_or(0)
 }

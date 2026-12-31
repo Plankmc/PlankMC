@@ -219,15 +219,21 @@ pub fn mob_bucket_stack(entity: &Entity) -> Option<ItemStack> {
     Some(stack)
 }
 
-/// The bucket `stack`'s custom name and components on the new axolotl or tadpole `entity`
-/// (emptying a bucket): the default data, the variant (axolotl) or age (tadpole), and the
-/// bucket flag.
-pub fn load_mob_from_bucket(entity: &mut Entity, stack: &ItemStack) {
+/// The bucket `stack`'s custom name on the new creature `entity`, shown at once.
+pub(crate) fn load_bucket_name(entity: &mut Entity, stack: &ItemStack) {
     if let Some(ComponentValue::Text(name)) = stack.get(ComponentType::CUSTOM_NAME)
         && let Ok(tag) = text_to_nbt(name)
     {
         entity.base.custom_name = Some(tag);
+        crate::entity::data::sync_loaded_name(&mut entity.base);
     }
+}
+
+/// The bucket `stack`'s custom name and components on the new axolotl or tadpole `entity`
+/// (emptying a bucket): the default data, the variant (axolotl) or age (tadpole), and the
+/// bucket flag.
+pub fn load_mob_from_bucket(entity: &mut Entity, stack: &ItemStack) {
+    load_bucket_name(entity, stack);
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
     };
@@ -401,5 +407,30 @@ mod tests {
         let tag = Compound::new().with("Health", 1000.0_f32);
         load_default_data(&mut entity.base, mob, &tag);
         assert_eq!(mob.living.health, mob.living.max_health());
+    }
+
+    #[test]
+    fn a_name_from_a_bucket_is_shown_at_once() {
+        let mut world = MemoryWorld::new();
+        for kind in ["salmon", "axolotl", "tadpole", "sulfur_cube"] {
+            let type_id = crate::entity::types::type_id(&format!("minecraft:{kind}")).unwrap();
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            let mut named = crate::entity::mob::spawn::create(&mut world, type_id, at);
+            named.base.custom_name = Some(plank_nbt::Tag::String("Nemo".into()));
+            let item = plank_items::ItemId::from_name(&format!("minecraft:{kind}_bucket")).unwrap();
+            let mut stack = ItemStack::of(item, 1);
+            name_bucket(&mut stack, &named);
+            let mut fresh = crate::entity::mob::spawn::create(&mut world, type_id, at);
+            let slot = crate::entity::data::index(type_id, "DATA_CUSTOM_NAME").unwrap();
+            assert!(fresh.base.data.get(slot).is_none(), "control: {kind}");
+            if kind == "salmon" {
+                crate::entity::mob::kinds::fish::load_from_bucket(&mut fresh, &stack);
+            } else if kind == "sulfur_cube" {
+                crate::entity::mob::kinds::sulfur_cube::load_from_bucket(&mut fresh, &stack);
+            } else {
+                load_mob_from_bucket(&mut fresh, &stack);
+            }
+            assert!(fresh.base.data.get(slot).is_some(), "{kind}");
+        }
     }
 }

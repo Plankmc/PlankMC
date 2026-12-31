@@ -292,7 +292,10 @@ fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
 /// `Axolotl.checkAxolotlSpawnRules`: `#minecraft:axolotls_spawnable_on` below.
 pub fn check_spawn_rules(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
     let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
-    crate::blocks::families::state::in_tag(world.state(below), "minecraft:axolotls_spawnable_on")
+    crate::blocks::families::state::in_static_tag(
+        world.state(below),
+        "minecraft:axolotls_spawnable_on",
+    )
 }
 
 /// `Axolotl.isFood`: `#minecraft:axolotl_food`.

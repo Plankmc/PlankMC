@@ -8,7 +8,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{self, in_tag, is_solid, name};
+use super::state::{in_static_tag, is_solid, name};
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
@@ -24,7 +24,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         return true;
     }
     if name(state) == "minecraft:farmland" {
-        in_tag(above, "minecraft:maintains_farmland")
+        in_static_tag(above, "minecraft:maintains_farmland")
     } else {
         family(above) == Family::FenceGate
     }
@@ -35,7 +35,7 @@ pub fn state_for_placement(world: &dyn BlockWorld, fresh: u16, pos: BlockPos) ->
     if can_survive(world, fresh, pos) {
         fresh
     } else {
-        state::default_of(BASE).unwrap_or(fresh)
+        plank_data::default_state!(BASE).unwrap_or(fresh)
     }
 }
 

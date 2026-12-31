@@ -1,0 +1,142 @@
+# Training input of `cargo xtask pgo-train`: a mixed farm (stems, torchflowers, wheat, cactus,
+# bamboo, saplings, nether wart, sugar cane, observers and pistons), three copies. It is not
+# one of the measured benchmark farms, so that a benchmark does not measure its own training.
+name    pgo training farm
+world   flat
+player  8 -60 24
+area    6 6 6
+steps   400
+rule    random_tick_speed 600
+rule    block_drops true
+
+fill    3 -61 2 11 -61 12 minecraft:farmland[moisture=7]
+fill    7 -61 2 7 -61 12 minecraft:water
+fill    3 -60 2 3 -60 12 minecraft:pumpkin_stem[age=7]
+fill    5 -60 2 5 -60 12 minecraft:melon_stem[age=5]
+fill    9 -60 2 9 -60 12 minecraft:torchflower_crop[age=0]
+fill    11 -60 2 11 -60 12 minecraft:wheat[age=0]
+fill    4 -61 2 4 -61 12 minecraft:dirt
+fill    14 -61 2 20 -61 12 minecraft:sand
+set     14 -60 2 minecraft:cactus
+set     14 -60 6 minecraft:bamboo
+set     14 -60 10 minecraft:oak_sapling
+set     16 -60 2 minecraft:cactus
+set     16 -60 6 minecraft:bamboo
+set     16 -60 10 minecraft:oak_sapling
+set     18 -60 2 minecraft:cactus
+set     18 -60 6 minecraft:bamboo
+set     18 -60 10 minecraft:oak_sapling
+set     20 -60 2 minecraft:cactus
+set     20 -60 6 minecraft:bamboo
+set     20 -60 10 minecraft:oak_sapling
+fill    22 -61 2 26 -61 12 minecraft:soul_sand
+fill    22 -60 2 26 -60 12 minecraft:nether_wart
+fill    28 -61 2 36 -61 12 minecraft:grass_block
+fill    30 -61 2 30 -61 12 minecraft:water
+fill    31 -60 2 31 -60 12 minecraft:sugar_cane
+set     33 -60 2 minecraft:observer[facing=west]
+set     32 -59 2 minecraft:piston[facing=west]
+set     33 -59 2 minecraft:redstone_wire
+set     33 -60 4 minecraft:observer[facing=west]
+set     32 -59 4 minecraft:piston[facing=west]
+set     33 -59 4 minecraft:redstone_wire
+set     33 -60 6 minecraft:observer[facing=west]
+set     32 -59 6 minecraft:piston[facing=west]
+set     33 -59 6 minecraft:redstone_wire
+set     33 -60 8 minecraft:observer[facing=west]
+set     32 -59 8 minecraft:piston[facing=west]
+set     33 -59 8 minecraft:redstone_wire
+set     33 -60 10 minecraft:observer[facing=west]
+set     32 -59 10 minecraft:piston[facing=west]
+set     33 -59 10 minecraft:redstone_wire
+set     33 -60 12 minecraft:observer[facing=west]
+set     32 -59 12 minecraft:piston[facing=west]
+set     33 -59 12 minecraft:redstone_wire
+fill    3 -61 26 11 -61 36 minecraft:farmland[moisture=7]
+fill    7 -61 26 7 -61 36 minecraft:water
+fill    3 -60 26 3 -60 36 minecraft:pumpkin_stem[age=7]
+fill    5 -60 26 5 -60 36 minecraft:melon_stem[age=5]
+fill    9 -60 26 9 -60 36 minecraft:torchflower_crop[age=0]
+fill    11 -60 26 11 -60 36 minecraft:wheat[age=0]
+fill    4 -61 26 4 -61 36 minecraft:dirt
+fill    14 -61 26 20 -61 36 minecraft:sand
+set     14 -60 26 minecraft:cactus
+set     14 -60 30 minecraft:bamboo
+set     14 -60 34 minecraft:oak_sapling
+set     16 -60 26 minecraft:cactus
+set     16 -60 30 minecraft:bamboo
+set     16 -60 34 minecraft:oak_sapling
+set     18 -60 26 minecraft:cactus
+set     18 -60 30 minecraft:bamboo
+set     18 -60 34 minecraft:oak_sapling
+set     20 -60 26 minecraft:cactus
+set     20 -60 30 minecraft:bamboo
+set     20 -60 34 minecraft:oak_sapling
+fill    22 -61 26 26 -61 36 minecraft:soul_sand
+fill    22 -60 26 26 -60 36 minecraft:nether_wart
+fill    28 -61 26 36 -61 36 minecraft:grass_block
+fill    30 -61 26 30 -61 36 minecraft:water
+fill    31 -60 26 31 -60 36 minecraft:sugar_cane
+set     33 -60 26 minecraft:observer[facing=west]
+set     32 -59 26 minecraft:piston[facing=west]
+set     33 -59 26 minecraft:redstone_wire
+set     33 -60 28 minecraft:observer[facing=west]
+set     32 -59 28 minecraft:piston[facing=west]
+set     33 -59 28 minecraft:redstone_wire
+set     33 -60 30 minecraft:observer[facing=west]
+set     32 -59 30 minecraft:piston[facing=west]
+set     33 -59 30 minecraft:redstone_wire
+set     33 -60 32 minecraft:observer[facing=west]
+set     32 -59 32 minecraft:piston[facing=west]
+set     33 -59 32 minecraft:redstone_wire
+set     33 -60 34 minecraft:observer[facing=west]
+set     32 -59 34 minecraft:piston[facing=west]
+set     33 -59 34 minecraft:redstone_wire
+set     33 -60 36 minecraft:observer[facing=west]
+set     32 -59 36 minecraft:piston[facing=west]
+set     33 -59 36 minecraft:redstone_wire
+fill    3 -61 50 11 -61 60 minecraft:farmland[moisture=7]
+fill    7 -61 50 7 -61 60 minecraft:water
+fill    3 -60 50 3 -60 60 minecraft:pumpkin_stem[age=7]
+fill    5 -60 50 5 -60 60 minecraft:melon_stem[age=5]
+fill    9 -60 50 9 -60 60 minecraft:torchflower_crop[age=0]
+fill    11 -60 50 11 -60 60 minecraft:wheat[age=0]
+fill    4 -61 50 4 -61 60 minecraft:dirt
+fill    14 -61 50 20 -61 60 minecraft:sand
+set     14 -60 50 minecraft:cactus
+set     14 -60 54 minecraft:bamboo
+set     14 -60 58 minecraft:oak_sapling
+set     16 -60 50 minecraft:cactus
+set     16 -60 54 minecraft:bamboo
+set     16 -60 58 minecraft:oak_sapling
+set     18 -60 50 minecraft:cactus
+set     18 -60 54 minecraft:bamboo
+set     18 -60 58 minecraft:oak_sapling
+set     20 -60 50 minecraft:cactus
+set     20 -60 54 minecraft:bamboo
+set     20 -60 58 minecraft:oak_sapling
+fill    22 -61 50 26 -61 60 minecraft:soul_sand
+fill    22 -60 50 26 -60 60 minecraft:nether_wart
+fill    28 -61 50 36 -61 60 minecraft:grass_block
+fill    30 -61 50 30 -61 60 minecraft:water
+fill    31 -60 50 31 -60 60 minecraft:sugar_cane
+set     33 -60 50 minecraft:observer[facing=west]
+set     32 -59 50 minecraft:piston[facing=west]
+set     33 -59 50 minecraft:redstone_wire
+set     33 -60 52 minecraft:observer[facing=west]
+set     32 -59 52 minecraft:piston[facing=west]
+set     33 -59 52 minecraft:redstone_wire
+set     33 -60 54 minecraft:observer[facing=west]
+set     32 -59 54 minecraft:piston[facing=west]
+set     33 -59 54 minecraft:redstone_wire
+set     33 -60 56 minecraft:observer[facing=west]
+set     32 -59 56 minecraft:piston[facing=west]
+set     33 -59 56 minecraft:redstone_wire
+set     33 -60 58 minecraft:observer[facing=west]
+set     32 -59 58 minecraft:piston[facing=west]
+set     33 -59 58 minecraft:redstone_wire
+set     33 -60 60 minecraft:observer[facing=west]
+set     32 -59 60 minecraft:piston[facing=west]
+set     33 -59 60 minecraft:redstone_wire
+
+trigger setblock 2 -60 14 minecraft:redstone_block

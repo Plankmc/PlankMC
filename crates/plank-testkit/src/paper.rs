@@ -39,7 +39,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use plank_types::GameMode;
+use plank_types::{GameMode, UnsupportedSettings};
 
 use crate::fixtures::target_dir;
 use crate::rcon::{Rcon, RconTarget};
@@ -182,6 +182,8 @@ pub struct PaperProps {
     /// `proxies.proxy-protocol`: require a `HAProxy` PROXY protocol header before every
     /// connection and use the forwarded address.
     pub proxy_protocol: bool,
+    /// The `unsupported-settings` keys set to true in `paper-global.yml`.
+    pub unsupported: UnsupportedSettings,
     /// Keep the nether and the end enabled (`ALLOW_NETHER`, `misc.enable-nether`,
     /// `allow-end`), so `login.levels` lists all three. Off by default, so the other suites
     /// keep their startup time and a single level (D1).
@@ -214,6 +216,7 @@ impl PaperProps {
             velocity: None,
             bungee: None,
             proxy_protocol: false,
+            unsupported: UnsupportedSettings::default(),
             dimensions: false,
             vanilla: None,
             runtime_container: None,
@@ -459,6 +462,31 @@ impl PaperProps {
                 "  proxy-protocol: true\n",
             )
             .context("patching proxies.proxy-protocol in paper-global.yml")?;
+        }
+        let unsupported = self.unsupported;
+        for (key, on) in [
+            (
+                "allow-piston-duplication",
+                unsupported.allow_piston_duplication,
+            ),
+            (
+                "allow-unsafe-end-portal-teleportation",
+                unsupported.allow_unsafe_end_portal_teleportation,
+            ),
+            ("allow-headless-pistons", unsupported.allow_headless_pistons),
+            (
+                "allow-permanent-block-break-exploits",
+                unsupported.allow_permanent_block_break_exploits,
+            ),
+        ] {
+            if on {
+                global = replace_once(
+                    &global,
+                    &format!("  {key}: false\n"),
+                    &format!("  {key}: true\n"),
+                )
+                .with_context(|| format!("patching unsupported-settings.{key}"))?;
+            }
         }
         Ok(global)
     }

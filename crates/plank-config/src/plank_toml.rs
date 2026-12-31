@@ -1,7 +1,7 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
 //! Tables: `[proxies]`, `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`,
-//! `[ticks]`, `[levels]`, `[network]`, `[portals]` and `[world]`;
+//! `[ticks]`, `[levels]`, `[network]`, `[portals]`, `[technical]` and `[world]`;
 //! `world-copy-on-incompatible` is a top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
@@ -16,13 +16,13 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use plank_data::game_version::GameVersion;
-use plank_types::log_text;
+use plank_types::{UnsupportedSettings, log_text};
 use serde::Deserialize;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 use tracing::{info, warn};
 
-use crate::paper::{self, PaperProxies, Stated};
+use crate::paper::{self, PaperProxies, PaperUnsupported, Stated};
 use crate::{ConfigError, TomlErrorKind};
 
 /// The environment variable Paper's start scripts use for the Velocity secret.
@@ -175,6 +175,22 @@ fn refused(path: &Path, text: &str, source: &toml::de::Error) -> ConfigError {
     }
 }
 
+/// `[technical]`: Plank's switch for the techniques Paper shuts, and Paper's four keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct TechnicalConfig {
+    /// `mode` (default false): opens the four techniques.
+    pub mode: bool,
+    /// `allow-piston-duplication`, when written.
+    pub allow_piston_duplication: Option<bool>,
+    /// `allow-unsafe-end-portal-teleportation`, when written.
+    pub allow_unsafe_end_portal_teleportation: Option<bool>,
+    /// `allow-headless-pistons`, when written.
+    pub allow_headless_pistons: Option<bool>,
+    /// `allow-permanent-block-break-exploits`, when written.
+    pub allow_permanent_block_break_exploits: Option<bool>,
+}
+
 /// The whole `plank.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
@@ -199,6 +215,11 @@ pub struct PlankConfig {
     pub world: WorldSettings,
     /// What to do when a world needs a copy before it can run (v1.0: data packs).
     pub world_copy_on_incompatible: WorldCopyPolicy,
+    /// `[technical]`: the switch for Paper's `unsupported-settings`.
+    pub technical: TechnicalConfig,
+    /// The techniques in effect, settled at load.
+    #[serde(skip)]
+    pub unsupported: UnsupportedSettings,
 }
 
 /// The `[world]` table: `game-version`, the release the server speaks.
@@ -559,6 +580,7 @@ impl PlankConfig {
             config.world.game_version = version;
         }
         let files = paper::read(dir, config.world.game_version)?;
+        config.settle_unsupported(files.unsupported);
         config.settle_proxies(&written, files, env);
         Ok(config)
     }
@@ -604,6 +626,69 @@ impl PlankConfig {
         }
         let written = WrittenKeys::of(&table, &config);
         Ok((config, written))
+    }
+
+    /// Settles each technique: a key written in `[technical]`, else `mode = true`, else
+    /// the Paper file, else false.
+    fn settle_unsupported(&mut self, files: PaperUnsupported) {
+        let technical = self.technical;
+        let settle = |written: Option<bool>, file: Option<bool>| {
+            written
+                .or(technical.mode.then_some(true))
+                .or(file)
+                .unwrap_or(false)
+        };
+        self.unsupported = UnsupportedSettings {
+            allow_piston_duplication: settle(
+                technical.allow_piston_duplication,
+                files.allow_piston_duplication,
+            ),
+            allow_unsafe_end_portal_teleportation: settle(
+                technical.allow_unsafe_end_portal_teleportation,
+                files.allow_unsafe_end_portal_teleportation,
+            ),
+            allow_headless_pistons: settle(
+                technical.allow_headless_pistons,
+                files.allow_headless_pistons,
+            ),
+            allow_permanent_block_break_exploits: settle(
+                technical.allow_permanent_block_break_exploits,
+                files.allow_permanent_block_break_exploits,
+            ),
+        };
+        if let Some(line) = self.techniques_line() {
+            info!("{line}");
+        }
+    }
+
+    /// The line a start logs when a technique is open; none at the defaults.
+    fn techniques_line(&self) -> Option<String> {
+        let settings = self.unsupported;
+        let open: Vec<&str> = [
+            (
+                "allow-piston-duplication",
+                settings.allow_piston_duplication,
+            ),
+            (
+                "allow-unsafe-end-portal-teleportation",
+                settings.allow_unsafe_end_portal_teleportation,
+            ),
+            ("allow-headless-pistons", settings.allow_headless_pistons),
+            (
+                "allow-permanent-block-break-exploits",
+                settings.allow_permanent_block_break_exploits,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, on)| on.then_some(key))
+        .collect();
+        (!open.is_empty()).then(|| {
+            format!(
+                "Unsupported settings are on, players can duplicate items or break protected \
+                 blocks: {}",
+                open.join(", ")
+            )
+        })
     }
 
     /// Fills the proxy keys `plank.toml` does not write from the Paper files, then applies
@@ -824,6 +909,19 @@ mod tests {
     }
 
     #[test]
+    fn the_start_line_names_the_open_techniques_only() {
+        let mut config = PlankConfig::default();
+        assert_eq!(config.techniques_line(), None);
+        config.unsupported.allow_piston_duplication = true;
+        config.unsupported.allow_headless_pistons = true;
+        let line = config.techniques_line().unwrap();
+        assert!(
+            line.ends_with(": allow-piston-duplication, allow-headless-pistons"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn debug_redacts_the_velocity_secret() {
         let secret = "super-secret-forwarding-key";
         let config = PlankConfig {
@@ -844,6 +942,8 @@ mod tests {
             network: NetworkConfig::default(),
             portals: PortalsConfig::default(),
             world: WorldSettings::default(),
+            technical: TechnicalConfig::default(),
+            unsupported: UnsupportedSettings::default(),
             world_copy_on_incompatible: WorldCopyPolicy::Ask,
         };
 
@@ -920,8 +1020,8 @@ mod tests {
     }
 
     /// `packaging/plank.example.toml` lists every key of this file, commented out at its
-    /// default: uncommenting all of its key lines parses to the defaults, and the keys it
-    /// lists are exactly the fields of the structs above (the tables they skipped are not
+    /// default (the four optional keys of `[technical]` are described, without a value):
+    /// uncommenting all of its key lines parses to the defaults, and the keys it lists are exactly the fields of the structs above (the tables they skipped are not
     /// keys), so a key this file gains makes the test fail until the example lists it too.
     #[test]
     fn the_example_file_lists_every_key_at_its_default() {
@@ -944,7 +1044,10 @@ mod tests {
                     "levels",
                     "network",
                     "portals",
+                    "technical",
                     "world",
+                    // Settled at load, not a key.
+                    "unsupported",
                 ],
             ),
             ("ProxiesConfig", "proxies", &["velocity", "bungee_cord"]),
@@ -957,6 +1060,7 @@ mod tests {
             ("LevelsConfig", "levels", &[]),
             ("NetworkConfig", "network", &[]),
             ("PortalsConfig", "portals", &[]),
+            ("TechnicalConfig", "technical", &[]),
             ("WorldSettings", "world", &[]),
         ];
         let mut expected = std::collections::BTreeSet::new();
@@ -995,6 +1099,12 @@ mod tests {
                         format!("{table}.{key}")
                     });
                     shown = rest;
+                } else if table == "technical"
+                    && let Some((key, _)) = rest.split_once(": ")
+                    && key.starts_with("allow-")
+                {
+                    // Described only: a written value, `false` too, would win over `mode`.
+                    listed.insert(format!("{table}.{key}"));
                 }
             }
             uncommented.push_str(shown);

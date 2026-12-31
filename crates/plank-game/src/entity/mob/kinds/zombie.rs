@@ -658,12 +658,18 @@ fn dangerous(state: u16) -> bool {
 
 /// `NaturalSpawner.isValidEmptySpawnBlock` at `pos`.
 pub fn valid_empty(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::fluids::state::fluid_state(world.state(pos)).is_empty() && valid_empty_block(world, pos)
+}
+
+/// [`valid_empty`] for a caller that passes an empty fluid: the block's own rules only.
+pub fn valid_empty_block(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let state = world.state(pos);
-    let prevents =
-        crate::blocks::families::state::in_tag(state, "minecraft:prevent_mob_spawning_inside");
+    let prevents = crate::blocks::families::state::in_static_tag(
+        state,
+        "minecraft:prevent_mob_spawning_inside",
+    );
     !crate::blocks::support::is_collision_shape_full_block(state)
         && !world.behaviour().is_signal_source(state)
-        && crate::fluids::state::fluid_state(state).is_empty()
         && !prevents
         && !dangerous(state)
 }

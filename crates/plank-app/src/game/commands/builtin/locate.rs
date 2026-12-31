@@ -594,4 +594,39 @@ mod tests {
         let chats = server.chats();
         assert_ne!(key(&chats[0]), "commands.locate.poi.success");
     }
+
+    #[test]
+    fn the_structure_argument_is_completed() {
+        use crate::game::commands::suggest::suggest;
+
+        let server = server();
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let texts = |input: &str| -> Vec<String> {
+                    let source = server.state.player_source(1).unwrap();
+                    let registry = std::sync::Arc::clone(&server.state.commands);
+                    let answer = suggest(registry.dispatcher(), source, 1, input);
+                    let answer = answer.expect("suggestions");
+                    answer.suggestions.into_iter().map(|e| e.text).collect()
+                };
+                let locate = texts("locate structure ");
+                for wanted in ["minecraft:ancient_city", "#minecraft:village"] {
+                    assert!(locate.contains(&wanted.to_owned()), "{wanted}: {locate:?}");
+                }
+                // `vil` also matches a later word of a tag's name.
+                let tags = texts("locate structure #vil");
+                assert!(tags.contains(&"#minecraft:village".to_owned()), "{tags:?}");
+                assert!(tags.iter().all(|t| t.starts_with('#')), "{tags:?}");
+                let place = texts("place structure ");
+                assert!(
+                    place.contains(&"minecraft:ancient_city".to_owned()),
+                    "{place:?}"
+                );
+                assert!(!place.iter().any(|t| t.starts_with('#')), "{place:?}");
+            });
+        }
+    }
 }

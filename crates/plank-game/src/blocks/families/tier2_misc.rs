@@ -9,7 +9,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{dir_name, get_dir, in_tag, is_horizontal, with, with_dir};
+use super::state::{dir_name, get_dir, in_static_tag, is_horizontal, with, with_dir};
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
@@ -50,7 +50,7 @@ pub fn state_for_placement(
 pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     match family(state) {
         Family::Cocoa => get_dir(state, "facing").is_some_and(|facing| {
-            in_tag(
+            in_static_tag(
                 world.state(relative(pos, facing)),
                 "minecraft:supports_cocoa",
             )
@@ -59,7 +59,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
             let below = world.state(relative(pos, Direction::Down));
             let water_below = plank_data::physics::state(below)
                 .is_some_and(|p| p.fluid.is_water() && p.fluid_source);
-            (water_below || in_tag(below, "minecraft:supports_frogspawn"))
+            (water_below || in_static_tag(below, "minecraft:supports_frogspawn"))
                 && super::state::fluid_empty(world.state(pos))
         }
         _ => true,

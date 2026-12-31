@@ -225,7 +225,8 @@ pub fn trigger_event(
     let facing = facing(state);
     let queued_as = from_3d_data(b1 & 7);
     // Paper: the piston was replaced or turned since the event was queued.
-    if facing != queued_as {
+    let unsupported = world.context_ref().environment.unsupported;
+    if facing != queued_as && !unsupported.allow_permanent_block_break_exploits {
         return false;
     }
     let extended = with_bool(state, "extended", true);
@@ -323,12 +324,50 @@ fn retract(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, b0: i32, queue
         } else {
             remove_block(world, arm, false);
         }
-    } else if world.state(arm) == head_state(facing, false) {
+    } else if world
+        .context_ref()
+        .environment
+        .unsupported
+        .allow_permanent_block_break_exploits
+        || world.state(arm) == head_state(facing, false)
+    {
         remove_block(world, arm, false);
     } else {
         // Paper: a headless piston breaks nothing; clients get the position again.
         world.block_changed(arm);
     }
+}
+
+/// One pushed block: `destination` becomes the moving piston and `old` empties. Paper reads
+/// the block again after the destination is written and empties `old` at once; with
+/// `allow-piston-duplication` it keeps what was read before the move (`piston`) and leaves
+/// `old` to the vacated positions. Returns the state the later updates name.
+fn move_block(
+    world: &mut dyn BlockWorld,
+    vacated: &mut BlockPosMap<u16>,
+    old: BlockPos,
+    destination: BlockPos,
+    piston: MovingPiston,
+) -> u16 {
+    let unsupported = world.context_ref().environment.unsupported;
+    let before = world.state(old);
+    let moving_block = moving_state(piston.direction, false);
+    world.set_block_default(destination, moving_block, MOVING);
+    if unsupported.allow_piston_duplication {
+        moving::create(world, destination, piston);
+        return before;
+    }
+    let moved = world.state(old);
+    if let Some(entry) = vacated.get_mut(old) {
+        *entry = moved;
+    }
+    let piston = MovingPiston {
+        moved_state: moved,
+        ..piston
+    };
+    moving::create(world, destination, piston);
+    world.set_block_default(old, AIR, LEFT);
+    moved
 }
 
 /// `moveBlocks` for the piston at `pos` facing `facing`: `false` when the structure cannot
@@ -342,7 +381,7 @@ fn retract(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, b0: i32, queue
 ///    moving piston (flags 324: its neighbours' shapes update); Paper then reads the block's
 ///    state again (keeping it in the map), gives the moving piston its block entity with that
 ///    state, and writes the old position air at once (flags 594: clients, so the broadcast
-///    after the tick shows what then stands there);
+///    after the tick shows what then stands there); see `move_block`;
 /// 5. on an extension, the head position leaves the map and becomes a moving piston of the
 ///    piston's type carrying the head (flags 324);
 /// 6. every position left in the map becomes air (flags 82; a no-op after Paper's writes), then
@@ -366,9 +405,11 @@ pub fn move_blocks(
     let Some(structure) = resolver::resolve(world.as_dyn(), pos, facing, extending) else {
         return false;
     };
+    // Paper's `allow-piston-duplication` moves these, whatever becomes of the blocks since.
+    let read: Vec<u16> = structure.to_push.iter().map(|&p| world.state(p)).collect();
     let mut vacated = BlockPosMap::new();
-    for &old in &structure.to_push {
-        vacated.insert(old, world.state(old));
+    for (&old, &state) in structure.to_push.iter().zip(&read) {
+        vacated.insert(old, state);
     }
     let movement = if extending { facing } else { facing.opposite() };
     // The source blocks of step 7 and 8, in the order they are used.
@@ -383,23 +424,11 @@ pub fn move_blocks(
         sources.push(state);
     }
 
-    let moving_block = moving_state(facing, false);
-    for &old in structure.to_push.iter().rev() {
+    for (&old, &state) in structure.to_push.iter().zip(&read).rev() {
         let destination = relative(old, movement);
         vacated.remove(destination);
-        world.set_block_default(destination, moving_block, MOVING);
-        // Paper: the moved state as it is now (shape updates may have changed it).
-        let moved = world.state(old);
-        if let Some(entry) = vacated.get_mut(old) {
-            *entry = moved;
-        }
-        moving::create(
-            world,
-            destination,
-            MovingPiston::new(moved, facing, extending, false),
-        );
-        world.set_block_default(old, AIR, LEFT);
-        sources.push(moved);
+        let piston = MovingPiston::new(state, facing, extending, false);
+        sources.push(move_block(world, &mut vacated, old, destination, piston));
     }
 
     if extending {

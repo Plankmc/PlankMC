@@ -42,7 +42,7 @@ use super::bubble;
 use super::hold::{self, Holder};
 use super::state::{fluid_state, is_liquid_block};
 use crate::blocks::BlockBehaviour;
-use crate::blocks::families::state::{default_of, get_bool, is_air, name, same_block, with_bool};
+use crate::blocks::families::state::{get_bool, is_air, name, same_block, with_bool};
 use crate::blocks::sign::{play_block_sound, sound_id};
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
@@ -87,7 +87,7 @@ pub fn wet_on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if !world.context_ref().environment.water_evaporates {
         return;
     }
-    let sponge = default_of("minecraft:sponge").unwrap_or(0);
+    let sponge = plank_data::default_state!("minecraft:sponge").unwrap_or(0);
     world.set_block_default(pos, sponge, UpdateFlags::ALL);
     world.context().events.push(WorldEvent::LevelEvent {
         event: DRY_EVENT,
@@ -117,7 +117,7 @@ pub fn wet_on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// sound.
 fn try_absorb_water(world: &mut dyn BlockWorld, pos: BlockPos) {
     if remove_water(world, pos) {
-        let wet = default_of("minecraft:wet_sponge").unwrap_or(0);
+        let wet = plank_data::default_state!("minecraft:wet_sponge").unwrap_or(0);
         world.set_block_default(pos, wet, UpdateFlags::CLIENTS);
         play_block_sound(world, pos, "minecraft:block.sponge.absorb");
     }

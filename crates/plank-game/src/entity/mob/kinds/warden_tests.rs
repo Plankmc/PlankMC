@@ -916,3 +916,74 @@ fn a_warden_is_idle_until_something_happens() {
         assert_eq!(brain.active_non_core(), Some(Activity::Idle), "{memory:?}");
     }
 }
+
+/// The boom draws a particle a block, from the chest through the target and 6 blocks on.
+#[test]
+fn the_sonic_boom_is_drawn_with_particles() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
+    use crate::world::events::{Particle, WorldEvent};
+
+    let mut h = Harness::new("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    let zombie = h
+        .world
+        .add_mob("minecraft:zombie", Vec3::new(8.5, 64.0, 0.5));
+    let mut mems = memories(&[
+        MemoryId::AttackTarget,
+        MemoryId::AttackCoolingDown,
+        MemoryId::SonicBoomCooldown,
+        MemoryId::SonicBoomSoundCooldown,
+        MemoryId::SonicBoomSoundDelay,
+    ]);
+    mems.set(
+        MemoryId::AttackTarget,
+        MemoryValue::Entity(EntityRef::Stored(zombie)),
+    );
+    let mut boom = super::super::warden_ai::SonicBoom;
+    h.run(|cx| boom.tick(cx, &mut mems, 34));
+    let id = plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of("minecraft:sonic_boom"))
+        .unwrap();
+    let drawn: Vec<[f64; 3]> = h
+        .world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::Particles {
+                particle: Particle::Simple(sent),
+                pos,
+                count: 1,
+                ..
+            } if *sent == id => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    // 8.0 blocks from the chest to the eyes: blocks 1 to 14 of the line.
+    assert_eq!(drawn.len(), 14, "{drawn:?}");
+    assert!((drawn[0][0] - 1.5).abs() < 0.01, "{drawn:?}");
+    assert!((drawn[13][0] - 14.5).abs() < 0.01, "{drawn:?}");
+}
+
+#[test]
+fn a_warden_has_its_own_hurt_and_death_sounds() {
+    use crate::entity::mob::living::species_sound;
+    use crate::entity::mob::spawn::SoundKind;
+
+    let h = Harness::new("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    let entity = h.world.context_ref().entities.get(h.id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        unreachable!()
+    };
+    for (kind, name) in [
+        (SoundKind::Hurt, "minecraft:entity.warden.hurt"),
+        (SoundKind::Death, "minecraft:entity.warden.death"),
+    ] {
+        assert_eq!(
+            species_sound(mob, entity.base.type_id, kind),
+            crate::entity::mob::sounds::sound_id(name),
+            "{name}"
+        );
+    }
+}

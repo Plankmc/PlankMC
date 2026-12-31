@@ -12,7 +12,7 @@
 use plank_data::physics::SupportType;
 use plank_types::BlockPos;
 
-use super::state::{in_tag, is_solid, same_block, sturdy_as};
+use super::state::{in_static_tag, is_solid, same_block, sturdy_as};
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
@@ -48,11 +48,11 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
             if same_block(below, state) {
                 return true;
             }
-            in_tag(below, "minecraft:supports_sugar_cane")
+            in_static_tag(below, "minecraft:supports_sugar_cane")
                 && SIDES.iter().any(|side| {
                     let beside = world.state(relative(below_pos, *side));
                     fluid_is_water(beside)
-                        || in_tag(beside, "minecraft:supports_sugar_cane_adjacently")
+                        || in_static_tag(beside, "minecraft:supports_sugar_cane_adjacently")
                 })
         }
         Family::Cactus => {
@@ -62,11 +62,11 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
                     return false;
                 }
             }
-            (same_block(below, state) || in_tag(below, "minecraft:supports_cactus"))
+            (same_block(below, state) || in_static_tag(below, "minecraft:supports_cactus"))
                 && !is_liquid_block(world.state(relative(pos, Direction::Up)))
         }
         Family::CactusFlower => {
-            in_tag(below, "minecraft:support_override_cactus_flower")
+            in_static_tag(below, "minecraft:support_override_cactus_flower")
                 || sturdy_as(below, Direction::Up, SupportType::Center)
         }
         _ => true,

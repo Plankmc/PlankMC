@@ -144,7 +144,7 @@ fn place_cushion(
 /// is cut against the block's collision shape instead of what the player aimed at.
 fn surface_hit(world: &dyn BlockWorld, placer: &Placer, hit: Hit) -> Hit {
     let state = world.state(hit.pos);
-    if !block_state::in_tag(state, "minecraft:cushion_uses_collision_shape") {
+    if !block_state::in_static_tag(state, "minecraft:cushion_uses_collision_shape") {
         return hit;
     }
     let from = placer.eyes;
@@ -388,7 +388,7 @@ fn destroy_if_in_fire(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let inner = next_deflated(&entity.base.bounding_box());
-    if cells(&inner).any(|pos| block_state::in_tag(world.state(pos), "minecraft:fire")) {
+    if cells(&inner).any(|pos| block_state::in_static_tag(world.state(pos), "minecraft:fire")) {
         hurt(world, id, &DamageSource::of("minecraft:in_fire"));
     }
 }

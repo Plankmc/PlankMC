@@ -12,7 +12,7 @@
 
 use plank_types::{BlockPos, Vec3};
 
-use super::families::state::{self, get, get_dir, in_tag};
+use super::families::state::{self, get, get_dir, in_static_tag};
 use crate::entity::events::EntityEvent;
 use crate::entity::falling_block::{self, FallingBlockEntity};
 use crate::entity::{Entity, EntityKind, EntityRef};
@@ -40,7 +40,7 @@ const EGG_TRIES: usize = 1000;
 /// `FallingBlock.isFree(state)`: air, `#fire`, a liquid or a replaceable block below.
 pub fn is_free(state: u16) -> bool {
     state::is_air(state)
-        || in_tag(state, "minecraft:fire")
+        || in_static_tag(state, "minecraft:fire")
         || plank_data::physics::block_of_state(state).is_some_and(|b| b.liquid)
         || state::replaceable(state)
 }
@@ -56,7 +56,7 @@ pub fn fall_delay(state: u16) -> i32 {
 
 /// Whether `state` is a speleothem (pointed dripstone or a sulfur spike).
 pub fn is_speleothem(state: u16) -> bool {
-    in_tag(state, SPELEOTHEMS)
+    in_static_tag(state, SPELEOTHEMS)
 }
 
 /// The placer a `DirectionalPlaceContext` stands for: no player.
@@ -98,7 +98,7 @@ pub fn can_be_replaced_on_landing(world: &dyn BlockWorld, state: u16, pos: Block
 /// per block up to 40; brushable blocks never drop). Returns the entity's id.
 pub fn start_falling(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> Option<i32> {
     let id = falling_block::fall(world, pos, state)?;
-    let anvil = in_tag(state, "minecraft:anvil");
+    let anvil = in_static_tag(state, "minecraft:anvil");
     let brushable = is_brushable(state);
     falling_block::with_falling(world, id, |_, block: &mut FallingBlockEntity| {
         if anvil {
@@ -214,7 +214,7 @@ fn land_effects(
     replaced: u16,
     silent: bool,
 ) {
-    if in_tag(state, "minecraft:anvil") {
+    if in_static_tag(state, "minecraft:anvil") {
         if !silent {
             level_event(world, 1031, pos, 0);
         }
@@ -251,7 +251,7 @@ fn broken_effects(
     entity: Option<&Entity>,
     silent: bool,
 ) {
-    if in_tag(state, "minecraft:anvil") {
+    if in_static_tag(state, "minecraft:anvil") {
         if !silent {
             level_event(world, 1029, pos, 0);
         }

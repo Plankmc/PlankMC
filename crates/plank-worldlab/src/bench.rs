@@ -1141,6 +1141,8 @@ pub struct RunOptions {
     pub warmup: Option<u32>,
     /// Override the scenario's number of 100-tick samples.
     pub windows: Option<u32>,
+    /// The release the bots' client speaks.
+    pub client_version: plank_data::GameVersion,
 }
 
 /// One `/tick query` sample.
@@ -1602,7 +1604,11 @@ fn measure(
     let mut controls = Vec::new();
     let mut handles = Vec::new();
     for (index, bot_plan) in plan.bots.iter().enumerate() {
-        let bot = runtime.block_on(BenchBot::join(addr, &bot_plan.name))?;
+        let bot = runtime.block_on(BenchBot::join_as(
+            addr,
+            &bot_plan.name,
+            options.client_version,
+        ))?;
         let control = Arc::new(BotControl::default());
         handles.push(runtime.spawn(bot.run(plan.walk(index), Arc::clone(&control))));
         controls.push(control);

@@ -1070,7 +1070,10 @@ fn jump_path_is_clear(cx: &mut AiCx<'_, '_>) -> bool {
         let next = BlockPos::new(pos.x + step_x * step, pos.y, pos.z + step_z * step);
         let state = cx.mob.world.state(next);
         let water = crate::fluids::state::fluid_state(state).is_water()
-            && !crate::blocks::families::state::in_tag(state, "minecraft:blocks_dolphin_jump");
+            && !crate::blocks::families::state::in_static_tag(
+                state,
+                "minecraft:blocks_dolphin_jump",
+            );
         let above = cx
             .mob
             .world

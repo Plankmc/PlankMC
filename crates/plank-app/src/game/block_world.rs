@@ -458,9 +458,19 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunk(pos).is_some()
     }
 
+    fn state_reads_chunks(&self) -> bool {
+        true
+    }
+
     fn state(&self, pos: BlockPos) -> u16 {
         let (x, z) = local(pos);
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
+    }
+
+    /// One chunk lookup where the default asks `is_loaded` and then `state`.
+    fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {
+        let (x, z) = local(pos);
+        self.chunk(pos).map(|chunk| chunk.block(x, pos.y, z))
     }
 
     fn column_tops(&self, x: i32, z: i32) -> Option<[i32; 3]> {

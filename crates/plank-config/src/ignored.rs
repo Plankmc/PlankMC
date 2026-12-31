@@ -305,6 +305,18 @@ fn followed(key: &str, config: &PlankConfig, ours: &EffectiveSettings) -> Option
             switch(portals.nerf_pigmen_from_nether_portals)
         }
         "misc.disable-end-credits" => switch(portals.disable_end_credits),
+        "unsupported-settings.allow-piston-duplication" => {
+            switch(config.unsupported.allow_piston_duplication)
+        }
+        "unsupported-settings.allow-unsafe-end-portal-teleportation" => {
+            switch(config.unsupported.allow_unsafe_end_portal_teleportation)
+        }
+        "unsupported-settings.allow-headless-pistons" => {
+            switch(config.unsupported.allow_headless_pistons)
+        }
+        "unsupported-settings.allow-permanent-block-break-exploits" => {
+            switch(config.unsupported.allow_permanent_block_break_exploits)
+        }
         "environment.portal-search-radius" => number(portals.portal_search_radius.into()),
         "environment.portal-create-radius" => number(portals.portal_create_radius.into()),
         "environment.portal-search-vanilla-dimension-scaling" => {
@@ -411,6 +423,12 @@ fn effect(key: &str) -> (&'static str, bool) {
             || (key.starts_with("ticks-per.") && key.ends_with("-spawns")) =>
         {
             "mobs spawn at the vanilla rate"
+        }
+        "unsupported-settings.allow-piston-duplication"
+        | "unsupported-settings.allow-unsafe-end-portal-teleportation"
+        | "unsupported-settings.allow-headless-pistons"
+        | "unsupported-settings.allow-permanent-block-break-exploits" => {
+            "the key written in [technical] of plank.toml, or its mode = true, wins"
         }
         _ if key.starts_with("packet-limiter.") => "packets are limited at Paper's default rate",
         _ => "not applied",

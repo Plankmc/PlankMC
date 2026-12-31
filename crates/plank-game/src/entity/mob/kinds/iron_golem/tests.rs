@@ -1574,3 +1574,45 @@ fn golem_needs_the_feet_and_both_cells_above() {
     world.put(BlockPos::new(8, 67, 8), stone);
     assert!(check_spawn_obstruction(&world, &golem), "the fourth cell");
 }
+
+#[test]
+fn a_golem_stands_in_water_at_its_feet_but_not_in_lava() {
+    let mut world = MemoryWorld::new();
+    let stone = block("minecraft:stone");
+    for x in 4..13 {
+        for z in 4..13 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let golem = crate::entity::mob::spawn::create(&mut world, iron_type(), AT);
+    let feet = BlockPos::new(8, 64, 8);
+    let water = plank_data::blocks::block("minecraft:water").unwrap();
+    for level in ["0", "7"] {
+        world.put(feet, water.state_with(&[("level", level)]).unwrap());
+        assert!(check_spawn_obstruction(&world, &golem), "water {level}");
+    }
+    world.put(feet, block("minecraft:lava"));
+    assert!(!check_spawn_obstruction(&world, &golem), "lava");
+    world.put(feet, 0);
+    world.put(BlockPos::new(8, 65, 8), block("minecraft:water"));
+    assert!(
+        !check_spawn_obstruction(&world, &golem),
+        "water above the feet"
+    );
+}
+
+#[test]
+fn a_golem_stands_on_scaffolding() {
+    let mut world = MemoryWorld::new();
+    let scaffolding = block("minecraft:scaffolding");
+    for x in 4..13 {
+        for z in 4..13 {
+            world.put(BlockPos::new(x, 63, z), scaffolding);
+        }
+    }
+    let golem = crate::entity::mob::spawn::create(&mut world, iron_type(), AT);
+    assert!(
+        check_spawn_obstruction(&world, &golem),
+        "a scaffolding floor"
+    );
+}

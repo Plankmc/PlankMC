@@ -175,7 +175,7 @@ pub(in crate::game) use attributes::{
     attribute_snapshots, changed_snapshots, dirty_attribute_names,
 };
 use generic::EntityTracker;
-pub(super) use generic::{EntityExtras, EntityView, Pairing};
+pub(super) use generic::{EntityExtras, EntityView, LatePairing, Pairing};
 pub(in crate::game) use player::LivingData;
 use player::Tracked;
 use swing::SwingState;

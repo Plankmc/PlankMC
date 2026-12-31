@@ -614,7 +614,10 @@ pub fn random_destination(cx: &MobCtx<'_>, x: f64, y: f64, z: f64) -> Option<Vec
     while pos.y > world.min_y() {
         pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
         let state = world.state(pos);
-        if crate::blocks::families::state::in_tag(state, "minecraft:entities_can_teleport_to") {
+        if crate::blocks::families::state::in_static_tag(
+            state,
+            "minecraft:entities_can_teleport_to",
+        ) {
             return check_destination(cx, x, y, z, state);
         }
         y -= 1.0;
@@ -625,7 +628,10 @@ pub fn random_destination(cx: &MobCtx<'_>, x: f64, y: f64, z: f64) -> Option<Vec
 /// `checkPositionAndTeleport`'s checks (see the module documentation).
 fn check_destination(cx: &MobCtx<'_>, x: f64, y: f64, z: f64, floor: u16) -> Option<Vec3> {
     let avoided = |state: u16| {
-        crate::blocks::families::state::in_tag(state, "minecraft:enderman_does_not_teleport_to")
+        crate::blocks::families::state::in_static_tag(
+            state,
+            "minecraft:enderman_does_not_teleport_to",
+        )
     };
     if avoided(floor) {
         return None;
@@ -1136,7 +1142,8 @@ fn take_block_tick(cx: &mut AiCx<'_, '_>) {
         crate::interaction::clip::ClipFluid::None,
     )
     .is_none_or(|hit| hit.pos == spot);
-    let holdable = crate::blocks::families::state::in_tag(sampled, "minecraft:enderman_holdable");
+    let holdable =
+        crate::blocks::families::state::in_static_tag(sampled, "minecraft:enderman_holdable");
     if !holdable || !in_reach {
         return;
     }

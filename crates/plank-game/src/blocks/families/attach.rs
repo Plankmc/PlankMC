@@ -11,7 +11,7 @@ use plank_data::physics::SupportType;
 use plank_types::BlockPos;
 
 use super::state::{
-    self, axis, clockwise, counter_clockwise, get, get_dir, get_int, in_tag, is_solid, name,
+    self, axis, clockwise, counter_clockwise, get, get_dir, get_int, in_static_tag, is_solid, name,
     rotation_segment, segment_direction, sturdy, sturdy_as, supports_center, to_y_rot, with,
     with_bool, with_dir, with_int,
 };
@@ -169,7 +169,7 @@ fn ceiling_hanging_sign(world: &dyn BlockWorld, fresh: u16, context: &PlaceConte
         Direction::Down,
     );
     let mut attached = !full_bottom || context.is_secondary_use_active();
-    if in_tag(above, "minecraft:all_hanging_signs") && !context.is_secondary_use_active() {
+    if in_static_tag(above, "minecraft:all_hanging_signs") && !context.is_secondary_use_active() {
         if let Some(above_facing) = get_dir(above, "facing") {
             if axis(above_facing) == axis(direction) {
                 attached = false;
@@ -209,7 +209,7 @@ fn lantern_connected(state: u16) -> Direction {
 
 /// `WallHangingSignBlock.canAttachTo`.
 fn hanging_sign_attaches(sign: u16, attach: u16, direction: Direction) -> bool {
-    if in_tag(attach, "minecraft:wall_hanging_signs") {
+    if in_static_tag(attach, "minecraft:wall_hanging_signs") {
         get_dir(attach, "facing").map(axis) == get_dir(sign, "facing").map(axis)
     } else {
         sturdy(attach, direction)

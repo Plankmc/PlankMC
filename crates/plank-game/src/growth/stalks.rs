@@ -23,7 +23,7 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::can_survive;
-use crate::blocks::families::state::{default_of, get_int, is_air, name, same_block, with_int};
+use crate::blocks::families::state::{get_int, is_air, name, same_block, with_int};
 use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
 use crate::world::updater::neighbor_changed_with_state;
@@ -85,7 +85,7 @@ fn sugar_cane(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     }
     let age = age(state);
     if age >= MAX_AGE {
-        if let Some(cane) = default_of(SUGAR_CANE) {
+        if let Some(cane) = plank_data::default_state!(SUGAR_CANE) {
             world.set_block_default(above, cane, UpdateFlags::ALL);
         }
         world.set_block_default(pos, with_int(state, "age", 0), UpdateFlags::NONE);
@@ -107,7 +107,7 @@ fn cactus(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mut Si
             return;
         }
     }
-    let Some(cactus) = default_of(CACTUS) else {
+    let Some(cactus) = plank_data::default_state!(CACTUS) else {
         return;
     };
     if age == FLOWER_AGE && can_survive(world.as_dyn(), cactus, above) {
@@ -117,7 +117,7 @@ fn cactus(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mut Si
             FLOWER_CHANCE_SHORT
         };
         if random.next_double() <= chance
-            && let Some(flower) = default_of(CACTUS_FLOWER)
+            && let Some(flower) = plank_data::default_state!(CACTUS_FLOWER)
         {
             world.set_block_default(above, flower, UpdateFlags::ALL);
         }

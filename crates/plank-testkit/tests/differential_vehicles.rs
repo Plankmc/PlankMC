@@ -1350,6 +1350,121 @@ fn minecart_pushed_on_foot_26_4() {
 }
 
 // =============================================================================================
+// A minecart pushed by its rider
+// =============================================================================================
+
+/// Alpha sits in a cart standing on an unpowered golden rail and holds forward: the cart
+/// leaves the rail, and a second golden stretch further on stops it.
+async fn minecart_pushed_by_rider_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "fill 1 -61 0 30 -61 0 minecraft:stone",
+        "fill 1 -60 0 30 -60 0 minecraft:rail[shape=east_west]",
+        "setblock 3 -60 0 minecraft:powered_rail[shape=east_west]",
+        "fill 10 -60 0 30 -60 0 minecraft:powered_rail[shape=east_west]",
+        "tp Alpha 3.5 -60 2.5 -90 0",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    let cart = lab
+        .summon("cart", "minecart", [3.5, -59.9375, 0.5], "{Tags:[\"m\"]}")
+        .await?;
+    lab.steps("cart settles", 5).await?;
+    lab.interact("mount", &cart).await?;
+    lab.steps("mounted", 3).await?;
+    let [start, ..] = vehicle_pos(lab, "m").await?;
+    lab.input(input_flags::FORWARD).await?;
+    lab.steps("forward held", 60).await?;
+    lab.input(0).await?;
+    lab.steps("roll", 400).await?;
+    let [x, y, z] = vehicle_pos(lab, "m").await?;
+    anyhow::ensure!(x > start + 1.0, "the rider did not push: {start} -> {x}");
+    lab.out
+        .push(format!("  the ridden cart rests at {x:.3} {y:.3} {z:.3}"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn minecart_pushed_by_rider() {
+    differential("vehicles_minecart_pushed_by_rider", |lab| {
+        Box::pin(minecart_pushed_by_rider_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn minecart_pushed_by_rider_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "vehicles_minecart_pushed_by_rider_26_4", |lab| {
+        Box::pin(minecart_pushed_by_rider_body(lab))
+    });
+}
+
+// =============================================================================================
+// Standing on a still happy ghast
+// =============================================================================================
+
+/// Alpha stands on a happy ghast that waits in the air, longer than the flying kick waits:
+/// it stays connected and on the ground.
+async fn standing_on_a_still_ghast_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&["gamemode survival Alpha", "tp Alpha 8.5 -60 0.5"])
+        .await?;
+    lab.steps("settle", 5).await?;
+    lab.summon(
+        "ghast",
+        "happy_ghast",
+        [0.5, -50.0, 0.5],
+        "{Tags:[\"m\"],NoAI:1b,NoGravity:1b,PersistenceRequired:1b,still_timeout:10}",
+    )
+    .await?;
+    lab.cmd("tp Alpha 0.5 -46 0.5").await?;
+    lab.steps("on the ghast", 3).await?;
+    let from = lab.s.records().len();
+    for i in 1..=120 {
+        move_player(lab, &format!("stand {i}"), [0.5, -46.0, 0.5], true).await?;
+        lab.steps(&format!("stand tick {i}"), 1).await?;
+    }
+    for query in [
+        "data get entity Alpha Pos",
+        "data get entity Alpha OnGround",
+    ] {
+        let answer = lab.cmd(query).await?;
+        anyhow::ensure!(answer.contains("Alpha"), "{query}: {answer}");
+        lab.out.push(format!("  {answer}"));
+    }
+    lab.section("standing on the ghast", from, Style::QUIET, &|l| {
+        (l.starts_with("disconnect") || l.starts_with("player_position")).then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn standing_on_a_still_ghast() {
+    differential("vehicles_standing_on_a_still_ghast", |lab| {
+        Box::pin(standing_on_a_still_ghast_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn standing_on_a_still_ghast_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "vehicles_standing_on_a_still_ghast_26_4", |lab| {
+        Box::pin(standing_on_a_still_ghast_body(lab))
+    });
+}
+
+// =============================================================================================
 // Chest boat menu
 // =============================================================================================
 

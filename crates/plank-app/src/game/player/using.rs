@@ -43,7 +43,7 @@ use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, GameMode, Identifier, Vec3};
 
 use super::super::ServerState;
-use super::Player;
+use super::{MoveLevel, Player};
 
 /// `LivingEntity.DATA_LIVING_ENTITY_FLAGS`.
 const LIVING_FLAGS: u8 = 8;
@@ -82,7 +82,10 @@ impl ServerState {
                 && player.living.spin_attack_ticks > 0
                 && player.on_ground()
             {
-                player.riptide_lift(&self.world.chunks);
+                player.riptide_lift(MoveLevel {
+                    chunks: &self.world.chunks,
+                    entities: &self.block_changes.context.entities,
+                });
             }
             self.flush_player_game_events(connection);
             // A released bow, trident or Riptide spawned its projectile and sounds in the

@@ -69,7 +69,8 @@ impl<'w> Captured<'w> {
 
     /// A captured `setBlock`: refused onto an indestructible block, otherwise recorded.
     fn record(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags) -> bool {
-        if !is_destroyable(self.state(pos)) {
+        let unsupported = self.world.context_ref().environment.unsupported;
+        if !unsupported.allow_permanent_block_break_exploits && !is_destroyable(self.state(pos)) {
             return false;
         }
         match self.entries.iter_mut().find(|(at, _, _)| *at == pos) {
@@ -287,5 +288,24 @@ impl BlockWorld for Captured<'_> {
             .iter()
             .map(|(pos, state, _)| (*pos, *state))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+
+    #[test]
+    fn a_tree_replaces_bedrock_only_with_open_block_breaking() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        let of = |name: &str| plank_data::blocks::default_state(name).unwrap();
+        let log = of("minecraft:oak_log");
+        world.put(pos, of("minecraft:bedrock"));
+        assert!(!Captured::new(&mut world).record(pos, log, UpdateFlags::ALL));
+        let settings = &mut world.context().environment.unsupported;
+        settings.allow_permanent_block_break_exploits = true;
+        assert!(Captured::new(&mut world).record(pos, log, UpdateFlags::ALL));
     }
 }

@@ -306,7 +306,12 @@ impl<T> ParameterList<T> {
 
 #[derive(Debug, Clone)]
 struct RTree {
+    /// The tree as built; the search walks [`RTree::nodes`].
+    #[cfg(test)]
     root: Arc<RTreeNode>,
+    /// The tree laid out level by level: the root first, the children of a node side by side
+    /// in their stored order.
+    nodes: Arc<Vec<FlatNode>>,
     leaf_spaces: Arc<Vec<[Parameter; 7]>>,
     /// The axis order the spaces are stored in, narrowest interval first
     /// ([`RTree::axis_order`]); targets are permuted into it before a search.
@@ -344,11 +349,14 @@ impl RTree {
         // untouched and only the stored spaces are permuted.
         let order = Self::axis_order(&leaf_spaces);
         let root = Arc::new(permuted(Arc::unwrap_or_clone(root), order));
+        let nodes = Arc::new(flattened(&root));
         for space in &mut leaf_spaces {
             permute_space(space, order);
         }
         Self {
+            #[cfg(test)]
             root,
+            nodes,
             leaf_spaces: Arc::new(leaf_spaces),
             order,
         }
@@ -489,11 +497,105 @@ impl RTree {
         // A distance is a sum of squares: zero is the minimum, and a leaf must be strictly
         // closer to replace the candidate, so nothing can improve on an exact candidate.
         if minimum != 0 {
-            self.root
-                .visit::<PLUS_ONE>(&target, &mut closest, &mut minimum);
+            let root = &self.nodes[0];
+            if root.count == 0 {
+                let distance = parameter_distance::<PLUS_ONE>(&root.space, &target, minimum);
+                if minimum > distance {
+                    closest = Some((root.index, distance));
+                }
+            } else {
+                self.visit::<PLUS_ONE>(root, &target, &mut closest, &mut minimum);
+            }
         }
         closest.map_or(0, |(index, _)| index)
     }
+}
+
+impl RTree {
+    /// Visits the children of the subtree `node` in tree order, keeping the first minimum: a
+    /// candidate stays unless a leaf is strictly closer, so ties keep the previous result. A
+    /// subtree is entered only when its bound is below the minimum; a leaf's bound is its own
+    /// distance.
+    fn visit<const PLUS_ONE: bool>(
+        &self,
+        node: &FlatNode,
+        target: &[i64; 7],
+        closest: &mut Option<(usize, i64)>,
+        minimum: &mut i64,
+    ) {
+        for child in &self.nodes[node.index..node.index + node.count] {
+            if *minimum == 0 {
+                return;
+            }
+            let distance = parameter_distance::<PLUS_ONE>(&child.space, target, *minimum);
+            if *minimum > distance {
+                if child.count == 0 {
+                    *minimum = distance;
+                    *closest = Some((child.index, distance));
+                } else {
+                    self.visit::<PLUS_ONE>(child, target, closest, minimum);
+                }
+            }
+        }
+    }
+}
+
+/// One node of the flat tree.
+#[derive(Debug)]
+struct FlatNode {
+    space: [Parameter; 7],
+    /// A subtree's first child in the node list; a leaf's index in the parameter list.
+    index: usize,
+    /// A subtree's number of children; 0 for a leaf.
+    count: usize,
+}
+
+/// The number of nodes of the tree under `node`, itself included.
+fn node_count(node: &RTreeNode) -> usize {
+    match node {
+        RTreeNode::Leaf { .. } => 1,
+        RTreeNode::SubTree { children, .. } => {
+            1 + children
+                .iter()
+                .map(|child| node_count(child))
+                .sum::<usize>()
+        }
+    }
+}
+
+/// The nodes of the tree under `root`, level by level.
+fn flattened(root: &RTreeNode) -> Vec<FlatNode> {
+    let count = node_count(root);
+    let mut queue = Vec::with_capacity(count);
+    queue.push(root);
+    let mut nodes = Vec::with_capacity(count);
+    let mut next = 0;
+    while let Some(&node) = queue.get(next) {
+        next += 1;
+        nodes.push(match node {
+            RTreeNode::Leaf {
+                parameter_space,
+                index,
+            } => FlatNode {
+                space: *parameter_space,
+                index: *index,
+                count: 0,
+            },
+            RTreeNode::SubTree {
+                parameter_space,
+                children,
+            } => {
+                let first = queue.len();
+                queue.extend(children.iter().map(Arc::as_ref));
+                FlatNode {
+                    space: *parameter_space,
+                    index: first,
+                    count: children.len(),
+                }
+            }
+        });
+    }
+    nodes
 }
 
 /// Reorders a parameter space into `order` (see [`RTree::axis_order`]).
@@ -574,68 +676,30 @@ impl RTreeNode {
             } => parameter_space,
         }
     }
-
-    fn distance<const PLUS_ONE: bool>(&self, target: &[i64; 7], limit: i64) -> i64 {
-        parameter_distance::<PLUS_ONE>(self.parameter_space(), target, limit)
-    }
-
-    /// Visits this node and its descendants in tree order, keeping the first minimum: a
-    /// candidate stays unless a leaf is strictly closer, so ties keep the previous result.
-    fn visit<const PLUS_ONE: bool>(
-        &self,
-        target: &[i64; 7],
-        closest: &mut Option<(usize, i64)>,
-        minimum: &mut i64,
-    ) {
-        if *minimum == 0 {
-            return;
-        }
-        match self {
-            Self::Leaf {
-                index,
-                parameter_space,
-            } => {
-                let distance = parameter_distance::<PLUS_ONE>(parameter_space, target, *minimum);
-                if *minimum > distance {
-                    *minimum = distance;
-                    *closest = Some((*index, distance));
-                }
-            }
-            Self::SubTree { children, .. } => {
-                for child in children {
-                    match child.as_ref() {
-                        // A leaf's bound is its own distance: compute it once, not twice.
-                        Self::Leaf { .. } => child.visit::<PLUS_ONE>(target, closest, minimum),
-                        subtree @ Self::SubTree { .. } => {
-                            let bound = subtree.distance::<PLUS_ONE>(target, *minimum);
-                            if *minimum > bound {
-                                subtree.visit::<PLUS_ONE>(target, closest, minimum);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
-/// Squared interval distance over the seven axes, stopping once the partial sum cannot beat
-/// `limit` (a lower bound of the remaining axes is never negative). Callers only use a value
-/// below `limit` as an exact distance, so the early sum is never mistaken for one.
+/// Squared interval distance over the seven axes. The result is exact when it is below
+/// `limit`; otherwise it is only known not to be (the last three axes are then left out, as
+/// no term is negative). Callers only use a value below `limit` as a distance.
+///
+/// An interval has `min <= max`, so at most one side of [`Parameter::distance`] is positive
+/// and the larger of the two, or zero, is the same value without a branch.
 fn parameter_distance<const PLUS_ONE: bool>(
     parameters: &[Parameter; 7],
     target: &[i64; 7],
     limit: i64,
 ) -> i64 {
-    let mut sum = 0;
-    for axis in 0..7 {
-        let distance = parameters[axis].distance(target[axis], PLUS_ONE);
-        sum += distance * distance;
-        if sum >= limit {
-            break;
-        }
+    let term = |axis: usize| {
+        let Parameter { min, max } = parameters[axis];
+        let above = target[axis] - max + i64::from(PLUS_ONE);
+        let distance = above.max(min - target[axis]).max(0);
+        distance * distance
+    };
+    let sum = term(0) + term(1) + term(2) + term(3);
+    if sum >= limit {
+        return sum;
     }
-    sum
+    sum + term(4) + term(5) + term(6)
 }
 
 #[cfg(test)]
@@ -643,6 +707,45 @@ mod tests {
     use super::*;
     use crate::biome::MultiNoiseBiomeSource;
     use crate::density::DensityCompiler;
+
+    #[test]
+    fn the_branchless_distance_is_the_sum_of_the_axis_distances() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut value = |spread: u64| {
+            i64::try_from(rng.next() % (2 * spread + 1)).unwrap_or(0)
+                - i64::try_from(spread).unwrap_or(0)
+        };
+        for round in 0..200_000 {
+            // Narrow spreads hit the interval ends often.
+            let spread = if round % 2 == 0 { 3 } else { 25_000 };
+            let parameters: [Parameter; 7] = std::array::from_fn(|_| {
+                let (one, two) = (value(spread), value(spread));
+                Parameter {
+                    min: one.min(two),
+                    max: one.max(two),
+                }
+            });
+            let target: [i64; 7] = std::array::from_fn(|_| value(spread));
+            let limit = value(spread).abs() * value(spread).abs();
+            for plus_one in [false, true] {
+                let exact: i64 = parameters
+                    .iter()
+                    .zip(target)
+                    .map(|(parameter, target)| parameter.distance(target, plus_one).pow(2))
+                    .sum();
+                let got = if plus_one {
+                    parameter_distance::<true>(&parameters, &target, limit)
+                } else {
+                    parameter_distance::<false>(&parameters, &target, limit)
+                };
+                if exact < limit {
+                    assert_eq!(got, exact);
+                } else {
+                    assert!(got >= limit);
+                }
+            }
+        }
+    }
 
     #[test]
     fn distance_counts_the_first_block_above_the_interval_in_26_4_only() {

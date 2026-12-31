@@ -38,7 +38,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::LiveState;
-use crate::blocks::families::state::{get_dir, get_int, has, in_tag, with_int};
+use crate::blocks::families::state::{get_dir, get_int, has, in_static_tag, with_int};
 use crate::blocks::sign::play_block_sound;
 use crate::blocks::support::collision_shape;
 use crate::entity::mob::kinds::bee::BeeData;
@@ -376,7 +376,7 @@ fn release_occupant(
                 bee.crops_grown_since_pollination = 0;
             }
         }
-        if delivered && in_tag(state, "minecraft:beehives") && has(state, "honey_level") {
+        if delivered && in_static_tag(state, "minecraft:beehives") && has(state, "honey_level") {
             let honey = get_int(state, "honey_level").unwrap_or(0);
             if honey < 5 {
                 let increase = if world.context().random.next_int_bounded(100) == 0 {

@@ -26,8 +26,8 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{
-    HORIZONTAL, clockwise, counter_clockwise, default_of, dir_name, get_bool, is_air,
-    is_horizontal, same_block, with_bool,
+    HORIZONTAL, clockwise, counter_clockwise, dir_name, get_bool, is_air, is_horizontal,
+    same_block, with_bool,
 };
 use crate::blocks::families::tier2_multiface::can_attach_to;
 use crate::world::flags::UpdateFlags;
@@ -63,7 +63,7 @@ pub fn random_tick(
     if !world.context_ref().rules.spread_vines || random.next_float() >= SPREAD_CHANCE {
         return;
     }
-    let Some(vine) = default_of(VINE) else {
+    let Some(vine) = plank_data::default_state!(VINE) else {
         return;
     };
     let direction = Direction::ALL[usize::try_from(random.next_int_bounded(6)).unwrap_or(0)];

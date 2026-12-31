@@ -232,7 +232,7 @@ pub fn conversion_progress(cx: &mut MobCtx<'_>) -> i32 {
                         break 'scan;
                     }
                     let pos = BlockPos::new(xx, yy, zz);
-                    if !crate::blocks::families::state::in_tag(
+                    if !crate::blocks::families::state::in_static_tag(
                         cx.world.state(pos),
                         "minecraft:speeds_up_zombie_villager_curing",
                     ) {

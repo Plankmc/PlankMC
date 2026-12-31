@@ -178,7 +178,9 @@ impl Pattern {
             '^' => is_pumpkin_head(state),
             '#' => match self.body {
                 Body::Block(name) => block_name(state) == name,
-                Body::Copper => crate::blocks::families::state::in_tag(state, "minecraft:copper"),
+                Body::Copper => {
+                    crate::blocks::families::state::in_static_tag(state, "minecraft:copper")
+                }
             },
             '~' => crate::blocks::families::state::is_air(state),
             _ => false,
@@ -415,7 +417,7 @@ fn clear_pattern(
     pattern: &Pattern,
     found: &PatternMatch,
 ) -> Vec<(BlockPos, u16)> {
-    let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+    let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
     let mut cleared = Vec::new();
     for x in 0..pattern.width() {
         for y in 0..pattern.height() {
@@ -440,7 +442,7 @@ fn clear_pattern(
 
 /// `updatePatternBlocks`: every cleared cell tells its neighbours it is now air.
 fn update_pattern(world: &mut dyn BlockWorld, cleared: &[(BlockPos, u16)]) {
-    let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+    let air = plank_data::default_state!("minecraft:air").unwrap_or(0);
     for (pos, old) in cleared {
         crate::world::notify_neighbors(world, *pos, *old, air);
     }
