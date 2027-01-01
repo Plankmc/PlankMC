@@ -432,12 +432,15 @@ pub fn build(
         None => command.env_remove("PLANK_COMMIT"),
     };
     if target.system == System::Linux {
-        // The C and assembly sources of dependencies record their directories too.
+        // The C and assembly sources of dependencies record their directories too. GCC before
+        // 12 does not hand `-ffile-prefix-map` on to the assembler, but it does hand on
+        // `-fdebug-prefix-map`, so both are given (Ubuntu 22.04 has GCC 11).
         let flags: Vec<String> = remaps
             .iter()
-            .map(|remap| {
-                let flag = format!("-ffile-prefix-map={}={}", remap.from.display(), remap.to);
-                shell_quoted(&flag)
+            .flat_map(|remap| {
+                ["-ffile-prefix-map", "-fdebug-prefix-map"].map(|option| {
+                    shell_quoted(&format!("{option}={}={}", remap.from.display(), remap.to))
+                })
             })
             .collect();
         // The flags are quoted, so that a directory with a space stays one flag.
