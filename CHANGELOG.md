@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## v1.0.2
 
+Minecraft versions: 26.3, 26.4, 26.4.1
+
+Repairs, Paper's four unsupported settings, and less CPU for chunk generation, mobs, explosions and
+entity tracking. It is also a security release: everyone who runs v1.0.0 or v1.0.1 should update,
+above all servers that people they do not know can join. Worlds and settings stay as they are.
+
+- A connection holds only a limited amount of memory before it joins the game, and the item data a
+  client sends has limits on its size.
+- Chunk generation, mobs, primed TNT and the tracking of entities by players use less CPU.
 - An allay with an item in its hand flies to matching items again.
 - Iron golems appear where the block at their feet holds water, as on many iron farms.
 - A named creature shows its name at once when it comes out of a bucket, converts, splits (slimes)
